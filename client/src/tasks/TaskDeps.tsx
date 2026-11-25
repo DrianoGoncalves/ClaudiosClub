@@ -9,9 +9,9 @@ import { waitClass } from './waitTone';
 /** O mesmo teto do servidor (`BlockedBy` em server/tasks.ts). */
 export const MAX_DEPS = 20;
 
-type DepTask = Pick<Task, 'id' | 'title' | 'status'> & { review?: { verdict?: 'approved' | 'rejected' | null } | null };
+type DepTask = Pick<Task, 'id' | 'title' | 'status' | 'codeAt' | 'merged'> & { review?: { verdict?: 'approved' | 'rejected' | null } | null };
 
-/** As dependências de `task` que ainda seguram ela: existem no projeto e não estão prontas (a regra de `blockers`, no servidor). Cancelada continua segurando. */
+/** As dependências de `task` que ainda seguram ela: existem no projeto e não estão prontas, nem prontas com o código ainda por juntar ao projeto (a regra de `blockers`, no servidor). Cancelada continua segurando. */
 export function openBlockers(task: Pick<Task, 'blockedBy'>, tasks: DepTask[]): DepTask[] {
   return (task.blockedBy ?? []).flatMap((id) => tasks.find((o) => o.id === id && !satisfiesDependency(o)) ?? []);
 }

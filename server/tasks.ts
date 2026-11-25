@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { ACK_CANCELLED_DAYS, AUTO_REVIEW_ROUNDS, CHANGED_FILES_MAX, CHECKPOINTS_MAX, COMMIT_LIST_MAX, COMMIT_REDOS_MAX, FILE_OVERLAPS_MAX, TASK_STATUSES, isClosed, satisfiesDependency, type Autonomy, type BackgroundTask, type BoardCommitConfig, type BoardConfig, type BoardWriterConfig, type CancelRequest,type ChatItem, type ChatSnapshot, type Engine, type EngineOverride, type FileOverlap, type FollowUp, type FollowUpCardResult, type FollowUpResult, type HeldMessage, type HumanAction, type PermissionWait, type ProjectPause, type StaffProfile, type Task,type TaskCode, type TaskCommit, type TaskCreateResult, type TaskCreateWarning, type TaskDelivery, type TaskEngineStop, type TaskFallback, type TaskHandoff, type TaskPause, type TaskPlanWait, TaskRetry, type TaskQuestion, type TaskSession, type TaskStatus, type TaskSubtaskRef, type TaskSummary, type TestRun, type TurnCapHit, type UsageStopHit } from '../shared/model';
+import { ACK_CANCELLED_DAYS, AUTO_REVIEW_ROUNDS, CHANGED_FILES_MAX, CHECKPOINTS_MAX, COMMIT_LIST_MAX, COMMIT_REDOS_MAX, FILE_OVERLAPS_MAX, TASK_STATUSES, awaitsMerge, isClosed, satisfiesDependency, type Autonomy, type BackgroundTask, type BoardCommitConfig, type BoardConfig, type BoardWriterConfig, type CancelRequest,type ChatItem, type ChatSnapshot, type Engine, type EngineOverride, type FileOverlap, type FollowUp, type FollowUpCardResult, type FollowUpResult, type HeldMessage, type HumanAction, type PermissionWait, type ProjectPause, type StaffProfile, type Task,type TaskCode, type TaskCommit, type TaskCreateResult, type TaskCreateWarning, type TaskDelivery, type TaskEngineStop, type TaskFallback, type TaskHandoff, type TaskPause, type TaskPlanWait, TaskRetry, type TaskQuestion, type TaskSession, type TaskStatus, type TaskSubtaskRef, type TaskSummary, type TestRun, type TurnCapHit, type UsageStopHit } from '../shared/model';
 import { kanbanProgress } from '../shared/kanbanProgress';
 import { commitMessage, commitPaths, commitTaskFiles, leftText, summarize, type SharedHold, type SlotFound } from './autoCommit';
 import { leftoversPreview, planLeftovers, withCommitLeft } from './commitLeft';
@@ -2706,6 +2706,7 @@ export class TaskService {
       await this.safely(() => this.reapplyVerdicts(projectId, tasks));
       // A mescla automática da aprovação que ficou sem mescla (reinício, pausa, backoff vencido); roda em segundo plano, o tick não espera os testes (ver `retryMerges`).
       await this.safely(() => this.retryMerges(projectId, tasks, now));
+      await this.safely(() => this.reconcileJoined(projectId, tasks));
       await this.safely(() => this.resumeReviews(projectId, tasks));
       if (!paused) await this.safely(() => this.releaseBackground(projectId, tasks, now));
       await this.safely(() => this.releaseOutcomes(projectId, tasks, now));
@@ -3408,7 +3409,7 @@ export class TaskService {
     const name = blocker.staffId ? ((await this.deps.readProfile(projectId, blocker.staffId).catch(() => null))?.name ?? blocker.staffId) : null;
     const title = shortTitle(blocker.title);
     const more = queue.length - 1;
-    const who = `${name ? `de ${name}` : 'sem responsável'}${blocker.status === 'cancelled' ? ', cancelado: o dono decide' : ''}`;
+    const who = `${name ? `de ${name}` : 'sem responsável'}${blocker.status === 'cancelled' ? ', cancelado: o dono decide' : joinWaitNote(blocker)}`;
     const detail = `a fila dele espera o card ${blocker.id} "${title}" (${who})${more ? `; mais ${more} ${more === 1 ? 'card da fila espera' : 'cards da fila esperam'} outros cards` : ''}`;
     return { on: { taskId: blocker.id, title, ...(blocker.staffId && { staffId: blocker.staffId }), more }, detail };
   }
@@ -5306,6 +5307,26 @@ export class TaskService {
     if (tasks.some((t) => t.status === 'review' && t.autoMerge && !t.autoMerge.stopped)) this.mergeSoon(projectId, now);
   }
 
+  /**
+   * O tick: a tarefa pronta com o código numa worktree e a junção não gravada (`awaitsMerge`) que alguém ainda espera (`blockedBy` de uma aberta). Se o commit da entrega já está no principal (o dono
+   * juntou na mão, ou a worktree não mudou nada), grava `merged` e acorda quem esperava; senão a dependente segue esperando a junção (ver `blockers`). Cada conferência é um `git`: só as que
+   * têm dependente aberto, no máximo JOIN_CHECKS_MAX por rodada (SPEC, "Desempenho": git não cresce com o tamanho do quadro).
+   */
+  private async reconcileJoined(projectId: string, tasks: Task[]): Promise<void> {
+    const waited = new Set(tasks.filter((t) => !isClosed(t)).flatMap((t) => t.blockedBy ?? []));
+    const pending = tasks.filter((t) => awaitsMerge(t) && t.checkpoint?.sha && waited.has(t.id)).slice(0, JOIN_CHECKS_MAX);
+    if (!pending.length || this.deps.closing?.()) return;
+    const dir = await this.deps.projectPath(projectId);
+    if (!dir) return;
+    const base = (await locateCode(dir, null, false).catch(() => null))?.branch ?? 'o principal';
+    for (const t of pending) {
+      const sha = await integratedSha(dir, t.checkpoint!.sha).catch(() => null);
+      if (!sha) continue;
+      await this.change(projectId, t.id, (cur) => (awaitsMerge(cur) ? noted({ ...cur, merged: { at: new Date().toISOString(), sha, branch: cur.codeAt?.branch ?? cur.branch ?? '', base } }, `junção reconhecida: o commit da entrega já está em ${base} (${sha})`) : cur));
+      await this.wakeDependents(projectId, t.id);
+    }
+  }
+
   private async sweepMerges(projectId: string, now: Date): Promise<void> {
     const dir = await this.deps.projectPath(projectId);
     if (!dir || this.deps.closing?.() || (await this.paused(projectId).catch(() => true))) return;
@@ -6948,7 +6969,8 @@ function noteHandoff(t: Task, kind: 'review' | 'deploy', note: string, verdict?:
 }
 
 /**
- * As dependências de `task` que ainda não satisfazem (só 'done' satisfaz, ver `satisfiesDependency`), como ids. Cancelada BLOQUEIA:
+ * As dependências de `task` que ainda não satisfazem (só 'done' satisfaz, e com o código já juntado ao projeto se ele vive numa worktree: ver `satisfiesDependency`), como ids. Pronta com o
+ * código por juntar espera a junção (ver `stuckState` e `reconcileJoined`); aprovada e ainda em "revisão" já espera, por não estar pronta. Cancelada BLOQUEIA:
  * fechou sem entrega, e o dono decide o que fazer com quem esperava (ver `resolveCancelledBlocker`). Dependência que não existe mais
  * no quadro não bloqueia (a gravação já recusa id solto; isto só evita travar uma tarefa por um id perdido à mão).
  */
@@ -6999,6 +7021,9 @@ export function stuckState(t: Task, now = Date.now()): StuckState | null {
   const since = t.updatedAt;
   if (t.status === 'cancelled') return { reason: t.cancelReason ? `cancelada: ${t.cancelReason}` : 'cancelada', selfHeals: false, humanAction: null, since: t.cancelledAt ?? since };
   if (t.status === 'waiting') return { reason: t.waitReason ? `em Aguardar: ${t.waitReason}` : 'em Aguardar', selfHeals: false, humanAction: 'decide', since };
+  // Pronta, mas o código está numa worktree por juntar (`awaitsMerge`): é o motivo de quem depende dela seguir esperando. A própria tarefa não está parada (`ownAlerts` só olha as abertas), e quem
+  // destrava é o dono, juntando pelo card.
+  if (awaitsMerge(t)) return { reason: `espera ${t.id} ser juntada ao projeto (pronta, mas o código ainda está na worktree)`, selfHeals: false, humanAction: 'decide', since: doneAtOf(t) };
   if (isClosed(t)) return null;
   const q = t.question;
   if ((t.status === 'doing' || t.status === 'planning') && q && q.status !== 'answered') {
@@ -7107,6 +7132,16 @@ function withReask(t: Task): Task {
 
 /** A linha do histórico quando o limite de revisões automáticas acaba (ver `autoReview`); `n` é o limite de quando foi escrita. */
 const capNote = (n: number) => `limite de ${n} revisões automáticas; o que sobrou fica com você: aceitar como trade-off (anotar em "Decisões" no SPEC.md) ou pedir ajuste`;
+/** Quantas prontas com código por juntar o tick confere por rodada (um `git` cada; ver `reconcileJoined`). */
+const JOIN_CHECKS_MAX = 5;
+
+/** O trecho da espera de quem depende de `blocker` quando só falta juntar o código dele ao projeto (pronta, ou aprovada ainda em "revisão"); vazio nos outros casos. */
+function joinWaitNote(blocker: Task): string {
+  if (awaitsMerge(blocker)) return ', pronto: espera ser juntado ao projeto';
+  if (blocker.status === 'review' && blocker.codeAt?.where === 'worktree' && !blocker.merged && liveReview(blocker)?.verdict === 'approved') return ', aprovado: espera ser juntado ao projeto';
+  return '';
+}
+
 /** Reconhece a nota do limite de qualquer época (o N muda: 2 no limite antigo, 3 hoje); ver `stuckReason`. */
 const CAP_NOTE = /^limite de \d+ revisões automáticas;/;
 
