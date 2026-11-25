@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ChatEvent, ChatItem, StaffProfile } from '../shared/model';
 import { contextWindowFor, costOf } from '../server/adapters/claude/pricing';
 import { buildCodexArgs, CODEX_ARGV_INSTRUCTIONS_MAX, CodexBlockedError, codexDenyPaths, codexModelOrNull, codexProfileArgs, codexProfileError, codexSafetyArgs, instructionsInArgv, promptWithInstructions, sandboxFor, sandboxOfAutonomy, tomlString } from '../server/chat/codexArgs';
@@ -798,13 +798,14 @@ describe('CodexProcess: plano B quando a conta recusa o modelo', () => {
     // O turno ainda não acabou: segue ocupado, ninguém foi avisado de que parou.
     expect(chat.snapshot().state.busy).toBe(true);
     expect(idle).toEqual([]);
-    expect(await readCodexThread(threadFile)).toBeNull();
+    // O arquivo da thread é gravado e apagado em segundo plano (fora do turno): sob carga a leitura imediata chega antes, então espera o estado em vez de ler uma vez.
+    await vi.waitFor(async () => expect(await readCodexThread(threadFile)).toBeNull());
 
     await sucesso(r2, '01a1babe-0000-7000-8000-000000000002');
     expect(idle).toEqual(['turn']);
     expect(chat.lastAssistantText()).toBe('Oi!');
     expect(chat.snapshot().state.model).toBe('gpt-6.1-sol'); // a ficha não muda sozinha
-    expect(await readCodexThread(threadFile)).toBe('01a1babe-0000-7000-8000-000000000002');
+    await vi.waitFor(async () => expect(await readCodexThread(threadFile)).toBe('01a1babe-0000-7000-8000-000000000002'));
 
     // A mensagem seguinte volta a pedir o modelo da ficha (e retoma a thread nova).
     chat.send('de novo');
