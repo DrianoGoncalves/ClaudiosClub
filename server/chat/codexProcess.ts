@@ -10,6 +10,7 @@ import { cleanEnv, withoutMycoToken } from '../auth';
 import { buildCodexArgs, CodexBlockedError, codexModelOrNull, instructionsInArgv, promptWithInstructions, sandboxFor, type CodexAgentRole, type CodexConsultPolicy, type CodexExtraMcp, type CodexHeavyGuard, type CodexMcpServer, type CodexSecrets } from './codexArgs';
 import { codexEditedFiles, codexToolCommand, codexToolFile } from './codeEdits';
 import { codexDeclinedTool, codexRolloutDenial, sandboxDenied } from './denied';
+import { buildExitCause, type ExitCause } from './exitCause';
 import { contextUsed, isModelUnavailable, isToolCall, itemFromCodex, parseCodexFailure, type CodexItem, type CodexPhase } from './codexEvents';
 import { isPasswordPolicyFailure } from '../codexPasswordPolicy';
 import { isSandboxFailure } from '../engineCapability';
@@ -148,6 +149,8 @@ interface Run {
   /** Última mensagem de `error` (o texto do erro, se o turno acabar sem turn.failed). */
   lastError: string | null;
   stderr: string;
+  /** Quando a execução abriu (ms): a duração do turno na queda. */
+  startedAt: number;
   buf: string;
   closed: boolean;
   /** A mensagem desta execução e o modelo que foi em `-m` (null: o padrão do Codex), para o plano B. */
@@ -165,7 +168,7 @@ interface Run {
  */
 type FailOrigin = 'turn' | 'lost' | 'config';
 
-const newRun = (): Run => ({ key: randomUUID().slice(0, 8), ended: false, tools: new Set(), lastError: null, stderr: '', buf: '', closed: false, job: null, model: null, fresh: false, retry: false });
+const newRun = (): Run => ({ key: randomUUID().slice(0, 8), ended: false, tools: new Set(), lastError: null, stderr: '', startedAt: Date.now(), buf: '', closed: false, job: null, model: null, fresh: false, retry: false });
 
 export class CodexProcess extends ChatProcess {
   private current: ChildProcessWithoutNullStreams | null = null;
@@ -451,7 +454,7 @@ export class CodexProcess extends ChatProcess {
       run.stderr = (run.stderr + chunk.toString('utf8')).slice(-2_000);
     });
     child.on('error', (err) => this.closeRun(run, null, `não foi possível iniciar o codex: ${err.message}`));
-    child.on('close', (code) => this.closeRun(run, code));
+    child.on('close', (code, signal) => this.closeRun(run, code, undefined, signal));
   }
 
   private heavyGuardChanged(off: string | null) {
@@ -483,7 +486,7 @@ export class CodexProcess extends ChatProcess {
   }
 
   /** A execução terminou (o processo fechou os canais, ou nem abriu). Sem turn.completed/turn.failed no caminho, o turno acaba aqui. */
-  private closeRun(run: Run, code: number | null, spawnError?: string) {
+  private closeRun(run: Run, code: number | null, spawnError?: string, signal: NodeJS.Signals | null = null) {
     if (run.closed) return;
     run.closed = true;
     this.subagents.stop();
@@ -504,7 +507,9 @@ export class CodexProcess extends ChatProcess {
         const failed = spawnError ?? (code && code !== 0 ? (run.lastError ?? (run.stderr.trim() || `o codex saiu com código ${code}`)) : run.lastError);
         // Execução que fechou sem `turn.completed` nem `turn.failed` (e que abriu): o processo caiu no meio, sem causa conhecida. Um `error` solto não vale
         // como erro do turno. Falha ao abrir ou preparar o codex (`spawnError`) é configuração: nunca é retomada sozinha.
-        this.failTurn(run, failed ?? 'O Codex terminou sem responder.', spawnError ? 'config' : 'lost');
+        // Na queda, como a execução saiu (código, sinal, stderr, duração) segue junto: o manager a registra e a retomada a mostra.
+        const exit = spawnError ? undefined : buildExitCause({ code, signal, stderr: run.stderr, durationMs: Date.now() - run.startedAt });
+        this.failTurn(run, failed ?? 'O Codex terminou sem responder.', spawnError ? 'config' : 'lost', exit);
       }
     }
     if (this.run === run) this.run = null;
@@ -533,7 +538,7 @@ export class CodexProcess extends ChatProcess {
    * O turno falhou. Se foi porque a conta não aceita o modelo (o caso do `gpt-6.1-sol` configurado mas recusado), o turno não termina:
    * o plano B o refaz uma vez com outro modelo (ver `retryWithSubstitute`). Qualquer outra falha, ou a segunda, vira o erro da conversa.
    */
-  private failTurn(run: Run, text: string, origin: FailOrigin = 'turn') {
+  private failTurn(run: Run, text: string, origin: FailOrigin = 'turn', exit?: ExitCause) {
     if (run.ended) return;
     this.noteSandboxFailure(text);
     if (run.job && !run.job.retried && run.model && isModelUnavailable(text)) {
@@ -548,7 +553,7 @@ export class CodexProcess extends ChatProcess {
       run.retry = true;
       return;
     }
-    this.endTurn(run, { kind: 'failed', text, origin });
+    this.endTurn(run, { kind: 'failed', text, origin, ...(exit && { exit }) });
   }
 
   /**
@@ -577,7 +582,7 @@ export class CodexProcess extends ChatProcess {
     this.launch(job, { model: substitute });
   }
 
-  private endTurn(run: Run, outcome: { kind: 'ok' } | { kind: 'stopped' } | { kind: 'failed'; text: string; origin?: FailOrigin }) {
+  private endTurn(run: Run, outcome: { kind: 'ok' } | { kind: 'stopped' } | { kind: 'failed'; text: string; origin?: FailOrigin; exit?: ExitCause }) {
     if (run.ended) return;
     run.ended = true;
     this.subagents.stop();
@@ -602,7 +607,7 @@ export class CodexProcess extends ChatProcess {
     // Erro do turno (`turn.failed`) ou execução que caiu no meio, com o limite de uso fora: o manager decide a retomada antes de a conversa ser dada como
     // parada. Configuração (falha ao abrir ou preparar o codex, modelo do secundário recusado) nunca é retomada sozinha.
     if (outcome.kind === 'failed' && outcome.origin !== 'config' && !limit && !this.closing) {
-      this.codex.onTurnEnd?.({ kind: outcome.origin === 'lost' ? 'lost' : 'failed', error: { text: outcome.text.slice(0, 500) }, ...this.turnContext() });
+      this.codex.onTurnEnd?.({ kind: outcome.origin === 'lost' ? 'lost' : 'failed', error: { text: outcome.text.slice(0, 500), ...(outcome.exit && { exit: outcome.exit }) }, ...this.turnContext() });
     }
     this.idleCheck('turn');
   }
