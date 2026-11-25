@@ -103,7 +103,7 @@ O botão **Versão**, no cabeçalho do quadro, abre a página da versão (tela c
 - **Abrir**: marque as tarefas pendentes (Aguardar, A fazer, Fazendo, Revisão) que entram. As bloqueadoras abertas de cada uma entram junto, marcadas como **dependência**. O número vem sugerido a partir da última tag (ex.: depois de `v1.5.1`, `1.5.2`); dá para trocar. Uma versão aberta por projeto, até 50 tarefas.
 - **Card de manual e doc**: marcado por padrão. Escolha quem cuida dele. Ele fica em **Aguardar** e entra na fila sozinho quando as outras tarefas da versão ficam prontas.
 - **Enquanto a versão está aberta**: só as tarefas dela saem da fila. As de fora esperam em **A fazer** com a nota "fora da versão". As que já estavam em **Fazendo** ou **Revisão** terminam, mas **a mescla delas espera**: o checkout é um só, e a mescla levaria código não marcado para a versão. O seu **Começar** continua valendo. Uma faixa no quadro mostra "Versão X aberta · N de M prontas".
-- **Atenção, funcionário sem worktree**: a tarefa de fora que já estava em **Fazendo** sem worktree muda o checkout direto, sem mescla para segurar. O que ela entregar antes da preparação entra na versão.
+- **Atenção, card sem cópia própria**: a tarefa de fora que já estava em **Fazendo** e edita direto no projeto (sem cópia do card nem worktree da ficha) muda o checkout direto, sem mescla para segurar. O que ela entregar antes da preparação entra na versão.
 - **Reprovada**: fica na versão e volta para ajuste, como sempre. A página mostra quantas vezes voltou e o botão **Tirar**.
 - **Cancelada**: sai da conta sozinha. Se outra tarefa da versão depende dela, essa fica **Travada** e a versão não fecha até você tirar a dependente ou resolver a dependência.
 - **Pôr e tirar**: até preparar, **Pôr mais tarefas na versão** e **Tirar** mudam o escopo. Tirar uma bloqueadora de que outra tarefa da versão ainda depende é recusado.
@@ -169,11 +169,11 @@ Quando a conversa de uma tarefa em **Fazendo** pede uma permissão e espera voc�
 
 ## Entrega e revisão
 
-- Quando o turno dele termina, a tarefa vai para **Revisão** sozinha, exceto se ainda houver subtarefa aberta (veja **Subtarefas**). Se o código está numa worktree, o Club faz um commit com o título da tarefa.
+- Quando o turno dele termina, a tarefa vai para **Revisão** sozinha, exceto se ainda houver subtarefa aberta (veja **Subtarefas**). Se o código está numa worktree (a cópia do card ou a da ficha), o Club faz um commit nela com o título da tarefa.
 - Mensagem sua na conversa da tarefa, com ela em **Revisão**, volta a tarefa para **Fazendo**.
 - A seção **Código, revisão e deploy** mostra o que mudou, o **Resumo da entrega** e o diff.
 - No detalhe da tarefa, **Custo da tarefa**, **Bloqueada por** e **Código, revisão e deploy** abrem recolhidas, cada uma com um resumo de uma linha: o custo total; quantas tarefas bloqueiam esta e quantas seguem em aberto; o veredito (ou quem está revisando) e os testes. Clique no título, ou use **Enter** ou **Espaço** nele, para abrir.
-- **Aprovar entrega** (em **Revisão**) manda a tarefa direto para **Finalizado**. Esse botão não roda testes nem mescla.
+- **Aprovar entrega** (em **Revisão**) manda a tarefa direto para **Finalizado**. Em card editado direto no projeto, esse botão não roda testes nem mescla. Em card com cópia própria, ele pede a junção (testes na cópia, depois o projeto): só vai a **Finalizado** se ela entrar (veja **Cada card na sua cópia**).
 
 ### Delegar revisão (manual)
 
@@ -181,7 +181,7 @@ Na seção **Revisão**, escolha **Quem revisa** e clique em **Delegar revisão*
 
 Quando a revisão automática para (o item **parada** em **Inbox**), o mesmo pedido sai da caixa, sem abrir o cartão: o link **Delegar revisão** no item abre o seletor com os mesmos funcionários do cartão (o responsável da tarefa não entra), e o botão **Delegar revisão** dentro do seletor faz o pedido. Cada caso tem o seu botão: revisão parada → **Revisar** (abre o cartão) e **Delegar revisão** (pede ali mesmo); ajuste que não chegou ao funcionário → **Reenviar ajuste**, sem atalho de revisão. Se já há uma revisão pedida e sem resposta, o cartão não deixa escolher outro revisor, e a caixa também não mostra o atalho; uma revisão substituída por uma entrega nova não conta como pedida.
 
-- Aprovada: vai para **Finalizado**. Se o código ainda está numa worktree sem mesclar, fica em **Revisão** ("aprovada; falta mesclar a worktree").
+- Aprovada: vai para **Finalizado**. Se o código ainda está numa worktree sem mesclar, fica em **Revisão** ("aprovada; falta mesclar a worktree"); com a cópia própria do card, a junção roda quando você usa **Aprovar entrega** (ou sozinha, se a política escolheu a conclusão por IA).
 - Reprovada: os ajustes voltam para quem fez, e a tarefa volta para **Fazendo**. Se ele estiver ocupado, o ajuste fica guardado e a tarefa segue em **Revisão**.
 - O revisor não muda o código: só revisa.
 
@@ -307,7 +307,7 @@ Enquanto a dúvida está com você (**aguardando você**), o cartão mostra o qu
 | **Ocupando {funcionário} até você responder** (caixa contínua), com "Já há edição nesta tarefa" | Ele já editou arquivo nesta tarefa e fica nela até você responder, para não largar no meio. |
 
 - A regra vale só para dúvida **com você**. Dúvida com o gestor (selo neutro) segue ocupando o funcionário como antes.
-- **Ter worktree não libera**: a worktree é do funcionário, não da tarefa. O que decide é ter ou não edição.
+- **Ter worktree não libera**: ter cópia própria (da ficha ou do card) não muda a regra. O que decide é ter ou não edição.
 - **Só edição vista pelo Club conta**: o Club enxerga as ferramentas de edição do funcionário. Quem mudou arquivo só pelo terminal (`sed`, `node -e`, scripts) não aparece como edição, e a tarefa é tratada como "nada editado" e pausa.
 - Se a sua resposta chega com o funcionário já em outra tarefa, ela fica guardada (selo de ajuste guardado) e vai antes da próxima da fila dele, quando ele ficar livre.
 - O mesmo aviso aparece no topo do detalhe da tarefa, com o texto da regra ao passar o mouse.
@@ -358,12 +358,13 @@ Regras da troca e da volta: `06-consumo-e-motores.md`.
 
 ### O que aparece em "Inbox"
 
-Cada item abre o cartão da tarefa e traz a ação. Sem **×**: o item some sozinho quando o problema acaba.
+Cada item abre o cartão da tarefa e traz a ação. Sem **×**: o item some sozinho quando o problema acaba (o aviso de commit tem o botão **Ignorar**).
 
 | Rótulo | O que quer dizer | Ação |
 | --- | --- | --- |
 | **dúvida** | A dúvida de uma tarefa está **aguardando você**. Mostra a tarefa e a primeira pergunta. | **Responder**: abre o cartão, onde se responde. |
 | **parada** | A revisão não começou ou ficou sem veredito, ou o ajuste não chegou ao funcionário. | **Revisar** (abre o cartão: aprove com **Aprovar entrega**, ou mande o ajuste na conversa para reprovar), **Delegar revisão** (no item de revisão parada: abre ali mesmo o seletor **Quem revisa**, com os mesmos funcionários do cartão, e **Delegar revisão** pede a revisão sem abrir o cartão; o item some quando o pedido sai, e a caixa diz a quem foi) ou **Reenviar ajuste** (age na hora, sem abrir o cartão: zera as falhas e tenta de novo; o item some se o ajuste chegou). |
+| **sobras** / **falhou** (commit automático) | O commit automático da tarefa deixou arquivos de fora e nenhum card aberto mexe neles (**sobras**, selo **pede ação**), ou o git falhou (**falhou**). Detalhes em **Commit automático** → **Avisos de commit na caixa**. | **Revisar sobras** ou **Ignorar** (sobras); **Abrir card** ou **Ignorar** (falhou). |
 | **bloqueada** | Uma tarefa espera outra que não anda. | Se a outra se recupera sozinha, nada a fazer. Se só você resolve, o link abre o cartão da tarefa que segura: **Responder** (dúvida com você), **Revisar**, **Ver ajuste** (o reenvio é no item **parada** dela) ou **Decidir** (a que segura está em **Aguardar**, no limite de revisões automáticas ou sem responsável). Se ela foi cancelada: **Liberar**, **Cancelar junto** ou **Continuar esperando** (some por 7 dias). |
 | **não começou** | Cartão em **A fazer** parado há mais de 2 dias, fora da fila e sem bloqueio. | **Começar** ou **Cancelar**. |
 | **parada** (sem código) | O card terminou o turno sem editar código e a decisão é sua (veja **Card sem código**). Mostra a tarefa; **ver o que ele disse** abre o resumo do funcionário. | **Cancelar** (pede o motivo) ou **Devolver ao responsável** (age na hora). |
@@ -374,7 +375,7 @@ Clicar no item abre o quadro de tarefas do projeto já no cartão; o **follow-up
 ## Testes, mesclar e deploy
 
 - **Rodar testes**: aparece se o projeto tem comando de teste (`npm test`, `composer test` ou `phpunit`). O cartão mostra **Testes** com "passaram" ou "falharam". Se falhou, **Saída dos testes** mostra o fim do log.
-- **Mesclar em {base}** (só com código em worktree): pede confirmação, roda os testes e mescla. Teste vermelho desfaz a mescla. Se não há teste para rodar, o Club pergunta se mescla mesmo assim. Depois de mesclada, a tarefa vai para **Finalizado** e mostra "mesclada em ... (commit)".
+- **Mesclar em {base}** (só com código em worktree): pede confirmação, roda os testes e mescla. Teste vermelho desfaz a mescla. Com a cópia própria do card, é a mesma junção do **Aprovar entrega** (veja **Cada card na sua cópia**): os testes rodam na cópia e o projeto só é movido se passarem. Se não há teste para rodar, o Club pergunta se mescla mesmo assim. Depois de mesclada, a tarefa vai para **Finalizado** e mostra "mesclada em ... (commit)".
 - **Pedir deploy** (em tarefa **Finalizado** ou mesclada): escolha **Quem faz o deploy**. Só aparecem funcionários com servidor na ficha. O checklist pede backup, estado antes e depois, e runbook. Ele pede confirmação antes de qualquer passo que não tem volta.
 - **Pedir ao Codex** (segunda opinião): aparece só com **Usar o Codex (GPT)** ligado. Ver 06.
 
@@ -406,27 +407,65 @@ No topo do quadro, dentro de **Revisão automática do quadro**, o botão **Comm
   - arquivo que **você gravou no editor do Club depois** da última edição da tarefa (**editado por você**);
   - arquivo de segredo (`.env`, chaves), de dependência ou build, e arquivo em conflito ou que você deixou *staged* com mudança nova por cima.
 - **O seu índice não muda**: o commit sai de um índice à parte. O que você deixou *staged* não entra e continua *staged*; o `git status` não fica ao contrário.
-- **Resultado no cartão**: o **SHA** (`commit 1a2b3c4`) quando tudo entrou, ou **commit parcial** quando sobrou arquivo (o detalhe lista cada um com o motivo). **Falhou** (hook que recusou, identidade do git, `index.lock`) ou **parcial** vira um item em "Inbox" (ele leva o motivo; o **×** o dispensa, e o cartão segue mostrando o resultado). A tarefa fica pronta do mesmo jeito: falha de commit nunca trava nada.
+- **Resultado no cartão**: o **SHA** (`commit 1a2b3c4`) quando tudo entrou, ou **commit parcial** quando sobrou arquivo (o detalhe lista cada um com o motivo). **Falhou** (hook que recusou, identidade do git, `index.lock`) ou **parcial** vira um aviso na caixa, em um de três estados (veja **Avisos de commit na caixa**, abaixo). A tarefa fica pronta do mesmo jeito: falha de commit nunca trava nada.
+- **Avisos de commit na caixa**: quando o commit sai parcial ou falha, o estado do aviso é calculado a cada leitura, olhando os cards abertos e o `git status` de agora:
+
+  | Estado | Quando | O que você vê | O que fazer |
+  | --- | --- | --- | --- |
+  | **Aguardando** | Algum arquivo de fora ainda é mexido por um card aberto. | Só ciência, sem item na caixa: o selo no cartão (**aguardando {cards}, nada a fazer**, com a dica) e, no topo da caixa, a linha **Commit de N tarefas aguardando outro card fechar. Nada a fazer.** | Nada. Pode seguir. Quando esses cards fecharem, o aviso passa para **pronto**, na caixa. |
+  | **Pronto para revisar** (selo **pede ação**, âmbar; rótulo **sobras**) | Nenhum card aberto mexe nos arquivos de fora e eles seguem com mudança no git. | Item com a frase da tarefa, os arquivos de fora (até 5, depois "…e mais N") e o motivo de cada um. | **Revisar sobras** ou **Ignorar**. |
+  | **Falhou** (selo **falhou**, vermelho) | O git recusou, o repositório não estava em condição (merge ou rebase no meio, HEAD solto, lista no limite) ou o commit saiu mas o índice não foi refeito. | Item com o motivo. | **Abrir card** (vê o motivo no cartão) ou **Ignorar**. A caixa não commita nada nesse estado: resolva no git. |
+
+  Sem nenhum arquivo de fora com mudança no git (você commitou à mão, ou desfez), não há estado: o item ganha o selo **Resolvido** (veja **Resolvido** na caixa).
+- **Revisar sobras**: abre, no próprio item, o painel **O que seria commitado (HEAD …)**, lido do disco e do git na hora. Cada arquivo mostra a letra (novo, alterado, apagado) e se **entra no commit** ou **fica de fora: resolva no git** (segredo ou dependência, conflito, ou *staged* por você com mudança nova por cima: esses nunca vão pelo botão e não mostram diff). Dos que entram, **ver diff** mostra o texto (binário e arquivo acima de 64 KB, ou além de 400 KB no total, saem sem diff e marcados; o commit leva o arquivo inteiro de qualquer jeito). Arquivo que um card **cancelado** tocou traz a nota "pode ter mudança do card cancelado": o cancelamento não trava, então confira o diff.
+  - **Commitar sobras** pede confirmação (“em um commit local, nunca vai ao servidor remoto”) e faz **um** commit `Sobras de <título> (<id>)` só com esses arquivos. **Fechar** sai sem commitar. Depois do commit, a caixa mostra "Commit abc1234 feito com N arquivo(s)" e o aviso some, ou segue com o que sobrou.
+  - O servidor confere tudo de novo ao confirmar e **recusa com o motivo** (e o painel relê) se os arquivos mudaram desde que você viu o diff, se um card voltou a mexer neles, se o git recusou (hook) ou se nada mais tem mudança. Nada é commitado antes da sua confirmação.
+- **Ignorar**: só dispensa o aviso da caixa. **Não** commita nada, **não** desfaz nada e os arquivos seguem como estão no disco e no git; o cartão continua mostrando o resultado do commit (SHA ou **commit parcial**, com a lista). O aviso não volta para o mesmo commit.
 - **Quando não commita** (e diz o motivo): sem lista de arquivos (edição só por terminal não é vista), lista no limite de 300 arquivos (pode estar cortada), repositório no meio de merge ou rebase, HEAD destacado, projeto que não é repositório git. Tarefa de **worktree** tem o fluxo de mesclar e fica de fora. Ligar depois não commita tarefas que já estavam prontas, e a mesma entrega nunca gera dois commits.
 - **Limite conhecido**: o Club só sabe o que foi gravado pelo **editor do Club** (aba de arquivos). Edição feita em **outro editor** (VS Code, vim…) ou pelo terminal não é detectada: o arquivo entra no commit da tarefa como se fosse dela. Se você edita o mesmo arquivo fora do Club, desligue o commit automático ou revise com `git show`.
 
+### Cada card na sua cópia (worktree por card)
+
+Opção do projeto, **ligada por padrão** (só um `false` gravado em `.myco/board.json`, na chave `cardWorktree`, a desliga). Cada card que edita código trabalha numa **cópia git só dele**, na pasta `.claude/worktrees/myco-card-{id}`, no branch `myco-card/{id}`, criada a partir do HEAD do projeto quando o card começa. O funcionário não mexe na pasta principal. `node_modules` e `vendor` entram na cópia por junção (sem copiar), e só se o git os ignora. Cada card ganha uma porta própria da faixa 43000–43999 para servidor de tela. A cópia nasce e morre com o card: ela é diferente da **Trabalhar numa worktree própria** da ficha, que é uma só por funcionário e serve a todos os cards dele.
+
+- **Aprovar = juntar**: o código só entra no projeto quando a entrega é aprovada. O Club traz o HEAD do projeto para a cópia do card (por merge), roda os testes **na cópia**, e só então move o projeto, sem tocar nele antes. Se o projeto andou durante os testes (commit seu, outro card junto), atualiza e testa de novo.
+- **Quem aprova**: o **Aprovar entrega** do dono (em **Revisão**, ou arrastando para **Finalizado**) já vale como pedido de junção, que roda na hora, sem veredito nem política de conclusão. A aprovação do revisor só junta sozinha quando a política de fluxo do projeto escolheu a conclusão por IA; senão a tarefa fica em **Revisão** ("aprovada; falta mesclar a worktree") esperando o seu **Aprovar entrega**. Sem testes no projeto a junção não roda (o Club recusa, e os testes se confirmam pelo **Mesclar**); sem commit de entrega gravado, também não.
+- **O que acontece quando a junção não entra**:
+
+| Situação | O que o Club faz |
+|---|---|
+| **Conflito** com o que está no projeto | O projeto não é tocado. O conflito fica aberto na cópia do card, com os marcadores nos arquivos, e o card **volta ao funcionário** (**Fazendo**) com a lista dos arquivos. Ele resolve, commita, roda os testes e entrega de novo. |
+| **Teste vermelho** com o projeto dentro | Nada entra. O card volta ao funcionário (**Fazendo**) com a saída dos testes. |
+| **Testes passaram do tempo-limite** ou falha passageira de git | Não é falha de teste: o Club tenta de novo sozinho, com espera crescente, até um teto. |
+| **Arquivo do card com mudança sua, sem commit, no projeto** | O card **não vai a Finalizado**: fica em **Revisão** com o motivo (os arquivos) e a junção espera, sem teto, até você commitar ou guardar a mudança; ela roda sozinha depois. Mudança sua em arquivo que o card não toca não impede nada. |
+| **Sem testes** ou **sem commit de entrega** | A junção para com o motivo; repetir não resolveria. |
+
+- **Card sem mudança de código** (análise, pesquisa): não há o que juntar. A aprovação o leva direto a **Finalizado** e a cópia é apagada.
+- **Junto**: a cópia e o branch são apagados (o branch só sai se já está todo no projeto). Se a pasta está em uso (no Windows, arquivo aberto), o motivo fica no card e o Club tenta apagar de novo sozinho.
+- **Cancelado**: o trabalho **fica guardado** e a cópia é apagada. O que havia na cópia, commitado e não commitado, vai para `refs/myco/cancelled/{id}`; `git branch resgate refs/myco/cancelled/{id}` o traz de volta.
+- **Quando o card edita direto no projeto**: projeto que não é repositório git, repositório sem nenhum commit, pouco espaço em disco (o piso é o maior entre 1 GB e cinco vezes o tamanho dos arquivos versionados) ou falha ao criar a cópia. O card começa assim mesmo, edita no projeto como antes, e o motivo fica no card e no aviso que o funcionário recebe. Também edita no projeto, sem motivo, com a opção desligada, em card criado automaticamente, em card que já tinha começado fora de uma cópia de card e na troca de motor no meio do turno.
+- **Quando desligar**: com a opção desligada, os cards que começam daí em diante editam direto no projeto (quem já começou segue onde está). Só faz sentido em projeto pequeno, com um funcionário por vez, ou quando o disco não comporta uma cópia por card. Quem edita direto perde o isolamento: dois cards na mesma pasta misturam arquivos, e passam a valer o commit automático e **Um card escrevendo por vez**, abaixo.
+- **Onde ligar e desligar**: no quadro de tarefas do projeto, clique no botão de ícone **Opções do quadro** (na barra do quadro). No modal que abre, a linha **Cada card na sua cópia (worktree)** tem o botão **Ligada** / **Desligada** e, embaixo, o texto da regra. A escolha é gravada em `.myco/board.json` (chave `cardWorktree`) e só essa tela a grava: a API recusa a gravação fora dela.
+- **No cartão**: o card que edita direto no projeto mostra **Editando direto no projeto: {motivo}** (selo no cartão e nota no painel da tarefa; o motivo vem do Club em português, ex.: o projeto não é repositório git).
+- **Com a opção ligada**, a linha **Um card escrevendo por vez** (no mesmo modal) avisa: "Com cada card na sua cópia, esta vaga só segura os cards que caem em edição direta no projeto."
+
 ### Um card escrevendo por vez (opção "um escritor por vez")
 
-Opção do projeto, **desligada por padrão**. Liga e desliga só pela tela: no quadro de tarefas, abra o painel recolhível **Revisão automática do quadro**; lá, a linha **Um card escrevendo por vez** tem um botão **Ligada** / **Desligada** e, embaixo, o texto da regra. Ligada, só **um card por vez** edita código no checkout principal (a pasta do próprio projeto).
+Opção do projeto, **desligada por padrão**. Liga e desliga só pela tela: no quadro de tarefas, clique no botão de ícone **Opções do quadro**; no modal que abre, a linha **Um card escrevendo por vez** tem um botão **Ligada** / **Desligada** e, embaixo, o texto da regra. Ligada, só **um card por vez** edita código no checkout principal (a pasta do próprio projeto). **Vale só para o card que edita direto no projeto**: o card que ganhou a sua cópia (seção anterior) não entra na fila, nem o de funcionário com **Trabalhar numa worktree própria**. Na prática, só pesa quando a cópia por card não vale (projeto sem git, opção desligada, falha ao criar).
 
 - **Por quê**: o commit automático por tarefa só leva os arquivos do próprio card. Com dois cards editando a mesma pasta ao mesmo tempo, os arquivos se misturam e o commit de um fica parcial (veja "O que fica de fora" acima). Com um card por vez, cada commit sai limpo.
-- **Quem espera**: funcionário **sem** **Trabalhar numa worktree própria** edita direto no projeto. Se outro funcionário já tem um card editando, o card dele fica na fila e só começa quando o do outro fechar. O card que acabou de ficar pronto segura a vaga até a tentativa de commit terminar.
-- **Quem não espera**: funcionário **com** **Trabalhar numa worktree própria** trabalha em paralelo numa cópia só dele. Também passam direto o card só de plano (ainda não edita) e o card criado automaticamente.
+- **Quem espera**: card que edita direto no projeto, de funcionário **sem** **Trabalhar numa worktree própria**. Se outro funcionário já tem um card editando, o card dele fica na fila e só começa quando o do outro fechar. O card que acabou de ficar pronto segura a vaga até a tentativa de commit terminar.
+- **Quem não espera**: card com cópia própria, funcionário **com** **Trabalhar numa worktree própria**, card só de plano (ainda não edita) e card criado automaticamente.
 - **Mesma pessoa**: a fila de cada funcionário já anda um card por vez; a regra vale entre funcionários diferentes.
 - **No quadro**: o card que espera mostra o selo **Aguardando recursos: a vaga de escrita deste projeto está com “{título}” ({id}, fazendo)**. O texto diz quem ocupa a vaga e em que fase está (fazendo, em revisão, em Aguardar ou pronto com o commit automático ainda rodando). Ele começa sozinho quando a vaga libera ou a opção é desligada.
 - **Na ficha** (aba **Ficha**, ao lado de **Trabalhar numa worktree própria**): um aviso diz o efeito. Sem worktree e opção ligada: "Sem worktree, edita direto no projeto e espera…". Sem worktree e opção desligada: "…junto com os outros". Com worktree: "Com worktree própria, trabalha em paralelo numa cópia só dele, sem esperar ninguém."
-- **Quando ligar a worktree**: quando dois ou mais funcionários costumam editar ao mesmo tempo e esperar um pelo outro custa caro. Ela pesa disco, não memória, e o projeto precisa ser repositório git. Mas tarefa de worktree tem o fluxo de **Mesclar** e não entra no commit automático.
+- **Quando ligar a worktree**: quando a cópia por card não vale no projeto (veja acima) e dois ou mais funcionários costumam editar ao mesmo tempo, esperar um pelo outro custa caro. Ela pesa disco, não memória, e o projeto precisa ser repositório git. Mas tarefa de worktree tem o fluxo de **Mesclar** e não entra no commit automático.
 
 ## Cancelar tarefa
 
 Cancelar fecha a tarefa sem entrega: ela não conta como pronta, o histórico e a conversa ficam guardados, e dá para **Reabrir** (volta para **A fazer**, sem começar sozinha). Quem depende dela continua esperando: cancelada bloqueia.
 
-**Cancelar não desfaz nada.** Arquivos já alterados, branch, worktree, mescla e deploy já publicado continuam como estão. Se a tarefa estava em andamento, o turno em andamento é interrompido (e o da revisão ou do deploy, se houver).
+**Cancelar não desfaz nada.** Arquivos já alterados no projeto, mescla e deploy já publicado continuam como estão. A cópia própria do card é a exceção: ela é apagada, e o trabalho fica guardado em `refs/myco/cancelled/{id}` (veja **Cada card na sua cópia**). Branch e worktree da ficha continuam como estão. Se a tarefa estava em andamento, o turno em andamento é interrompido (e o da revisão ou do deploy, se houver).
 
 ### Quem pode cancelar o quê
 
