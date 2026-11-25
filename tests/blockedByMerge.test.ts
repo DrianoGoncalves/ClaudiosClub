@@ -39,6 +39,12 @@ describe('a regra pura: pronta só satisfaz com o código juntado', () => {
     }
   });
 
+  it('a worktree por card (`codeAt.card`) entra na mesma regra: pronta sem `merged` aguarda; com `merged` satisfaz', () => {
+    const codeAt = { where: 'worktree' as const, branch: 'myco-card/t-x', path: 'C:/p/.claude/worktrees/myco-card-t-x', card: true as const };
+    expect(satisfiesDependency(card('t-card', 'done', { codeAt }))).toBe(false);
+    expect(satisfiesDependency(card('t-card', 'done', { codeAt, merged: { ...joined, branch: 'myco-card/t-x' } }))).toBe(true);
+  });
+
   it('aprovada em revisão, a fazer, cancelada: seguem sem satisfazer (a regra de antes), com ou sem worktree', () => {
     for (const status of ['review', 'doing', 'todo', 'cancelled'] as const) {
       expect(satisfiesDependency(card('t-x', status))).toBe(false);
