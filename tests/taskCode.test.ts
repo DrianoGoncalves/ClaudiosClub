@@ -126,8 +126,11 @@ describe('código da tarefa', () => {
     expect(await fs.readFile(path.join(dir, 'ok.txt'), 'utf8')).toBe('sim'); // a mescla foi desfeita
     expect(git('status', '--porcelain').trim()).toBe('');
 
+    // O principal sujo só atrapalha nos arquivos da mescla (aqui o ok.txt): o app.txt mexido pelo dono não impede, o ok.txt mexido sim (t-9bcd2c).
     await fs.writeFile(path.join(dir, 'app.txt'), 'mexido\n');
-    expect((await readCode(dir, place)).whyNot).toMatch(/1 arquivo alterado sem commit/);
+    expect(await readCode(dir, place)).toMatchObject({ canMerge: true, whyNot: null });
+    await fs.writeFile(path.join(dir, 'ok.txt'), 'mexido pelo dono');
+    expect((await readCode(dir, place)).whyNot).toMatch(/arquivo que a mescla altera: ok\.txt\./);
 
     const plain = await repo('sem-testes', false);
     const wt2 = await ensureWorktree(plain.dir, 'bia-1');

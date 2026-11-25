@@ -19,7 +19,8 @@ export class CodeError extends Error {
     message: string,
     /**
      * `no-tests`: não há testes; dá para mesclar confirmando. `tests-timeout`: os testes da mescla passaram do tempo-limite (não é falha de teste; tentar de novo). `no-delivery`: a entrega não tem um
-     * commit desta worktree até onde mesclar (recusa, nunca o branch inteiro). `main-dirty`: o checkout principal tem arquivo sem commit. `conflict`: conflito (os arquivos em `files`; a mescla foi desfeita).
+     * commit desta worktree até onde mesclar (recusa, nunca o branch inteiro). `main-dirty`: o checkout principal tem mudança sem commit num arquivo que a mescla altera (os arquivos em `files`), ou uma mescla
+     * em andamento (do dono): passa sozinho quando ele commita, guarda ou conclui. `conflict`: conflito (os arquivos em `files`; a mescla foi desfeita).
      * `tests-failed`: os testes ficaram vermelhos com a mescla (a saída em `tests`; a mescla foi desfeita).
      */
     readonly code: 'no-tests' | 'tests-timeout' | 'no-delivery' | 'main-dirty' | 'conflict' | 'tests-failed' | null = null,
@@ -76,10 +77,9 @@ async function validEnd(place: CodePlace, upTo: string | null | undefined): Prom
  * O que mudou: na worktree, tudo desde onde ela saiu da base (commits + o que ainda não foi
  * commitado). Com `upTo` (o commit da entrega), só até ele: o resto é da tarefa seguinte.
  */
-export async function readCode(projectPath: string, place: CodePlace, upTo?: string | null, only?: string[]): Promise<TaskCode> {
+export async function readCode(projectPath: string, place: CodePlace, upTo?: string | null, only?: string[], opts: { dirty?: boolean } = {}): Promise<TaskCode> {
   const base = (await git(projectPath, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => '')).trim() || null;
   const test = await detectTest(projectPath);
-  const mainDirty = await dirtyCount(projectPath);
   if (place.where === 'project') {
     // `only`: só estes arquivos (os que um funcionário editou numa conversa).
     const keep = only ? new Set(only) : null;
@@ -100,7 +100,7 @@ export async function readCode(projectPath: string, place: CodePlace, upTo?: str
     };
   }
   const end = await validEnd(place, upTo);
-  const mb = base ? (await git(place.path, ['merge-base', base, 'HEAD']).catch(() => '')).trim() : '';
+  const mb = base ? (await git(place.path, ['merge-base', base, end ?? 'HEAD']).catch(() => '')).trim() : '';
   const from = mb || 'HEAD';
   const files = await changedFiles(place.path, from, end);
   const uncommitted = end ? 0 : (await changedFiles(place.path, 'HEAD')).length;
@@ -113,21 +113,9 @@ export async function readCode(projectPath: string, place: CodePlace, upTo?: str
       return { sha: sha!, subject: rest.join('\t') };
     });
   const diff = await git(place.path, ['diff', from, ...(end ? [end] : []), '--', '.', ...NOT_MYCO]).catch(() => '');
-  // Worktree de card: o principal sujo só atrapalha onde é arquivo DO CARD (a junção só mexe neles, ver `mergeCard`); o resto fica como o dono deixou.
-  const overlap = place.card ? await dirtyOverlap(projectPath, files.map((f) => f.path)) : [];
-  const whyNot = !base
-    ? 'o projeto principal está com o HEAD destacado'
-    : place.card
-      ? overlap.length
-        ? overlapMessage(overlap)
-        : !files.length && !commits.length
-          ? 'não há mudanças na worktree'
-          : null
-      : mainDirty
-        ? `o projeto principal tem ${mainDirty} ${mainDirty === 1 ? 'arquivo alterado' : 'arquivos alterados'} sem commit: commite ou guarde antes de mesclar`
-        : !files.length && !commits.length
-          ? 'não há mudanças na worktree'
-          : null;
+  // O principal sujo só atrapalha onde é arquivo DA MESCLA (ela só mexe neles, ver `mergeCode` e `mergeCard`); o resto fica como o dono deixou. `dirty: false`: quem já conferiu (a mescla, que confere antes e sem ler o diff).
+  const blocked = opts.dirty === false ? null : await dirtyOverlap(projectPath, files.map((f) => f.path)).then((hit) => (hit.length ? overlapMessage(hit) : null), (err: Error) => err.message);
+  const whyNot = !base ? 'o projeto principal está com o HEAD destacado' : blocked ? blocked : !files.length && !commits.length ? 'não há mudanças na worktree' : null;
   return { where: 'worktree', path: place.path, branch: place.branch, base, files, commits, uncommitted, ...clip(diff), test, canMerge: !whyNot, whyNot };
 }
 
@@ -152,8 +140,17 @@ export async function mergeCode(
       opts.upTo ? 'o commit da entrega não é desta worktree (não é ancestral do HEAD dela): a mescla foi recusada, não vou levar o branch inteiro' : 'a entrega não tem commit gravado: a mescla foi recusada, não vou levar o branch inteiro',
       'no-delivery',
     );
-  const code = await readCode(projectPath, place, end);
-  if (!code.canMerge || !code.base) throw new CodeError(code.whyNot ?? 'não dá para mesclar agora', code.base && (await dirtyCount(projectPath)) ? 'main-dirty' : null);
+  // Cedo e barato, antes de ler o diff e de gastar testes: o que a mescla altera contra o que o principal tem sem commit (só os arquivos dela, nunca a contagem de sujos). Fail closed: sem poder calcular, recusa.
+  if (end) await assertNoCollision(projectPath, place, end);
+  const code = await readCode(projectPath, place, end, undefined, { dirty: false });
+  if (!code.canMerge || !code.base) throw new CodeError(code.whyNot ?? 'não dá para mesclar agora');
+  // Sem commit de entrega (a pasta de trabalho inteira): o que ainda não foi commitado na worktree também entra, e vale o mesmo gate.
+  if (!end) {
+    const hit = await dirtyOverlap(projectPath, code.files.map((f) => f.path));
+    if (hit.length) throw new CodeError(overlapMessage(hit), 'main-dirty', null, hit);
+  }
+  // Mescla em andamento no principal (a do dono, na mão): `git merge` recusa, e o `--abort` que segue a uma falha desfaria o trabalho dele.
+  if (await mergeInProgress(projectPath)) throw new CodeError(MERGING_MESSAGE, 'main-dirty');
   // Os testes ligados ao que a mescla traz (ver `scopedTestCommand`); a suíte inteira fica no CI do PR.
   const test = code.test ? await scopedTestCommand(projectPath, code.files.map((f) => f.path)) : null;
   if (!test && !opts.skipTests) throw new CodeError('não achei testes neste projeto (npm test, composer test ou phpunit)', 'no-tests');
@@ -168,10 +165,17 @@ export async function mergeCode(
   try {
     await git(projectPath, ['merge', '--no-ff', '--no-commit', end ?? place.branch]);
   } catch (err) {
+    const text = (err as Error).message;
     const conflicts = (await git(projectPath, ['diff', '--name-only', '--diff-filter=U']).catch(() => '')).trim();
-    await git(projectPath, ['merge', '--abort']).catch(() => {});
+    // Só desfaz a mescla que ESTA chamada começou (MERGE_HEAD é o commit dela): uma do dono, que apareceu agora, não é tocada.
+    await abortStaleMerge(projectPath, end ?? place.branch).catch(() => false);
     const files = conflicts.split(/\r?\n/).filter(Boolean);
-    throw new CodeError(files.length ? `conflito ao mesclar em: ${files.join(', ')}` : `não deu para mesclar: ${firstLine((err as Error).message)}`, files.length ? 'conflict' : null, null, files);
+    // O git recusou por mudança do dono que o gate não viu (o que ele tem no índice, ou o principal que andou): espera, como a conferência.
+    if (!files.length && WOULD_OVERWRITE.test(text)) {
+      const named = overwriteNames(text);
+      throw new CodeError(named.length ? overlapMessage(named) : `o git recusou a mescla por mudança sem commit no principal: ${firstLine(text)}`, 'main-dirty', null, named);
+    }
+    throw new CodeError(files.length ? `conflito ao mesclar em: ${files.join(', ')}` : `não deu para mesclar: ${firstLine(text)}`, files.length ? 'conflict' : null, null, files);
   }
   let tests: TestRun | null = null;
   if (test) {
@@ -215,10 +219,38 @@ export async function unresolvedFiles(dir: string): Promise<string[]> {
   return out.split('\0').filter(Boolean);
 }
 
+/** O `git` recusou calcular o que a mescla precisa saber: sem isso não há como dizer que nada colide, e a mescla recusa (fail closed) em vez de seguir às cegas. É passageiro: a retentativa refaz. */
+const cannotTell = (what: string) => (err: Error): never => {
+  throw new CodeError(`não deu para ${what}: ${firstLine(err.message)}`);
+};
+
+/** Os arquivos que `git diff <args>` muda, sem `.myco/`. Sem detectar renomeação: o nome velho também some do principal, e o dono pode tê-lo sujo. */
+async function diffNames(dir: string, args: string[]): Promise<string[]> {
+  const out = await git(dir, ['diff', '--name-only', '-z', '--no-renames', ...args, '--', '.', ...NOT_MYCO]).catch(cannotTell('calcular os arquivos da mescla'));
+  return out.split('\0').filter(Boolean);
+}
+
+/** Os arquivos que mesclar `end` (o commit da entrega, desta worktree) altera: tudo desde onde o branch saiu do HEAD do principal. Recusa (`CodeError`) se o principal já tem sujo algum deles. */
+async function assertNoCollision(projectPath: string, place: CodePlace, end: string): Promise<void> {
+  const mainHead = (await git(projectPath, ['rev-parse', '--verify', 'HEAD']).catch(cannotTell('ler o HEAD do principal'))).trim();
+  const mb = (await git(place.path, ['merge-base', mainHead, end]).catch(cannotTell('achar a base da mescla'))).trim();
+  const hit = await dirtyOverlap(projectPath, await diffNames(place.path, [mb, end]));
+  if (hit.length) throw new CodeError(overlapMessage(hit), 'main-dirty', null, hit);
+}
+
+/**
+ * A conferência de colisão que a mescla faz primeiro, para quem quer saber sem gravar nada nem tocar o principal (a espera da mescla automática, a cada rodada): `CodeError` `main-dirty` com os arquivos que
+ * colidem. Sem commit de entrega válido (`upTo` que não é desta worktree) não confere: a recusa é do `mergeCode`.
+ */
+export async function mergeCollision(projectPath: string, place: CodePlace, upTo: string | null | undefined): Promise<void> {
+  const end = await validEnd(place, upTo);
+  if (end) await assertNoCollision(projectPath, place, end);
+}
+
 /** Dos `paths`, os que estão com mudança não commitada (alterados, no índice ou novos sem rastreio, fora `.myco/`) em `dir`. */
 async function dirtyOverlap(dir: string, paths: string[]): Promise<string[]> {
   if (!paths.length) return [];
-  const out = await git(dir, ['status', '--porcelain', '-z', '--untracked-files=all', '--', '.', ...NOT_MYCO]).catch(() => '');
+  const out = await git(dir, ['status', '--porcelain', '-z', '--untracked-files=all', '--', '.', ...NOT_MYCO]).catch(cannotTell('conferir o que o principal tem sem commit'));
   const fields = out.split('\0').filter(Boolean);
   const dirty = new Set<string>();
   for (let i = 0; i < fields.length; i++) {
@@ -231,7 +263,17 @@ async function dirtyOverlap(dir: string, paths: string[]): Promise<string[]> {
 }
 
 const overlapMessage = (files: string[]): string =>
-  `o principal tem mudança não commitada em ${files.length === 1 ? 'arquivo' : 'arquivos'} do card: ${files.slice(0, 8).join(', ')}${files.length > 8 ? ` e mais ${files.length - 8}` : ''}. Commite ou guarde; a junção segue sozinha quando ficarem limpos`;
+  `o principal tem mudança não commitada em ${files.length === 1 ? 'arquivo' : 'arquivos'} que a mescla altera: ${files.slice(0, 8).join(', ')}${files.length > 8 ? ` e mais ${files.length - 8}` : ''}. Commite ou guarde; a mescla segue sozinha quando ficarem limpos`;
+
+const MERGING_MESSAGE = 'o principal está com uma mescla em andamento (a do dono): conclua ou aborte; a mescla segue sozinha depois';
+
+const mergeInProgress = (dir: string): Promise<boolean> => git(dir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).then(() => true, () => false);
+
+/** O git recusou por mudança não commitada num arquivo que ele ia sobrescrever (modificado, no índice ou novo sem rastreio). */
+const WOULD_OVERWRITE = /would be overwritten|seriam sobrescritas|sobrescrit/i;
+
+/** Os arquivos que a recusa do git (`WOULD_OVERWRITE`) lista, um por linha recuada. */
+const overwriteNames = (text: string): string[] => text.split(/\r?\n/).filter((l) => /^\s+\S/.test(l)).map((l) => l.trim());
 
 /**
  * A junção de um card (worktree própria, ver server/cardWorktree.ts): o branch do card só tem o que é dele, então nada de outro card entra. Ordem: confere a entrega (commit `upTo`, worktree limpa
@@ -273,8 +315,7 @@ async function mergeCard(
   for (let round = 0; round < CARD_MERGE_ROUNDS; round++) {
     const mainHead = await parse(projectPath, 'HEAD');
     // Barato e antes dos testes: o que o card muda desde onde saiu, e o dono deixou sujo no principal.
-    const mine = (await git(place.path, ['diff', '--name-only', '-z', `${mainHead}...HEAD`]).catch(() => '')).split('\0').filter(Boolean);
-    const early = await dirtyOverlap(projectPath, mine);
+    const early = await dirtyOverlap(projectPath, await diffNames(place.path, [`${mainHead}...HEAD`]));
     if (early.length) throw new CodeError(overlapMessage(early), 'main-dirty', null, early);
 
     // Traz o principal para o branch do card (a junção do card nunca toca o principal antes do ff).
@@ -308,9 +349,11 @@ async function mergeCard(
 
     const tip = await parse(place.path, 'HEAD');
     // Authoritativo: tudo o que o ff muda no principal (o card + o que o merge de sincronização trouxe), contra o que o dono tem sujo.
-    const changing = (await git(projectPath, ['diff', '--name-only', '-z', mainHead, tip]).catch(() => '')).split('\0').filter(Boolean);
+    const changing = await diffNames(projectPath, [mainHead, tip]);
     const late = await dirtyOverlap(projectPath, changing);
     if (late.length) throw new CodeError(overlapMessage(late), 'main-dirty', null, late);
+    // Mescla do dono em andamento no principal: o `--ff-only` recusa, e é espera como o sujo.
+    if (await mergeInProgress(projectPath)) throw new CodeError(MERGING_MESSAGE, 'main-dirty');
 
     // Já está no principal (nada a juntar): não há commit a criar.
     const inMain = await git(projectPath, ['merge-base', '--is-ancestor', tip, mainHead]).then(() => true, () => false);
@@ -326,8 +369,8 @@ async function mergeCard(
     } catch (err) {
       const text = (err as Error).message;
       // O git recusou o ff por mudança não commitada num arquivo que ele muda (o principal andou entre a conferência e o ff): espera, como a conferência.
-      if (/would be overwritten|seriam sobrescritas|sobrescrit/i.test(text)) {
-        const named = text.split(/\r?\n/).filter((l) => /^\s+\S/.test(l)).map((l) => l.trim());
+      if (WOULD_OVERWRITE.test(text)) {
+        const named = overwriteNames(text);
         throw new CodeError(overlapMessage(named.length ? named : changing.slice(0, 8)), 'main-dirty', null, named);
       }
       throw new CodeError(`não deu para juntar o card no principal: ${firstLine(text)}`);
