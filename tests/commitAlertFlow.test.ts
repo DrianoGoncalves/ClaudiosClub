@@ -107,13 +107,13 @@ describe('cenário misto: o que entra na caixa, o que só conta e o que só apar
 });
 
 describe('cliques do item da caixa (CommitLeftoverBody)', () => {
-  const alertOf = (state: 'ready' | 'failed'): CommitAlert =>
+  const alertOf = (state: 'ready' | 'failed', canRedo = state === 'ready'): CommitAlert =>
     commitAlertOf({
       kind: 'error',
-      autoCommit: { taskId: 't-aaa111', taskTitle: 'Trocar o botão', status: 'partial', sha: 'abc1234', state, files: [{ path: 'src/a.ts', why: 'owner', by: [], redo: true }], blockers: [], canRedo: state === 'ready', ...(state === 'failed' && { note: 'hook' }) },
+      autoCommit: { taskId: 't-aaa111', taskTitle: 'Trocar o botão', status: 'partial', sha: 'abc1234', state, files: [{ path: 'src/a.ts', why: 'owner', by: [], redo: true }], blockers: [], canRedo, ...(state === 'failed' && { note: 'hook' }) },
     })!;
-  const body = (state: 'ready' | 'failed') => {
-    const props = { projectId: 'p-1', alert: alertOf(state), onIgnore: vi.fn(), onOpenCard: vi.fn(), onChanged: vi.fn(async () => {}), onDone: vi.fn() };
+  const body = (state: 'ready' | 'failed', canRedo?: boolean) => {
+    const props = { projectId: 'p-1', alert: alertOf(state, canRedo), onIgnore: vi.fn(), onOpenCard: vi.fn(), onChanged: vi.fn(async () => {}), onDone: vi.fn() };
     return { ...mountHooks(CommitLeftoverBody, props), props };
   };
   const click = (tree: unknown, label: string) => buttons(tree).find((b) => b.label === label)!.props.onClick();
@@ -146,6 +146,15 @@ describe('cliques do item da caixa (CommitLeftoverBody)', () => {
     expect(fetch).not.toHaveBeenCalled(); // quem lê o preview é o painel, não o botão
     click(open, 'Revisar sobras');
     expect(all(view()).some((e) => e.type === LeftoversPanel)).toBe(false);
+  });
+
+  it('failed com canRedo (hook recusou o commit automático): "Revisar sobras" abre o painel de refazer; o erro do git fica acima', () => {
+    vi.stubGlobal('fetch', vi.fn());
+    const { view } = body('failed', true);
+    expect(buttons(view()).map((b) => b.label)).toEqual(['Ignorar', 'Revisar sobras']);
+    expect(all(view()).some((e) => e.props?.className === 'error small inbox-commit-error' && e.props.children === 'hook')).toBe(true);
+    click(view(), 'Revisar sobras');
+    expect(all(view()).some((e) => e.type === LeftoversPanel)).toBe(true);
   });
 
   it('failed: "Abrir card" chama onOpenCard e "Ignorar" chama onIgnore; não há "Revisar sobras"', () => {
