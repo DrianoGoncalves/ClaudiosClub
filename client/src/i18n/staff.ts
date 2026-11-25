@@ -22,6 +22,7 @@ export default defineMessages({
     'staff.copyNote': 'A cópia entra como funcionário novo. A ficha original não muda.',
     'staff.copyMemory': 'Levar a memória também',
     'staff.copyMemoryHint': 'A memória pode ter detalhes do outro projeto.',
+    'staff.copyPersonalNote': 'A memória pessoal da pessoa vai junto e é a mesma em todos os projetos dela: o que ela aprender em um pode aparecer nos outros. Se este projeto for sigiloso, contrate um funcionário exclusivo.',
     'staff.copyAction': 'Copiar para este projeto',
     'staff.copyBack': 'Voltar',
     // RH: todas as fichas da empresa
@@ -598,6 +599,7 @@ export default defineMessages({
     'staff.copyNote': 'The copy joins as a new employee. The original profile stays the same.',
     'staff.copyMemory': 'Bring the memory too',
     'staff.copyMemoryHint': 'The memory may have details from the other project.',
+    'staff.copyPersonalNote': 'The person\'s personal memory comes along and is the same in all their projects: what they learn in one can show up in the others. If this project is confidential, hire an exclusive employee.',
     'staff.copyAction': 'Copy to this project',
     'staff.copyBack': 'Back',
     'hr.button': 'HR',
@@ -1167,6 +1169,7 @@ export default defineMessages({
     'staff.copyNote': 'La copia entra como empleado nuevo. La ficha original no cambia.',
     'staff.copyMemory': 'Llevar también la memoria',
     'staff.copyMemoryHint': 'La memoria puede tener detalles del otro proyecto.',
+    'staff.copyPersonalNote': 'La memoria personal de la persona va incluida y es la misma en todos sus proyectos: lo que aprenda en uno puede aparecer en los otros. Si este proyecto es confidencial, contrata a un empleado exclusivo.',
     'staff.copyAction': 'Copiar a este proyecto',
     'staff.copyBack': 'Volver',
     'hr.button': 'RRHH',
