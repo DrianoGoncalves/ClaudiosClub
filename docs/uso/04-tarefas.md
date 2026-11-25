@@ -394,7 +394,7 @@ A suíte completa de testes e o `tsc` do projeto inteiro gastam memória e proce
 
 No topo das colunas **Fazendo** e **Revisão**, o quadro mostra uma bolinha por funcionário ocupado, para você ver por que a fila dele não anda sem investigar. Passe o mouse, use o teclado (Tab) ou toque na bolinha para ler a frase; toque fora, `Esc` ou rolar a fecha. Com o filtro por funcionário, só a dele. Atualiza sozinho a cada poucos segundos.
 
-- **Bolinha normal** (andamento): em **Fazendo**, quem trabalha num cartão ou numa conversa e quem tem uma entrega recém-começada; em **Revisão**, quem está revisando um cartão (o pedido de revisão ainda sem resposta). A frase diz o que a pessoa faz e quantos cartões esperam atrás.
+- **Bolinha normal** (andamento): em **Fazendo**, quem trabalha num cartão ou numa conversa e quem tem uma entrega recém-começada; em **Revisão**, quem está revisando um cartão (o pedido de revisão ainda sem resposta). Cada um aparece com o retrato (ou as iniciais); em **Revisão** o retrato leva uma bolinha azul no canto, para distinguir quem revisa de quem executa (revisor fora da equipe, como um subagent, fica só com a bolinha). A frase diz o que a pessoa faz e quantos cartões esperam atrás.
 - **Bolinha laranja com halo** (a fila está parada, visível sem passar o mouse), em **Fazendo**: **esperando a máquina folgar** (com o motivo, ex.: pouca memória), **parada pelo limite de consumo**, **testes esperando a vez** (outra suíte pesada roda; diz quem) e **entrega em processamento há mais de 3 minutos** (resumo e commit; a fila só anda quando terminar). Cada uma traz "desde HH:MM" e o motivo.
 - **Sem bolinha**: funcionário livre e projeto pausado (a faixa azul de cima já avisa).
 ### Commit automático

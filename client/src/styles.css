@@ -958,7 +958,9 @@ textarea.q-field { resize: vertical; }
 /* O retrato do organograma (`Portrait`, 28px) vai sobreposto ao vizinho para ocupar pouco; o botão sobe ao passar o mouse/focar, para o sobreposto não ficar escondido. Margem vertical negativa: a altura do cabeçalho não muda. */
 .queue-dots { padding-left: 6px; }
 .queue-dot { display: inline-flex; flex: none; width: 28px; height: 28px; margin: -6px 0 -6px -6px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--ink); cursor: help; position: relative; }
-/* Revisão: quem revisa não leva retrato, só a bolinha de ocupado; a área de toque passa de 24px sem mexer na altura do cabeçalho. */
+/* Revisão: o mesmo retrato de Fazendo; a bolinha de ocupado vai de selo no canto, com a borda da cor do cartão para destacar do traço. */
+.queue-dot-badge { position: absolute; right: -2px; bottom: -2px; width: 10px; height: 10px; box-sizing: border-box; border: 2px solid var(--card); }
+/* Revisão com revisor fora da ficha (sem retrato): só a bolinha de ocupado; a área de toque passa de 24px sem mexer na altura do cabeçalho. */
 .queue-dot.is-plain { align-items: center; justify-content: center; width: 24px; height: 24px; margin: -6px -3px; }
 .queue-dot:hover, .queue-dot:focus-visible { z-index: 1; }
 .queue-dot:focus-visible { outline: 2px solid var(--ink-blue); outline-offset: 1px; }
