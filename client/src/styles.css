@@ -1008,8 +1008,8 @@ textarea.q-field { resize: vertical; }
 :is(.task-badge, .task-queue):is(.tone-error, .tone-action, .tone-wait, .tone-done, .tone-info) { border-color: var(--tone); background: color-mix(in srgb, var(--tone) 12%, transparent); }
 .task-badge.tone-action { color: var(--ink); background: color-mix(in srgb, var(--tone) 22%, transparent); }
 /* Selo "precisa de você" (inbox/NeedsYouBadge.tsx) nos cartões de tarefa, funcionário e projeto: ponto + texto, ou só ponto e contagem (.is-compact). Cor só de --tone (tom action). */
-.needs-badge { display: inline-flex; align-items: center; justify-content: center; min-height: 18px; gap: 5px; justify-self: start; max-width: 100%; box-sizing: border-box; margin-right: 6px; padding: 0 7px; border: 1px solid var(--tone); border-radius: 999px; background: color-mix(in srgb, var(--tone) 22%, var(--panel)); color: var(--ink); font-family: system-ui, sans-serif; font-size: var(--fs-md); font-weight: 600; line-height: 16px; vertical-align: middle; white-space: nowrap; }
-.needs-badge.is-compact { min-width: 18px; padding: 0 5px; }
+.needs-badge { display: inline-flex; align-items: center; justify-content: center; min-height: 16px; gap: 2px; justify-self: start; max-width: 100%; box-sizing: border-box; margin-right: 6px; padding: 0 4px; border: 1px solid var(--tone); border-radius: 999px; background: color-mix(in srgb, var(--tone) 22%, var(--panel)); color: var(--ink); font-family: system-ui, sans-serif; font-size: var(--fs-md); font-weight: 600; line-height: 16px; vertical-align: middle; white-space: nowrap; }
+.needs-badge.is-compact { min-width: 16px; padding: 0 2px; }
 .needs-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--tone); }
 /* Veredito da revisão: aprovada (verde) / reprovada (vermelho). */
 .task-badge.tone-done { color: var(--tone-ink); }
@@ -2171,6 +2171,7 @@ span.inbox-dismiss { display: flex; flex-wrap: wrap; justify-content: flex-end; 
 .inbox-commit-waiting { margin: 0; padding: 8px 14px; flex: none; border-bottom: 1px solid var(--line); color: var(--tone-ink); overflow-wrap: anywhere; }
 .inbox-commit { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; padding: 0 10px 8px calc(var(--inbox-kind-w) + 20px); }
 .inbox-commit-files { margin: 0; padding-left: 16px; font-size: var(--fs-md); overflow-wrap: anywhere; }
+.inbox-commit-error { margin: 0; overflow-wrap: anywhere; }
 .inbox-commit-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .inbox-commit-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; margin: 0; padding: 8px; border: 1px dashed var(--line); border-radius: 8px; background: var(--panel); }
 .inbox-commit-panel p { margin: 0; overflow-wrap: anywhere; }
