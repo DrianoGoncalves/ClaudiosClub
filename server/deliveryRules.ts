@@ -27,10 +27,19 @@ export const BRIEF_RULES: string[] = [SCOPE_LINE, PREMISE_LINE, DELIVERY_FORMAT]
 export const REQUIRED_PROOFS_LINE =
   'Provas exigidas: o critério de pronto (acceptance) diz quais provas a entrega precisa trazer (ex.: prints em 360, claro e escuro; teste de X; docs/uso), e só elas. A revisão cobra o que o critério pede: falta de prova exigida reprova, prova que o critério não pede não. A entrega chega em formato fixo, sem repetir o que o Claudio’s Club já anexa (cada item do critério pelo número, com feito, não feito ou parcial, sem copiar o texto; tsc em uma linha; testes do tema com arquivos e contagem, sem a saída; caminho absoluto e hora de cada print quando o critério pedir; o que ficou de fora).';
 
+/**
+ * Ficha do gestor, junto das provas exigidas: o critério de pronto na medida do risco. O texto sai na ficha na hora de gerá-la (vale para ficha antiga, sem recontratar), e o cargo pronto de
+ * Orquestrador(a) (shared/roles.ts) leva a mesma regra, mais curta.
+ */
+export const PROPORTIONAL_CRITERIA_LINE =
+  'Critério de pronto proporcional ao risco: cada prova que você exige precisa de um método viável de comprovação no ambiente de quem faz a tarefa (ex.: não peça teclado virtual aberto em navegador sem janela); mudança visual pequena pede 1 print em 360 px, não a matriz completa de tamanhos e temas; não peça tsc nem testes quando o Claudio’s Club já os anexa ao pedido de revisão.';
+
 /** A rubrica única do revisor (pedido de revisão e ficha do gestor): o que reprova e o que não reprova. */
 export const REVIEW_RUBRIC = [
   'Rubrica da revisão (a mesma para quem revisa):',
   '- Reprova (🔴): bug, regressão, falha de segurança, item do critério de pronto não cumprido e falta de prova que o critério exige.',
   '- Não reprova (no máximo 🟡 ou 🟢): prova que o critério não pede (se valer a pena, vira follow-up) e arquivo fora da lista do pedido quando é do assunto (a lista é orientação, não limite); só escopo fora do assunto reprova.',
+  '- Prova velha: um print (ou outra prova) só é velho se a própria tarefa alterou os arquivos da tela depois dele; edição de outra tarefa no mesmo arquivo não invalida a prova (no máximo 🟡). O pedido de revisão lista os arquivos da entrega que outra tarefa também alterou e avisa do print anterior à última edição da própria tarefa.',
+  '- Prova que o critério exige e que não dá para produzir no ambiente de quem fez a tarefa (ex.: teclado virtual aberto em navegador sem janela) vira pergunta a quem pediu, não reprovação.',
   '- Na dúvida sobre a premissa do pedido (o código já é outro, o arquivo citado não existe), pergunte em vez de reprovar.',
 ].join('\n');

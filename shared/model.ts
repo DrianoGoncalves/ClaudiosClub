@@ -1569,6 +1569,11 @@ export interface TaskDelivery {
   summary: string;
   /** Caminho relativo do arquivo → por que mudou (texto puro, até 200 caracteres). Ausente sem lista. */
   notes?: Record<string, string>;
+  /**
+   * A última edição de arquivo de tela (fora teste e doc) que o Club viu nas conversas de trabalho DESTA tarefa até a entrega: a hora em que o print passa a ser velho (edição de outra tarefa
+   * não conta). Ausente: não se sabe (servidor reiniciado no meio do turno, ou edição só por shell). Só o servidor grava.
+   */
+  lastEdit?: { at: string; file: string };
 }
 
 export interface HeldMessage {
