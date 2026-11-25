@@ -364,6 +364,9 @@ details.collapse > summary.has-sum { padding: 6px 0; }
 /* Aviso automático da plataforma (chega como mensagem do usuário, com prefixo): à esquerda, neutro, tracejado. */
 .msg-system { position: relative; align-self: flex-start; background: var(--panel); border: 1px dashed var(--line); border-bottom-left-radius: 4px; font-size: var(--fs-md); }
 .msg-system-badge { display: inline-block; margin-bottom: 4px; white-space: nowrap; }
+.task-opened { flex: none; }
+.task-opened-line { margin: 0; overflow-wrap: anywhere; }
+.task-opened-line .link { min-height: 0; padding: 6px 2px; margin: -6px 0; }
 /* Consulta de outro projeto: o selo leva quem e o projeto, então quebra linha em vez de estourar a bolha (360 px). */
 .msg-system-badge.msg-consult-badge { white-space: normal; border-radius: 8px; color: var(--ink); border-color: var(--ink-blue); background: color-mix(in srgb, var(--ink-blue) 10%, transparent); }
 /* Seção "Consulta entre projetos" no detalhe do projeto. */

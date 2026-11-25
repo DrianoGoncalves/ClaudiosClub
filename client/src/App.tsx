@@ -699,6 +699,10 @@ export function App() {
                 onDismissAlert={(item) => inbox.dismiss(item)}
                 onInboxChanged={inbox.refresh}
                 team={board.staff.filter((s) => s.projectId === selection.projectId)}
+                onOpenTask={(projectId, taskId) => {
+                  setJumpTask(taskId);
+                  setTasksFor(projectId);
+                }}
                 session={
                   selection.session && {
                     ...selection.session,
