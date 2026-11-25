@@ -6,7 +6,7 @@ import { askConfirm } from '../lib/dialogStore';
 import { COMMIT_FILES_SHOWN, leftWhy, type CommitAlert } from './commitAlert';
 
 // O corpo do aviso de commit parcial na caixa (ver commitAlert.ts): os arquivos de fora com o motivo e os botões. Hierarquia do design system (docs/design-system.md): secundária à esquerda,
-// primária à direita (no celular, largura toda e embaixo). `ready`: "Ignorar" e "Revisar sobras" (a lista, o diff e a confirmação; a recusa do servidor aparece com o motivo). `failed`: "Ignorar" e "Abrir card".
+// primária à direita (no celular, largura toda e embaixo). Com `canRedo` (`ready`, ou `failed` por commit automático que o git recusou): "Ignorar" e "Revisar sobras" (a lista, o diff e a confirmação; a recusa do servidor aparece com o motivo), e em `failed` o erro do git (`note`) fica acima. Sem `canRedo`: "Ignorar" e "Abrir card".
 // "Ignorar" só dispensa o aviso. O servidor é quem decide o que entra no commit: aqui só se mostra o preview e se devolve o `digest` que o dono viu.
 
 interface Props {
@@ -39,11 +39,16 @@ export function CommitLeftoverBody({ projectId, alert, onIgnore, onOpenCard, onC
           {more > 0 && <li className="muted">{t('inbox.commit.moreFiles', { n: more })}</li>}
         </ul>
       )}
+      {alert.state === 'failed' && alert.canRedo && alert.note && (
+        <p className="error small inbox-commit-error" role="alert">
+          {alert.note}
+        </p>
+      )}
       <div className="inbox-commit-actions">
         <button className="btn-secondary" title={t('inbox.commit.ignoreTitle')} onClick={onIgnore}>
           {t('inbox.commit.ignore')}
         </button>
-        {alert.state === 'ready' ? (
+        {alert.canRedo ? (
           <button className={reviewing ? 'btn-secondary' : 'btn-primary'} title={t('inbox.commit.reviewTitle')} aria-expanded={reviewing} aria-controls={panelId} onClick={() => setReviewing(!reviewing)}>
             {t('inbox.commit.review')}
           </button>
@@ -53,7 +58,7 @@ export function CommitLeftoverBody({ projectId, alert, onIgnore, onOpenCard, onC
           </button>
         )}
       </div>
-      {alert.state === 'ready' && reviewing && <LeftoversPanel id={panelId} projectId={projectId} alert={alert} onClose={() => setReviewing(false)} onChanged={onChanged} onDone={onDone} />}
+      {alert.canRedo && reviewing && <LeftoversPanel id={panelId} projectId={projectId} alert={alert} onClose={() => setReviewing(false)} onChanged={onChanged} onDone={onDone} />}
     </div>
   );
 }
