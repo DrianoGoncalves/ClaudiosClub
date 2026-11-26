@@ -34,7 +34,7 @@ import { StateBusyError } from './atomicWrite';
 import { backupTasks, BoardCorruptError, type BoardFile, boardFilePath, boardReadOk, hasBackups, isBoardCorrupt, knownCorruptVersion, recoverTasks } from './boardGuard';
 import { writeAtomic } from './staff/store';
 import { cancelWith, limitWith, tarefaMcpOn, tarefaToolName } from './staff/tarefaText';
-import { abortStaleMerge, checkpoint, CodeError, codeTouchedSince, commitsToMerge, detectTest, formatLimit, integratedSha, locateCode, mergeCode, mergeCollision, readCode, runTests, unresolvedFiles, type CodePlace } from './taskCode';
+import { abortStaleMerge, checkpoint, CodeError, codeTouchedSince, commitsToMerge, detectTest, formatLimit, headSha, integratedSha, locateCode, mergeCode, mergeCollision, readCode, runTests, unresolvedFiles, type CodePlace } from './taskCode';
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
 import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
 import { UsageStopError } from './usageStop';
@@ -2290,12 +2290,14 @@ export class TaskService {
     // feito pela metade no principal passaria a apontar para a worktree que a ficha ganhou no meio. Card que não ganhou worktree por um motivo (`card.why`) grava o motivo.
     const first = !sw && !task.codeAt;
     const located = !first || card.wt ? null : await locateCode(dir, profile.id, !!profile.worktree).catch(() => null);
+    // Na worktree da ficha, `base` é o commit em que ESTE card começou (a worktree é fixa e guarda commits de cards anteriores ainda não mesclados: a base das provas é este, não o merge-base).
+    const startAt = located?.where === 'worktree' ? await headSha(located.path) : null;
     const codeAt: Task['codeAt'] | null = !first
       ? null
       : card.wt
         ? { where: 'worktree', branch: card.wt.branch, path: card.wt.path, card: true, base: card.wt.base, ...(card.port && { port: card.port }) }
         : located
-          ? { where: located.where, branch: located.branch, ...(card.why && { why: card.why }) }
+          ? { where: located.where, branch: located.branch, ...(startAt && { base: startAt }), ...(card.why && { why: card.why }) }
           : card.why
             ? { where: 'project', branch: null, why: card.why }
             : null;
@@ -7686,7 +7688,7 @@ export class TaskService {
       const cwd = place?.path ?? dir;
       const base = this.deps.runTests ?? runTests;
       const run = (c: string, cmd: string, timeoutMs: number, queueAs: string, wait?: HeavyWaitFn, signal?: AbortSignal) => base(c, cmd, timeoutMs, queueAs, wait, signal);
-      const { proofs, testRun } = await generateProofs({ projectDir: dir, cwd, changed: task.changedFiles ?? [], baseSha: await proofBaseSha(dir, place), onWait }, { run });
+      const { proofs, testRun } = await generateProofs({ projectDir: dir, cwd, changed: task.changedFiles ?? [], baseSha: await proofBaseSha(dir, place, task.codeAt?.base), onWait }, { run });
       return { proofs, tests: testRun };
     } catch (err) {
       return { proofs: unavailableProofs(`erro ao gerar as provas: ${oneLine(err instanceof Error ? err.message : String(err), 200)}`), tests: null };
