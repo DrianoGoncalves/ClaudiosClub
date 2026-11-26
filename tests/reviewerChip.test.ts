@@ -60,10 +60,19 @@ describe('card em Revisão', () => {
   it('em Revisão sem `reviewerId` na tarefa, quem recebeu o pedido de revisão aparece com o nome (sem retrato)', () => {
     const html = board({ review: reviewedBy });
     expect(html).toMatch(/class="task-reviewer small".*>Dav</);
-    // Só o cartão: a faixa de bolinhas acima da coluna mostra o retrato de quem revisa (QueueStrip).
-    const card = html.slice(html.indexOf('class="task-card'), html.indexOf('</button>', html.indexOf('class="task-card')));
-    expect(card).toContain('class="task-reviewer small"');
-    expect(card).not.toContain('bn-portrait');
+    // Da linha do revisor ao fim do cartão: o retrato do responsável vem antes (linha de `task-owner`), e a faixa acima da coluna mostra o de quem revisa (QueueStrip).
+    const line = html.slice(html.indexOf('class="task-reviewer small"'), html.indexOf('</button>', html.indexOf('class="task-reviewer small"')));
+    expect(line).not.toContain('bn-portrait');
+  });
+
+  it('retrato do responsável no cartão: em Revisão e em Fazendo (foto ou iniciais); nas outras colunas fica o ícone', () => {
+    const owner = (html: string) => html.slice(html.indexOf('class="task-owner"'), html.indexOf('</span>', html.indexOf('class="task-owner"') + 20) + 7);
+    const review = owner(board({ review: reviewedBy }));
+    expect(review).toContain('/api/projects/p/staff/ana/portrait?v=');
+    expect(review).toContain('Ana Souza');
+    expect(owner(board({ status: 'doing', staffId: 'dav' }))).toContain('<span>D</span>');
+    expect(owner(board({ status: 'todo', staffId: 'ana' }))).not.toContain('bn-portrait');
+    expect(owner(board({ status: 'review', staffId: null }))).not.toContain('bn-portrait');
   });
 
   it('limite de rodadas: o selo do dono continua, e quem reprovou segue visível', () => {
