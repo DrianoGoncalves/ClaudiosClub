@@ -456,7 +456,8 @@ describe('CodexProcess', () => {
     expect(state.context).toEqual({ used: 14_000, window: 272_000, percent: 5 });
     expect(chat.threadId).toBe('01a1babd-2221-7471-bc6f-23be3a417793');
     expect(chat.lastAssistantText()).toBe('Existe apenas o arquivo `nota.txt`.');
-    // O thread_id fica gravado para retomar depois que o processo fechar.
+    // O thread_id fica gravado para retomar depois que o processo fechar (a gravação é em segundo plano: espera por ela, não por um prazo).
+    await chat.threadFileSettled();
     expect(await readCodexThread(threadFile)).toBe('01a1babd-2221-7471-bc6f-23be3a417793');
 
     // Segunda mensagem: resume, sem -C nem -s, e os ids dos itens da execução nova (item_0 de novo) não se misturam com os da primeira.
@@ -798,12 +799,15 @@ describe('CodexProcess: plano B quando a conta recusa o modelo', () => {
     // O turno ainda não acabou: segue ocupado, ninguém foi avisado de que parou.
     expect(chat.snapshot().state.busy).toBe(true);
     expect(idle).toEqual([]);
+    // Gravar o thread da execução vazia e apagá-lo são operações em segundo plano, em fila: espera por elas, não por um prazo.
+    await chat.threadFileSettled();
     expect(await readCodexThread(threadFile)).toBeNull();
 
     await sucesso(r2, '01a1babe-0000-7000-8000-000000000002');
     expect(idle).toEqual(['turn']);
     expect(chat.lastAssistantText()).toBe('Oi!');
     expect(chat.snapshot().state.model).toBe('gpt-6.1-sol'); // a ficha não muda sozinha
+    await chat.threadFileSettled();
     expect(await readCodexThread(threadFile)).toBe('01a1babe-0000-7000-8000-000000000002');
 
     // A mensagem seguinte volta a pedir o modelo da ficha (e retoma a thread nova).
