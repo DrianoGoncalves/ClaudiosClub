@@ -60,7 +60,10 @@ describe('card em Revisão', () => {
   it('em Revisão sem `reviewerId` na tarefa, quem recebeu o pedido de revisão aparece com o nome (sem retrato)', () => {
     const html = board({ review: reviewedBy });
     expect(html).toMatch(/class="task-reviewer small".*>Dav</);
-    expect(html).not.toContain('bn-portrait');
+    // Só o cartão: a faixa de bolinhas acima da coluna mostra o retrato de quem revisa (QueueStrip).
+    const card = html.slice(html.indexOf('class="task-card'), html.indexOf('</button>', html.indexOf('class="task-card')));
+    expect(card).toContain('class="task-reviewer small"');
+    expect(card).not.toContain('bn-portrait');
   });
 
   it('limite de rodadas: o selo do dono continua, e quem reprovou segue visível', () => {
