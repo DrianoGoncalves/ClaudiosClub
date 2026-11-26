@@ -1070,7 +1070,7 @@ function hiringSection(p: StaffProfile, ctx: FichaContext): string {
  * regras não viram resumo. A memória continua no arquivo dela (muda durante o trabalho).
  * A memória pessoal vai antes da ficha, e a ficha termina com o estilo (última seção): o estilo fica por último no prompt.
  */
-export function systemPrompt(p: StaffProfile, ctx: FichaContext, ficha: string, personal: string | null = null): string {
+export function systemPrompt(p: StaffProfile, ctx: FichaContext, ficha: string, personal: PersonalSection | null = null): string {
   return [
     `Você é ${p.name}, ${p.role} da ${ctx.company}, trabalhando no projeto ${ctx.projectName}.`,
     ...(personalityName(p.personality) ? [`Estilo de comunicação: ${personalityName(p.personality)} (seção no fim da ficha): use em toda resposta ao usuário.`] : []),
@@ -1079,9 +1079,15 @@ export function systemPrompt(p: StaffProfile, ctx: FichaContext, ficha: string, 
     `Se avisarem que a ficha foi atualizada, releia ${ctx.fichaPath}: vale a versão do arquivo.`,
     '',
     // Memória pessoal antes da ficha: o estilo de comunicação (última seção da ficha) fica no fim do prompt.
-    ...(personal?.trim() ? [personalMemorySection(personal), ''] : []),
+    ...(personal ? [personalMemorySection(personal), ''] : []),
     ficha.trim(),
   ].join('\n');
+}
+
+/** A memória pessoal no prompt: o texto atual (null/vazio = ainda não tem) e se esta conversa pode gravar (o MCP `myco-memoria` está nela). */
+export interface PersonalSection {
+  text: string | null;
+  canWrite: boolean;
 }
 
 /** O aviso da abertura: o índice da memória passa do teto (ver memory-cap.mjs). Só no prompt, ao lado de "leia a memória" (ver `systemPrompt`). */
@@ -1092,13 +1098,20 @@ function memoryOverLine(ctx: FichaContext, size: { bytes: number; lines: number 
 }
 
 /**
- * Memória pessoal: só no prompt de sistema (o .md da ficha vai para o git do projeto, então não leva). Somente leitura.
+ * Memória pessoal: só no prompt de sistema (o .md da ficha vai para o git do projeto, então não leva). Vale em todos os projetos dele, e
+ * é dele: o que vai nela e o que não vai (o que é só do projeto fica na memória do projeto; segredo fica no cofre) aparece sempre, mesmo vazia.
+ * Gravar só onde o MCP `myco-memoria` entra (`canWrite`); nas outras, leitura, e o que valer guardar vai ao usuário ou à memória do projeto.
  */
-function personalMemorySection(text: string): string {
+function personalMemorySection({ text, canWrite }: PersonalSection): string {
+  const body = text?.trim() ? text.trim() : '(ainda vazia)';
+  const write = canWrite
+    ? 'Para gravar, use o MCP `myco-memoria`: `memoria_pessoal_ler` (a versão atual e a `revision`), `memoria_pessoal_incluir` (soma o texto ao fim, sem revisão) e `memoria_pessoal_substituir` (troca o texto inteiro; mande a `revision` que leu, e se ela não for a atual, leia de novo).'
+    : 'Nesta conversa ela é só para leitura: se achar algo que vale guardar, conte ao usuário, ou leve para a memória do projeto.';
   return [
-    '## Memória pessoal (somente leitura: mantida pelo Claudio’s Club; peça ao usuário para mudar)',
-    'Vale para você em todos os projetos em que trabalha. Não é um arquivo seu: não tente gravá-la nem procurá-la no disco. Se algo estiver errado nela, diga ao usuário.',
-    text.trim(),
+    '## Memória pessoal (sua, vale em todos os projetos em que você trabalha)',
+    'Guarde aqui o que vale levar de um projeto para outro: aprendizado reaproveitável (como resolver algo que volta em outros projetos), preferências do dono (jeito de ele querer as coisas) e o seu jeito de trabalhar. Não guarde o que é só deste projeto (isso fica na memória do projeto). Senha, chave, token ou qualquer credencial não entra em nenhuma memória: o que for segredo fica no cofre do Claudio’s Club.',
+    'Até 40 linhas e 4 KB: resuma o que já não vale. ' + write,
+    `Conteúdo atual:\n\n${body}`,
   ].join('\n\n');
 }
 

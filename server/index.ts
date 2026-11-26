@@ -153,7 +153,7 @@ import type { Worktree } from './staff/worktree';
 import { StateBusyError } from './atomicWrite';
 import { BoardCorruptError, boardIncidents, boardIncidentSummary, dismissBoardIncident } from './boardGuard';
 import { lastRetentionRun, nextRetentionDelay, retentionPreview, runRetentionSweep, setRetentionDeletion, type RetentionDeps } from './retentionSweep';
-import { readPersonMemory, savePersonMemory } from './staff/personalMemory';
+import { editPersonMemory, parsePersonalEdit, readPersonMemory, readPersonMemoryVersion, savePersonMemory } from './staff/personalMemory';
 import { writeOwnerFile } from './ownerEdits';
 import { START_DEADLINE_MS, TaskBusyError, TaskConflictError, TaskError, TaskForbiddenError, TaskService, cancelRequest, commitAlerts, deleteRequest, followUpAlerts, notStartedTasks, ownAlerts, readTasks, reasonRequest, stuckDependencies } from './tasks';
 import { retainedSessionIds } from './retention';
@@ -1118,6 +1118,18 @@ function actorOf(caller: Caller | null, declared: string | undefined): string | 
   return who.staffId;
 }
 
+/**
+ * A pessoa da ficha dona do token (a conversa de quem chama). Sem token de funcionário com ficha, ou de outro projeto, 403: quem chama não
+ * escolhe ficha, pessoa nem arquivo. A ficha sem personId ganha um só para ela (ver `personOf`).
+ */
+async function ownPerson(projectId: string, caller: Caller | null): Promise<{ personId: string }> {
+  if (!caller?.staffId) throw new Forbidden('só um funcionário, com o token da conversa dele (x-myco-token), mexe na própria memória pessoal');
+  if (caller.projectId !== projectId) throw new Forbidden('a memória pessoal é a da ficha da sua conversa, no projeto dela');
+  const who = await staff.personOf(projectId, caller.staffId);
+  if (!who) throw new BadRequest('a sua ficha não existe mais neste projeto');
+  return who;
+}
+
 /** A sandbox do Codex só fala com a própria conversa e com as de quem reporta a ela. */
 async function checkReach(caller: Caller | null, projectId: string, target: { sessionId: string | null; staffId: string | null }): Promise<void> {
   if (caller?.sandbox && !(await staff.mayReach(projectId, caller, target))) {
@@ -1412,6 +1424,19 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       // As conversas abertas dessa pessoa reabrem com a memória nova na próxima mensagem.
       chats.personChanged(await staff.sessionsOfPerson(pid!));
       return saved;
+    },
+  ],
+  // Memória pessoal pela própria conversa (o MCP `myco-memoria`, com o token da conversa): a pessoa é a da ficha dona do token. Só o dono dela edita;
+  // a consulta (sem token) e a outra ficha levam 403. Depois de gravar, as conversas dessa pessoa reabrem com a memória nova.
+  ['GET', new RegExp(`^/api/projects/${ID}/personal-memory$`), async ({ params: [pid], caller }) => readPersonMemoryVersion((await ownPerson(pid!, caller)).personId)],
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/personal-memory$`),
+    async ({ params: [pid], body, caller }) => {
+      const { personId } = await ownPerson(pid!, caller);
+      const saved = await editPersonMemory(personId, parsePersonalEdit(body));
+      chats.personChanged(await staff.sessionsOfPerson(personId));
+      return { text: saved.text, status: saved.status, revision: saved.revision };
     },
   ],
   // Garante o personId da ficha (gera se faltar) para a tela poder editar a memória. Grava o JSON: só pelo navegador.

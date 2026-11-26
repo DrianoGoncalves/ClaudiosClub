@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { MEMORIA_MCP_NAME } from '../../shared/model';
 import { memoryJudge, memoryLimitText, memoryMeasure, memoryRefusal } from '../../scripts/hooks/memory-cap.mjs';
 import { ROOT } from '../root';
+import { PERSON_MEMORY_MAX_BYTES, PERSON_MEMORY_MAX_LINES } from './personalMemory';
 import { memoryDir, memoryFile, writeAtomic } from './store';
 
 // MCP do Claudio’s Club para a memória da própria ficha: um servidor stdio (JSON-RPC por linha) que a conversa em autonomia `plan` sobe para o
@@ -16,7 +17,10 @@ import { memoryDir, memoryFile, writeAtomic } from './store';
 
 export { MEMORIA_MCP_NAME };
 export const MEMORIA_TOOLS = ['memoria_gravar', 'memoria_apagar'] as const;
-type ToolName = (typeof MEMORIA_TOOLS)[number];
+/** A memória pessoal da pessoa da ficha (lida por todas as fichas dela; ver personalMemory.ts). Só o servidor do Club decide de quem é. */
+export const PESSOAL_TOOLS = ['memoria_pessoal_ler', 'memoria_pessoal_incluir', 'memoria_pessoal_substituir'] as const;
+const PESSOAL_WRITE_TOOLS: readonly string[] = ['memoria_pessoal_incluir', 'memoria_pessoal_substituir'];
+type ToolName = (typeof MEMORIA_TOOLS)[number] | (typeof PESSOAL_TOOLS)[number];
 
 const VERSION = '1.0.0';
 const PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
@@ -88,10 +92,110 @@ export interface MemoriaMcpOptions {
   projectPath: string;
   /** A ficha dona desta conversa. */
   staffId: string;
+  /** A memória pessoal pela API do Club (ver `PessoalOptions`); sem ela, o MCP só cuida da memória da ficha. */
+  pessoal?: PessoalOptions;
 }
+
+/** A memória pessoal: o endereço do Club (loopback), o projeto da conversa, se ela só lê e o token (`MYCO_TOKEN`, lido a cada chamada). */
+export interface PessoalOptions {
+  api: string;
+  projectId: string;
+  readOnly: boolean;
+  token?: () => string | undefined;
+  /** `fetch`; os testes trocam. */
+  fetchImpl?: typeof fetch;
+}
+
+/** O que a rota da memória pessoal devolve (ver index.ts, `personal-memory`). */
+interface PessoalReply {
+  text: string;
+  status: string;
+  revision: string;
+}
+
+const PESSOAL_TIMEOUT_MS = 15_000;
+
+function pessoalBase(api: string): string {
+  let u: URL;
+  try {
+    u = new URL(api);
+  } catch {
+    throw new MemoriaError('endereço do Claudio’s Club inválido');
+  }
+  const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname);
+  if (u.protocol !== 'http:' || !loopback || u.username || u.password) throw new MemoriaError('o endereço do Claudio’s Club tem de ser http em loopback (127.0.0.1)');
+  return `${u.protocol}//${u.host}`;
+}
+
+/** Uma chamada à rota da memória pessoal (GET para ler, POST para incluir ou substituir). O erro dela volta com o status, nada muda do lado do Club. */
+async function pessoalCall(p: PessoalOptions, method: 'GET' | 'POST', body?: unknown): Promise<PessoalReply> {
+  const token = p.token?.() ?? process.env.MYCO_TOKEN;
+  if (!token) throw new MemoriaError('esta conversa não tem MYCO_TOKEN no ambiente do MCP: a memória pessoal não está disponível aqui');
+  const url = `${pessoalBase(p.api)}/api/projects/${p.projectId}/personal-memory`;
+  let res: Response;
+  try {
+    res = await (p.fetchImpl ?? fetch)(url, {
+      method,
+      headers: { 'x-myco': '1', 'x-myco-token': token, ...(body !== undefined && { 'content-type': 'application/json' }) },
+      ...(body !== undefined && { body: JSON.stringify(body) }),
+      signal: AbortSignal.timeout(PESSOAL_TIMEOUT_MS),
+      redirect: 'error',
+    });
+  } catch {
+    throw new MemoriaError('não consegui falar com o Claudio’s Club (ele está no ar?): nada foi gravado; tente de novo em instantes');
+  }
+  const raw = await res.text().catch(() => '');
+  let parsed: unknown = null;
+  try {
+    parsed = raw ? JSON.parse(raw) : null;
+  } catch {
+    // resposta que não é JSON: só o status vale
+  }
+  if (!res.ok) {
+    const said = parsed && typeof parsed === 'object' && typeof (parsed as { error?: unknown }).error === 'string' ? (parsed as { error: string }).error : '';
+    throw new MemoriaError(`${res.status}: ${(said || res.statusText || 'recusado pelo Claudio’s Club').slice(0, 600)}`);
+  }
+  return parsed as PessoalReply;
+}
+
+const pessoalTexto = (t: string) => (t.trim() ? t.trimEnd() : '(ainda vazia)');
 
 export function createMemoriaMcp(opts: MemoriaMcpOptions) {
   const rel = (file: string) => path.relative(opts.projectPath, file).replace(/\\/g, '/');
+
+  /** Lê a memória pessoal: a versão atual e a `revision` (a que a substituição manda de volta). */
+  async function pessoalLer(): Promise<string> {
+    const r = await pessoalCall(requirePessoal(), 'GET');
+    return `revision: ${r.revision}\nstatus: ${r.status}\n\n${pessoalTexto(r.text)}`;
+  }
+
+  /** Soma o texto ao fim da memória pessoal (sem revisão: duas inclusões se somam). */
+  async function pessoalIncluir(args: { texto?: unknown }): Promise<string> {
+    const p = requirePessoal(true);
+    if (typeof args.texto !== 'string' || !args.texto.trim()) throw new MemoriaError('informe o texto a incluir (`texto`, não vazio)');
+    const r = await pessoalCall(p, 'POST', { op: 'append', text: args.texto });
+    return `incluído na sua memória pessoal (status ${r.status}, revision ${r.revision})`;
+  }
+
+  /** Troca o texto inteiro da memória pessoal, desde que a `revisao` lida ainda seja a atual (senão, 409: leia de novo). */
+  async function pessoalSubstituir(args: { conteudo?: unknown; revisao?: unknown }): Promise<string> {
+    const p = requirePessoal(true);
+    if (typeof args.conteudo !== 'string' || !args.conteudo.trim()) throw new MemoriaError('informe o texto inteiro (`conteudo`, não vazio)');
+    if (typeof args.revisao !== 'string' || !args.revisao) throw new MemoriaError('informe a revisão que você leu (`revisao`, de memoria_pessoal_ler)');
+    const r = await pessoalCall(p, 'POST', { op: 'replace', text: args.conteudo, revision: args.revisao });
+    return `substituída a sua memória pessoal (status ${r.status}, revision ${r.revision})`;
+  }
+
+  /** A memória pessoal desta conversa; para gravar, a conversa de leitura (revisão) leva recusa. */
+  function requirePessoal(write = false): PessoalOptions {
+    if (!opts.pessoal) throw new MemoriaError('a memória pessoal não está ligada nesta conversa');
+    if (write && opts.pessoal.readOnly) throw new MemoriaError('nesta conversa a memória pessoal é só para leitura');
+    return opts.pessoal;
+  }
+
+  /** As ferramentas que esta conversa vê: as da memória da ficha, e as da pessoal se ela está ligada (sem as de gravar, se só lê). */
+  const listed = () => [...TOOLS, ...(opts.pessoal ? PESSOAL_TOOL_DEFS.filter((t) => !opts.pessoal?.readOnly || !PESSOAL_WRITE_TOOLS.includes(t.name)) : [])];
+  const toolNames = () => listed().map((t) => t.name);
 
   async function gravar(args: { arquivo?: unknown; conteudo?: unknown }): Promise<string> {
     const target = memoriaTarget(opts.projectPath, opts.staffId, args.arquivo);
@@ -125,7 +229,13 @@ export function createMemoriaMcp(opts: MemoriaMcpOptions) {
     return `apagado: ${rel(target.file)}`;
   }
 
-  const handlers: Record<ToolName, (a: Record<string, unknown>) => Promise<string>> = { memoria_gravar: gravar, memoria_apagar: apagar };
+  const handlers: Record<ToolName, (a: Record<string, unknown>) => Promise<string>> = {
+    memoria_gravar: gravar,
+    memoria_apagar: apagar,
+    memoria_pessoal_ler: async () => pessoalLer(),
+    memoria_pessoal_incluir: pessoalIncluir,
+    memoria_pessoal_substituir: pessoalSubstituir,
+  };
 
   async function callTool(name: ToolName, args: unknown): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: true }> {
     const text = (t: string, isError = false) => ({ content: [{ type: 'text' as const, text: t }], ...(isError && { isError: true as const }) });
@@ -163,10 +273,10 @@ export function createMemoriaMcp(opts: MemoriaMcpOptions) {
       case 'ping':
         return reply(m.id, {});
       case 'tools/list':
-        return reply(m.id, { tools: TOOLS });
+        return reply(m.id, { tools: listed() });
       case 'tools/call': {
         const name = m.params?.name;
-        if (typeof name !== 'string' || !(MEMORIA_TOOLS as readonly string[]).includes(name)) return fail(m.id, -32602, `ferramenta desconhecida: ${String(name).slice(0, 60)}`);
+        if (typeof name !== 'string' || !(toolNames() as readonly string[]).includes(name)) return fail(m.id, -32602, `ferramenta desconhecida: ${String(name).slice(0, 60)}`);
         return reply(m.id, await callTool(name as ToolName, m.params?.arguments));
       }
       default:
@@ -176,6 +286,41 @@ export function createMemoriaMcp(opts: MemoriaMcpOptions) {
 
   return { handle, callTool };
 }
+
+/** As ferramentas da memória pessoal (só com `pessoal` ligado; ver `listed` em createMemoriaMcp). */
+const PESSOAL_TOOL_DEFS = [
+  {
+    name: 'memoria_pessoal_ler',
+    description:
+      'Lê a sua memória pessoal: o que vale para você em todos os projetos (preferências do dono, aprendizado reaproveitável, o seu jeito de trabalhar). Devolve a versão (`revision`), que a substituição pede de volta. Não traz credencial, e nada do que é só deste projeto.',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'memoria_pessoal_incluir',
+    description: `Soma um texto ao fim da sua memória pessoal (sem revisão: duas inclusões seguidas ou concorrentes se somam). Até ${PERSON_MEMORY_MAX_LINES} linhas e ${PERSON_MEMORY_MAX_BYTES / 1024} KB no total: acima disso é recusado (resuma com memoria_pessoal_substituir). Sem credencial (senha, chave, token): é recusado sem mostrar o valor.`,
+    inputSchema: {
+      type: 'object',
+      properties: { texto: { type: 'string', description: 'O texto a somar ao fim (Markdown, curto).' } },
+      required: ['texto'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'memoria_pessoal_substituir',
+    description:
+      'Troca o texto inteiro da sua memória pessoal (para resumir ou tirar o que não vale mais). Mande a `revision` que leu com memoria_pessoal_ler: se a memória mudou desde então, é recusado e você lê de novo. Mesmas regras de limite e de credencial de memoria_pessoal_incluir.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        conteudo: { type: 'string', description: 'O texto inteiro da memória pessoal (Markdown).' },
+        revisao: { type: 'string', description: 'A `revision` que você leu (de memoria_pessoal_ler).' },
+      },
+      required: ['conteudo', 'revisao'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  },
+];
 
 export const TOOLS = [
   {
@@ -215,7 +360,11 @@ export async function runMemoriaMcpStdio(argv: string[], input: NodeJS.ReadableS
   const projectPath = argOf(argv, '--project');
   const staffId = argOf(argv, '--staff');
   if (!projectPath || !path.isAbsolute(projectPath) || !staffId || !SAFE_ID.test(staffId)) throw new Error('uso: --project <pasta absoluta> --staff <id>');
-  const server = createMemoriaMcp({ projectPath, staffId });
+  // A memória pessoal entra só com o endereço do Club e o id do projeto (o token vem do ambiente: MYCO_TOKEN).
+  const api = argOf(argv, '--api');
+  const projectId = argOf(argv, '--projeto');
+  const pessoal = api && projectId ? { api, projectId, readOnly: argv.includes('--somente-leitura') } : undefined;
+  const server = createMemoriaMcp({ projectPath, staffId, pessoal });
   const write = (obj: object | null) => {
     if (obj) output.write(JSON.stringify(obj) + '\n');
   };
@@ -253,8 +402,12 @@ export function memoriaMcpCommand(bundled = !import.meta.url.endsWith('.ts')): {
   return { command: process.execPath, args: ['--import', tsx, MEMORIA_MCP_ENTRY] };
 }
 
-/** O servidor que a conversa sobe (só o projeto e a ficha dona: nenhum segredo). */
-export function memoriaMcpServer(o: MemoriaMcpOptions, bundled?: boolean): { command: string; args: string[] } {
+/**
+ * O servidor que a conversa sobe: o projeto e a ficha dona, e (com `pessoal`) o endereço do Club, o id do projeto e se só lê. Nenhum segredo:
+ * o token da conversa não entra nos argumentos (vai no ambiente, MYCO_TOKEN).
+ */
+export function memoriaMcpServer(o: { projectPath: string; staffId: string; pessoal?: { api: string; projectId: string; readOnly: boolean } }, bundled?: boolean): { command: string; args: string[] } {
   const { command, args } = memoriaMcpCommand(bundled);
-  return { command, args: [...args, '--project', o.projectPath, '--staff', o.staffId] };
+  const pessoal = o.pessoal ? ['--api', o.pessoal.api, '--projeto', o.pessoal.projectId, ...(o.pessoal.readOnly ? ['--somente-leitura'] : [])] : [];
+  return { command, args: [...args, '--project', o.projectPath, '--staff', o.staffId, ...pessoal] };
 }

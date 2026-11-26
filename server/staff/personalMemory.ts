@@ -214,6 +214,18 @@ export async function savePersonMemory(personId: string, body: unknown, fromBrow
   });
 }
 
+const EditSchema = z.discriminatedUnion('op', [
+  z.object({ op: z.literal('append'), text: z.string().max(20_000) }),
+  z.object({ op: z.literal('replace'), text: z.string().max(20_000), revision: z.string().regex(/^[0-9a-f]{64}$/) }),
+]);
+
+/** O corpo de uma edição (`append` ou `replace` com a `revision` lida), ou StaffError: o que não bate com isso não chega ao serviço. */
+export function parsePersonalEdit(body: unknown): PersonMemoryEdit {
+  const parsed = EditSchema.safeParse(body);
+  if (!parsed.success) throw new StaffError('a edição da memória pede op ("append" ou "replace"), text e, em replace, revision (a que você leu)');
+  return parsed.data;
+}
+
 /**
  * Edição do próprio funcionário (o MCP `myco-memoria` e as rotas da conversa; a tela segue por `savePersonMemory`). A pessoa é a da ficha
  * dona da conversa, resolvida pelo servidor: quem chama não escolhe. Tudo sobre a versão mais recente, dentro da fila da pessoa:

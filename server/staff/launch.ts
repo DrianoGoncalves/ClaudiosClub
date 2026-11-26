@@ -10,7 +10,7 @@ import { heavyLockDir } from '../heavyQueue';
 import { lazyNavegadorCommand } from '../navegadorMcp';
 import { ROOT } from '../root';
 import { memoryMeasure, memoryOver } from '../../scripts/hooks/memory-cap.mjs';
-import { consultDenyRules, consultSystemPrompt, isClaudeRoot, renderFicha, systemPrompt, type CleanBrowserInfo, type CodexChromeInfo, type FichaContext, type GitInfo, type MemoriaInfo, type SshInfo, type TarefaInfo, type TeamMember } from './ficha';
+import { consultDenyRules, consultSystemPrompt, isClaudeRoot, renderFicha, systemPrompt, type CleanBrowserInfo, type CodexChromeInfo, type FichaContext, type GitInfo, type MemoriaInfo, type PersonalSection, type SshInfo, type TarefaInfo, type TeamMember } from './ficha';
 import { FTP_MCP_NAME, GIT_MCP_NAME, GIT_READ_TOOLS, GPT_MCP_NAME, MEMORIA_MCP_NAME, TAREFA_MCP_NAME } from '../../shared/model';
 import { GIT_MCP_BUNDLE, gitBundleExists, gitGrant, gitMcpServer, writeGitPolicy } from './gitMcp';
 import { DEFAULT_SECRETS_DIR } from '../secretVault';
@@ -32,6 +32,15 @@ import { hasGuide } from '../projectGuide';
 import { readConsultGuide } from './consultGuide';
 import { ensureMemory, fichaFile, historyDir, memoryFile, profileFile, staffDir, writeAtomic } from './store';
 import { readPersonMemory } from './personalMemory';
+
+/**
+ * A memória pessoal para o prompt: o texto da pessoa (sem personId, ainda não tem: vazia) e se a conversa pode gravar. Só a conversa
+ * que não é de consulta chama isto (a consulta usa o próprio prompt, sem memória pessoal).
+ */
+async function personalOf(profile: Pick<StaffProfile, 'personId'>, canWrite: boolean): Promise<PersonalSection> {
+  const text = profile.personId ? (await readPersonMemory(profile.personId)).text : null;
+  return { text, canWrite };
+}
 import type { Worktree } from './worktree';
 
 export interface LaunchContext {
@@ -160,8 +169,8 @@ export async function prepareRun(profile: StaffProfile, ctx: LaunchContext, sess
   const fichaCtx = await writeFicha(profile, await withCwdSkills(ctx, cwd, away), away, { ssh: ssh.info, cleanBrowser: clean.info, memoria: memoria.info, git: git.info, tarefa: tarefa.info });
   const systemPromptFile = path.join(dir, 'system.md');
   // Memória pessoal: só no system.md desta execução (fora do .md da ficha, que vai para o git do projeto).
-  const personal = profile.personId ? await readPersonMemory(profile.personId) : null;
-  await writeAtomic(systemPromptFile, systemPrompt(profile, fichaCtx, renderFicha(profile, fichaCtx), personal?.text ?? null));
+  const personal = await personalOf(profile, memoria.server !== null && !readOnly);
+  await writeAtomic(systemPromptFile, systemPrompt(profile, fichaCtx, renderFicha(profile, fichaCtx), personal));
   // FTP: as conexões da ficha que existem e têm senha (ctx.servers já vem filtrado assim).
   const ftpServers = ftpServersOf(profile, ctx.servers);
   let mcpConfigPath: string | null = null;
@@ -424,15 +433,17 @@ export function sshServersOf(profile: Pick<StaffProfile, 'servers'>, servers: Se
  * (undefined: não é plan). O MCP só leva o projeto e a ficha dona; o que ele grava está limitado em memoriaMcp.ts.
  */
 export function memoriaLaunchOf(
-  profile: Pick<StaffProfile, 'id' | 'autonomy' | 'mcpAccess'>,
-  ctx: Pick<LaunchContext, 'projectPath'>,
+  profile: Pick<StaffProfile, 'id' | 'autonomy' | 'mcpAccess' | 'projectId'>,
+  ctx: Pick<LaunchContext, 'projectPath'> & Partial<Pick<LaunchContext, 'mycoUrl'>>,
   readOnly = false,
 ): { info?: MemoriaInfo; server: { command: string; args: string[] } | null } {
   // A conversa de revisão (`readOnly`) também não edita arquivo: a memória dela segue o mesmo caminho do plan, mesmo com a ficha em outra autonomia.
   if (profile.autonomy !== 'plan' && !readOnly) return { server: null };
   const review = readOnly && profile.autonomy !== 'plan';
   if (!codexMcpAccess(profile.mcpAccess, MEMORIA_MCP_NAME, [], null).attached) return { info: { mcp: false, ...(review && { review }) }, server: null };
-  return { info: { mcp: true, ...(review && { review }) }, server: memoriaMcpServer({ projectPath: ctx.projectPath, staffId: profile.id }) };
+  // A memória pessoal entra junto (ver memoriaMcp.ts): só com o endereço do Club; na revisão, só leitura.
+  const pessoal = ctx.mycoUrl ? { api: ctx.mycoUrl, projectId: profile.projectId, readOnly } : undefined;
+  return { info: { mcp: true, ...(review && { review }) }, server: memoriaMcpServer({ projectPath: ctx.projectPath, staffId: profile.id, pessoal }) };
 }
 
 /**
@@ -641,7 +652,7 @@ export async function prepareCodexRun(profile: StaffProfile, ctx: LaunchContext,
       return null;
     });
   return {
-    instructions: systemPrompt(profile, fichaCtx, renderFicha(profile, fichaCtx)),
+    instructions: systemPrompt(profile, fichaCtx, renderFicha(profile, fichaCtx), await personalOf(profile, memoria.server !== null && !readOnly)),
     writableRoots: away ? [staffDir(ctx.projectPath)] : [],
     readOnlyPaths: [
       profileFile(ctx.projectPath, profile.id),
