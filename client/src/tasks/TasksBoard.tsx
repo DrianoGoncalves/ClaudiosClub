@@ -25,6 +25,7 @@ import { DoubtBadge, DoubtBlock } from './TaskDoubt';
 import { PauseNote, pauseText } from './TaskPause';
 import { PausedBanner, PauseButton, useProjectPause } from './ProjectPauseBar';
 import { ReleaseBanner, ReleaseDialog, useRelease } from './ReleaseDialog';
+import { Portrait, portraitUrl } from '../board/nodes';
 import { CiBadge } from './CiBadge';
 import { isVersionPause } from './pauseState';
 import { QueueDots, useQueues } from './QueueStrip';
@@ -357,6 +358,11 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
     const p = reviewPlan(t, boardReview.config);
     return p.kind === 'staff' ? p.id : null;
   };
+  /** O retrato do responsável do cartão (foto ou iniciais) em Fazendo e Revisão; sem responsável ou nas outras colunas, null (fica o ícone). */
+  const ownerFace = (task: Task) => {
+    const s = task.status === 'doing' || task.status === 'review' ? staff.find((x) => x.id === task.staffId) : undefined;
+    return s ? <Portrait id={s.id} label={s.name} src={s.portrait ? portraitUrl(projectId, s) : null} size={22} variant="portrait" /> : null;
+  };
   const closingTask = closing ? (tasks?.find((t) => t.id === closing.id) ?? null) : null;
 
   /**
@@ -435,7 +441,8 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
         <SubtaskBadges task={task} nameOf={nameOf} />
         <span className="task-meta muted small">
           <span className="task-owner" title={t('tasks.ownerHint')}>
-            <UserIcon /> {nameOf(task.staffId) ?? t('tasks.noOwner')}
+            {/* Quem executa (Fazendo) e quem fez e aguarda conferência (Revisão): o retrato do responsável no lugar do ícone; nas outras colunas, o ícone. */}
+            {ownerFace(task) ?? <UserIcon />} {nameOf(task.staffId) ?? t('tasks.noOwner')}
           </span>
           {task.requestedBy && ` · ${t('tasks.requestedBy', { name: nameOf(task.requestedBy) ?? task.requestedBy })}`}
           {costOf(task) && ` · ${costOf(task)}`} · {formatAgo(now - Date.parse(task.updatedAt))}
