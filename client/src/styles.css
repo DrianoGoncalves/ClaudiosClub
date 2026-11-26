@@ -1017,6 +1017,7 @@ textarea.q-field { resize: vertical; }
 .task-badge.tone-done { color: var(--tone-ink); }
 .task-badge.tone-error { color: var(--tone-ink); }
 /* Revisão automática ligada: olho + quem revisa (+ rodadas), discreto como a branch. */
+.task-reviewer > svg { flex: none; }
 .task-reviewer { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: var(--fs-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Revisão automática do quadro: recolhida, com o estado no título; liga/desliga e responsável por dentro. */
 .board-review { flex: none; }
