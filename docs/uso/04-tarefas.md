@@ -10,6 +10,14 @@ Tarefa é um pedido de trabalho para um funcionário. Cada tarefa tem uma conver
 - Fecha pelo **×** ou com Esc. Com um cartão aberto, Esc fecha só o cartão.
 - No cabeçalho: **Pausar projeto** (ao lado do título; veja **Pausar o projeto**), **Agendamentos** (ver 05) e **Nova tarefa**.
 
+## Métricas do projeto
+
+- No painel do projeto, aba **Métricas** (entre Equipe e Ferramentas).
+- Filtro de período: **Hoje**, **7 dias** (padrão), **1 mês** ou **Tudo**.
+- Números: **Feitas**, **Assertividade** (% das entregas aprovadas na primeira revisão, sem reprovação), **Reprovações**, **Canceladas**, **Abertas agora** (não depende do período) e **Economia da equipe** (US$, quando há conversa com preço).
+- Três tabelas: **Quem mais executou** (feitas, de primeira, assertividade), **Quem mais revisou** (revisões) e **Quem mais economizou** (US$ e %).
+- Não há atualização automática: troque o período ou reabra a aba para reler.
+
 ## Card = código
 
 O quadro mostra só **trabalho de código**: um card é uma entrega em arquivos do projeto, e é isso que vai para revisão.
