@@ -230,6 +230,32 @@ async function diffNames(dir: string, args: string[]): Promise<string[]> {
   return out.split('\0').filter(Boolean);
 }
 
+/**
+ * A worktree do card está na entrega (`end`) ou só andou por merges da base depois dela? É o que a própria `mergeCard` deixa quando uma tentativa traz o principal e os testes estouram o tempo: a
+ * retentativa não pode ler isso como edição do card. Vale quando cada commit de `end` até o HEAD que o principal ainda não tem é um merge de dois pais em cadeia a partir de `end`, o segundo pai
+ * já está no principal (`mainHead`) e a árvore do merge é a do merge limpo dos dois pais (sem conflito resolvido à mão nem mudança escondida nele). Qualquer outro commit, ou git que não consiga
+ * dizer, é mudança do card: false (fail closed).
+ */
+async function onlyBaseAfter(dir: string, end: string, mainHead: string): Promise<boolean> {
+  const sha = async (rev: string) => (await git(dir, ['rev-parse', '--verify', rev])).trim();
+  try {
+    if ((await sha('HEAD')) === (await sha(end))) return true;
+    const own = (await git(dir, ['rev-list', '--parents', `${end}..HEAD`, `^${mainHead}`])).split(/\r?\n/).filter(Boolean).map((l) => l.trim().split(' '));
+    const chain = new Set([await sha(end), ...own.map(([c]) => c!)]);
+    for (const [commit, ...parents] of own) {
+      const [first, second] = parents;
+      if (parents.length !== 2 || !chain.has(first!) || !(await git(dir, ['merge-base', '--is-ancestor', second!, mainHead]).then(() => true, () => false))) return false;
+      // `merge-tree` sai com 1 se há conflito (o git() lança): então ou é o merge limpo, ou não é só a base.
+      const clean = (await git(dir, ['merge-tree', '--write-tree', first!, second!])).split(/\r?\n/)[0]!.trim();
+      if (clean !== (await sha(`${commit}^{tree}`))) return false;
+    }
+    // Todo commit entre a entrega e o HEAD que o principal não tem passou pela conferência (os que ele já tem não são do card).
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Os arquivos que mesclar `end` (o commit da entrega, desta worktree) altera: tudo desde onde o branch saiu do HEAD do principal. Recusa (`CodeError`) se o principal já tem sujo algum deles. */
 async function assertNoCollision(projectPath: string, place: CodePlace, end: string): Promise<void> {
   const mainHead = (await git(projectPath, ['rev-parse', '--verify', 'HEAD']).catch(cannotTell('ler o HEAD do principal'))).trim();
@@ -307,7 +333,7 @@ async function mergeCard(
   if (await git(place.path, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).then(() => true, () => false)) {
     throw new CodeError('a worktree do card está com um merge em andamento: termine o commit dele (git commit) e entregue de novo', 'no-delivery');
   }
-  if ((await dirtyCount(place.path)) || (await parse(place.path, 'HEAD')) !== (await parse(place.path, end))) {
+  if ((await dirtyCount(place.path)) || !(await onlyBaseAfter(place.path, end, await parse(projectPath, 'HEAD')))) {
     throw new CodeError('a worktree do card mudou depois da entrega: entregue de novo antes de mesclar', 'no-delivery');
   }
 
