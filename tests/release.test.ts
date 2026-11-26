@@ -60,6 +60,9 @@ const PROFILES: Record<string, Partial<StaffProfile>> = {
 };
 const as = (staffId: string, projectId = 'p') => ({ staffId, projectId });
 
+const PREPARED_SHA = 'a'.repeat(40);
+const MERGE_SHA = '9'.repeat(40);
+
 /** Um projeto numa pasta temporária, com as tarefas na memória e o git e o gh falsos que anotam cada chamada. */
 async function setup(opts: { tasks?: Task[]; tests?: TestRun | null; typecheck?: TestRun | null; tags?: string[]; merged?: boolean; changed?: string; ci?: CiStatus['state'] } = {}) {
   const dir = await tmp('myco-release-');
@@ -150,6 +153,215 @@ async function setup(opts: { tasks?: Task[]; tests?: TestRun | null; typecheck?:
   };
   return { svc, deps, h, dir, set, file, setMode };
 }
+
+async function setupMerge(mode: ReleaseMode) {
+  const c = await setup();
+  await c.setMode(mode);
+  await c.svc.open('p', { version: '1.5.2', taskIds: ['t-bbbb02'] }, true);
+  c.set('t-bbbb02', 'done');
+  await c.svc.prepare('p', {}, true);
+  await c.svc.settled('p');
+  await c.svc.publish('p', true);
+  const repo = { full_name: 'dono/club' };
+  const remote = {
+    pr: {
+      number: 99, state: 'open', merged: false, mergeable: true as boolean | null,
+      merge_commit_sha: null as string | null, auto_merge: null as object | null, draft: false,
+      base: { ref: 'main', repo }, head: { ref: 'release/1.5.2', repo, sha: PREPARED_SHA },
+    },
+    runs: [{ id: 82, run_number: 2, run_attempt: 3, head_sha: PREPARED_SHA, event: 'pull_request', status: 'completed', pull_requests: [{ number: 99 }] }],
+    jobs: [{ name: 'test', status: 'completed', conclusion: 'success' as string | null }],
+    rules: [] as Array<{ type: string }>,
+    merge: (): void => { markMerged(); },
+    read: (): string => JSON.stringify(remote.pr),
+    check: () => {},
+  };
+  const markMerged = () => { Object.assign(remote.pr, { merged: true, state: 'closed', merge_commit_sha: MERGE_SHA }); };
+  const gh = c.deps.tools.gh;
+  c.deps.tools.gh = async (args, input) => {
+    if (args[0] === 'api') {
+      c.h.gh.push(args);
+      const endpoint = args.at(-1)!;
+      if (endpoint.endsWith('/pulls/99')) return remote.read();
+      if (endpoint.includes('/rules/branches/main?')) return JSON.stringify([remote.rules]);
+      if (endpoint.includes(`/actions/workflows/ci.yml/runs?event=pull_request&head_sha=${PREPARED_SHA}`)) {
+        return JSON.stringify({ total_count: remote.runs.length, workflow_runs: remote.runs });
+      }
+      if (endpoint.endsWith('/actions/runs/82/attempts/3/jobs?per_page=100')) {
+        remote.check();
+        return JSON.stringify({ total_count: remote.jobs.length, jobs: remote.jobs });
+      }
+      throw new Error(`consulta inesperada: ${endpoint}`);
+    }
+    if (args[0] === 'pr' && args[1] === 'merge') {
+      c.h.gh.push(args);
+      remote.merge();
+      return '';
+    }
+    return gh(args, input);
+  };
+  const request = async () => (await c.svc.merge('p', as('gio-1')))!.release!.mergeRequest!;
+  const inbox = () => c.svc.inboxItems(['p'], () => 'Club');
+  const commands = () => c.h.gh.filter((args) => args[0] === 'pr' && args[1] === 'merge');
+  return { ...c, remote, markMerged, request, inbox, commands };
+}
+
+describe('mescla do PR da versão', () => {
+  it('staff-pr pede, aparece na caixa e o dono aprova uma vez pelo id; a tag ainda pede outro ok', async () => {
+    const c = await setupMerge('staff-pr');
+    const request = await c.request();
+    const body = { requestId: request.id };
+    expect(request).toMatchObject({ version: '1.5.2', sha: PREPARED_SHA, by: { staffId: 'gio-1' } });
+    expect(await c.request()).toEqual(request);
+    expect(await c.inbox()).toContainEqual(expect.objectContaining({ id: `routine:release:p:merge-request:${request.id}`, kind: 'routine' }));
+    expect(c.commands()).toEqual([]);
+    for (const decision of ['approve', 'decline'] as const) {
+      await expect(c.svc.decideMerge('p', false, body, decision)).rejects.toMatchObject({ status: 403 });
+    }
+    const [approved, repeated] = await Promise.all([c.svc.decideMerge('p', true, body, 'approve'), c.svc.decideMerge('p', true, body, 'approve')]);
+    expect(approved?.release?.mergeRequest).toBeNull();
+    expect(repeated?.release).toEqual(approved?.release);
+    expect(approved?.release?.mergeLog.at(-1)).toMatchObject({ action: 'merged', by: null, detail: expect.stringMatching(new RegExp(`${MERGE_SHA}.*Giovana.*aprovada por você`)) });
+    expect(await c.inbox()).not.toContainEqual(expect.objectContaining({ id: `routine:release:p:merge-request:${request.id}` }));
+    await expect(c.svc.decideMerge('p', true, body, 'decline')).rejects.toMatchObject({ status: 409 });
+    expect(c.commands()).toHaveLength(1);
+    const tag = await c.svc.tag('p', false, as('gio-1'));
+    expect(tag?.release?.tagRequest?.by.staffId).toBe('gio-1');
+    expect(c.h.git.some((args) => args[0] === 'tag')).toBe(false);
+    await c.svc.tag('p', true);
+    const restarted = new ReleaseService(c.deps);
+    expect((await restarted.decideMerge('p', true, body, 'approve'))?.release).toBeNull();
+    expect(c.commands()).toHaveLength(1);
+  });
+
+  it('recusa repetida preserva um novo pedido e aprovação do id antigo falha', async () => {
+    const c = await setupMerge('staff-pr');
+    const body = { requestId: (await c.request()).id };
+    expect((await c.svc.decideMerge('p', true, body, 'decline'))?.release?.mergeRequest).toBeNull();
+    expect(await c.inbox()).not.toContainEqual(expect.objectContaining({ id: `routine:release:p:merge-request:${body.requestId}` }));
+    const next = await c.request();
+    expect(next.id).not.toBe(body.requestId);
+    expect((await c.svc.decideMerge('p', true, body, 'decline'))?.release?.mergeRequest).toEqual(next);
+    await expect(c.svc.decideMerge('p', true, body, 'approve')).rejects.toMatchObject({ status: 409 });
+    expect(c.commands()).toEqual([]);
+  });
+
+  it('staff-all mescla com argumentos fixos e avisa o dono', async () => {
+    const c = await setupMerge('staff-all');
+    const result = await c.svc.merge('p', as('gio-1'));
+    expect(result?.release?.mergeLog.at(-1)).toMatchObject({ action: 'merged', by: { staffId: 'gio-1' }, detail: expect.stringContaining(MERGE_SHA) });
+    expect(c.commands()).toEqual([['pr', 'merge', '99', '-R', 'github.com/dono/club', '--merge', '--match-head-commit', PREPARED_SHA]]);
+    expect(await c.inbox()).toContainEqual(expect.objectContaining({ summary: expect.stringMatching(/mesclado em main, executada por Giovana/) }));
+  });
+
+  it('recusa manual, conversa de outro projeto, ficha sem permissão e autonomia insuficiente', async () => {
+    const c = await setupMerge('manual');
+    await expect(c.svc.merge('p', as('gio-1'))).rejects.toThrow(/publicação manual/);
+    await c.setMode('staff-all');
+    await expect(c.svc.merge('p', as('gio-1', 'outro'))).rejects.toThrow(/token da conversa/);
+    await expect(c.svc.merge('p', as('off-1'))).rejects.toThrow(/não tem a permissão/);
+    await expect(c.svc.merge('p', as('edi-1'))).rejects.toThrow(/autonomia auto/);
+    expect(c.commands()).toEqual([]);
+  });
+
+  it.each([
+    ['origem do PR', (r) => { r.pr.head.ref = 'outra'; }, /release\/1\.5\.2 para main/],
+    ['destino do PR', (r) => { r.pr.base.ref = 'master'; }, /para main/],
+    ['repositório do head', (r) => { r.pr.head.repo = { full_name: 'outro/club' }; }, /repositório do projeto/],
+    ['head alterado', (r) => { r.pr.head.sha = 'c'.repeat(40); }, /SHA preparado/],
+    ['conflito', (r) => { r.pr.mergeable = false; }, /conflito/],
+    ['estado de conflito desconhecido', (r) => { r.pr.mergeable = null; }, /ainda não confirmou/],
+    ['PR fechado', (r) => { r.pr.state = 'closed'; }, /já está fechado/],
+    ['PR já mesclado', (r) => { r.merge(); }, /já foi mesclado/],
+    ['fila que escolhe o método de mescla', (r) => { r.rules = [{ type: 'merge_queue' }]; }, /fila de mescla/],
+    ['CI pendente', (r) => { r.runs[0]!.status = 'in_progress'; r.jobs = []; }, /pendente/],
+    ['job ausente', (r) => { r.jobs = []; }, /job test ausente/],
+    ['CI de outro PR', (r) => { r.runs[0]!.pull_requests[0]!.number = 100; }, /job test ausente/],
+    ['job neutro', (r) => { r.jobs[0]!.conclusion = 'neutral'; }, /neutral/],
+    ['job pulado', (r) => { r.jobs[0]!.conclusion = 'skipped'; }, /skipped/],
+    ['job falhou', (r) => { r.jobs[0]!.conclusion = 'failure'; }, /failure/],
+    ['job pendente', (r) => { r.jobs[0]!.status = 'queued'; r.jobs[0]!.conclusion = null; }, /queued/],
+    ['falha na leitura de CI', (r) => { r.check = () => { throw new Error('sem acesso'); }; }, /não consegui confirmar o job test/],
+  ] as Array<[string, (r: Awaited<ReturnType<typeof setupMerge>>['remote']) => void, RegExp]>)('recusa %s', async (_case, change, reason) => {
+    const c = await setupMerge('staff-all');
+    change(c.remote);
+    await expect(c.svc.merge('p', as('gio-1'))).rejects.toThrow(reason);
+    expect(c.commands()).toEqual([]);
+  });
+
+  it('revalida autorização quando o portão ou a ficha muda durante a consulta do GitHub', async () => {
+    const c = await setupMerge('staff-all');
+    c.remote.check = () => { c.h.mode = 'staff-pr'; };
+    await expect(c.svc.merge('p', as('gio-1'))).rejects.toMatchObject({ status: 403 });
+    const { id } = await c.request();
+    c.remote.check = () => { c.deps.readProfile = async () => null; };
+    await expect(c.svc.decideMerge('p', true, { requestId: id }, 'approve')).rejects.toThrow(/não tem a permissão/);
+    expect(c.commands()).toEqual([]);
+  });
+
+  it('invalida o pedido quando o head remoto muda durante a checagem do CI', async () => {
+    const c = await setupMerge('staff-pr');
+    const { id } = await c.request();
+    c.remote.check = () => { c.remote.pr.head.sha = 'c'.repeat(40); };
+    await expect(c.svc.decideMerge('p', true, { requestId: id }, 'approve')).rejects.toThrow(/SHA preparado/);
+    expect((await c.svc.state('p'))?.mergeRequest).toBeNull();
+    expect(c.commands()).toEqual([]);
+  });
+
+  it('reconcilia timeout que mesclou mesmo após reiniciar e não repete o comando', async () => {
+    const c = await setupMerge('staff-pr');
+    const body = { requestId: (await c.request()).id };
+    c.remote.merge = () => {
+      c.markMerged();
+      c.remote.read = () => { throw new Error('sem acesso'); };
+      throw new Error('timeout');
+    };
+    await expect(c.svc.decideMerge('p', true, body, 'approve')).rejects.toMatchObject({ status: 409 });
+    c.remote.read = () => JSON.stringify(c.remote.pr);
+    const restarted = new ReleaseService(c.deps);
+    const recovered = await restarted.decideMerge('p', true, body, 'approve');
+    expect(recovered?.release?.mergeRequest).toBeNull();
+    expect(recovered?.release?.mergeLog.at(-1)?.detail).toContain(MERGE_SHA);
+    expect(c.commands()).toHaveLength(1);
+  });
+
+  it('depois de falha com PR aberto, uma nova tentativa consulta o PR antes de executar', async () => {
+    const c = await setupMerge('staff-all');
+    c.remote.merge = () => { throw new Error('comando falhou'); };
+    await expect(c.svc.merge('p', as('gio-1'))).rejects.toThrow(/comando falhou/);
+    const calls = c.h.gh.length;
+    c.remote.merge = c.markMerged;
+    await c.svc.merge('p', as('gio-1'));
+    expect(c.h.gh[calls]?.at(-1)).toBe('repos/dono/club/pulls/99');
+    expect(c.commands()).toHaveLength(2);
+  });
+
+  it('voltar a manual limpa o pedido da versão e da caixa', async () => {
+    const c = await setupMerge('staff-pr');
+    const { id } = await c.request();
+    await c.setMode('manual');
+    expect((await c.svc.state('p'))?.mergeRequest).toBeNull();
+    expect(await c.inbox()).not.toContainEqual(expect.objectContaining({ id: `routine:release:p:merge-request:${id}` }));
+    await c.setMode('staff-pr');
+    await expect(c.svc.decideMerge('p', true, { requestId: id }, 'approve')).rejects.toMatchObject({ status: 409 });
+    expect(c.commands()).toEqual([]);
+  });
+
+  it.each(['version', 'sha', 'pr'] as const)('invalida o pedido quando muda %s', async (field) => {
+    const c = await setupMerge('staff-pr');
+    const { id } = await c.request();
+    const json = JSON.parse(await fs.readFile(c.file, 'utf8'));
+    if (field === 'version') json.release.version = '1.5.3';
+    if (field === 'sha') json.release.prepared.sha = 'c'.repeat(40);
+    if (field === 'pr') json.release.published.pr = 'https://github.com/dono/club/pull/100';
+    await fs.writeFile(c.file, JSON.stringify(json));
+    const restarted = new ReleaseService(c.deps);
+    expect((await restarted.state('p'))?.mergeRequest).toBeNull();
+    expect(await restarted.inboxItems(['p'], () => 'Club')).not.toContainEqual(expect.objectContaining({ id: `routine:release:p:merge-request:${id}` }));
+    await expect(restarted.decideMerge('p', true, { requestId: id }, 'approve')).rejects.toMatchObject({ status: 409 });
+    expect(c.commands()).toEqual([]);
+  });
+});
 
 describe('ReleaseService', () => {
   it('abrir: só pela tela, número livre, só pendentes; puxa a bloqueadora, cria o card de manual em Aguardar e grava', async () => {

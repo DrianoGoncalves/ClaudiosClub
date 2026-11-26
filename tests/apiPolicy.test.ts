@@ -21,6 +21,7 @@ describe('POST de funcionário pela API (lista fechada)', () => {
       '/api/projects/p1/tasks/t-1a2b3c',
       // Decidir o plano do card que pediu (t-5a9ef6): a rota exige o token e `decidePlan` confere quem pediu.
       '/api/projects/p1/tasks/t-1a2b3c/plan',
+      '/api/projects/p1/release/merge',
     ]) {
       expect(staffMayPost(p), p).toBe(true);
     }
@@ -57,6 +58,8 @@ describe('POST de funcionário pela API (lista fechada)', () => {
       '/api/projects/p1/tasks/t1/answer/extra',
       '/api/projects/p1/tasks/t1/plan/extra',
       '/api/projects/p1/tasks/t1/plan/',
+      '/api/projects/p1/release/merge/approve',
+      '/api/projects/p1/release/merge/decline',
       '/api/server/restart',
       '/api/rota-nova',
       // Sem truque de prefixo ou sufixo.
@@ -67,6 +70,13 @@ describe('POST de funcionário pela API (lista fechada)', () => {
       expect(staffMayPost(p), p).toBe(false);
     }
   });
+});
+
+it('restringe a mescla da sandbox ao projeto do token e deixa as decisões para o navegador', () => {
+  expect(sandboxVerdict('POST', '/api/projects/p1/release/merge', 'p1')).toBeNull();
+  expect(sandboxVerdict('POST', '/api/projects/p2/release/merge', 'p1')).toMatchObject({ status: 403 });
+  expect(sandboxVerdict('POST', '/api/projects/p1/release/merge/approve', 'p1')).toMatchObject({ status: 403 });
+  expect(sandboxVerdict('POST', '/api/projects/p1/release/merge/decline', 'p1')).toMatchObject({ status: 403 });
 });
 
 describe('sandbox do Codex: editar tarefa que ainda não começou', () => {

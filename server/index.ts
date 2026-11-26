@@ -762,7 +762,7 @@ const tasks = new TaskService({
   flow: flowPolicies,
   budgets: new TaskBudgets(path.join(MYCO_HOME, 'task-budgets')),
 });
-// Versão com escopo (ver server/release.ts): o git e o gh sem hooks do projeto e com ambiente controlado, como o MCP de git; push e tag só pelos botões do dono.
+// Versão com escopo (ver server/release.ts): o git e o gh sem hooks do projeto e com ambiente controlado, como o MCP de git.
 const releaseHooks = path.join(MYCO_HOME, 'run', 'release-nohooks');
 const releaseTools: ReleaseDeps['tools'] = (() => {
   const t = createSafeTools({ hooksDir: releaseHooks });
@@ -1813,7 +1813,7 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   // A política de fluxo do projeto (ver server/flowPolicy.ts e FLOW_PRESETS em shared/model.ts): `{ mode, plan, completion, commit, source, completionChosen }`. Ler é livre; gravar só pela tela
   // (preset `{ mode }` ou portões `{ plan, completion, commit }`, que gravam 'custom'): o serviço responde 403 a quem não é a tela e o funcionário nem tem este POST na lista de apiPolicy.ts.
   ['GET', new RegExp(`^/api/projects/${ID}/flow-policy$`), ({ params: [id] }) => tasks.flowPolicy(id!)],
-  // Com o portão `publish` de volta a "só você", o pedido de tag pendente de um funcionário é recusado na hora (ver ReleaseService.publishModeChanged).
+  // Com o portão `publish` de volta a "só você", os pedidos pendentes de funcionários são recusados (ver ReleaseService.publishModeChanged).
   ['POST', new RegExp(`^/api/projects/${ID}/flow-policy$`), ({ params: [id], body, fromBrowser }) => tasks.setFlowPolicy(id!, body, fromBrowser).then(async (policy) => {
     if (policy) await releases.publishModeChanged(id!, publishOf(policy));
     return policy;
@@ -1857,6 +1857,9 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   // Publicar e criar a tag: a tela, ou o funcionário com "Pode versionar e fazer deploy" conforme o modo do projeto (o serviço confere o token, a permissão, a autonomia e o modo; as duas
   // rotas estão em STAFF_POSTS, apiPolicy.ts). Quem executa o git é sempre o servidor.
   ['POST', new RegExp(`^/api/projects/${ID}/release/publish$`), ({ params: [id], fromBrowser, caller }) => releases.publish(id!, fromBrowser, caller)],
+  ['POST', new RegExp(`^/api/projects/${ID}/release/merge$`), ({ params: [id], caller }) => releases.merge(id!, caller)],
+  ['POST', new RegExp(`^/api/projects/${ID}/release/merge/approve$`), ({ params: [id], fromBrowser, body }) => releases.decideMerge(id!, fromBrowser, body, 'approve')],
+  ['POST', new RegExp(`^/api/projects/${ID}/release/merge/decline$`), ({ params: [id], fromBrowser, body }) => releases.decideMerge(id!, fromBrowser, body, 'decline')],
   ['POST', new RegExp(`^/api/projects/${ID}/release/tag$`), ({ params: [id], body, fromBrowser, caller }) => releases.tag(id!, fromBrowser, caller, body)],
   // Status do CI do GitHub (ver server/ciStatus.ts): só sob demanda (a tela pede ao abrir a versão, o histórico ou o cartão, e em intervalo longo enquanto roda); o servidor guarda e
   // consulta cada commit no máximo uma vez por minuto enquanto roda. Sempre o repositório do origin do projeto; o token do `gh` nunca sai do servidor.

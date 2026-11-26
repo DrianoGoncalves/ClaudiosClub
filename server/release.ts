@@ -1,7 +1,8 @@
 import { promises as fs } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { z } from 'zod';
-import type { CiStatus } from '../shared/ci';
+import { parsePrUrl, type CiStatus } from '../shared/ci';
 import type { InboxItem, StaffProfile, Task, TestRun } from '../shared/model';
 import {
   expandScope,
@@ -15,6 +16,8 @@ import {
   type ReleaseHistory,
   type ReleaseHistoryEntry,
   type ReleaseLogEntry,
+  type ReleaseMergeLogEntry,
+  type ReleaseMergeRequest,
   type ReleaseMode,
   type ReleaseProof,
   type ReleaseState,
@@ -27,9 +30,8 @@ import { assertSafeConfig, githubRepoOf, isProtectedBranch, validBranchName, wit
 // Versão com escopo (substitui, na tela, a pausa de versão com prazo). O dono escolhe as tarefas pendentes que entram (as bloqueadoras abertas vêm junto). Enquanto a
 // versão está aberta, só as tarefas dela (e os hotfixes) saem da fila e mesclam (`scope`, que o TaskService pergunta em `takeNextFrom`, `start` e `merge`); as de fora esperam.
 // Quando todas ficam prontas, a rotina (`sweep`) prepara sozinha: provas (checagem de tipos e testes relacionados aos arquivos da versão), número novo no package.json e
-// no lock e o commit local "Versão X". Daí a fila volta. Publicar (push do commit para `release/<versão>` e o PR) e criar a tag (depois da mescla do PR, que é sempre do dono)
-// são do dono, ou do funcionário com "Pode versionar e fazer deploy" conforme o portão `publish` da política de fluxo do projeto (server/flowPolicy.ts). Quem executa é sempre
-// este servidor, com as travas do myco-git (só origin no GitHub, nunca a branch padrão nem force, sem hooks); o funcionário só pede pela API.
+// no lock e o commit local "Versão X". Daí a fila volta. Publicar o PR, mesclá-lo e criar a tag são ações distintas, regidas pelo portão `publish` (server/flowPolicy.ts).
+// O servidor faz o push para release/<versão>, mescla pelo GitHub e envia a tag, com ferramentas de ambiente controlado e sem hooks.
 //
 // Estado e avisos em `~/.myco/releases/<projeto>.json`: fora do projeto, como a política de fluxo, porque o `<projeto>/.myco` o agente consegue editar (e um escopo, uma preparação
 // ou um link de PR forjados mudariam o que é publicado); a ficha nega a escrita. Lido uma vez e guardado na memória; só este serviço grava. O progresso é derivado das tarefas
@@ -48,6 +50,15 @@ const PR_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,
 const ID = z.string().regex(/^t-[0-9a-z]{4,20}$/);
 const VERSION = z.string().trim().refine((v) => !!parseVersion(v), 'versão no formato X.Y.Z (ex.: 1.5.2)');
 const ACTOR = z.object({ staffId: z.string().max(40), name: z.string().max(100) });
+const SHA = z.string().regex(/^[0-9a-f]{40}$/);
+const MERGE_ID = z.string().uuid();
+const MergeTargetSchema = z.object({ version: VERSION, openedAt: z.string().datetime(), pr: z.string().regex(PR_URL), sha: SHA });
+const MergeRequestSchema = MergeTargetSchema.extend({ id: MERGE_ID, at: z.string(), by: ACTOR });
+const MergeAttemptSchema = MergeTargetSchema.extend({ requester: ACTOR, executor: ACTOR.nullable(), requestId: MERGE_ID.nullable() });
+const MergeDecisionSchema = z.object({ id: MERGE_ID, action: z.enum(['approve', 'decline']) });
+type MergeTarget = z.infer<typeof MergeTargetSchema>;
+type MergeAttempt = z.infer<typeof MergeAttemptSchema>;
+type MergeDecision = z.infer<typeof MergeDecisionSchema>;
 /** Quanto o registro guarda e quanto o aviso fica na caixa se você não o dispensar. */
 const LOG_MAX = 100;
 const NOTICE_KEEP_MS = 7 * 24 * 60 * 60_000;
@@ -70,6 +81,8 @@ const StateSchema = z.object({
     .default(null),
   prepareError: z.object({ at: z.string(), message: z.string().max(2000), testsOutput: z.string().max(8000).optional() }).nullable().default(null),
   published: z.object({ at: z.string(), branch: z.string().max(200), pr: z.string().regex(PR_URL), by: ACTOR.nullable().default(null) }).nullable().default(null),
+  mergeRequest: MergeRequestSchema.nullable().default(null),
+  mergeLog: z.array(z.object({ at: z.string(), action: z.enum(['merge-requested', 'merge-declined', 'merged']), by: ACTOR.nullable(), detail: z.string().max(500).optional() })).max(LOG_MAX).default([]),
   tagRequest: z.object({ at: z.string(), by: ACTOR }).nullable().default(null),
   log: z
     .array(z.object({ at: z.string(), action: z.string().max(40), by: ACTOR.nullable(), detail: z.string().max(500).optional() }))
@@ -85,10 +98,14 @@ interface Notice {
 interface Stored {
   release: ReleaseState | null;
   notices: Notice[];
+  mergeAttempt: MergeAttempt | null;
+  mergeDecisions: MergeDecision[];
 }
 const StoredSchema = z.object({
   release: StateSchema.nullable().default(null),
   notices: z.array(z.object({ at: z.string(), text: z.string().max(500) })).max(NOTICE_MAX).default([]),
+  mergeAttempt: MergeAttemptSchema.nullable().default(null),
+  mergeDecisions: z.array(MergeDecisionSchema).max(LOG_MAX).default([]),
 });
 const PROJECT_FILE_ID = /^[A-Za-z0-9-]{1,100}$/;
 
@@ -107,6 +124,40 @@ const ScopeBody = z.object({
 const PrepareBody = z.object({ skipTests: z.boolean().default(false) });
 /** `force`: criar a tag com o status do CI indisponível (só você; CI vermelho ou rodando nunca passa). */
 const TagBody = z.object({ force: z.boolean().default(false) });
+const MergeDecisionBody = z.object({ requestId: MERGE_ID });
+
+const PullSchema = z.object({
+  number: z.number().int(),
+  state: z.enum(['open', 'closed']),
+  merged: z.boolean(),
+  mergeable: z.boolean().nullable(),
+  merge_commit_sha: SHA.nullable(),
+  auto_merge: z.object({}).nullable(),
+  draft: z.boolean(),
+  base: z.object({ ref: z.string(), repo: z.object({ full_name: z.string() }) }),
+  head: z.object({ ref: z.string(), sha: SHA, repo: z.object({ full_name: z.string() }).nullable() }),
+});
+const WorkflowRuns = z.object({
+  total_count: z.number().int().nonnegative(),
+  workflow_runs: z.array(z.object({
+    id: z.number().int().positive(), run_number: z.number().int(), run_attempt: z.number().int().positive(),
+    head_sha: SHA, event: z.string(), status: z.string(), pull_requests: z.array(z.object({ number: z.number().int() })),
+  })),
+});
+const WorkflowJobs = z.object({
+  total_count: z.number().int().nonnegative(),
+  jobs: z.array(z.object({ name: z.string(), status: z.string(), conclusion: z.string().nullable() })),
+});
+const BranchRules = z.array(z.array(z.object({ type: z.string() })));
+
+function matchesMergeTarget(st: ReleaseState | null, target: MergeTarget): boolean {
+  return !!st && st.version === target.version && st.openedAt === target.openedAt && st.published?.pr === target.pr && st.prepared?.sha === target.sha;
+}
+
+function currentMergeRequest(st: ReleaseState | null): ReleaseMergeRequest | null {
+  const request = st?.mergeRequest;
+  return request && matchesMergeTarget(st, request) ? request : null;
+}
 
 /** As provas da preparação. `files` = os arquivos de código da versão (null = rodar a suíte inteira). Cada uma: null = o projeto não tem. */
 export type ProofRunner = (dir: string, files: string[] | null) => Promise<{ typecheck: TestRun | null; tests: TestRun | null }>;
@@ -137,6 +188,7 @@ export interface ReleaseDeps {
 
 /** Quem chama pela API (o token da conversa). */
 type CallerLike = { staffId: string | null; projectId: string } | null;
+type MergeAuthorization = { request: ReleaseMergeRequest } | { caller: CallerLike; executor: NonNullable<ReleaseActor> };
 
 const parse = <T>(schema: z.ZodType<T>, body: unknown): T => {
   const r = schema.safeParse(body ?? {});
@@ -203,7 +255,7 @@ export class ReleaseService {
     const had = this.stored.get(projectId);
     if (had) return had;
     const found = (await this.readJson(this.fileOf(projectId), StoredSchema)) as Stored | null;
-    const s = found ?? { release: null, notices: [] };
+    const s = found ?? { release: null, notices: [], mergeAttempt: null, mergeDecisions: [] };
     this.stored.set(projectId, s);
     return s;
   }
@@ -211,11 +263,13 @@ export class ReleaseService {
   private async persist(projectId: string, next: Stored): Promise<void> {
     const cut = this.now().getTime() - NOTICE_KEEP_MS;
     const trimmed: Stored = {
-      release: next.release ? { ...next.release, log: next.release.log.slice(-LOG_MAX) } : null,
+      release: next.release ? { ...next.release, mergeRequest: currentMergeRequest(next.release), log: next.release.log.slice(-LOG_MAX), mergeLog: next.release.mergeLog.slice(-LOG_MAX) } : null,
       notices: next.notices.filter((n) => Date.parse(n.at) > cut).slice(-NOTICE_MAX),
+      mergeAttempt: next.mergeAttempt && matchesMergeTarget(next.release, next.mergeAttempt) ? next.mergeAttempt : null,
+      mergeDecisions: next.mergeDecisions.slice(-LOG_MAX),
     };
     const file = this.fileOf(projectId);
-    if (!trimmed.release && !trimmed.notices.length) await fs.rm(file, { force: true });
+    if (!trimmed.release && !trimmed.notices.length && !trimmed.mergeDecisions.length) await fs.rm(file, { force: true });
     else {
       await fs.mkdir(path.dirname(file), { recursive: true });
       await writeAtomic(file, JSON.stringify(trimmed, null, 2) + '\n');
@@ -225,14 +279,15 @@ export class ReleaseService {
 
   /** A versão aberta do projeto (null = nenhuma). */
   async state(projectId: string): Promise<ReleaseState | null> {
-    return (await this.load(projectId)).release;
+    const st = (await this.load(projectId)).release;
+    return st && st.mergeRequest && !currentMergeRequest(st) ? { ...st, mergeRequest: null } : st;
   }
 
   private async save(projectId: string, next: ReleaseState | null): Promise<void> {
     await this.persist(projectId, { ...(await this.load(projectId)), release: next });
   }
 
-  private entry(action: ReleaseLogEntry['action'], by: ReleaseActor, detail?: string): ReleaseLogEntry {
+  private entry<Action extends ReleaseLogEntry['action'] | ReleaseMergeLogEntry['action']>(action: Action, by: ReleaseActor, detail?: string) {
     return { at: this.now().toISOString(), action, by, ...(detail && { detail: detail.slice(0, 500) }) };
   }
 
@@ -243,7 +298,7 @@ export class ReleaseService {
 
   /** Um aviso de fora da versão para a mesma caixa (o deploy como código, ver server/deploy.ts). */
   addNotice(projectId: string, text: string): Promise<void> {
-    return this.notify(projectId, text.slice(0, 500));
+    return this.locked(projectId, () => this.notify(projectId, text.slice(0, 500)));
   }
 
   /** Um aviso para a caixa (publicação, pedido de tag, preparação). Falha ao gravar não derruba quem avisou. */
@@ -265,7 +320,8 @@ export class ReleaseService {
     const mode = await this.mode(projectId);
     const st = await this.state(projectId);
     if (!st) return { release: null, mode, tasks: [], done: 0, total: 0, ready: false, preparing: false };
-    return { release: st, mode, ...releaseProgress(await this.deps.readTasks(dir), st), preparing: this.preparing.has(projectId) };
+    const release = mode === 'manual' && st.mergeRequest ? { ...st, mergeRequest: null } : st;
+    return { release, mode, ...releaseProgress(await this.deps.readTasks(dir), st), preparing: this.preparing.has(projectId) };
   }
 
   /**
@@ -274,25 +330,34 @@ export class ReleaseService {
    */
   private async actor(projectId: string, fromBrowser: boolean, caller: CallerLike): Promise<ReleaseActor> {
     if (fromBrowser) return null;
+    const by = await this.publishingStaff(projectId, caller);
+    if ((await this.mode(projectId)) === 'manual') throw new ReleaseError(403, 'neste projeto só o usuário publica a versão (política de fluxo: publicação manual); ele muda na página da versão');
+    return by;
+  }
+
+  private async publishingStaff(projectId: string, caller: CallerLike): Promise<NonNullable<ReleaseActor>> {
     const me = caller?.staffId;
     if (!me || caller.projectId !== projectId) throw new ReleaseError(403, 'só você, pelo Claudio’s Club, ou o funcionário com a permissão “Pode versionar e fazer deploy”, com o token da conversa dele (x-myco-token), publica a versão');
     const profile = await this.deps.readProfile(projectId, me).catch(() => null);
     if (!profile?.canRelease) throw new ReleaseError(403, 'a sua ficha não tem a permissão “Pode versionar e fazer deploy”: peça ao usuário para ligá-la');
     if (profile.autonomy !== 'auto' && profile.autonomy !== 'bypassPermissions') throw new ReleaseError(403, 'publicar exige autonomia auto ou sem travas na ficha (a mesma regra do push do myco-git); o usuário muda na ficha');
-    if ((await this.mode(projectId)) === 'manual') throw new ReleaseError(403, 'neste projeto só o usuário publica a versão (política de fluxo: publicação manual); ele muda na página da versão');
     return { staffId: me, name: profile.name.slice(0, 100) };
   }
 
   /**
-   * A política de fluxo mudou (o portão `publish`, pela rota `flow-policy`): voltar a `manual` é o "desligar agora". Vale para o próximo pedido, e o pedido de tag pendente de um funcionário é
-   * recusado. Falha não desfaz a política (já gravada).
+   * Voltar a `manual` recusa os pedidos pendentes de funcionários. Falha não desfaz a política (já gravada).
    */
   async publishModeChanged(projectId: string, mode: ReleaseMode): Promise<void> {
     if (mode !== 'manual') return;
     await this.locked(projectId, async () => {
       const st = await this.state(projectId);
-      if (st?.tagRequest) await this.save(projectId, { ...st, tagRequest: null, log: [...st.log, this.entry('tag-declined', null, 'publicação por funcionários desligada')] });
-    }).catch((err) => this.log(`pedido de tag de ${projectId} não recusado: ${firstLine(err)}`));
+      if (!st?.tagRequest && !st?.mergeRequest) return;
+      const reason = 'publicação por funcionários desligada';
+      const log = [...st.log];
+      if (st.tagRequest) log.push(this.entry('tag-declined', null, reason));
+      const mergeLog = st.mergeRequest ? [...st.mergeLog, this.entry('merge-declined', null, reason)] : st.mergeLog;
+      await this.save(projectId, { ...st, tagRequest: null, mergeRequest: null, log, mergeLog });
+    }).catch((err) => this.log(`pedidos de publicação de ${projectId} não recusados: ${firstLine(err)}`));
   }
 
   /** Abre a versão: número livre (sem tag igual), tarefas pendentes do projeto, bloqueadoras abertas junto; o card de manual, se pedido. */
@@ -331,6 +396,8 @@ export class ReleaseService {
         prepared: null,
         prepareError: null,
         published: null,
+        mergeRequest: null,
+        mergeLog: [],
         tagRequest: null,
         log: [this.entry('opened', null, `${ids.length} tarefas`)],
       };
@@ -569,7 +636,7 @@ export class ReleaseService {
         throw new ReleaseError(409, /non-fast-forward|fetch first|rejected/i.test(why) ? `o GitHub já tem ${branch} com outros commits (sem force): ${why}` : `o push falhou: ${why}`);
       }
       // O changelog do PR: os títulos das tarefas da versão (o commit da versão já os leva também).
-      const body = releaseBody(`Versão ${st.version}, publicada por ${who(by)}. A mescla é do dono; depois dela, a tag vX publica a versão.`, await this.changelog(dir, st));
+      const body = releaseBody(`Versão ${st.version}, publicada por ${who(by)}. Depois da mescla, a tag vX publica a versão.`, await this.changelog(dir, st));
       let out: string;
       try {
         out = await withNetworkRetry(() => this.deps.tools.gh(['pr', 'create', '-R', repo, `--head=${branch}`, `--base=${base}`, `--title=Versão ${st.version}`, '--body-file=-'], body));
@@ -580,9 +647,188 @@ export class ReleaseService {
       // O link vai para a tela (href) e volta ao gh como argumento: só o formato de PR do GitHub passa.
       if (!PR_URL.test(pr)) throw new ReleaseError(409, `o push foi feito, mas o gh não devolveu o link do PR: ${pr.slice(0, 200)}`);
       await this.save(projectId, { ...st, published: { at: this.now().toISOString(), branch, pr, by }, log: [...st.log, this.entry('published', by, pr)] });
-      await this.notify(projectId, `versão ${st.version}: PR aberto por ${who(by)} (${pr}); a mescla é sua`);
+      await this.notify(projectId, `versão ${st.version}: PR aberto por ${who(by)} (${pr})`);
     });
     return this.view(projectId);
+  }
+
+  /** O funcionário pede em staff-pr e mescla em staff-all. O pedido pode ser feito enquanto o CI roda. */
+  async merge(projectId: string, caller: CallerLike): Promise<ReleaseView | null> {
+    await this.locked(projectId, async () => {
+      const by = await this.publishingStaff(projectId, caller);
+      const mode = await this.mode(projectId);
+      if (mode === 'manual') throw new ReleaseError(403, 'neste projeto só o usuário mescla a versão (política de fluxo: publicação manual)');
+      const st = await this.state(projectId);
+      if (!st?.published || !st.prepared) throw new ReleaseError(409, 'publique a versão (PR) antes de pedir a mescla');
+      if (!SHA.safeParse(st.prepared.sha).success) throw new ReleaseError(409, 'o SHA preparado da versão é inválido');
+      const target = { version: st.version, openedAt: st.openedAt, pr: st.published.pr, sha: st.prepared.sha };
+      const current = currentMergeRequest(st);
+      if (mode === 'staff-pr') {
+        if (current) return;
+        if (st.mergeLog.some((entry) => entry.action === 'merged')) throw new ReleaseError(409, 'o PR da versão já foi mesclado');
+        const request = { ...target, by, id: randomUUID(), at: this.now().toISOString() };
+        await this.save(projectId, { ...st, mergeRequest: request, mergeLog: [...st.mergeLog, this.entry('merge-requested', by, request.id)] });
+        return;
+      }
+      await this.executeMerge(projectId, target, { caller, executor: by });
+    });
+    return this.view(projectId);
+  }
+
+  /** A página e a caixa decidem o mesmo pedido pelo id exibido. A decisão gravada sobrevive ao fechamento da versão. */
+  async decideMerge(projectId: string, fromBrowser: boolean, body: unknown, action: MergeDecision['action']): Promise<ReleaseView | null> {
+    if (!fromBrowser) throw new ReleaseError(403, 'só você, pelo Claudio’s Club, decide o pedido de mescla');
+    const { requestId } = parse(MergeDecisionBody, body);
+    await this.locked(projectId, async () => {
+      const stored = await this.load(projectId);
+      const decided = stored.mergeDecisions.find((entry) => entry.id === requestId);
+      if (decided?.action === action) return;
+      if (decided) throw new ReleaseError(409, 'este pedido de mescla já recebeu outra decisão');
+      const request = currentMergeRequest(stored.release);
+      if (request?.id !== requestId || (await this.mode(projectId)) === 'manual') throw new ReleaseError(409, 'este pedido de mescla não está mais pendente');
+      if (action === 'approve') {
+        await this.executeMerge(projectId, request, { request });
+        return;
+      }
+      if (stored.mergeAttempt && matchesMergeTarget(stored.release, stored.mergeAttempt)) {
+        const { endpoint, number, repo } = await this.mergeRemote(projectId, request);
+        const pr = await this.readMergePull(projectId, endpoint, number, repo, request);
+        if (await this.reconcileMerge(projectId, request, pr)) throw new ReleaseError(409, 'o PR da versão já foi mesclado');
+        if (pr.auto_merge) throw new ReleaseError(409, 'o GitHub já agendou a mescla do PR');
+      }
+      const st = stored.release!;
+      await this.persist(projectId, {
+        ...stored,
+        release: { ...st, mergeRequest: null, mergeLog: [...st.mergeLog, this.entry('merge-declined', null, `pedido de ${request.by.name} (${request.id})`)] },
+        mergeAttempt: null,
+        mergeDecisions: [...stored.mergeDecisions, { id: requestId, action }],
+      });
+    });
+    return this.view(projectId);
+  }
+
+  private async mergeRemote(projectId: string, target: MergeTarget) {
+    const { repo } = await this.remote(await this.dir(projectId));
+    const slug = repo.slice('github.com/'.length);
+    const pr = parsePrUrl(target.pr);
+    if (!pr || `${pr.owner}/${pr.repo}`.toLowerCase() !== slug.toLowerCase()) return this.invalidateMerge(projectId, 'o PR da versão não pertence ao repositório do origin');
+    return { repo, endpoint: `repos/${slug}`, number: pr.number };
+  }
+
+  private async mergeApi<T>(endpoint: string, schema: z.ZodType<T>, failure: string, flags: string[] = []): Promise<T> {
+    try {
+      const raw = await withNetworkRetry(() => this.deps.tools.gh(['api', '--hostname', 'github.com', ...flags, endpoint]));
+      return schema.parse(JSON.parse(raw));
+    } catch {
+      throw new ReleaseError(409, failure);
+    }
+  }
+
+  private async readMergePull(projectId: string, endpoint: string, number: number, repo: string, target: MergeTarget) {
+    const pr = await this.mergeApi(`${endpoint}/pulls/${number}`, PullSchema, 'não consegui consultar o PR da versão no GitHub');
+    const slug = repo.slice('github.com/'.length).toLowerCase();
+    if (pr.number !== number || pr.base.repo.full_name.toLowerCase() !== slug || pr.head.repo?.full_name.toLowerCase() !== slug) {
+      await this.invalidateMerge(projectId, 'a origem e o destino do PR precisam pertencer ao repositório do projeto');
+    }
+    if (pr.head.ref !== `release/${target.version}` || pr.base.ref !== 'main') await this.invalidateMerge(projectId, `o PR precisa ir de release/${target.version} para main`);
+    if (pr.head.sha !== target.sha) await this.invalidateMerge(projectId, 'o head do PR mudou e não corresponde ao SHA preparado da versão');
+    return pr;
+  }
+
+  private async invalidateMerge(projectId: string, reason: string): Promise<never> {
+    const stored = await this.load(projectId);
+    const st = stored.release;
+    if (st?.mergeRequest || stored.mergeAttempt) await this.persist(projectId, {
+      ...stored,
+      release: st && { ...st, mergeRequest: null, mergeLog: [...st.mergeLog, this.entry('merge-declined', null, reason)] },
+      mergeAttempt: null,
+    });
+    throw new ReleaseError(409, reason);
+  }
+
+  private async checkMergeTest(endpoint: string, number: number, sha: string): Promise<void> {
+    const failure = 'não consegui confirmar o job test do PR no GitHub';
+    const { total_count, workflow_runs } = await this.mergeApi(`${endpoint}/actions/workflows/ci.yml/runs?event=pull_request&head_sha=${sha}&per_page=100`, WorkflowRuns, failure);
+    if (total_count > workflow_runs.length) throw new ReleaseError(409, failure);
+    const run = workflow_runs
+      .filter((r) => r.event === 'pull_request' && r.head_sha === sha && r.pull_requests.some((pr) => pr.number === number))
+      .sort((a, b) => b.run_number - a.run_number)[0];
+    if (!run) throw new ReleaseError(409, 'job test ausente para este PR e SHA');
+    const result = await this.mergeApi(`${endpoint}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`, WorkflowJobs, failure);
+    if (result.total_count > result.jobs.length) throw new ReleaseError(409, failure);
+    const jobs = result.jobs.filter((job) => job.name === 'test');
+    if (!jobs.length && run.status !== 'completed') throw new ReleaseError(409, 'o job test do PR ainda está pendente');
+    if (jobs.length !== 1) throw new ReleaseError(409, 'job test ausente ou ambíguo na execução atual do PR');
+    const job = jobs[0]!;
+    if (job.status !== 'completed' || job.conclusion !== 'success') throw new ReleaseError(409, `o job test do PR precisa concluir com success (${job.conclusion ?? job.status})`);
+  }
+
+  private async reconcileMerge(projectId: string, target: MergeTarget, pr: z.infer<typeof PullSchema>): Promise<boolean> {
+    if (!pr.merged) return false;
+    const stored = await this.load(projectId);
+    const attempt = stored.mergeAttempt;
+    if (!attempt || !matchesMergeTarget(stored.release, attempt)) throw new ReleaseError(409, 'o PR da versão já foi mesclado');
+    const sha = pr.merge_commit_sha;
+    if (!sha) throw new ReleaseError(409, 'o GitHub confirmou a mescla, mas ainda não informou seu SHA');
+    const st = stored.release!;
+    const approval = attempt.executor ? `executada por ${who(attempt.executor)}` : 'aprovada por você';
+    const detail = `${sha}. Pedida por ${who(attempt.requester)} (${attempt.requester.staffId}) e ${approval}.`;
+    const text = `versão ${target.version}: PR #${pr.number} mesclado em main, ${approval} (${sha})`;
+    const mergeDecisions = attempt.requestId ? [...stored.mergeDecisions, { id: attempt.requestId, action: 'approve' as const }] : stored.mergeDecisions;
+    await this.persist(projectId, {
+      ...stored,
+      release: { ...st, mergeRequest: null, mergeLog: [...st.mergeLog, this.entry('merged', attempt.executor, detail)] },
+      mergeAttempt: null,
+      mergeDecisions,
+      notices: [...stored.notices, { at: this.now().toISOString(), text }],
+    });
+    return true;
+  }
+
+  private async executeMerge(projectId: string, target: MergeTarget, auth: MergeAuthorization): Promise<void> {
+    const { endpoint, number, repo } = await this.mergeRemote(projectId, target);
+    const readPull = () => this.readMergePull(projectId, endpoint, number, repo, target);
+    const requireOpen = (pr: z.infer<typeof PullSchema>) => {
+      if (pr.state !== 'open') throw new ReleaseError(409, 'o PR da versão já está fechado');
+      if (pr.mergeable === false) throw new ReleaseError(409, 'o PR da versão tem conflito de mescla');
+      if (pr.mergeable !== true) throw new ReleaseError(409, 'o GitHub ainda não confirmou se o PR pode ser mesclado');
+      if (pr.draft) throw new ReleaseError(409, 'o PR da versão está em rascunho');
+      if (pr.auto_merge) throw new ReleaseError(409, 'o GitHub já agendou a mescla do PR');
+    };
+    const first = await readPull();
+    if (await this.reconcileMerge(projectId, target, first)) return;
+    requireOpen(first);
+    const rules = await this.mergeApi(`${endpoint}/rules/branches/main?per_page=100`, BranchRules, 'não consegui consultar as regras da main no GitHub', ['--paginate', '--slurp']);
+    if (rules.flat().some((rule) => rule.type === 'merge_queue')) throw new ReleaseError(409, 'a main exige uma fila de mescla no GitHub que define o método de mescla');
+    await this.checkMergeTest(endpoint, number, target.sha);
+    const current = await readPull();
+    if (await this.reconcileMerge(projectId, target, current)) return;
+    requireOpen(current);
+
+    const stored = await this.load(projectId);
+    const attempt: MergeAttempt = 'request' in auth
+      ? { ...target, executor: null, requester: auth.request.by, requestId: auth.request.id }
+      : { ...target, executor: auth.executor, requester: auth.executor, requestId: null };
+    await this.persist(projectId, { ...stored, mergeAttempt: attempt });
+    try {
+      const caller = 'request' in auth ? { projectId, staffId: auth.request.by.staffId } : auth.caller;
+      await this.publishingStaff(projectId, caller);
+      const mode = await this.mode(projectId);
+      if (mode === 'manual' || (attempt.requestId === null && mode !== 'staff-all')) throw new ReleaseError(403, 'o portão de publicação mudou antes da mescla. Envie o pedido de novo');
+    } catch (err) {
+      await this.persist(projectId, stored);
+      throw err;
+    }
+    let error: unknown;
+    try {
+      await this.deps.tools.gh(['pr', 'merge', String(number), '-R', repo, '--merge', '--match-head-commit', target.sha]);
+    } catch (err) {
+      error = err;
+    }
+    const after = await readPull();
+    if (await this.reconcileMerge(projectId, target, after)) return;
+    if (error) throw new ReleaseError(409, `a mescla falhou no GitHub: ${firstLine(error)}`);
+    throw new ReleaseError(409, 'o GitHub ainda não confirmou a mescla. Confira o PR antes de tentar de novo');
   }
 
   /**
@@ -639,7 +885,7 @@ export class ReleaseService {
       throw new ReleaseError(409, `não consegui ler o PR: ${firstLine(err)}`);
     }
     const oid = pr.mergeCommit?.oid ?? '';
-    if (pr.state !== 'MERGED' || !/^[0-9a-f]{40}$/.test(oid)) throw new ReleaseError(409, 'o PR ainda não foi mesclado no GitHub (a mescla é sempre do dono)');
+    if (pr.state !== 'MERGED' || !/^[0-9a-f]{40}$/.test(oid)) throw new ReleaseError(409, 'o PR ainda não foi mesclado no GitHub');
     const git = this.deps.tools.git;
     await withNetworkRetry(() => git(dir, ['fetch', '--no-tags', 'origin', base], { timeoutMs: 120_000 })).catch((err) => {
       throw new ReleaseError(409, `não consegui buscar ${base}: ${firstLine(err)}`);
@@ -695,8 +941,7 @@ export class ReleaseService {
   }
 
   /**
-   * Os avisos da caixa (kind `routine`, informativos): o pedido de tag pendente (sai quando você aprova ou recusa) e as publicações e preparações dos últimos 7 dias que você não
-   * dispensou. Custo fixo: tudo vem da memória depois da primeira leitura de cada projeto.
+   * Os pedidos pendentes de tag e mescla e os avisos dos últimos 7 dias. Custo fixo: tudo vem da memória depois da primeira leitura de cada projeto.
    */
   async inboxItems(projectIds: string[], projectName: (projectId: string) => string): Promise<InboxItem[]> {
     const out: InboxItem[] = [];
@@ -705,6 +950,10 @@ export class ReleaseService {
       const s = await this.load(projectId).catch(() => null);
       const st = s?.release;
       const place = { projectId, projectName: projectName(projectId), sessionId: '', staffId: null, name: 'Versão' };
+      const merge = currentMergeRequest(st ?? null);
+      if (merge && (await this.mode(projectId)) !== 'manual') {
+        out.push({ id: `routine:release:${projectId}:merge-request:${merge.id}`, kind: 'routine', ...place, summary: `${merge.by.name} pediu a mescla do PR da versão ${merge.version} em main`, at: merge.at });
+      }
       if (st?.tagRequest) {
         out.push({ id: `routine:release:${projectId}:request`, kind: 'routine', ...place, summary: `${st.tagRequest.by.name} pediu a tag v${st.version}: aprove ou recuse na página da versão (botão Versão do quadro)`, at: st.tagRequest.at });
       }
@@ -715,16 +964,19 @@ export class ReleaseService {
     return out;
   }
 
-  /** Dispensa um aviso (`release:<projeto>:<ms>`). O pedido de tag não se dispensa (sai ao aprovar ou recusar): false. */
+  /** Dispensa um aviso (`release:<projeto>:<ms>`). Os pedidos saem ao aprovar ou recusar. */
   async dismiss(id: string): Promise<boolean> {
     const m = /^release:([A-Za-z0-9-]+):(\d+)$/.exec(id);
     if (!m) return false;
-    const [, projectId, ms] = m;
-    const s = await this.load(projectId!);
-    const kept = s.notices.filter((n) => String(Date.parse(n.at)) !== ms);
-    if (kept.length === s.notices.length) return false;
-    await this.persist(projectId!, { ...s, notices: kept });
-    return true;
+    const projectId = m[1]!;
+    const ms = m[2];
+    return this.locked(projectId, async () => {
+      const s = await this.load(projectId);
+      const kept = s.notices.filter((n) => String(Date.parse(n.at)) !== ms);
+      if (kept.length === s.notices.length) return false;
+      await this.persist(projectId, { ...s, notices: kept });
+      return true;
+    });
   }
 
   /**

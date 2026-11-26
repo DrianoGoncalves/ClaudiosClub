@@ -22,6 +22,20 @@ export interface ReleaseLogEntry {
   detail?: string;
 }
 
+export interface ReleaseMergeLogEntry extends Omit<ReleaseLogEntry, 'action'> {
+  action: 'merge-requested' | 'merge-declined' | 'merged';
+}
+
+export interface ReleaseMergeRequest {
+  id: string;
+  at: string;
+  by: NonNullable<ReleaseActor>;
+  version: string;
+  openedAt: string;
+  pr: string;
+  sha: string;
+}
+
 /** O que `<projeto>/.myco/release.json` guarda: a versão aberta (uma por projeto). Sem arquivo = nenhuma versão aberta. */
 export interface ReleaseState {
   /** "1.5.2" (sem o "v"). */
@@ -39,6 +53,10 @@ export interface ReleaseState {
   prepareError: { at: string; message: string; testsOutput?: string } | null;
   /** Push do commit da versão para `release/<versão>` e o PR para a branch padrão. */
   published: { at: string; branch: string; pr: string; by: ReleaseActor } | null;
+  /** A mescla pedida pelo funcionário em modo staff-pr, à espera do dono. */
+  mergeRequest: ReleaseMergeRequest | null;
+  /** Registro de pedidos, decisões e mescla confirmada no GitHub. */
+  mergeLog: ReleaseMergeLogEntry[];
   /** Um funcionário pediu a tag (modo staff-pr): espera o seu ok. */
   tagRequest: { at: string; by: { staffId: string; name: string } } | null;
   log: ReleaseLogEntry[];
@@ -47,8 +65,8 @@ export interface ReleaseState {
 /**
  * Quem publica no projeto: o portão `publish` da política de fluxo (`FlowGates.publish`, em `~/.myco/flow-policies.json`; só você muda, pela tela):
  * - `manual`: só você (o padrão);
- * - `staff-pr`: o funcionário com "Pode versionar e fazer deploy" publica o PR; a tag pede o seu ok;
- * - `staff-all`: ele publica o PR e a tag sozinho, e você é avisado.
+ * - `staff-pr`: o funcionário com "Pode versionar e fazer deploy" publica o PR; a mescla e a tag pedem seu ok separadamente;
+ * - `staff-all`: ele publica o PR, mescla e cria a tag sozinho, e você é avisado.
  */
 export type ReleaseMode = PublishGate;
 export const RELEASE_MODES: ReleaseMode[] = ['manual', 'staff-pr', 'staff-all'];
