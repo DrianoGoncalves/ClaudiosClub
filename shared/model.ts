@@ -1340,7 +1340,7 @@ export interface TaskAutoMerge {
   since: string;
   /** Desde quando a mescla toca o checkout principal (gravado ANTES de mexer): se o processo cair no meio, o reinício vê o marcador sem execução viva e desfaz o que ficou pela metade. */
   merging?: string;
-  /** Esperando para tentar de novo: o motivo, e quando; `retry` só conta as falhas que se repetem (principal sujo, testes cortados no tempo), com teto. */
+  /** Esperando para tentar de novo: o motivo, e quando; `retry` só conta as falhas que se repetem (testes cortados no tempo, falha de git), com teto. Principal sujo num arquivo da mescla e card aberto no caminho esperam sem `retry` e sem teto. */
   wait?: { why: 'open-card' | 'main-dirty' | 'retry'; detail: string; since: string };
   retry?: RetryState;
   /** A mescla automática parou e só o dono segue (mescla pelo card): o motivo e quando. */
