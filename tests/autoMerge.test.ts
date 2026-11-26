@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { FlowPolicies } from '../server/flowPolicy';
+import { ProjectPauses } from '../server/projectPause';
 import { ensureWorktree } from '../server/staff/worktree';
 import { CodeError, locateCode, mergeCode } from '../server/taskCode';
 import { TaskService, ownAlerts, readTasks } from '../server/tasks';
@@ -80,6 +81,7 @@ async function proj(name: string, opts: { policy?: Policy; tests?: boolean } = {
   git(dir, 'commit', '-qm', 'início');
 
   const policies = new FlowPolicies(path.join(root, `${name}-flow.json`), () => {});
+  const pauses = new ProjectPauses(path.join(root, `${name}-pausas.json`), () => {});
   const people: Record<string, StaffProfile> = { 'ana-1': person('ana-1', 'Ana', true), 'bia-1': person('bia-1', 'Bia', true), 'rev-1': person('rev-1', 'Rui', false) };
   const texts = new Map<string, string>();
   const sent: Array<{ staffId: string; session: string; text: string }> = [];
@@ -101,6 +103,7 @@ async function proj(name: string, opts: { policy?: Policy; tests?: boolean } = {
         told.push(text);
       },
       flow: policies,
+      pauses,
     });
   const svc = mk();
   if (opts.policy === 'auto') await svc.setFlowPolicy('p', { mode: 'auto' }, true);
@@ -149,7 +152,7 @@ async function proj(name: string, opts: { policy?: Policy; tests?: boolean } = {
     (svc as unknown as { mergeSoon(p: string, now: Date): void }).mergeSoon('p', at);
     await svc.mergesSettled();
   };
-  return { dir, svc, mk, policies, texts, sent, told, get, patch, deliver, approve, settle, head, merges, clean, sweep, wts };
+  return { dir, svc, mk, policies, pauses, texts, sent, told, get, patch, deliver, approve, settle, head, merges, clean, sweep, wts };
 }
 
 const notes = (t: Task) => t.history.map((h) => h.note ?? '');
@@ -176,6 +179,33 @@ describe('mescla automática na aprovação', () => {
     expect(p.merges()).toBe(1);
     expect(p.clean()).toBe('');
     expect(probe.max).toBe(1);
+  });
+
+  it('projeto pausado: "Pausar" mescla o aprovado e o leva a Finalizado; "Parar agora" não mescla, e ao retomar a mescla sai', async () => {
+    const p = await proj('pausa-mescla', { policy: 'auto' });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
+    const b = await p.deliver('ana-1', 'Tarefa B', { 'b.txt': 'do B\n' });
+    await p.svc.setPaused('p', true, true);
+    await p.approve(a);
+    await p.settle();
+    expect(await p.get(a.id)).toMatchObject({ status: 'done', merged: { branch: 'myco/ana-1', base: 'main' } });
+    expect(await fs.readFile(path.join(p.dir, 'a.txt'), 'utf8')).toBe('do A\n');
+    expect(p.merges()).toBe(1);
+
+    await p.svc.setPaused('p', true, true, { mode: 'stop' }); // Pausar -> Parar agora: o freio
+    await p.approve(b);
+    await p.settle();
+    await p.svc.tick();
+    await p.settle();
+    expect(await p.get(b.id)).toMatchObject({ status: 'review', autoMerge: expect.objectContaining({ since: expect.any(String) }) });
+    expect(existsSync(path.join(p.dir, 'b.txt'))).toBe(false);
+    expect(p.merges()).toBe(1);
+
+    await p.svc.setPaused('p', false, true);
+    await until(async () => (await p.get(b.id)).status === 'done');
+    await p.settle();
+    expect(await fs.readFile(path.join(p.dir, 'b.txt'), 'utf8')).toBe('do B\n');
+    expect(p.merges()).toBe(2);
   });
 
   it.each(['unchosen', 'none'] as const)('sem escolha explícita (política %s): a aprovação continua pedindo o clique e nada é mesclado', async (policy) => {

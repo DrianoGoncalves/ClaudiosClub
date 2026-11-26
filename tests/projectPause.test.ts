@@ -26,6 +26,8 @@ afterAll(async () => {
 const MIN = 60_000;
 const ago = (min: number) => new Date(Date.now() - min * MIN).toISOString();
 const quiet = () => {};
+/** O corpo de `POST /pause` do "Parar agora" (o freio); sem corpo é "Pausar", que drena. */
+const STOP = { mode: 'stop' } as const;
 
 describe('ProjectPauses: o estado em disco', () => {
   const file = (name: string) => path.join(root, `${name}.json`);
@@ -212,13 +214,14 @@ describe('rotas: só o dono, pelo navegador', () => {
       expect(sandboxVerdict('POST', p, 'p')).toMatchObject({ status: 403 });
     }
     const index = await fs.readFile(path.join(__dirname, '..', 'server', 'index.ts'), 'utf8');
-    expect(index).toMatch(/\['POST', new RegExp\(`\^\/api\/projects\/\$\{ID\}\/pause\$`\), \(\{ params: \[id\], fromBrowser \}\) => tasks\.setPaused\(id!, true, fromBrowser\)\]/);
+    expect(index).toMatch(/\['POST', new RegExp\(`\^\/api\/projects\/\$\{ID\}\/pause\$`\), \(\{ params: \[id\], body, fromBrowser \}\) => tasks\.setPaused\(id!, true, fromBrowser, body\)\]/);
     expect(index).toMatch(/\['POST', new RegExp\(`\^\/api\/projects\/\$\{ID\}\/resume\$`\), \(\{ params: \[id\], fromBrowser \}\) => tasks\.setPaused\(id!, false, fromBrowser\)\]/);
     expect(index).toMatch(/\['GET', new RegExp\(`\^\/api\/projects\/\$\{ID\}\/pause\$`\)/);
     expect(index).toMatch(/deadlineMs: START_DEADLINE_MS, byOwner: true/); // o "Começar" da tela
     expect(index).toMatch(/startTask: \(projectId, taskId\) => tasks\.start\(projectId, taskId, false, \{ byOwner: true \}\)/); // o da extensão
-    // Cada ponto de partida automática pergunta à MESMA pausa: o "continue", o despertador, a retomada de turno, as rotinas e a retomada do reinício.
-    expect(index.match(/paused: projectPaused/g)).toHaveLength(5);
+    // Cada ponto de partida automática pergunta à MESMA pausa: o "continue", o despertador, a retomada de turno e a do reinício perguntam pela conversa (`sessionPaused`, que sabe o modo); as rotinas, por `projectPaused`.
+    expect(index.match(/paused: sessionPaused/g)).toHaveLength(4);
+    expect(index.match(/paused: projectPaused/g)).toHaveLength(1);
     expect(index).toMatch(/pauses: projectPauses,/);
   });
 });
@@ -228,7 +231,7 @@ describe.each<Engine>(['claude', 'codex'])('com o projeto pausado (funcionário 
     const c = await club(`fila-${engine}`, { engine });
     const a = await c.add('A');
     const b = await c.add('B');
-    await c.svc.setPaused('p', true, true);
+    await c.svc.setPaused('p', true, true, STOP);
     // Entram na fila (a API segue aceitando cartões), e esperam.
     await c.svc.start('p', a.id);
     await c.svc.start('p', b.id);
@@ -259,7 +262,7 @@ describe.each<Engine>(['claude', 'codex'])('com o projeto pausado (funcionário 
     const session = (await c.get(a.id)).sessionId!;
     expect(c.works()).toHaveLength(1);
 
-    await c.svc.setPaused('p', true, true);
+    await c.svc.setPaused('p', true, true, STOP);
     await c.turnEnds(session);
     expect(await c.get(a.id)).toMatchObject({ status: 'review', sessionId: session });
     expect(c.works()).toHaveLength(1); // a B não começou
@@ -279,7 +282,7 @@ describe.each<Engine>(['claude', 'codex'])('com o projeto pausado (funcionário 
     const b = await c.add('Outra');
     await c.svc.start('p', a.id);
     await c.svc.start('p', b.id); // Ana ocupada com a Tela: a Outra fica na fila
-    await c.svc.setPaused('p', true, true);
+    await c.svc.setPaused('p', true, true, STOP);
     await c.turnEnds((await c.get(a.id)).sessionId!);
 
     expect(c.reviews()).toHaveLength(1);
@@ -308,7 +311,7 @@ describe.each<Engine>(['claude', 'codex'])('com o projeto pausado (funcionário 
     const c = await club(`revisao-reprova-${engine}`, { engine });
     const t = await c.add('Tela', { reviewerId: 'rev-1' });
     await c.svc.start('p', t.id);
-    await c.svc.setPaused('p', true, true);
+    await c.svc.setPaused('p', true, true, STOP);
     await c.turnEnds((await c.get(t.id)).sessionId!);
     expect(c.reviews()).toHaveLength(1);
 
@@ -331,7 +334,7 @@ describe.each<Engine>(['claude', 'codex'])('com o projeto pausado (funcionário 
     const c = await club(`revisao-perdida-${engine}`, { engine });
     const t = await c.add('Tela', { reviewerId: 'rev-1' });
     await c.svc.start('p', t.id);
-    await c.svc.setPaused('p', true, true);
+    await c.svc.setPaused('p', true, true, STOP);
     await c.turnEnds((await c.get(t.id)).sessionId!);
     expect(c.reviews()).toHaveLength(1);
     // O estado em que o reinício deixou o cartão: em revisão, entregue, sem pedido (ver `reviewLost`).
@@ -350,7 +353,7 @@ describe.each<Engine>(['claude', 'codex'])('com o projeto pausado (funcionário 
     const c = await club(`revisao-retry-${engine}`, { engine });
     const t = await c.add('Tela', { reviewerId: 'rev-1' });
     await c.svc.start('p', t.id);
-    await c.svc.setPaused('p', true, true);
+    await c.svc.setPaused('p', true, true, STOP);
     c.h.failReviews = 1;
     await c.turnEnds((await c.get(t.id)).sessionId!);
     expect(c.reviews()).toHaveLength(0);
@@ -366,7 +369,7 @@ describe.each<Engine>(['claude', 'codex'])('com o projeto pausado (funcionário 
     const c = await club(`revisao-cobra-${engine}`, { engine });
     const t = await c.add('Tela', { reviewerId: 'rev-1' });
     await c.svc.start('p', t.id);
-    await c.svc.setPaused('p', true, true);
+    await c.svc.setPaused('p', true, true, STOP);
     await c.turnEnds((await c.get(t.id)).sessionId!);
     const review = c.reviews()[0]!.session;
     expect(c.h.sentTo).toEqual([]);
@@ -386,7 +389,7 @@ describe.each<Engine>(['claude', 'codex'])('com o projeto pausado (funcionário 
     const session = (await c.get(t.id)).sessionId!;
     c.h.busy['p:ana-1'] = false; // o processo morreu
     await c.edit(t.id, (x) => (x.updatedAt = ago(10)));
-    await c.svc.setPaused('p', true, true);
+    await c.svc.setPaused('p', true, true, STOP);
     await c.svc.tick();
     expect(c.h.sentTo).toEqual([]);
     expect(await c.get(t.id)).toMatchObject({ status: 'doing' });
@@ -405,7 +408,7 @@ describe.each<Engine>(['claude', 'codex'])('com o projeto pausado (funcionário 
     expect(c.reviews()).toHaveLength(1);
     const reviewSession = c.reviews()[0]!.session;
 
-    await c.svc.setPaused('p', true, true);
+    await c.svc.setPaused('p', true, true, STOP);
     c.h.lastText = 'REPROVADO\n🔴 faltou validar a entrada';
     await c.svc.onTurnDone(reviewSession);
     const held = await c.get(t.id);
@@ -427,7 +430,7 @@ describe.each<Engine>(['claude', 'codex'])('com o projeto pausado (funcionário 
 describe('o que não é automático segue valendo com o projeto pausado', () => {
   it('"Começar" do dono abre a conversa; o de um gestor pela API, o cartão arrastado para "a fazer" e a criação com início só entram na fila', async () => {
     const c = await club('manual');
-    await c.svc.setPaused('p', true, true);
+    await c.svc.setPaused('p', true, true, STOP);
 
     const manual = await c.add('Manual');
     const started = (await c.svc.start('p', manual.id, false, { byOwner: true }))!;
@@ -457,7 +460,7 @@ describe('o que não é automático segue valendo com o projeto pausado', () => 
     c.h.busy['p:ana-1'] = false;
     const at = new Date().toISOString();
     await c.edit(t.id, (x) => (x.held = [{ id: 'auto1', at, text: 'ajuste do gestor', reason: 'x', auto: true }]));
-    await c.svc.setPaused('p', true, true);
+    await c.svc.setPaused('p', true, true, STOP);
     await c.svc.tick();
     expect(c.h.sentTo).toEqual([]);
 
@@ -479,7 +482,7 @@ describe('o que não é automático segue valendo com o projeto pausado', () => 
     await c.svc.start('p', t.id);
     const session = (await c.get(t.id)).sessionId!;
     c.h.busy['p:ana-1'] = false;
-    await c.svc.setPaused('p', true, true);
+    await c.svc.setPaused('p', true, true, STOP);
     expect(await c.svc.hold(session, { text: 'de outro funcionário', origin: 'x', auto: true })).toBe('espera o projeto ser retomado');
     expect(await c.svc.hold(session, { text: 'do dono', byOwner: true })).toBeNull();
     expect((await c.get(t.id)).held).toHaveLength(1);
@@ -492,7 +495,7 @@ describe('o que não é automático segue valendo com o projeto pausado', () => 
     const c = await club('dois', { projects: ['p1', 'p2'] });
     const a = await c.add('Do p1', {}, 'p1');
     const b = await c.add('Do p2', {}, 'p2');
-    await c.svc.setPaused('p1', true, true);
+    await c.svc.setPaused('p1', true, true, STOP);
     await c.svc.start('p1', a.id);
     await c.svc.start('p2', b.id); // p2 roda: começa na hora
     expect(c.h.opened.map((o) => o.project)).toEqual(['p2']);
@@ -510,7 +513,7 @@ describe('o que não é automático segue valendo com o projeto pausado', () => 
     const t = await c.add('Tela');
     await c.svc.start('p', t.id);
     await c.turnEnds((await c.get(t.id)).sessionId!);
-    await c.svc.setPaused('p', true, true);
+    await c.svc.setPaused('p', true, true, STOP);
     await c.svc.requestReview('p', t.id, 'rev-1');
     expect(c.reviews()).toHaveLength(1);
   });
@@ -534,7 +537,7 @@ describe('troca de motor (reabertura por fallback)', () => {
     const t2 = await c.add('Tela');
     await c.svc.start('p', t2.id);
     const session = (await c.get(t2.id)).sessionId!;
-    await c.svc.setPaused('p', true, true);
+    await c.svc.setPaused('p', true, true, STOP);
     await c.svc.onLimit({ sessionId: session, engine, hit: limit });
     expect(c.h.opened).toHaveLength(1);
     expect(c.h.stopped).toEqual([]);
@@ -554,7 +557,7 @@ describe('listagem e resumo informam a pausa', () => {
     expect((await c.get(open.id)).projectPaused).toBeUndefined();
     expect(await c.svc.summary()).toEqual({ p: expect.not.objectContaining({ paused: expect.anything() }) });
 
-    const { paused } = (await c.svc.setPaused('p', true, true))!;
+    const { paused } = (await c.svc.setPaused('p', true, true, STOP))!;
     expect((await c.get(open.id)).projectPaused).toEqual(paused);
     expect((await c.get(done.id)).projectPaused).toBeUndefined();
     expect((await c.svc.summary()).p).toMatchObject({ open: 1, paused });
@@ -569,7 +572,7 @@ describe('listagem e resumo informam a pausa', () => {
   it('a pausa sobrevive ao reinício do servidor: um serviço novo, sobre o mesmo arquivo, segue sem começar nada', async () => {
     const c = await club('reinicio');
     const t = await c.add('A');
-    await c.svc.setPaused('p', true, true);
+    await c.svc.setPaused('p', true, true, STOP);
     await c.svc.start('p', t.id);
     const reborn = new TaskService({
       projectPath: async () => c.dirs.p!,
@@ -780,5 +783,304 @@ describe('retomada após reinício', () => {
       log: quiet,
     });
     expect(sent).toEqual([]);
+  });
+
+  it('a pergunta leva a conversa: a de card em voo pode ser retomada com o projeto pausado, a outra não (o modo é de quem responde)', async () => {
+    const r = await resume([entry({ sessionId: 'card' }), entry({ sessionId: 'avulsa' })], new Set());
+    expect(r.sent).toEqual(['card', 'avulsa']);
+    const file = path.join(root, `resume-${++n}.json`);
+    await fs.writeFile(file, JSON.stringify({ savedAt: new Date(NOW).toISOString(), sessions: [entry({ sessionId: 'card' }), entry({ sessionId: 'avulsa' })] }));
+    const sent: string[] = [];
+    await resumeAfterRestart({ file, now: () => NOW, stopHit: async () => null, send: async (e) => void sent.push(e.sessionId), paused: async (_p, sessionId) => sessionId !== 'card', log: quiet });
+    expect(sent).toEqual(['card']);
+  });
+});
+
+// ---- Pausar drena, Parar agora é o freio (t-5472f5) ---------------------------------------------------------------------------------------------------------
+
+describe('ProjectPauses: Pausar, Parar agora, versão e retomar', () => {
+  const file = (name: string) => path.join(root, `modos-${name}.json`);
+  const T = (min: number) => new Date(Date.parse('2026-11-25T22:00:00.000Z') + min * MIN);
+
+  it('Pausar <-> Parar agora: troca o modo, mantém o horário em que parou, não deixa aviso; o mesmo modo de novo não muda nada', async () => {
+    const ended: string[] = [];
+    const a = new ProjectPauses(file('troca'), quiet, (_p, end) => ended.push(end.reason));
+    expect(await a.pause('p', T(0))).toEqual({ at: T(0).toISOString() });
+    expect(await a.stop('p', T(5))).toEqual({ at: T(0).toISOString(), mode: 'stop' });
+    expect(await a.stop('p', T(6))).toEqual({ at: T(0).toISOString(), mode: 'stop' });
+    expect(await a.pause('p', T(10))).toEqual({ at: T(0).toISOString() });
+    expect(await a.pause('p', T(11))).toEqual({ at: T(0).toISOString() });
+    expect(await a.stop('p', T(12))).toEqual({ at: T(0).toISOString(), mode: 'stop' });
+    expect(ended).toEqual([]);
+    expect((await a.notices(T(13))).ended).toEqual([]);
+    // Sobrevive ao reinício com o modo.
+    expect(await new ProjectPauses(file('troca'), quiet).get('p')).toEqual({ at: T(0).toISOString(), mode: 'stop' });
+  });
+
+  it('do zero, Parar agora grava { at, mode: stop }; isPaused vale para os três modos', async () => {
+    const a = new ProjectPauses(file('zero'), quiet);
+    expect(await a.stop('s', T(0))).toEqual({ at: T(0).toISOString(), mode: 'stop' });
+    await a.pause('c', T(0));
+    await a.pauseVersion('v', { minutes: 30 }, T(0));
+    for (const id of ['s', 'c', 'v']) expect(await a.isPaused(id, T(1))).toBe(true); // rotina e consulta perguntam isto: barradas em qualquer modo
+    expect(await a.isPaused('outro', T(1))).toBe(false);
+  });
+
+  it('versão -> Pausar guarda a saída `standard`; versão -> Parar agora guarda `stop`; ambas sem prazo, com o horário da versão', async () => {
+    for (const [mode, reason] of [['pause', 'standard'], ['stop', 'stop']] as const) {
+      const ended: string[] = [];
+      const a = new ProjectPauses(file(`versao-${mode}`), quiet, (_p, end) => ended.push(end.reason));
+      await a.pauseVersion('p', { minutes: 30 }, T(0));
+      const now = mode === 'stop' ? await a.stop('p', T(5)) : await a.pause('p', T(5));
+      expect(now).toEqual({ at: T(0).toISOString(), ...(mode === 'stop' && { mode: 'stop' }) });
+      expect(ended).toEqual([reason]);
+      const shown = (await a.notices(T(6))).ended;
+      expect(shown).toHaveLength(1);
+      expect(shown[0]!.end).toMatchObject({ reason, pause: { mode: 'version' } });
+      // Sem prazo: passa da hora da versão e segue pausado.
+      expect(await a.isPaused('p', T(120))).toBe(true);
+    }
+  });
+
+  it('Parar agora que não gravou não vale: o erro sobe e o projeto segue rodando', async () => {
+    const blocker = file('bloqueado');
+    await fs.writeFile(blocker, 'x');
+    const a = new ProjectPauses(path.join(blocker, 'paused.json'), quiet); // uma "pasta" que é arquivo: a gravação falha
+    await expect(a.stop('p')).rejects.toThrow();
+    expect(await a.isPaused('p')).toBe(false);
+  });
+
+  it('retomar sai de qualquer modo (a versão guarda `resumed`); de novo é um nada', async () => {
+    const a = new ProjectPauses(file('retomar'), quiet);
+    await a.stop('s', T(0));
+    await a.pause('c', T(0));
+    await a.pauseVersion('v', { minutes: 30 }, T(0));
+    for (const id of ['s', 'c', 'v']) {
+      expect(await a.resume(id, { now: T(1) })).toBe(true);
+      expect(await a.isPaused(id, T(2))).toBe(false);
+      expect(await a.resume(id, { now: T(2) })).toBe(false);
+    }
+    expect((await a.notices(T(3))).ended.map((e) => e.end.reason)).toEqual(['resumed']);
+  });
+
+  it('o arquivo antigo { at } vale como Pausar; mode stop e versão são lidos; modo desconhecido é entrada inválida (ignorada, as outras ficam)', async () => {
+    const f = file('legado');
+    const at = T(0).toISOString();
+    await fs.writeFile(f, JSON.stringify({ version: 1, projects: { velho: { at }, freio: { at, mode: 'stop' }, estranho: { at, mode: 'turbo' } } }));
+    const logs: string[] = [];
+    const a = new ProjectPauses(f, (l) => logs.push(l));
+    expect(await a.all(T(1))).toEqual({ velho: { at }, freio: { at, mode: 'stop' } });
+    expect(logs.join('\n')).toMatch(/estranho/);
+  });
+});
+
+describe('Pausar drena: o card em voo segue até aprovar; nada novo começa (t-5472f5)', () => {
+  const approved = 'APROVADO\n🟢 nada a apontar';
+
+  it.each<Engine>(['claude', 'codex'])('fila: o card de A fazer não começa, nem quando o em voo é aprovado; o em voo vai de revisão a Finalizado; ao retomar a fila anda (%s)', async (engine) => {
+    const c = await club(`drena-fila-${engine}`, { engine });
+    const a = await c.add('Tela', { reviewerId: 'rev-1' });
+    const b = await c.add('Outra');
+    await c.svc.start('p', a.id);
+    await c.svc.start('p', b.id); // Ana ocupada: B fica na fila
+    await c.svc.setPaused('p', true, true); // Pausar
+    await c.turnEnds((await c.get(a.id)).sessionId!);
+    expect(c.reviews()).toHaveLength(1);
+    c.h.lastText = approved;
+    await c.svc.onTurnDone(c.reviews()[0]!.session);
+    expect(await c.get(a.id)).toMatchObject({ status: 'done', review: { verdict: 'approved' } });
+    await c.svc.tick();
+    await c.svc.kickStaff('p', 'ana-1');
+    expect(c.works()).toHaveLength(1);
+    expect(await c.get(b.id)).toMatchObject({ status: 'todo', sessionId: null, queuedAt: expect.any(String) });
+
+    await c.svc.setPaused('p', false, true);
+    await until(async () => (await c.get(b.id)).status === 'doing');
+    expect(c.works()).toHaveLength(2);
+  });
+
+  it.each<Engine>(['claude', 'codex'])('ajuste da reprovação: o card em revisão volta a fazendo e o ajuste vai à conversa, sem despausar (%s)', async (engine) => {
+    const c = await club(`drena-reprova-${engine}`, { engine });
+    const t = await c.add('Tela', { reviewerId: 'rev-1' });
+    await c.svc.start('p', t.id);
+    await c.turnEnds((await c.get(t.id)).sessionId!);
+    expect(c.reviews()).toHaveLength(1);
+    await c.svc.setPaused('p', true, true);
+
+    c.h.lastText = 'REPROVADO\n🔴 faltou validar a entrada';
+    await c.svc.onTurnDone(c.reviews()[0]!.session);
+    await until(async () => c.h.sentTo.length === 1 && ((await c.get(t.id)).held ?? []).length === 0);
+    expect(c.h.sentTo[0]!.text).toContain('faltou validar a entrada');
+    expect(await c.pauses.isPaused('p')).toBe(true);
+  });
+
+  it('o mesmo ajuste de um card que NÃO está em voo (a fazer, sem conversa) espera; o seu (do dono) segue', async () => {
+    const c = await club('drena-hold-fora');
+    const emVoo = await c.add('Em voo');
+    await c.svc.start('p', emVoo.id);
+    const session = (await c.get(emVoo.id)).sessionId!;
+    c.h.busy['p:ana-1'] = false;
+    await c.svc.setPaused('p', true, true);
+    // Em voo: a mensagem automática vai direto (ele está livre), em Pausar...
+    expect(await c.svc.hold(session, { text: 'do gestor', origin: 'x', auto: true })).toBeNull();
+    // ...e em Parar agora espera, como a pausa comum de antes.
+    await c.svc.setPaused('p', true, true, STOP);
+    expect(await c.svc.hold(session, { text: 'do gestor', origin: 'x', auto: true })).toBe('espera o projeto ser retomado');
+    expect(await c.svc.hold(session, { text: 'do dono', byOwner: true })).toBeNull();
+  });
+
+  it.each<Engine>(['claude', 'codex'])('órfã: o card que ficou em fazendo parado por uma pausa de antes (entrada antiga { at }) retoma sozinho, sem despausar (%s)', async (engine) => {
+    await fs.writeFile(path.join(root, `drena-legado-${engine}-pausas.json`), JSON.stringify({ version: 1, projects: { p: { at: ago(600) } } }));
+    const c = await club(`drena-legado-${engine}`, { engine });
+    expect(await c.pauses.get('p')).toEqual({ at: expect.any(String) }); // o legado vale como Pausar: sem `mode`
+    const t = await c.add('Tela', { start: false });
+    // O estado em que a pausa deixou o card: em fazendo, com a conversa que não existe mais.
+    await c.edit(t.id, (x) => Object.assign(x, { status: 'doing', sessionId: 'ana-velha', updatedAt: ago(10), sessions: [{ id: 'ana-velha', role: 'work', staffId: 'ana-1', engine, at: ago(60) }] }));
+    c.h.busy['p:ana-1'] = false;
+    await c.svc.tick();
+    expect(c.h.sentTo).toEqual([{ project: 'p', session: 'ana-velha', staffId: 'ana-1', text: RESUME_TEXT }]);
+    expect(await c.pauses.isPaused('p')).toBe(true);
+  });
+
+  it('Parar agora: a mesma órfã NÃO retoma (o comportamento de antes), e Pausar por cima a retoma na hora', async () => {
+    const c = await club('drena-orfa-freio');
+    const t = await c.add('Tela', { start: false });
+    await c.edit(t.id, (x) => Object.assign(x, { status: 'doing', sessionId: 'ana-velha', updatedAt: ago(10), sessions: [{ id: 'ana-velha', role: 'work', staffId: 'ana-1', engine: 'claude', at: ago(60) }] }));
+    c.h.busy['p:ana-1'] = false;
+    await c.svc.setPaused('p', true, true, STOP);
+    await c.svc.tick();
+    expect(c.h.sentTo).toEqual([]);
+    await c.svc.setPaused('p', true, true); // afrouxa: a rodada do projeto roda sozinha
+    await until(() => c.h.sentTo.length === 1);
+    expect(c.h.sentTo[0]).toMatchObject({ session: 'ana-velha', text: RESUME_TEXT });
+  });
+
+  it('troca de motor no limite: em Pausar o card em voo troca para o secundário; em Parar agora não', async () => {
+    const limit = { resetsAt: Date.now() + 120 * MIN, window: 'five_hour' as const };
+    const fallback = { engine: 'codex', model: 'gpt-5' } as const;
+    const drain = await club('drena-troca', { engine: 'claude', fallback });
+    const t = await drain.add('Tela');
+    await drain.svc.start('p', t.id);
+    await drain.svc.setPaused('p', true, true);
+    await drain.svc.onLimit({ sessionId: (await drain.get(t.id)).sessionId!, engine: 'claude', hit: limit });
+    expect(drain.h.opened).toHaveLength(2);
+    expect(drain.h.opened[1]!.override).toMatchObject({ engine: 'codex' });
+
+    const frozen = await club('drena-troca-freio', { engine: 'claude', fallback });
+    const u = await frozen.add('Tela');
+    await frozen.svc.start('p', u.id);
+    await frozen.svc.setPaused('p', true, true, STOP);
+    await frozen.svc.onLimit({ sessionId: (await frozen.get(u.id)).sessionId!, engine: 'claude', hit: limit });
+    expect(frozen.h.opened).toHaveLength(1);
+  });
+
+  it('o que a pausa pergunta pela conversa: card em voo segue só em Pausar; conversa fora de card, card a fazer ou de card automático esperam; Parar agora e versão seguram tudo', async () => {
+    const c = await club('drena-sessao');
+    const t = await c.add('Tela');
+    await c.svc.start('p', t.id);
+    const session = (await c.get(t.id)).sessionId!;
+    const parado = await c.add('Parado', { start: false }); // a fazer, sem conversa
+    await c.edit(parado.id, (x) => Object.assign(x, { sessionId: 'ana-parado', sessions: [{ id: 'ana-parado', role: 'work', staffId: 'ana-1', engine: 'claude', at: ago(5) }] }));
+    const holds = (s: string) => c.svc.holdsSession('p', s);
+
+    expect(await holds(session)).toBe(false); // sem pausa
+    expect(await holds('avulsa')).toBe(false);
+
+    await c.svc.setPaused('p', true, true); // Pausar
+    expect(await holds(session)).toBe(false); // continue de card em voo: sai
+    expect(await holds('avulsa')).toBe(true); // continue/despertador de conversa fora de card: não sai
+    expect(await holds('ana-parado')).toBe(true); // card a fazer: não é em voo
+
+    await c.svc.setPaused('p', true, true, STOP);
+    expect(await holds(session)).toBe(true);
+    expect(await holds('avulsa')).toBe(true);
+
+    await c.svc.setPaused('p', false, true);
+    await c.pauses.pauseVersion('p', { minutes: 30 });
+    expect(await holds(session)).toBe(true); // a pausa de versão segue como era
+    expect(await holds('avulsa')).toBe(true);
+  });
+
+  it('as instâncias do agendador (continue, despertador, retomada de turno) respeitam o modo pela conversa: em Pausar o do card em voo sai e o de fora de card espera; em Parar agora nenhum sai', async () => {
+    const c = await club('drena-agendador');
+    const t = await c.add('Tela');
+    await c.svc.start('p', t.id);
+    const session = (await c.get(t.id)).sessionId!;
+    const T0 = Date.parse('2026-11-18T12:00:00.000Z');
+    const sent: string[] = [];
+    const ac = new AutoContinue({
+      file: path.join(root, 'drena-agendador-pendentes.json'),
+      enabled: async () => true,
+      stopHit: async () => null,
+      knownResets: async () => [],
+      send: async (p) => void sent.push(p.sessionId),
+      paused: (projectId, sessionId) => c.svc.holdsSession(projectId, sessionId),
+      now: () => T0 + MIN,
+      spacingMs: 0,
+      log: quiet,
+    });
+    const schedule = async () => {
+      await ac.schedule({ projectId: 'p', sessionId: session, staffId: 'ana-1', resetsAt: T0, at: T0 });
+      await ac.schedule({ projectId: 'p', sessionId: 'avulsa', staffId: 'ana-1', resetsAt: T0, at: T0 });
+    };
+    await schedule();
+    await c.svc.setPaused('p', true, true, STOP);
+    await ac.tick();
+    expect(sent).toEqual([]);
+    expect((await ac.list()).map((p) => p.sessionId).sort()).toEqual(['avulsa', session].sort());
+
+    await c.svc.setPaused('p', true, true); // Pausar
+    await ac.tick();
+    expect(sent).toEqual([session]);
+    expect((await ac.list()).map((p) => p.sessionId)).toEqual(['avulsa']);
+    await ac.tick();
+    expect(sent).toEqual([session]); // a avulsa segue esperando
+
+    await c.svc.setPaused('p', false, true);
+    await ac.tick();
+    expect(sent).toEqual([session, 'avulsa']);
+  });
+});
+
+describe('a pausa na API: modo no corpo, validação e leitura (t-5472f5)', () => {
+  it('sem corpo ou {} é Pausar; { mode: "stop" } é Parar agora; a resposta e o GET devolvem o modo; a troca mantém o horário', async () => {
+    const c = await club('api-modo');
+    const first = await c.svc.setPaused('p', true, true);
+    expect(first).toEqual({ paused: { at: expect.any(String) } });
+    expect(first!.paused).not.toHaveProperty('mode');
+    expect(await c.svc.setPaused('p', true, true, {})).toEqual(first);
+    const stop = await c.svc.setPaused('p', true, true, { mode: 'stop' });
+    expect(stop).toEqual({ paused: { at: first!.paused!.at, mode: 'stop' } });
+    expect(await c.svc.pauseOf('p')).toEqual(stop);
+    expect((await c.svc.summary()).p).toMatchObject({ paused: { mode: 'stop' } });
+    expect((await c.get((await c.add('Aberta', { start: false })).id)).projectPaused).toEqual(stop!.paused);
+    expect(await c.svc.setPaused('p', true, true)).toEqual(first); // Pausar por cima afrouxa
+    expect(await c.svc.setPaused('p', false, true)).toEqual({ paused: null });
+  });
+
+  it('corpo inválido (modo desconhecido, campo a mais, tipo errado) é 400 (TaskError) e nada muda; só o dono pausa, antes de ler o corpo', async () => {
+    const c = await club('api-corpo');
+    for (const bad of [{ mode: 'turbo' }, { mode: 'version' }, { mode: 'stop', extra: 1 }, { foo: 1 }, 'stop', 7, []]) {
+      await expect(c.svc.setPaused('p', true, true, bad)).rejects.toThrow(/aceita só/);
+      expect(await c.pauses.isPaused('p')).toBe(false);
+    }
+    await expect(c.svc.setPaused('p', true, false, { mode: 'stop' })).rejects.toBeInstanceOf(TaskForbiddenError);
+    await expect(c.svc.setPaused('p', true, false, { mode: 'turbo' })).rejects.toBeInstanceOf(TaskForbiddenError);
+    expect(await c.pauses.isPaused('p')).toBe(false);
+    // Retomar não lê corpo nenhum.
+    expect(await c.svc.setPaused('p', false, true, { mode: 'turbo' })).toEqual({ paused: null });
+    // Projeto que não existe: 404, com ou sem modo.
+    expect(await c.svc.setPaused('nao-existe', true, true, { mode: 'stop' })).toBeNull();
+  });
+
+  it('versão por cima de Parar agora é 409 (a pausa mais estrita segue); Parar agora por cima da versão a converte e o funcionário não encerra Parar agora', async () => {
+    const c = await club('api-versao');
+    await c.svc.setPaused('p', true, true, STOP);
+    await expect(c.svc.setVersionPause('p', { minutes: 5 }, true, null)).rejects.toThrow(/Parar agora/);
+    await c.svc.setPaused('p', false, true);
+    await c.svc.setVersionPause('p', { minutes: 5 }, true, null);
+    expect(await c.svc.setPaused('p', true, true, STOP)).toEqual({ paused: { at: expect.any(String), mode: 'stop' } });
+    await expect(c.svc.endVersionPause('p', true, null)).rejects.toThrow(/Parar agora/);
+    expect((await c.pauses.notices()).ended.map((e) => e.end.reason)).toEqual(['stop']);
   });
 });

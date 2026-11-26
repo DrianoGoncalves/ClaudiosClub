@@ -28,7 +28,7 @@ import { capReason, presumedStop } from './chat/turnCap';
 import { ChatClosingError } from './chat/manager';
 import type { Caller } from './callers';
 import type { Reservation } from './resourceGate';
-import { VERSION_PAUSE_DEFAULT_MINUTES, VERSION_PAUSE_MAX_MINUTES, clockOf, type PauseBy, type ProjectPauses } from './projectPause';
+import { VERSION_PAUSE_DEFAULT_MINUTES, VERSION_PAUSE_MAX_MINUTES, clockOf, drainsFlight, type PauseBy, type ProjectPauses } from './projectPause';
 import { CapabilityError } from './engineCapability';
 import { StateBusyError } from './atomicWrite';
 import { backupTasks, BoardCorruptError, type BoardFile, boardFilePath, boardReadOk, hasBackups, isBoardCorrupt, knownCorruptVersion, recoverTasks } from './boardGuard';
@@ -548,8 +548,8 @@ export interface TaskServiceDeps {
   /** O prazo da resposta das rotas que esperam a vez do funcionário (padrão: `LOCK_DEADLINE_MS`). */
   lockDeadlineMs?: number;
   /**
-   * Onde está quais projetos estão pausados (ver projectPause.ts). Pausado, nada de execução começa sozinho: a fila, o ajuste da reprovação, a retomada das órfãs e a troca de
-   * motor esperam (ver `TaskService.paused`); a revisão de entrega já feita roda. Sem ele, nenhum projeto é pausável (os testes de antes).
+   * Onde está quais projetos estão pausados (ver projectPause.ts). Pausado, nada de execução NOVA começa sozinho (a fila, o início de tarefa); o card em voo segue até aprovar em "Pausar" e
+   * para em "Parar agora" (ver `TaskService.paused`); a revisão de entrega já feita roda. Sem ele, nenhum projeto é pausável (os testes de antes).
    */
   pauses?: ProjectPauses;
   /**
@@ -2447,8 +2447,9 @@ export class TaskService {
       if (!dir || !task || !profile || task.sessionId !== ev.sessionId || !profile.fallback) return;
       // Só a tarefa em andamento troca: parada, em revisão ou pronta, a conversa não é de quem decide trocar de motor.
       if (task.status !== 'doing' && task.status !== 'planning') return;
-      // Projeto pausado: a troca abriria uma conversa nova sozinha. Fica como antes (o "continue" agendado espera a retomada, como todo o resto), sem trocar de motor.
-      if (await this.paused(projectId).catch(() => true)) {
+      // Projeto pausado: a troca abriria uma conversa nova sozinha. Em "Pausar" o card em voo (é o caso: fazendo ou planejando) troca como sempre; em "Parar agora" e na pausa de versão fica como antes
+      // (o "continue" agendado espera a retomada, como todo o resto), sem trocar de motor.
+      if ((await this.pauseMode(projectId).catch((): PauseMode => 'frozen')) === 'frozen') {
         const why = `limite do ${ENGINE_LABEL[ev.engine]} no meio do turno: o projeto está pausado, não troca de motor; segue como antes`;
         await this.change(projectId, taskId, (t) => (t.history.at(-1)?.note === why ? t : noted(t, why)));
         return;
@@ -2811,10 +2812,10 @@ export class TaskService {
   async tick(now = new Date(), only?: string): Promise<void> {
     for (const projectId of only ? [only] : await this.deps.projectIds()) {
       const tasks = (await this.list(projectId)) ?? [];
-      // Projeto pausado (ver `paused`): a rodada mantém o que não abre trabalho de execução (avisos, notas, a fila ganhando cartão, a revisão das entregas já feitas) e o que o `takeNext`
-      // deixa passar (o seu ajuste guardado). A retomada das órfãs e o prazo do segundo plano ficam para quando ele for retomado, e a rodada que o retoma pega tudo na ordem de
-      // sempre. Sem a leitura da pausa (arquivo ilegível), vale como pausado.
-      const paused = await this.paused(projectId).catch(() => true);
+      // Projeto pausado (ver `pauseMode`): a rodada mantém o que não abre trabalho de execução (avisos, notas, a fila ganhando cartão, a revisão das entregas já feitas) e o que o `takeNext`
+      // deixa passar (o seu ajuste guardado). `frozen` (Parar agora, pausa de versão, ou a pausa que não dá para ler) segura também a retomada das órfãs e o prazo do segundo plano até o projeto ser
+      // retomado (a rodada que o retoma pega tudo na ordem de sempre). Em "Pausar" (`drain`) elas seguem: é o que retoma o card que ficou em fazendo parado por uma pausa de antes, sem despausar.
+      const mode = await this.pauseMode(projectId).catch((): PauseMode => 'frozen');
       await this.safely(() => this.escalateDoubts(projectId, tasks, now));
       await this.safely(() => this.retryDoubts(projectId, tasks, now));
       await this.safely(() => this.retryCancelRequests(projectId, tasks, now));
@@ -2840,14 +2841,14 @@ export class TaskService {
       await this.safely(() => this.retryLeftovers(projectId, tasks));
       await this.safely(() => this.retryCleanups(projectId, tasks));
       await this.safely(() => this.resumeReviews(projectId, tasks));
-      if (!paused) await this.safely(() => this.releaseBackground(projectId, tasks, now));
+      if (mode !== 'frozen') await this.safely(() => this.releaseBackground(projectId, tasks, now));
       await this.safely(() => this.releaseOutcomes(projectId, tasks, now));
       await this.safely(() => this.enqueueIdle(projectId, tasks));
       // Aviso velho de espera pela vaga de escrita (opção desligada, worktree própria, dono que já não a segura): sai do cartão e da fila.
       await this.safely(() => this.clearStaleSlotWaits(projectId, tasks));
       // Saneamento: ajuste guardado em tarefa encerrada (de antes da correção, ou de uma corrida) sai com nota. O quadro lido acima ainda o tem, e o `waiting` abaixo acorda o dono dele à toa: o `takeNext` não o envia (ver `dropClosedHeld`).
       await this.dropClosedHeld(projectId, tasks);
-      for (const t of paused ? [] : tasks) {
+      for (const t of mode === 'frozen' ? [] : tasks) {
         if (!t.sessionId || !t.staffId) continue;
         // "Planejando" só no Codex (ver `orphan`): no Claude parado pode ser o plano esperando a sua resposta, e nem pega a vez do funcionário à toa.
         if (t.status === 'doing' || (t.status === 'planning' && (await this.workEngine(projectId, t, t.sessionId)) === 'codex')) await this.orphan(projectId, t.id, t.staffId, now);
@@ -3361,17 +3362,39 @@ export class TaskService {
   }
 
   // ---- Projeto pausado -----------------------------------------------------------------------------------------------
-  // Pausado, nada de execução começa sozinho (ver `ProjectPause`). Todo ponto de partida automática daqui pergunta a `paused` (a fila em `takeNext`, o início que não é seu em `startJob`,
-  // a retomada das órfãs e o prazo do segundo plano no `tick`, a troca de motor em `onLimit`, o ajuste da reprovação em `reject`); a revisão da entrega já feita NÃO pergunta (`autoReview`
-  // e os passos de revisão do `tick` rodam: o veredito é gravado, o ajuste que ele manda é que espera); o resto do servidor (rotinas, "continue",
-  // despertador, retomada do reinício) recebe a pergunta pela opção `paused` de cada um, ligada ao mesmo `ProjectPauses` (ver index.ts). O que já roda termina o turno e para
-  // ali: nada mata processo. A tarefa fica onde está e retoma ao despausar, na ordem da fila.
-  // Pausa de versão (`ProjectPause.mode`): o mesmo `paused` (todo ponto acima segue barrado), com prazo e uma só diferença: o ajuste automático de um card em voo (`holdsAuto`, em `hold` e
-  // `takeNextFrom`) não espera. Liga e encerra por `setVersionPause`/`endVersionPause`; sai sozinha no prazo (ver `ProjectPauses`, que avisa `resumeAfterExpiry`).
+  // Pausado, nada de execução NOVA começa sozinho (ver `ProjectPause`): a fila em `takeNext`, o início que não é seu em `startJob`, as rotinas e o despertador de conversa que não é de card em voo
+  // (`holdsSession`). Três modos, e a diferença é só o card em voo (`inFlight`: planejando, fazendo ou em revisão):
+  // - "Pausar" (sem `mode`, `drainsFlight`): o card em voo segue sozinho ATÉ APROVAR. Continue, retomada do reinício e das órfãs (`tick`), troca de motor (`onLimit`), ajuste guardado automático
+  //   (`holdsAuto`: reprovação, resposta do gestor, dúvida), aviso de arquivo em comum, as rodadas de revisão e a mescla automática do aprovado (`sweepMerges`) andam; o card vai a Finalizado.
+  // - "Parar agora" (`mode: 'stop'`): o freio. O que roda termina o turno e para ali; nada automático começa, nem no card em voo, nem a mescla. A tarefa fica onde está e retoma ao despausar, na ordem da fila.
+  // - Pausa de versão (`mode: 'version'`): com prazo, para montar uma versão do working tree. Só o ajuste automático do card em voo (`holdsAuto`) segue; continue, órfãs, motor e mescla ficam barrados
+  //   (a mescla escreve no working tree que ela congela). Liga e encerra por `setVersionPause`/`endVersionPause`; sai sozinha no prazo (ver `ProjectPauses`, que avisa `resumeAfterExpiry`).
+  // A revisão da entrega já feita NÃO pergunta (`autoReview` e os passos de revisão do `tick` rodam em todo modo: o veredito é gravado; o ajuste que ele manda é que segue `holdsAuto`). O resto do servidor
+  // (rotinas, "continue", despertador, retomada do reinício) recebe a pergunta pela opção `paused` de cada um, ligada ao mesmo `ProjectPauses` (ver index.ts). Nenhum modo mata processo.
 
-  /** O projeto está pausado? Um lugar só (`deps.pauses`); sem ele, nunca. Se o arquivo não dá para ler, o erro sobe: quem pergunta não começa nada nesta rodada e tenta na próxima. */
+  /** O projeto está pausado (qualquer modo)? Um lugar só (`deps.pauses`); sem ele, nunca. Se o arquivo não dá para ler, o erro sobe: quem pergunta não começa nada nesta rodada e tenta na próxima. */
   private async paused(projectId: string): Promise<boolean> {
     return (await this.deps.pauses?.isPaused(projectId)) ?? false;
+  }
+
+  /** `none` = rodando; `drain` = "Pausar" (o card em voo segue); `frozen` = "Parar agora" ou pausa de versão (nem o card em voo). Erro de leitura sobe: quem pergunta trata como `frozen`. */
+  private async pauseMode(projectId: string): Promise<PauseMode> {
+    const pause = await this.deps.pauses?.get(projectId);
+    return !pause ? 'none' : drainsFlight(pause) ? 'drain' : 'frozen';
+  }
+
+  /**
+   * Uma conversa que já existe (a de um card, a de revisão) deve esperar o projeto ser retomado para ser acordada sozinha (despertador, "continue" do limite, retomada de turno, reinício)? Sem pausa: não.
+   * "Pausar": só a de card em voo (`inFlight`; conversa de trabalho, de revisão ou de contestação, não automático) segue; a de fora de card, de card em "a fazer", Aguardar ou pronto, e a de card automático esperam.
+   * "Parar agora" e pausa de versão: todas esperam. Erro de leitura: espera (quem pergunta tenta de novo).
+   */
+  async holdsSession(projectId: string, sessionId: string): Promise<boolean> {
+    const mode = await this.pauseMode(projectId).catch((): PauseMode => 'frozen');
+    if (mode !== 'drain') return mode === 'frozen';
+    const where = await this.where(sessionId).catch(() => null);
+    if (!where || where.projectId !== projectId || where.auto || (where.role !== 'work' && where.role !== 'review' && where.role !== 'contest')) return true;
+    const task = ((await this.list(projectId).catch(() => null)) ?? []).find((t) => t.id === where.taskId);
+    return !(task && inFlight(task));
   }
 
   /** O estado da pausa do projeto, ou null se ele não existe (404). `paused: null` = rodando. */
@@ -3382,28 +3405,35 @@ export class TaskService {
 
   /**
    * Pausa ou despausa o projeto. Só você, pelo navegador pareado (`fromBrowser` é o do pedido, nunca do corpo): funcionário e token de conversa levam 403
-   * (TaskForbiddenError), antes de qualquer leitura. Pausar de novo não muda o horário em que parou, e despausar o que está rodando não faz nada. Despausar
-   * retoma já: a rodada do `tick` deste projeto roda em segundo plano (a fila na ordem de sempre, as revisões e as órfãs que esperavam); o "continue", o despertador e as rotinas
-   * saem no próximo temporizador deles.
+   * (TaskForbiddenError), antes de qualquer leitura. `body` (só ao pausar) é `{ mode?: 'stop' }`: sem ele, "Pausar" (o card em voo segue até aprovar); `stop` = "Parar agora" (o freio). Corpo inválido: TaskError (400).
+   * Pausar de novo no mesmo modo não muda o horário em que parou; trocar de modo mantém o horário (Parar agora endurece, Pausar afrouxa; ver `ProjectPauses`). Despausar o que está rodando não faz nada.
+   * Despausar retoma já: a rodada do `tick` deste projeto roda em segundo plano (a fila na ordem de sempre, as revisões e as órfãs que esperavam); o "continue", o despertador e as rotinas
+   * saem no próximo temporizador deles. Pausar por cima de Parar agora também roda a rodada: o card em voo que o freio segurou volta a andar.
    */
-  async setPaused(projectId: string, paused: boolean, fromBrowser: boolean): Promise<{ paused: ProjectPause | null } | null> {
+  async setPaused(projectId: string, paused: boolean, fromBrowser: boolean, body?: unknown): Promise<{ paused: ProjectPause | null } | null> {
     if (!fromBrowser) throw new TaskForbiddenError('só você, pelo Claudio’s Club, pausa ou retoma um projeto');
     const pauses = this.deps.pauses;
     if (!pauses) throw new TaskError('a pausa de projeto não está disponível neste servidor');
+    const mode = paused ? pauseBodyMode(body) : undefined;
     if (!(await this.deps.projectPath(projectId))) return null;
-    if (paused) return { paused: await pauses.pause(projectId) };
+    if (paused) {
+      if (mode === 'stop') return { paused: await pauses.stop(projectId) };
+      const before = await pauses.get(projectId);
+      const now = await pauses.pause(projectId);
+      if (before && before.mode !== undefined) void this.tick(new Date(), projectId).catch(() => {});
+      return { paused: now };
+    }
     if (await pauses.resume(projectId)) void this.tick(new Date(), projectId).catch(() => {});
     return { paused: null };
   }
 
   /**
-   * O ajuste automático (`HeldMessage.auto`: reprovação, resposta do gestor, aviso de outro funcionário) da tarefa `task` espera o projeto ser retomado? Pausa comum: sempre. Pausa de versão: só
-   * se o card não está em voo (ver `inFlight`): o que já começou termina, o que abriria trabalho novo espera. Sem pausa: nunca. Se o arquivo da pausa não lê, o erro sobe (quem pergunta segura).
+   * O ajuste automático (`HeldMessage.auto`: reprovação, resposta do gestor, aviso de outro funcionário) da tarefa `task` espera o projeto ser retomado? "Parar agora": sempre. "Pausar" e pausa de
+   * versão: só se o card não está em voo (ver `inFlight`): o que já começou termina, o que abriria trabalho novo espera. Sem pausa: nunca. Se o arquivo da pausa não lê, o erro sobe (quem pergunta segura).
    */
   private async holdsAuto(projectId: string, task: Task): Promise<boolean> {
-    if (!(await this.paused(projectId))) return false;
     const pause = await this.deps.pauses?.get(projectId);
-    return pause?.mode !== 'version' || !inFlight(task);
+    return !!pause && (pause.mode === 'stop' || !inFlight(task));
   }
 
   /**
@@ -3436,7 +3466,7 @@ export class TaskService {
     const got = await pauses.pauseVersion(projectId, { minutes, ...(by && { by }) });
     if (!got.ok) {
       const who = got.pause.by?.name ?? 'o usuário';
-      throw new TaskConflictError(got.reason === 'standard' ? 'o projeto está em pausa comum: ela segue até o usuário retomar, e a pausa de versão não a troca' : `já há uma pausa de versão ligada por ${who} até ${clockOf(got.pause.until)}: só ${who} ou o usuário a encerra`);
+      throw new TaskConflictError(got.reason === 'standard' ? `o projeto está em ${got.pause.mode === 'stop' ? '“Parar agora”' : 'pausa comum'}: ela segue até o usuário retomar, e a pausa de versão não a troca` :`já há uma pausa de versão ligada por ${who} até ${clockOf(got.pause.until)}: só ${who} ou o usuário a encerra`);
     }
     return { paused: got.pause };
   }
@@ -3452,7 +3482,7 @@ export class TaskService {
     if (!(await this.deps.projectPath(projectId))) return null;
     const now = await pauses.get(projectId);
     if (!now) return { paused: null };
-    if (now.mode !== 'version') throw new TaskConflictError('o projeto está em pausa comum, não de versão: só o usuário a retoma, pela tela');
+    if (now.mode !== 'version') throw new TaskConflictError(`o projeto está em ${now.mode === 'stop' ? '“Parar agora”' : 'pausa comum'}, não de versão: só o usuário a retoma, pela tela`);
     if (by && now.by?.staffId !== by.staffId) throw new TaskForbiddenError(`só ${now.by?.name ?? 'o usuário'}, que ligou a pausa de versão, ou o usuário a encerra`);
     const only = (p: ProjectPause) => p.mode === 'version' && (!by || p.by?.staffId === by.staffId);
     if (await pauses.resume(projectId, { reason: by ? 'ended' : 'resumed', only, ...(by && { by }) })) void this.tick(new Date(), projectId).catch(() => {});
@@ -3504,6 +3534,12 @@ export class TaskService {
     const occ = occupant(tasks, staffId);
     // O card em fazendo segura a fila, mas só tem alguém trabalhando nele com a conversa rodando (turno, ou o segundo plano que o mantém em fazendo, ver `holdBackground`): sem isso, a coluna fica vazia.
     const doing: QueueColumn | null = occ && (this.deps.isSessionWorking?.(occ.sessionId!) ?? true) ? 'doing' : null;
+    // "Pausar" drena: quem está com um card em voo trabalhando (fazendo, ou revisando) segue e aparece em andamento; `paused` é só de quem está parado. "Parar agora" e a pausa de versão: como antes.
+    if (drainsFlight(pause) && (doing || reviews.length)) {
+      const detail = 'concluindo antes da pausa: o card em voo segue até aprovar, nada novo começa';
+      if (occ && doing) return { ...base, column: doing, state: 'busy', taskId: occ.id, since: [...occ.history].reverse().find((h) => h.status === occ.status)?.at, detail };
+      return { ...base, column: 'review', state: 'busy', taskId: reviews[0]!.taskId, since: reviews[0]!.since, detail };
+    }
     if (pause) return { ...base, column: doing, state: 'paused', since: pause.at, ...(occ && { taskId: occ.id }), ...(pause.mode === 'version' && { detail: `pausa de versão até ${clockOf(pause.until)}` }) };
     if (occ) return { ...base, column: doing, state: 'busy', taskId: occ.id, since: [...occ.history].reverse().find((h) => h.status === occ.status)?.at };
     if (this.staffTurning(projectId, tasks, staffId)) return { ...base, state: 'busy', detail: 'uma conversa dele está trabalhando' };
@@ -3648,8 +3684,8 @@ export class TaskService {
     // Projeto pausado: nada começa sozinho nele, nem a fila nem o ajuste que veio de funcionário (`HeldMessage.auto`). O seu ajuste, escrito por você, segue.
     // Só este projeto: a fila do mesmo funcionário em outro projeto não passa por aqui.
     const paused = await this.paused(projectId);
-    // Pausa de versão: o ajuste automático de um card já em voo segue (ver `holdsAuto`); só o de card parado ou novo espera. Pausa comum: todo `auto` espera.
-    const version = paused && (await this.deps.pauses?.get(projectId).catch(() => null))?.mode === 'version';
+    // "Pausar" e pausa de versão: o ajuste automático de um card já em voo segue (ver `holdsAuto`); só o de card parado ou novo espera. "Parar agora" (ou a pausa que não lê): todo `auto` espera.
+    const stop = paused && ((await this.deps.pauses?.get(projectId).catch((): ProjectPause => ({ at: '', mode: 'stop' })))?.mode === 'stop');
     let tasks = (await this.list(projectId)) ?? [];
     // Tarefa encerrada não recebe ajuste guardado: o que ficou nela (de antes de `withoutClosedHeld` valer, ou de uma corrida) sai agora, com nota, e nunca passa na frente do ajuste de uma tarefa aberta.
     // Falhou em gravar: o filtro de `adjusts` abaixo já a pula, e a fila dele segue.
@@ -3659,7 +3695,7 @@ export class TaskService {
     const occ = occupant(tasks, staffId);
     // Só o ajuste que pode ir agora: o que já falhou espera a hora da próxima tentativa, e o que falhou HELD_MAX_FAILS vezes espera você (ver `stuckState`).
     const at = Date.now();
-    const sendable = (t: Task) => (t.held ?? []).filter((m) => (m.attempts ?? 0) < HELD_MAX_FAILS && (!m.nextAt || Date.parse(m.nextAt) <= at) && !(paused && m.auto && !(version && inFlight(t))));
+    const sendable = (t: Task) => (t.held ?? []).filter((m) => (m.attempts ?? 0) < HELD_MAX_FAILS && (!m.nextAt || Date.parse(m.nextAt) <= at) && !(paused && m.auto && (stop || !inFlight(t))));
     const adjusts = tasks
       .filter((t) => t.staffId === staffId && t.sessionId && !isClosed(t) && (!occ || t.id === occ.id) && sendable(t).length)
       .sort((a, b) => sendable(a)[0]!.at.localeCompare(sendable(b)[0]!.at));
@@ -5396,7 +5432,7 @@ export class TaskService {
       const t = (await readActiveTasks(dir)).find((x) => x.id === taskId);
       const due = pendingOverlaps(t);
       if (!t?.sessionId || !t.staffId || isClosed(t) || !due.length || (t.status !== 'doing' && t.status !== 'planning')) return;
-      if (await this.paused(projectId).catch(() => true)) return;
+      if ((await this.pauseMode(projectId).catch((): PauseMode => 'frozen')) === 'frozen') return;
       const lines: string[] = [];
       for (const o of due) {
         const name = (await this.deps.readProfile(projectId, o.staffId))?.name ?? o.staffId;
@@ -5759,7 +5795,7 @@ export class TaskService {
    * do meio do caminho são de cards já aprovados ou integrados (senão espera, sem contar tentativa); testes obrigatórios e verdes, nunca pulados. Os desfechos de `mergeCode`: conflito e teste
    * vermelho voltam ao responsável (`bounceMerge`); principal com mudança sem commit num arquivo da mescla (e card do meio do caminho ainda aberto) esperam sem teto e sem contar tentativa, e a mescla retoma
    * sozinha quando a causa sai (tick, fim de commit automático, card que entra); testes cortados no tempo e falha de git esperam com backoff até `AUTO_MERGE_MAX_TRIES`; sem testes, sem commit ou o teto: a mescla
-   * para e o card vai para a caixa (`TaskAutoMerge.stopped`), e o dono mescla pelo card. Projeto pausado não mescla (a varredura que o retoma pega). Cada card que falha não segura os outros.
+   * para e o card vai para a caixa (`TaskAutoMerge.stopped`), e o dono mescla pelo card. "Parar agora" e a pausa de versão não mesclam (a varredura que retoma pega); "Pausar" mescla. Cada card que falha não segura os outros.
    */
   private mergeSoon(projectId: string, now = new Date()): void {
     const run: Promise<void> = this.sweepMerges(projectId, now)
@@ -5837,7 +5873,8 @@ export class TaskService {
 
   private async sweepMerges(projectId: string, now: Date): Promise<void> {
     const dir = await this.deps.projectPath(projectId);
-    if (!dir || this.deps.closing?.() || (await this.paused(projectId).catch(() => true))) return;
+    // Só "Pausar" (e o projeto rodando) mescla: o card aprovado já está em voo e vai a Finalizado. "Parar agora" e a pausa de versão não mesclam (a mescla escreve no principal); a varredura que retoma pega.
+    if (!dir || this.deps.closing?.() || (await this.pauseMode(projectId).catch((): PauseMode => 'frozen')) === 'frozen') return;
     const due = (await readActiveTasks(dir))
       .filter((t) => t.status === 'review' && t.autoMerge && !t.autoMerge.stopped && mergeDue(t.autoMerge, now.getTime()))
       .sort((a, b) => a.autoMerge!.since.localeCompare(b.autoMerge!.since));
@@ -8973,6 +9010,17 @@ function occupant(tasks: Task[], staffId: string, except?: string): Task | undef
  */
 function inFlight(t: Task): boolean {
   return !!t.sessionId && (t.status === 'planning' || t.status === 'doing' || t.status === 'review');
+}
+
+type PauseMode = 'none' | 'drain' | 'frozen';
+
+/** O modo pedido ao pausar (corpo do `POST /pause`): ausente = "Pausar"; `{ mode: 'stop' }` = "Parar agora". Qualquer outra coisa (campo desconhecido, outro modo): TaskError (400), nunca ajustado em silêncio. */
+const PauseBody = z.object({ mode: z.literal('stop').optional() }).strict();
+function pauseBodyMode(body: unknown): 'stop' | undefined {
+  if (body === undefined || body === null) return undefined;
+  const parsed = PauseBody.safeParse(body);
+  if (!parsed.success) throw new TaskError('o corpo da pausa aceita só { "mode": "stop" } (Parar agora); sem corpo, é Pausar');
+  return parsed.data.mode;
 }
 
 /** O prazo pedido para a pausa de versão (`minutes` do corpo). Você, pela tela, pode omitir (padrão); o funcionário não. Fora de 1..teto, ou não inteiro: TaskError (400), nunca ajustado em silêncio. */

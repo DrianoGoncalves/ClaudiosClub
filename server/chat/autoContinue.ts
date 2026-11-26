@@ -70,10 +70,11 @@ export interface AutoContinueOptions {
   /** Manda o "continue" (ou o `text` da pendência) na conversa, acordando-a se estiver fechada. */
   send: (p: Pending) => Promise<void>;
   /**
-   * O projeto da pendência está pausado (ver server/projectPause.ts)? Então ela não sai: fica como está no disco e sai quando o projeto for retomado (o horário já
-   * terá passado). Sem a opção, nenhum projeto é pausado. Erro ao perguntar conta como pausado: espera a próxima conferência.
+   * A conversa da pendência deve esperar o projeto ser retomado (ver server/projectPause.ts)? Então ela não sai: fica como está no disco e sai quando o projeto for retomado (o horário já
+   * terá passado). Quem responde sabe o modo: em "Pausar" a de card em voo sai (o card segue até aprovar), em "Parar agora" nenhuma. Sem a opção, nenhum projeto é pausado. Erro ao
+   * perguntar conta como pausado: espera a próxima conferência.
    */
-  paused?: (projectId: string) => Promise<boolean>;
+  paused?: (projectId: string, sessionId: string) => Promise<boolean>;
   now?: () => number;
   /** Entre um "continue" e o seguinte, quando várias vencem juntas. */
   spacingMs?: number;
@@ -199,7 +200,7 @@ export class AutoContinue {
   /**
    * Confere as vencidas e manda no máximo um "continue" por vez (com `spacingMs` entre eles). Opção
    * desligada: solta todas as pendências na hora (`dropped`), vencidas ou não. Linha de parada ainda
-   * barrando: reagenda, sem mandar. Projeto pausado (`paused`): a pendência espera, sem mudar.
+   * barrando: reagenda, sem mandar. Projeto pausado (`paused`): a pendência espera, sem mudar (a de card em voo, em "Pausar", sai).
    */
   async tick(): Promise<void> {
     if (this.ticking) return;
@@ -220,8 +221,8 @@ export class AutoContinue {
       for (const p of due) {
         // Cancelada enquanto conferia: não manda.
         if (this.items.get(p.sessionId) !== p) continue;
-        // Projeto pausado: nada sai, e nada é solto nem reagendado (as outras pendências, de outros projetos, seguem).
-        if (await this.opts.paused?.(p.projectId).catch(() => true)) continue;
+        // Projeto pausado: nada sai (salvo a conversa de card em voo em "Pausar", que quem responde libera), e nada é solto nem reagendado (as outras pendências, de outros projetos, seguem).
+        if (await this.opts.paused?.(p.projectId, p.sessionId).catch(() => true)) continue;
         if (this.items.get(p.sessionId) !== p) continue;
         // Sem conseguir conferir a linha de parada, não arrisca: espera mais um pouco.
         const stop = await this.opts.stopHit(p.projectId, p.staffId, p.engine ?? 'claude').catch((err) => {

@@ -421,7 +421,7 @@ describe.each<Engine>(['claude', 'codex'])('com a pausa de versão ligada (funci
     expect(await c.get(b.id)).toMatchObject({ status: 'todo', sessionId: null });
   });
 
-  it('o ajuste da reprovação de um card em revisão SEGUE: o card volta a fazendo e o ajuste vai à conversa (na pausa comum ele espera)', async () => {
+  it('o ajuste da reprovação de um card em revisão SEGUE: o card volta a fazendo e o ajuste vai à conversa (em Parar agora ele espera)', async () => {
     const c = await club(`reprova-${engine}`, { engine });
     const t = await c.add('Tela', { reviewerId: 'rev-1' });
     await c.svc.start('p', t.id);
@@ -438,12 +438,12 @@ describe.each<Engine>(['claude', 'codex'])('com a pausa de versão ligada (funci
     expect(c.h.sentTo[0]).toMatchObject({ session: work, staffId: 'ana-1' });
     expect(c.h.sentTo[0]!.text).toContain('faltou validar a entrada');
 
-    // O controle: com a pausa comum, a mesma reprovação fica guardada e a tarefa segue em revisão.
+    // O controle: em Parar agora (o freio), a mesma reprovação fica guardada e a tarefa segue em revisão.
     const d = await club(`reprova-comum-${engine}`, { engine });
     const u = await d.add('Tela', { reviewerId: 'rev-1' });
     await d.svc.start('p', u.id);
     await d.turnEnds((await d.get(u.id)).sessionId!);
-    await d.svc.setPaused('p', true, true);
+    await d.svc.setPaused('p', true, true, { mode: 'stop' });
     d.h.lastText = 'REPROVADO\n🔴 faltou validar a entrada';
     await d.svc.onTurnDone(d.reviews()[0]!.session);
     expect(await d.get(u.id)).toMatchObject({ status: 'review', held: [expect.objectContaining({ auto: true, reason: 'espera o projeto ser retomado' })] });
@@ -492,13 +492,13 @@ describe.each<Engine>(['claude', 'codex'])('com a pausa de versão ligada (funci
     await c.svc.tick();
     expect(c.h.sentTo).toHaveLength(1);
     expect((await c.get(t.id)).held!.map((m) => m.id)).toEqual(['auto2']);
-    // O controle (pausa comum): nem o do card em voo vai.
+    // O controle (Parar agora): nem o do card em voo vai.
     const d = await club(`ajuste-comum-${engine}`, { engine });
     const u = await d.add('Tela');
     await d.svc.start('p', u.id);
     d.h.busy['p:ana-1'] = false;
     await d.edit(u.id, (x) => (x.held = [{ id: 'auto1', at: stamp, text: 'ajuste do gestor', reason: 'x', auto: true }]));
-    await d.svc.setPaused('p', true, true);
+    await d.svc.setPaused('p', true, true, { mode: 'stop' });
     await d.svc.tick();
     expect(d.h.sentTo).toEqual([]);
   });
@@ -587,8 +587,9 @@ describe('o resto do servidor segue barrado (um só lugar responde "pausado?")',
     expect(index).toMatch(/end\.reason === 'expired'\) tasks\.resumeAfterExpiry\(projectId\)/); // a saída por prazo liga a rodada do projeto
     expect(index).toMatch(/versionPauseItems\(await projectPauses\.notices\(\)/);
     expect(index).toMatch(/b\.id\.startsWith\('vpause:'\)\) return \{ ok: await dismissVersionPause\(b\.id\) \}/);
-    // A pausa comum e a pergunta de todo ponto de partida seguem como eram.
-    expect(index.match(/paused: projectPaused/g)).toHaveLength(5);
+    // A pergunta de todo ponto de partida segue a mesma pausa (t-5472f5: continue, despertador, retomada de turno e do reinício perguntam pela conversa; as rotinas, pelo projeto).
+    expect(index.match(/paused: sessionPaused/g)).toHaveLength(4);
+    expect(index.match(/paused: projectPaused/g)).toHaveLength(1);
   });
 
   it('o aviso da caixa: ligada (quem e até quando) e a saída de cada motivo, kind routine (informativo), com id que a dispensa entende', () => {
