@@ -16,6 +16,7 @@ import { byHierarchy } from './reviewPick';
 import { fellToOwner, reviewPlan } from './reviewRule';
 import { OwnerBadge, ReviewWho } from './ReviewWho';
 import { ReviewerChip } from './ReviewerChip';
+import { ReviewIcon } from '../icons';
 import { ownerAsks, footerPlan, type AskCard } from './detailActions';
 import { NeedsYouStrip, TaskDetailFooter } from './TaskDetailParts';
 import { GrowTextarea } from './GrowTextarea';
@@ -460,6 +461,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
         )}
         {cardReviewer(task) && (
           <span className="task-reviewer small" title={t('tasks.autoReviewHint', { name: nameOf(cardReviewer(task)) ?? cardReviewer(task)! })}>
+            <ReviewIcon />
             <span className="task-reviewer-name">{nameOf(cardReviewer(task)) ?? cardReviewer(task)}</span>
             {!!task.reviewRounds && ` · ${t('tasks.reviewRounds', { n: task.reviewRounds, max: AUTO_REVIEW_ROUNDS })}`}
           </span>
