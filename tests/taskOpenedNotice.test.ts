@@ -1,8 +1,19 @@
-import { createElement } from 'react';
+import { createElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { TaskOpenedNotice, taskOfSession } from '../client/src/chat/TaskOpenedNotice';
+import { forProject, openTaskCard } from '../client/src/tasks/openTaskCard';
 import type { Task } from '../shared/model';
+
+type Node = ReactElement<{ children?: ReactNode; onClick?: () => void }>;
+/** O primeiro <button> da árvore devolvida pelo componente (sem DOM: percorre os elementos). */
+function findButton(node: ReactNode): Node | null {
+  if (!node || typeof node !== 'object') return null;
+  if (Array.isArray(node)) return node.map(findButton).find(Boolean) ?? null;
+  const el = node as Node;
+  if (el.type === 'button') return el;
+  return findButton(el.props?.children);
+}
 
 const task = (id: string, over: Partial<Task> = {}): Task => ({ id, title: `Título de ${id}`, status: 'doing', staffId: 'ana', sessionId: null, createdAt: '2026-11-20T09:00:00Z', ...over }) as Task;
 const html = (el: ReturnType<typeof createElement>) => renderToStaticMarkup(el);
@@ -44,6 +55,24 @@ describe('o balão "Aberta pela tarefa"', () => {
     expect(out).toContain('msg-system');
     expect(out).toMatch(/<button[^>]*class="link task-id"[^>]*>t-09add7<\/button>/);
     expect(out).toContain('Balão automático');
+  });
+
+  it('clicar no id aciona onOpen com o id da tarefa, e a cadeia até o quadro chega ao projeto e ao card', () => {
+    const jump: string[] = [];
+    const board: string[] = [];
+    const open = forProject('p-9', openTaskCard({ setJumpTask: (id) => jump.push(String(id)), setTasksFor: (id) => board.push(String(id)) }));
+    // O componente é função pura (sem hooks): chamá-lo devolve a árvore, e o onClick do botão é o que o navegador dispararia.
+    const tree = TaskOpenedNotice({ task: { id: 't-09add7', title: 'Balão' }, onOpen: open });
+    const button = findButton(tree);
+    expect(button?.props.children).toBe('t-09add7');
+    button!.props.onClick!();
+    expect(jump).toEqual(['t-09add7']);
+    expect(board).toEqual(['p-9']);
+  });
+
+  it('sem saída para o quadro (forProject sem open), o balão não vira botão', () => {
+    expect(forProject('p-9', undefined)).toBeUndefined();
+    expect(findButton(TaskOpenedNotice({ task: { id: 't-1', title: 'x' }, onOpen: forProject('p-9', undefined) }))).toBeNull();
   });
 
   it('sem onOpen o id é só texto', () => {

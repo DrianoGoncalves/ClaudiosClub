@@ -48,6 +48,7 @@ import { isLoss, RANKING_PERIODS, type RankingGroup, type RankingRow, rankingRow
 import { t, locale } from '../i18n';
 import { ServerLog } from '../office/ServerLog';
 import { ArchiveIcon, ArchiveRestoreIcon, CopyIcon, GhostIcon, MessageIcon, PencilIcon, PlusIcon, PowerIcon } from '../icons';
+import { forProject } from '../tasks/openTaskCard';
 import { PausedTag } from '../tasks/ProjectPauseBar';
 import { OpenTerminalButton } from './OpenTerminalButton';
 import { employeeBarPlan, PlanBar, projectBarPlan, useArchiveAction } from './PanelBars';
@@ -728,7 +729,7 @@ export function EmployeePanel(props: {
         onDismissAlert={props.onDismissAlert}
         onInboxChanged={props.onInboxChanged}
         team={props.team}
-        onOpenTask={props.onOpenTask && ((taskId) => props.onOpenTask!(project.id, taskId))}
+        onOpenTask={forProject(project.id, props.onOpenTask)}
       />
     </Suspense>
   );
