@@ -34,7 +34,7 @@ import { StateBusyError } from './atomicWrite';
 import { backupTasks, BoardCorruptError, type BoardFile, boardFilePath, boardReadOk, hasBackups, isBoardCorrupt, knownCorruptVersion, recoverTasks } from './boardGuard';
 import { writeAtomic } from './staff/store';
 import { cancelWith, limitWith, tarefaMcpOn, tarefaToolName } from './staff/tarefaText';
-import { abortStaleMerge, checkpoint, CodeError, codeTouchedSince, commitsToMerge, detectTest, formatLimit, integratedSha, locateCode, mergeCode, mergeCollision, readCode, runTests, unresolvedFiles, type CodePlace } from './taskCode';
+import { abortStaleMerge, checkpoint, CodeError, codeTouchedSince, commitsToMerge, detectTest, formatLimit, headOf, integratedSha, locateCode, mergeCode, mergeCollision, readCode, runTests, unresolvedFiles, type CodePlace } from './taskCode';
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
 import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
 import { UsageStopError } from './usageStop';
@@ -720,8 +720,8 @@ export class TaskService {
   /** As mesclas automáticas em andamento (ver `mergeSoon`) e as que já estão na fila ou rodando (`projeto:tarefa`): duas varreduras juntas não enfileiram a mesma duas vezes. */
   private readonly mergeRuns = new Set<Promise<void>>();
   private readonly mergeQueued = new Set<string>();
-  /** Os projetos cuja reconciliação das aprovações sem mescla (`reconcileMerges`) já rodou neste processo: o tick a faz uma vez por projeto, nunca de novo. */
-  private readonly mergeReconciled = new Set<string>();
+  /** O que a reconciliação das aprovações sem mescla (`reconcileMerges`) já conferiu de cada card (`projeto:tarefa` → assinatura do que a decide): o tick só confere de novo o que mudou. Só em memória. */
+  private readonly mergeChecked = new Map<string, string>();
   /** Os commits automáticos que ainda não terminaram (`projeto:tarefa`, de `commitSoon` até o fim da tentativa): o card pronto segura a vaga de escrita até o commit dele sair (ver `writeHolder`). */
   private readonly committing = new Set<string>();
   /** Os commits automáticos das sobras já na fila ou rodando (`projeto:tarefa`, ver `sweepLeftovers`): duas varreduras juntas não enfileiram a mesma duas vezes. */
@@ -2832,8 +2832,9 @@ export class TaskService {
       await this.safely(() => this.retryReviews(projectId, tasks, now));
       await this.safely(() => this.chaseReviews(projectId, tasks, now));
       await this.safely(() => this.reapplyVerdicts(projectId, tasks));
-      // O que foi aprovado antes de a conclusão por IA ser ligada entra na mescla automática: uma vez por processo e projeto, nunca a cada rodada (ver `reconcileMerges`).
-      await this.safely(() => this.reconcileMergesOnce(projectId));
+      // O aprovado que ficou parado em "revisão" (código já no principal, ou à espera da mescla automática que a política passou a mandar): só o que mudou desde a última conferência (ver `reconcileMerges`).
+      // Pausado não mexe: dependente que acorda é trabalho novo, e a rodada que retoma o projeto confere.
+      if (!paused) await this.safely(() => this.reconcileMerges(projectId, true));
       // A mescla automática da aprovação que ficou sem mescla (reinício, pausa, backoff vencido); roda em segundo plano, o tick não espera os testes (ver `retryMerges`).
       await this.safely(() => this.retryMerges(projectId, tasks, now));
       // O commit das sobras que o card que as travava já liberou (reinício, ou card que ficou pronto sem passar pelo gatilho); ver `retryLeftovers`.
@@ -5778,18 +5779,6 @@ export class TaskService {
     if (tasks.some((t) => t.status === 'review' && t.autoMerge && !t.autoMerge.stopped)) this.mergeSoon(projectId, now);
   }
 
-  /** O primeiro tick de cada projeto neste processo (o boot): reconcilia as aprovações sem mescla (ver `reconcileMerges`). Falhou: o próximo tick tenta de novo, só até dar certo uma vez. */
-  private async reconcileMergesOnce(projectId: string): Promise<void> {
-    if (this.mergeReconciled.has(projectId)) return;
-    this.mergeReconciled.add(projectId);
-    try {
-      await this.reconcileMerges(projectId);
-    } catch (err) {
-      this.mergeReconciled.delete(projectId);
-      throw err;
-    }
-  }
-
   /** A política passou a mandar a IA concluir (`applyFlow`): reconcilia em segundo plano, na lista das mesclas em andamento (`mergesSettled` espera por ela). */
   private reconcileSoon(projectId: string): void {
     const run: Promise<void> = this.reconcileMerges(projectId)
@@ -5799,20 +5788,34 @@ export class TaskService {
   }
 
   /**
-   * Aprovação que a mescla automática não viu (ver `mergeSoon`): o card foi aprovado ANTES de a conclusão por IA ser ligada (veredito aprovado e aplicado, em revisão, sem `autoMerge`, nota "falta mesclar")
-   * e, com a política ligada, nada o levaria ao principal. Entra pelo mesmo caminho e gate da aprovação (grava `Task.autoMerge`, e a varredura mescla na vez do projeto, com os testes). Também reabre a mescla que
-   * parou por principal sujo no gate de antes (`LEGACY_DIRTY_STOP`: contava os arquivos do dono; hoje só os da mescla travam, e a causa se resolve sozinha). Roda uma vez por processo e projeto (`reconcileMergesOnce`) e
-   * quando a política passa a mandar a IA concluir (`applyFlow`); o card que não entra (conclusão reservada ao dono, sem código para mesclar) fica como está. Não é varredura: nada a repete a cada tick.
+   * Aprovação que ficou parada em "revisão" sem passar pela mescla automática (ver `mergeSoon`): veredito aprovado e aplicado, sem `autoMerge`, `ownerGate` nem `capWait` (o que espera o dono continua esperando).
+   * Dois caminhos, nesta ordem, por card: (1) a entrega (`Task.checkpoint`) JÁ está no principal (a mescla foi feita por fora, ou o Club caiu antes de gravar) e a política não reserva a conclusão ao dono:
+   * vai a "pronto" com o sha em `merged`, como a mescla automática que encontra o commit já lá (`integratedSha`); nunca sem o commit estar no HEAD do principal. (2) Com a conclusão por IA escolhida e o código
+   * numa worktree por mesclar (card aprovado ANTES de ela ser ligada): entra pelo mesmo caminho e gate da aprovação (grava `Task.autoMerge`, e a varredura mescla na vez do projeto, com os testes). Também
+   * reabre a mescla que parou por principal sujo no gate de antes (`LEGACY_DIRTY_STOP`: contava os arquivos do dono; hoje só os da mescla travam, e a causa se resolve sozinha).
+   * Roda no tick (`onlyChanged`) e quando a política passa a mandar a IA concluir (`applyFlow`, tudo de novo). Custo do tick: sem candidato (o normal), nenhuma leitura além do quadro já guardado; com candidato,
+   * um `rev-parse HEAD` por projeto e, por card, só se a assinatura mudou (HEAD do principal, entrega, veredito, política), no máximo `MERGE_RECONCILE_PER_TICK` cards por rodada, um de cada vez: um `merge-base
+   * --is-ancestor` (mais um `log` se achou) e as leituras de arquivo da worktree. O card parado que nada mudou não custa git.
    */
-  private async reconcileMerges(projectId: string): Promise<void> {
+  private async reconcileMerges(projectId: string, onlyChanged = false): Promise<void> {
     const dir = await this.deps.projectPath(projectId);
     if (!dir || this.deps.closing?.()) return;
-    const on = await this.autoMergeOn(projectId);
+    const stopped = (x: Task) => !!x.autoMerge?.stopped && LEGACY_DIRTY_STOP.test(x.autoMerge.stopped.detail);
+    const candidates = (await readActiveTasks(dir)).filter((x) => x.status === 'review' && (stopped(x) || approvedIdle(x)));
+    // O que já não é candidato (pronto, mesclado, com pedido) sai do guardado; o map não cresce com o quadro.
+    const live = new Set(candidates.map((x) => `${projectId}:${x.id}`));
+    for (const key of [...this.mergeChecked.keys()]) if (key.startsWith(`${projectId}:`) && !live.has(key)) this.mergeChecked.delete(key);
+    if (!candidates.length) return;
+    const flow = await this.flowOf(projectId);
+    const on = flow.source === 'stored' && flow.completion === 'ai' && flow.completionChosen;
+    const owner = flow.completion === 'owner';
+    let mainHead: string | undefined;
+    let looked = 0;
     let touched = false;
-    for (const t of (await readActiveTasks(dir)).filter((x) => x.status === 'review')) {
+    for (const t of candidates) {
       const am = t.autoMerge;
       if (am?.stopped) {
-        if (!(on || am.byOwner) || !LEGACY_DIRTY_STOP.test(am.stopped.detail) || !verdictHolds(t, am)) continue;
+        if (!(on || am.byOwner) || !verdictHolds(t, am)) continue;
         const at = am.stopped.at;
         const out = await this.change(projectId, t.id, (x) =>
           x.status === 'review' && x.autoMerge?.stopped?.at === at ? noted({ ...x, autoMerge: { ...x.autoMerge, stopped: undefined, retry: undefined, wait: undefined, merging: undefined } }, 'mescla automática retomada: o principal sujo só trava a mescla nos arquivos dela') : x,
@@ -5821,16 +5824,35 @@ export class TaskService {
         continue;
       }
       const r = liveReview(t);
-      const waits = (x: Task) => x.status === 'review' && !x.autoMerge && !x.merged && !x.ownerGate && !x.capWait && !!x.staffId && liveReview(x)?.verdict === 'approved' && decided(x);
-      if (!on || !r || !waits(t)) continue;
-      // O mesmo que `approve` olha: o código está numa worktree por mesclar (card de análise, sem mudança, não tem o que juntar).
-      const profile = await this.deps.readProfile(projectId, t.staffId!).catch(() => null);
-      const place = await locateTaskCode(dir, t, !!profile?.worktree).catch(() => null);
-      if (place?.where !== 'worktree' || (await this.cardEmpty(dir, t, place))) continue;
-      const by = (await this.deps.readProfile(projectId, r.staffId).catch(() => null))?.name ?? 'o revisor';
+      if (!r) continue;
+      mainHead ??= await headOf(dir);
+      const key = `${projectId}:${t.id}`;
+      // Sem o HEAD (git não respondeu) não há assinatura: confere, dentro do teto, e tenta de novo na rodada seguinte.
+      const signature = mainHead ? [mainHead, t.delivery?.at ?? '', r.sessionId, on ? 'ai' : owner ? 'owner' : 'other'].join('|') : null;
+      if (onlyChanged && signature && this.mergeChecked.get(key) === signature) continue;
+      if (onlyChanged && ++looked > MERGE_RECONCILE_PER_TICK) break;
       const verdict: Verdict = { sessionId: r.sessionId, deliveryAt: t.delivery?.at ?? null };
-      const out = await this.change(projectId, t.id, (x) => (waits(x) && isVerdictOf(x, verdict) ? noted({ ...x, autoMerge: { verdict, sha: deliveredAt(x), by, since: new Date().toISOString() } }, 'mescla automática pedida: aprovada antes de a conclusão por IA ser ligada') : x));
-      touched ||= !!out?.autoMerge;
+      const sha = deliveredAt(t);
+      // (1) O código da entrega já está no principal: "pronto", sem mesclar nada. A conclusão reservada ao dono segue com ele (`needOwnerToFinish`).
+      const already = sha && !owner ? await integratedSha(dir, sha).then((v) => v, () => undefined) : null;
+      if (already) {
+        const base = (await locateCode(dir, null, false).catch(() => null))?.branch ?? 'o principal';
+        const out = await this.finishMerge(projectId, t.id, { sha: already, base, branch: t.codeAt?.branch ?? '', tests: null }, (x) => approvedIdle(x) && isVerdictOf(x, verdict) && deliveredAt(x) === sha).catch(() => null);
+        if (out?.status === 'done') continue;
+      }
+      let conclusive = already !== undefined;
+      // (2) Aprovado antes de a conclusão por IA ser ligada: entra na mescla automática. O mesmo que `approve` olha: o código está numa worktree por mesclar (card de análise, sem mudança, não tem o que juntar).
+      if (on && !already) {
+        const profile = await this.deps.readProfile(projectId, t.staffId!).catch(() => null);
+        const place = await locateTaskCode(dir, t, !!profile?.worktree).catch(() => null);
+        if (place?.where === 'worktree' && !(await this.cardEmpty(dir, t, place))) {
+          const by = (await this.deps.readProfile(projectId, r.staffId).catch(() => null))?.name ?? 'o revisor';
+          const out = await this.change(projectId, t.id, (x) => (approvedIdle(x) && isVerdictOf(x, verdict) ? noted({ ...x, autoMerge: { verdict, sha: deliveredAt(x), by, since: new Date().toISOString() } }, 'mescla automática pedida: aprovada antes de a conclusão por IA ser ligada') : x));
+          touched ||= !!out?.autoMerge;
+          conclusive = true;
+        }
+      }
+      if (conclusive && signature) this.mergeChecked.set(key, signature);
     }
     if (touched) this.mergeSoon(projectId);
   }
@@ -9623,6 +9645,12 @@ function blocksMerge(o: Task, end: string, inRange: ReadonlySet<string>): boolea
 
 /** A parada de antes do gate por colisão: "desisti depois de N tentativas: o projeto principal tem N arquivos alterados sem commit" (a contagem de sujos do dono, que hoje nem trava a mescla). Só esta se reabre (ver `reconcileMerges`). */
 const LEGACY_DIRTY_STOP = /^desisti depois de \d+ tentativas: o projeto principal tem \d+ arquivos? alterados? sem commit/;
+
+/** Quantos aprovados parados o tick confere por rodada (ver `reconcileMerges`): o custo de git por rodada tem teto, e o resto fica para a seguinte. */
+const MERGE_RECONCILE_PER_TICK = 4;
+
+/** Aprovado e parado em "revisão": veredito vigente aprovado e aplicado, sem mescla pedida nem feita, sem esperar o dono (`ownerGate`) nem a decisão do limite de revisões (`capWait`). Só o que está gravado: sem git. */
+const approvedIdle = (x: Task): boolean => x.status === 'review' && !x.autoMerge && !x.merged && !x.ownerGate && !x.capWait && !!x.staffId && liveReview(x)?.verdict === 'approved' && decided(x);
 
 /** A mescla automática parada nesta entrega (só o que o dono destrava): ver `stuckState`. */
 const stoppedMerge = (t: Task) => (t.status === 'review' && t.autoMerge?.stopped && t.autoMerge.verdict.deliveryAt === (t.delivery?.at ?? null) ? t.autoMerge.stopped : undefined);

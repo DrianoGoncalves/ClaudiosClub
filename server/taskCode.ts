@@ -213,6 +213,44 @@ async function rememberSuite(projectPath: string, tests: TestRun | null, rev: st
 /** Quantas vezes a junção do card refaz a atualização + os testes quando o principal anda no meio (commit do dono, outro card junto). Passou disso: erro passageiro, a retentativa refaz. */
 const CARD_MERGE_ROUNDS = 3;
 
+/** Quantos merges de sincronização seguidos a ponta do card pode ter sobre a entrega (um por tentativa que não terminou); passou disso, é trabalho de outra coisa. */
+const SYNC_CHAIN_MAX = 10;
+
+/** O HEAD de `projectPath` (sha inteiro); vazio se o git não responde. */
+export async function headOf(projectPath: string): Promise<string> {
+  return (await git(projectPath, ['rev-parse', '--verify', 'HEAD']).catch(() => '')).trim();
+}
+
+/**
+ * A ponta da worktree do card (o HEAD, já à frente do commit da entrega `end`) só tem, desde a entrega, os merges de sincronização que o próprio Club cria em `mergeCard` (`Merge <base> em <branch>`)? O
+ * que o funcionário commitou depois da entrega NÃO passa. Cada commit do caminho de primeiros pais, do HEAD até `end`, tem de ser: um merge de dois pais, com o assunto exato do Club, cujo segundo pai já
+ * é do principal (ancestral do HEAD dele) e cuja árvore é a de um merge limpo dos dois pais (`merge-tree`): um merge com mudança escondida (ou com conflito resolvido à mão) não é do Club. Sem poder
+ * conferir (git sem `merge-tree --write-tree`, falha), recusa: fail closed, o responsável entrega de novo.
+ */
+async function onlySyncSince(projectPath: string, place: CodePlace, end: string, branch: string): Promise<boolean> {
+  try {
+    const mainHead = await headOf(projectPath);
+    if (!mainHead) return false;
+    const log = (await git(place.path, ['log', '--first-parent', '-z', '--format=%H%x09%P%x09%s', `${end}..HEAD`])).split('\0').filter(Boolean);
+    if (!log.length || log.length > SYNC_CHAIN_MAX) return false;
+    const subject = new RegExp(`^Merge .+ em ${branch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+    let expected = (await git(place.path, ['rev-parse', '--verify', 'HEAD'])).trim();
+    for (const line of log) {
+      const [sha, parents, ...rest] = line.split('\t');
+      const [first, second, ...extra] = (parents ?? '').split(' ').filter(Boolean);
+      if (sha !== expected || !first || !second || extra.length || !subject.test(rest.join('\t'))) return false;
+      if (!(await git(place.path, ['merge-base', '--is-ancestor', second, mainHead]).then(() => true, () => false))) return false;
+      const clean = (await git(place.path, ['merge-tree', '--write-tree', first, second])).split(/\r?\n/)[0]?.trim();
+      if (!clean || clean !== (await git(place.path, ['rev-parse', '--verify', `${sha}^{tree}`])).trim()) return false;
+      expected = first;
+    }
+    // O caminho chegou à entrega: o primeiro pai do mais antigo é o commit entregue.
+    return expected === (await git(place.path, ['rev-parse', '--verify', end])).trim();
+  } catch {
+    return false;
+  }
+}
+
 /** Os arquivos com conflito aberto em `dir` (um merge parado no meio); vazio se não há. */
 export async function unresolvedFiles(dir: string): Promise<string[]> {
   const out = await git(dir, ['diff', '--name-only', '-z', '--diff-filter=U']).catch(() => '');
@@ -307,7 +345,8 @@ async function mergeCard(
   if (await git(place.path, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).then(() => true, () => false)) {
     throw new CodeError('a worktree do card está com um merge em andamento: termine o commit dele (git commit) e entregue de novo', 'no-delivery');
   }
-  if ((await dirtyCount(place.path)) || (await parse(place.path, 'HEAD')) !== (await parse(place.path, end))) {
+  // A ponta pode estar à frente da entrega só pelos merges de sincronização que o próprio Club criou (tentativa cortada por reinício, `main-dirty` tardio, tempo-limite): ver `onlySyncSince`.
+  if ((await dirtyCount(place.path)) || ((await parse(place.path, 'HEAD')) !== (await parse(place.path, end)) && !(await onlySyncSince(projectPath, place, end, branch)))) {
     throw new CodeError('a worktree do card mudou depois da entrega: entregue de novo antes de mesclar', 'no-delivery');
   }
 
