@@ -59,9 +59,11 @@ import { externalBackground, externalCutWithAgents, subagentsDirOf } from './cut
 import { legacyLabel, worseVerdict, type ClassifiedSecret, type SecretHint, type SecretKind, type SecretReason, type SecretSource, type SecretVerdict } from './secrets';
 import { capReason, capText, presumedStop, type TurnCaps } from './turnCap';
 import { gb, idleTaskChats, makeRoom, pickIdleForMemory, stillShort, TASK_CHAT_IDLE_MS, type MemoryReading } from './memoryPressure';
-import type { ConsultStamp, TurnCapHit } from '../../shared/model';
+import type { ConsultStamp, FlowGates, TurnCapHit } from '../../shared/model';
+import { withProjectAllows } from './projectPermissions';
 
 export interface ChatSpawn {
+  readOnly?: boolean;
   sessionId: string;
   cwd: string;
   /** Conversa de consulta de outro projeto (server/consult/): o carimbo de quem perguntou. Ela abre sem token, nega todo pedido de permissão e não conta como trabalho do funcionário. */
@@ -89,6 +91,8 @@ export interface UsageLimitEvent {
 }
 
 export interface ChatManagerOptions {
+  projectPermissions?: (projectId: string) => Promise<FlowGates['permissions']>;
+  countPermissionTimeout?: (sessionId: string) => Promise<boolean>;
   /** ~/.claude/projects */
   transcriptsDir: string;
   /**
@@ -1289,13 +1293,14 @@ export class ChatManager {
    */
   private async noteDenied(sessionId: string, turn: string, d: DeniedInfo) {
     if (this.deniedIgnored.get(sessionId) === turn) return;
-    const task = await this.opts.denialTask?.(sessionId);
+    const permissionTimeout = d.layer === 'permissionTimeout';
+    const task = (await this.opts.denialTask?.(sessionId)) ?? (permissionTimeout ? { taskId: '', title: 'Conversa' } : null);
     if (!task || this.deniedIgnored.get(sessionId) === turn) return;
     const prev = this.denied.get(sessionId);
     if (prev?.turn === turn) {
       prev.count += 1;
       if (!prev.tools.includes(d.tool) && prev.tools.length < DENIED_TOOLS_MAX) prev.tools.push(d.tool);
-      if (denialWeight(d.layer) > denialWeight(prev.shown.layer)) prev.shown = d;
+      if (permissionTimeout || denialWeight(d.layer) > denialWeight(prev.shown.layer)) prev.shown = d;
       return;
     }
     this.denied.set(sessionId, { id: `denied:${sessionId}:${turn}`, turn, taskId: task.taskId, taskTitle: task.title, shown: d, count: 1, tools: [d.tool], at: new Date().toISOString() });
@@ -1426,7 +1431,7 @@ export class ChatManager {
       `${sessionId}: ${
         hit.kind === 'restart'
           ? `não retomada: o reinício cortou "${hit.action}"`
-          : hit.kind === 'retry' || hit.kind === 'engine'
+          : hit.kind === 'retry' || hit.kind === 'engine' || hit.kind === 'permissionTimeouts'
             ? `não retomada sozinha: ${capReason(hit)}`
             : `turno parado pelo teto (${hit.kind === 'tools' ? 'ferramentas' : 'minutos'}, limite ${hit.limit})`
       }`,
@@ -1785,6 +1790,9 @@ export class ChatManager {
     }
     const model = codex ? codex.model : argOf(spawn.args, '--model');
     const effort = codex ? codex.effort : argOf(spawn.args, '--effort');
+    const permissions = !codex && !spawn.consult ? await this.opts.projectPermissions?.(projectId) : undefined;
+    const mode = argOf(spawn.args, '--permission-mode');
+    const args = permissions && staffId && !spawn.readOnly && mode !== 'plan' ? withProjectAllows(spawn.args, permissions.allow) : spawn.args;
     const base: Omit<ChatProcessOptions, 'args'> = {
       sessionId: spawn.sessionId,
       projectId,
@@ -1818,6 +1826,13 @@ export class ChatManager {
       onCommands: (commands) => this.commands.set(projectId, commands),
       turnCaps: this.opts.turnCaps,
       onTurnCap: (hit) => this.turnCapped(spawn.sessionId, hit),
+      ...(permissions && {
+        permissionTimeoutMs: permissions.timeoutMs,
+        onPermissionTimeout: async (turn, denied) => {
+          void this.noteDenied(spawn.sessionId, turn, denied).catch(() => {});
+          return (await this.opts.countPermissionTimeout?.(spawn.sessionId)) ?? false;
+        },
+      }),
       onAsk: (requestId, questions) => this.opts.onAsk?.(spawn.sessionId, requestId, questions),
       // O Codex não tem ExitPlanMode (a sandbox decide): o gancho só dispara no Claude, e `onPlan` confere o motor da conversa de novo.
       onPlan: (requestId, plan) => this.opts.onPlan?.(spawn.sessionId, requestId, plan),
@@ -1866,7 +1881,7 @@ export class ChatManager {
           // Modelo do secundário: sem plano B (a conta recusa, a conversa mostra o erro).
           noSubstitute: !!override,
         })
-      : new ChatProcess({ ...base, args: spawn.args });
+      : new ChatProcess({ ...base, args });
     this.chats.set(spawn.sessionId, chat);
     // O aviso de limite de uso ficou no processo anterior (a pendência guardada recria o dele, logo abaixo).
     this.limitNotices.delete(spawn.sessionId);

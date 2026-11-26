@@ -530,6 +530,8 @@ const chats: ChatManager = new ChatManager({
   // A conversa de uma tarefa fica onde está: o quadro (revisão, ajustes, mescla) segue por ela.
   keepSession: (sessionId) => tasks.isTaskSession(sessionId),
   denialTask: (sessionId) => tasks.denialTask(sessionId),
+  projectPermissions: async (projectId) => (await flowPolicies.get(projectId))?.permissions,
+  countPermissionTimeout: (sessionId) => tasks.countPermissionTimeout(sessionId),
   heavyGuardOff: (sessionId) => tasks.noteHeavyGuardOff(sessionId),
   transcriptsDir: defaultTranscripts,
   // O histórico do Codex não diz o projeto: o snapshot só o lê da conversa que o servidor prova ser do projeto (ver sessionScope).

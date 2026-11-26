@@ -727,6 +727,8 @@ export type FlowMode = 'auto' | 'supervised' | 'manual' | 'custom';
  * `commit`: o commit automático local da tarefa pronta (o `autoCommit` de sempre).
  */
 export interface FlowGates {
+  /** Aprovações de ferramenta do Claude. Ausente mantém a espera legada. */
+  permissions?: { allow: string[]; timeoutMs: number };
   plan: 'owner' | 'ai';
   completion: 'ai' | 'owner';
   commit: boolean;
@@ -1247,6 +1249,8 @@ export interface Task {
    * pendente. Pergunta com opções não entra (o gestor a responde). Passados 15 min a tarefa conta como parada (`stuck`) e o gestor que pediu recebe um aviso.
    */
   permissionWait?: PermissionWait;
+  /** Pedidos de permissão vencidos desde a última parada por este teto. */
+  permissionTimeoutCount?: number;
   /**
    * Só na listagem (derivado, não gravado; não confundir com `pause`, a dúvida escalada): o projeto está pausado (ver `ProjectPause`) e esta tarefa, ainda aberta, não
    * começa nem segue sozinha até ele ser retomado. Ausente = projeto rodando (ou tarefa encerrada).
@@ -2698,6 +2702,7 @@ export interface TurnRetryNotice {
  */
 export type TurnCapHit =
   | { kind: 'tools' | 'minutes'; limit: number }
+  | { kind: 'permissionTimeouts'; limit: number }
   | { kind: 'restart'; action: string }
   | { kind: 'retry'; why: 'exhausted'; attempts: number; error: string }
   | { kind: 'retry'; why: 'cut'; action: string; error: string }
@@ -2713,7 +2718,7 @@ export interface DenialInfo {
 }
 
 /** Quem barrou, no alerta "ação barrada" da caixa: as camadas do Claude (`DenialInfo.layer`) mais a sandbox do Codex (`sandbox`, ver server/chat/denied.ts). */
-export type DeniedLayer = DenialInfo['layer'] | 'sandbox';
+export type DeniedLayer = DenialInfo['layer'] | 'sandbox' | 'permissionTimeout';
 
 /** Uma opção de uma pergunta do Claude (`preview`: HTML de exemplo que o cartão mostra ao marcar). */
 export interface AskedOption {
