@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { AskedQuestion, QuestionAnnotations, QuestionAnswers } from '../../shared/model';
+import type { AskedQuestion, QuestionAnnotations, QuestionAnswers, TaskQuestion } from '../../shared/model';
 
 // Perguntas com opções do Claude Code (ferramenta AskUserQuestion). Chegam como um pedido de
 // permissão; quem responde devolve as respostas dentro de `updatedInput`. O formato vem do
@@ -86,6 +86,17 @@ export function parseQuestions(input: unknown): AskedQuestion[] | null {
     }
   }
   return out;
+}
+
+/**
+ * A pergunta no formato da dúvida da tarefa (`TaskQuestion.questions`). Escolha: só as opções. Texto livre ou número: sem opções e com `kind` (e `hint`, o que a tela
+ * mostraria: a descrição ou o intervalo), para o gestor saber que a resposta é escrita.
+ */
+export function forManager(q: AskedQuestion): NonNullable<TaskQuestion['questions']>[number] {
+  if (q.kind === 'choice') return { question: q.question, options: q.options.map((o) => o.label), ...(q.multiSelect && { multiSelect: true }) };
+  const range = q.kind === 'number' ? `número de ${q.min} a ${q.max}${q.unit ? ` ${q.unit}` : ''}` : undefined;
+  const hint = [q.description, range].filter(Boolean).join(' — ');
+  return { question: q.question, options: [], kind: q.kind, ...(hint && { hint }) };
 }
 
 /**

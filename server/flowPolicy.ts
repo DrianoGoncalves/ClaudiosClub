@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs';
 import { z } from 'zod';
-import { FLOW_PRESETS, PUBLISH_PRESETS, type FlowGates, type FlowMode, type FlowPolicy, type PublishGate, type Task, type TaskOwnerGate } from '../shared/model';
+import { DOUBTS_PRESETS, FLOW_PRESETS, PUBLISH_PRESETS, type FlowGates, type FlowMode, type FlowPolicy, type PublishGate, type Task, type TaskOwnerGate } from '../shared/model';
 import { writeAtomic } from './atomicWrite';
 
 // A política de fluxo do projeto (quanto do fluxo é automático: ver `FlowPolicy` e `FLOW_PRESETS` em shared/model.ts). Fica em `~/.myco/flow-policies.json`, da máquina e FORA do
@@ -24,7 +24,8 @@ export function ownerGateOf(t: Task): TaskOwnerGate | undefined {
 }
 
 const PUBLISH = z.enum(['manual', 'staff-pr', 'staff-all']);
-const GatesShape = z.object({ plan: z.enum(['owner', 'ai']), completion: z.enum(['ai', 'owner']), commit: z.boolean(), publish: PUBLISH.optional() });
+const DOUBTS = z.enum(['ai', 'owner']);
+const GatesShape = z.object({ plan: z.enum(['owner', 'ai']), completion: z.enum(['ai', 'owner']), commit: z.boolean(), publish: PUBLISH.optional(), doubts: DOUBTS.optional() });
 
 /** Quem publica a versão neste projeto (ver `FlowGates.publish`): sem política, sem o portão gravado ou ilegível, só o dono. */
 export const publishOf = (p: FlowPolicy | null | undefined): PublishGate => p?.publish ?? 'manual';
@@ -49,20 +50,21 @@ export const FlowPolicyInput = z
     completion: z.enum(['ai', 'owner'], { message: "completion: use 'ai' ou 'owner'" }).optional(),
     commit: z.boolean({ message: 'commit: use true ou false' }).optional(),
     publish: z.enum(['manual', 'staff-pr', 'staff-all'], { message: "publish: use 'manual', 'staff-pr' ou 'staff-all'" }).optional(),
+    doubts: z.enum(['ai', 'owner'], { message: "doubts: use 'ai' ou 'owner'" }).optional(),
   })
   .strict()
   .superRefine((v, ctx) => {
-    const gates = v.plan !== undefined || v.completion !== undefined || v.commit !== undefined || v.publish !== undefined;
-    if (v.mode === undefined && !gates) ctx.addIssue({ code: 'custom', message: 'mande um preset (mode) ou um portão (plan, completion, commit, publish)' });
+    const gates = v.plan !== undefined || v.completion !== undefined || v.commit !== undefined || v.publish !== undefined || v.doubts !== undefined;
+    if (v.mode === undefined && !gates) ctx.addIssue({ code: 'custom', message: 'mande um preset (mode) ou um portão (plan, completion, commit, publish, doubts)' });
     if (v.mode !== undefined && gates) ctx.addIssue({ code: 'custom', message: 'mande um preset (mode) ou os portões, não os dois' });
   });
 export type FlowPolicyInput = z.infer<typeof FlowPolicyInput>;
 
 /** A política como o resto do servidor e a tela a leem: sem a hora da gravação. */
-const viewOf = ({ mode, plan, completion, commit, completionChosen, publish }: Stored): FlowPolicy => ({ mode, plan, completion, commit, completionChosen, source: 'stored', ...(publish && { publish }) });
+const viewOf = ({ mode, plan, completion, commit, completionChosen, publish, doubts }: Stored): FlowPolicy => ({ mode, plan, completion, commit, completionChosen, source: 'stored', ...(publish && { publish }), ...(doubts && { doubts }) });
 
 const sameGates = (a: FlowGates, b: FlowGates): boolean =>
-  a.plan === b.plan && a.completion === b.completion && a.commit === b.commit && (a.publish ?? 'manual') === (b.publish ?? 'manual');
+  a.plan === b.plan && a.completion === b.completion && a.commit === b.commit && (a.publish ?? 'manual') === (b.publish ?? 'manual') && a.doubts === b.doubts;
 
 /**
  * A política que sai de aplicar `input` sobre a vigente. Preset: os portões do preset, `completionChosen` ligado (o dono escolheu a conclusão ao escolher o preset). Portões: mesclam sobre
@@ -70,13 +72,15 @@ const sameGates = (a: FlowGates, b: FlowGates): boolean =>
  * 'ai' do projeto antigo não conta como escolha do dono: ver o aviso "sem revisor" em TaskService).
  */
 export function applyFlowInput(current: FlowPolicy, input: FlowPolicyInput): Omit<FlowPolicy, 'source'> {
-  if (input.mode !== undefined) return { mode: input.mode, ...FLOW_PRESETS[input.mode], publish: PUBLISH_PRESETS[input.mode], completionChosen: true };
+  if (input.mode !== undefined) return { mode: input.mode, ...FLOW_PRESETS[input.mode], publish: PUBLISH_PRESETS[input.mode], doubts: DOUBTS_PRESETS[input.mode], completionChosen: true };
   const publish = input.publish ?? current.publish;
+  const doubts = input.doubts ?? current.doubts;
   const gates: FlowGates = {
     plan: input.plan ?? current.plan,
     completion: input.completion ?? current.completion,
     commit: input.commit ?? current.commit,
     ...(publish && { publish }),
+    ...(doubts && { doubts }),
   };
   const mode: FlowMode = current.source === 'stored' && current.mode !== 'custom' && sameGates(gates, current) ? current.mode : 'custom';
   return { mode, ...gates, completionChosen: current.completionChosen || input.completion !== undefined };
@@ -120,6 +124,7 @@ export class FlowPolicies {
       completion: policy.completion,
       commit: policy.commit,
       ...(policy.publish && { publish: policy.publish }),
+      ...(policy.doubts && { doubts: policy.doubts }),
       completionChosen: policy.completionChosen,
       at: now.toISOString(),
     };
