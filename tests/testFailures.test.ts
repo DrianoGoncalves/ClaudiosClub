@@ -150,6 +150,18 @@ describe('TestScan.greenSummary (t-8559f1): só o resumo final limpo e coerente 
     expect(read(text).greenSummary()).toBe(false);
   });
 
+  it('saída depois da linha Duration (outra etapa, posttest, outra rodada) tira o "limpo"; linha vazia e escape de terminal não contam', () => {
+    expect(read(green + '\n\u001b[?25h\n').greenSummary()).toBe(true);
+    for (const later of ['tsc --noEmit\n', 'sem quebra de linha', green]) {
+      const scan = read(green + later);
+      expect(scan.outputAfterSummary(), later).toBe(true);
+      expect(scan.greenSummary(), later).toBe(false);
+    }
+    const scan = read(green);
+    scan.feed('vindo do stderr', 1);
+    expect(scan.greenSummary()).toBe(false);
+  });
+
   it('Unhandled Errors em stderr, mesmo depois do resumo, derruba', () => {
     const scan = read(green);
     expect(scan.greenSummary()).toBe(true);

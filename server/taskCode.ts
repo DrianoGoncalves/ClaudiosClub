@@ -480,7 +480,35 @@ export function timeoutNote(limitMs: number): string {
  * de esperar a vez (ver `HeavyWaitFn`), para o estado da fila do funcionário mostrar a espera.
  */
 export function runTests(dir: string, command: string, timeoutMs = TEST_TIMEOUT_MS, queueAs = command, onWait?: HeavyWaitFn, signal?: AbortSignal, graceMs = SUMMARY_GRACE_MS): Promise<TestRun> {
-  return withHeavyLock(queueAs, (held) => spawnTests(dir, command, timeoutMs, held, signal, graceMs), { label: `testes de ${path.basename(dir)}`, leaseMs: timeoutMs + LEASE_MARGIN_MS, onWait, signal });
+  // A folga só vale para o comando que é UMA chamada do vitest (ver `singleVitestRun`): em qualquer outro o resumo não é o fim do comando.
+  return withHeavyLock(queueAs, async (held) => spawnTests(dir, command, timeoutMs, held, signal, (await singleVitestRun(dir, command)) ? graceMs : null), {
+    label: `testes de ${path.basename(dir)}`,
+    leaseMs: timeoutMs + LEASE_MARGIN_MS,
+    onWait,
+    signal,
+  });
+}
+
+/** Encadeamento de shell fora das aspas (`&&`, `||`, `;`, `|`, `&`, quebra de linha, substituição): o comando faz mais de uma coisa. */
+const SHELL_CHAIN = /[&|;`\r\n]|\$\(/;
+const outsideQuotes = (s: string) => s.replace(/"[^"]*"|'[^']*'/g, '""');
+const NPM_SCRIPT = /^npm(?:\.cmd)?\s+(?:(?:run|run-script)\s+([\w:.-]+)|(test|t|tst))(?=\s|$)/;
+const VITEST_SCRIPT = /^(?:npx\s+)?vitest(?:\s|$)/;
+
+/**
+ * O comando é UMA chamada só? Sem `&&`/`||`/`;`/`|` fora de aspas e, se for `npm test` / `npm run X`, com o script do `package.json` sendo um `vitest …` sozinho e sem `pre`/`post` dele
+ * (o npm os roda antes e depois). Só então o resumo do vitest é o fim do comando e a folga pode valer; do contrário (`vitest run && tsc`, `posttest`, duas rodadas) segue o comportamento
+ * de antes. Dúvida (script ilegível, comando que não reconheço) é não.
+ */
+export async function singleVitestRun(dir: string, command: string): Promise<boolean> {
+  if (SHELL_CHAIN.test(outsideQuotes(command))) return false;
+  const npm = NPM_SCRIPT.exec(command.trim());
+  if (!npm) return !/^npm(?:\.cmd)?\b/.test(command.trim());
+  const name = npm[1] ?? 'test';
+  const scripts = (await readJson(path.join(dir, 'package.json')))?.scripts as Record<string, unknown> | undefined;
+  const script = scripts?.[name];
+  if (typeof script !== 'string' || SHELL_CHAIN.test(outsideQuotes(script)) || !VITEST_SCRIPT.test(script.trim())) return false;
+  return !(`pre${name}` in scripts!) && !(`post${name}` in scripts!);
 }
 
 /**
@@ -499,7 +527,7 @@ export function summaryNote(graceMs: number): string {
  * `held`: a chave da trava da fila que esta execução segura; vai no ambiente dela (ver `HEAVY_HELD_ENV`). `signal`: abortado com a rodada em andamento, a árvore de processos sai e a rodada volta com
  * `aborted` (e `ok: false`); abortado antes de rodar, não roda (ver `withHeavyLock`).
  */
-function spawnTests(dir: string, command: string, timeoutMs: number, held: string | null, signal?: AbortSignal, graceMs = SUMMARY_GRACE_MS): Promise<TestRun> {
+function spawnTests(dir: string, command: string, timeoutMs: number, held: string | null, signal?: AbortSignal, graceMs: number | null = SUMMARY_GRACE_MS): Promise<TestRun> {
   const started = Date.now();
   return new Promise((resolve) => {
     let out = '';
@@ -514,7 +542,9 @@ function spawnTests(dir: string, command: string, timeoutMs: number, held: strin
       out = (out + text).slice(-6000);
       scan.feed(text, stream);
       // O resumo inteiro já saiu: o processo tem `graceMs` para sair. Ao fim da folga o resumo é relido (erro tardio, de outro fluxo, ainda derruba).
-      if (!grace && scan.summarySeen()) {
+      // Saída nova depois da linha "Duration" (outra etapa, `posttest`, outra rodada) cancela a folga: o resumo não era o fim do comando.
+      if (grace && scan.outputAfterSummary()) clearTimeout(grace);
+      if (graceMs !== null && !grace && scan.summarySeen()) {
         grace = setTimeout(() => {
           if (!scan.greenSummary()) return;
           lingered = true;
@@ -550,11 +580,11 @@ function spawnTests(dir: string, command: string, timeoutMs: number, held: strin
       scan.end();
       const read = scan.result();
       // Encerrada por nós (a folga, ou o corte que veio depois do resumo) com o resumo limpo por inteiro: vale pelo resumo. Abortada nunca vale.
-      const afterSummary = (lingered || cut) && !aborted && code !== 0 && scan.greenSummary();
+      const afterSummary = graceMs !== null && (lingered || cut) && !aborted && code !== 0 && scan.greenSummary();
       // Cortada só se o corte valeu: a suíte que acabou limpa (código 0) no instante do corte passou.
       const timedOut = cut && !aborted && code !== 0 && !afterSummary;
       const abortedRun = aborted && code !== 0;
-      const output = timedOut ? `${out.trim()}\n${timeoutNote(timeoutMs)}`.trim() : afterSummary ? `${out.trim()}\n${summaryNote(graceMs)}`.trim() : out.trim();
+      const output = timedOut ? `${out.trim()}\n${timeoutNote(timeoutMs)}`.trim() : afterSummary ? `${out.trim()}\n${summaryNote(graceMs!)}`.trim() : out.trim();
       resolve({
         command,
         ok: code === 0 || afterSummary,

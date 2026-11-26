@@ -26,12 +26,12 @@ const FAIL_LINE = /^\s*FAIL\s+(\S+)(?:\s+>|\s+\[|\s*$)/;
 const FILES_LINE = /^\s*Test Files\s.*\((\d+)\)\s*$/;
 /** `      Tests  3 failed | 2 passed (5)`. */
 const TESTS_LINE = /^\s*Tests\s+(.*)\((\d+)\)\s*$/;
-/** Erro do tsc: `src/a.ts(12,5): error TS2322: msg` (saída sem cores), `src/a.ts:12:5 - error TS2322: msg` (com cores) ou, sem arquivo, `error TS5083: msg`. */
 /** `   Duration  1508s (transform …)`: a última linha do resumo do vitest (depois dela não vem mais nada do resumo). */
 const DURATION_LINE = /^\s*Duration\s+\S/;
 /** `     Errors  1 error` (o resumo) e o cabeçalho `⎯⎯ Unhandled Errors ⎯⎯` / `Unhandled Rejection`: erro fora de qualquer teste, que o vitest conta como falha da rodada. */
 const ERRORS_LINE = /^\s*Errors\s+\d/;
 const UNHANDLED_LINE = /\bUnhandled\s+(?:Errors?|Rejections?)\b|\bVitest caught \d+ unhandled\b/i;
+/** Erro do tsc: `src/a.ts(12,5): error TS2322: msg` (saída sem cores), `src/a.ts:12:5 - error TS2322: msg` (com cores) ou, sem arquivo, `error TS5083: msg`. */
 const TS_LINE = /^(?:(\S.*?)(?:\(\d+,\d+\)|:\d+:\d+)\s*[:-]\s+)?error\s+(TS\d+):\s+(.*\S)\s*$/;
 const SOURCE = /\.[cm]?[jt]sx?$/;
 /** Quantos ids de falha a leitura guarda, e o tamanho de cada um: o baseline compara ids, e a saída de uma suíte quebrada pode ter milhares. */
@@ -78,11 +78,15 @@ export class TestScan {
   private testParts: { parts: Map<string, number>; total: number } | null = null;
   private duration = false;
   private errors = false;
+  /** Saída (qualquer fluxo) depois da linha "Duration": o comando seguiu fazendo algo (outra etapa, `posttest`, outra rodada), então o resumo não é o fim da saída. */
+  private trailing = false;
 
   feed(chunk: string, stream: 0 | 1 = 0): void {
     const lines = (this.rest[stream]! + chunk).split(/\r?\n/);
     this.rest[stream] = (lines.pop() ?? '').slice(-LINE_MAX);
     for (const line of lines) this.line(line);
+    // Linha ainda sem quebra também conta (um `posttest` que escreve sem `\n`).
+    if (this.duration && !this.trailing && this.rest[stream]!.replace(ANSI, '').trim()) this.trailing = true;
   }
 
   /** O fim da saída: a última linha pode não ter quebra. */
@@ -96,6 +100,7 @@ export class TestScan {
   private line(raw: string): void {
     if (raw.length > LINE_MAX) return;
     const text = raw.replace(ANSI, '');
+    if (this.duration && text.trim()) this.trailing = true;
     const fail = FAIL_LINE.exec(text);
     if (fail) {
       const file = testFileOf(fail[1]!);
@@ -121,7 +126,7 @@ export class TestScan {
       return;
     }
     if (DURATION_LINE.test(text)) {
-      this.duration = true;
+      this.duration = true; // (uma segunda "Duration", de outra rodada do vitest, já entrou como saída posterior no começo de `line`)
       return;
     }
     if (ERRORS_LINE.test(text) || UNHANDLED_LINE.test(text)) {
@@ -146,12 +151,17 @@ export class TestScan {
 
   /**
    * O resumo final do vitest é limpo: arquivos e testes sem falha, as contagens fecham (passados + pulados + a fazer = total, nos dois), nenhuma falha, erro de tipo,
-   * "Errors" nem erro não tratado lidos na saída. Fail closed: sem o resumo por inteiro, ou com qualquer dúvida, é false. Serve para julgar uma rodada em que o processo
+   * "Errors" nem erro não tratado lidos na saída, e nada impresso depois da linha "Duration". Fail closed: sem o resumo por inteiro, ou com qualquer dúvida, é false. Serve para julgar uma rodada em que o processo
    * imprimiu o resumo e não saiu (handle aberto); nunca para saída parcial.
    */
   greenSummary(): boolean {
-    if (!this.summarySeen() || this.failed.size || this.typeIds.size || this.errors) return false;
+    if (!this.summarySeen() || this.trailing || this.failed.size || this.typeIds.size || this.errors) return false;
     return coherent(this.fileParts!) && coherent(this.testParts!);
+  }
+
+  /** Chegou saída depois da linha "Duration": o resumo não é o fim do comando (outra etapa, `posttest`, outra rodada). */
+  outputAfterSummary(): boolean {
+    return this.trailing;
   }
 
   /** `failedFiles` só vem com falha lida; `files` e `counts` só com as linhas do vitest; `typeErrors`, com erro do tsc lido. Mais falhas primeiro. */

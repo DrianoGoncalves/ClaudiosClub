@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { isAlive } from '../server/chat/registry';
-import { formatLimit, runTests, summaryNote, TEST_TIMEOUT_MS, timeoutNote } from '../server/taskCode';
+import { formatLimit, runTests, singleVitestRun, summaryNote, TEST_TIMEOUT_MS, timeoutNote } from '../server/taskCode';
 import { removeTemp } from './support/tmp';
 
 // t-686f25: `runTests` com `shell: true` no Windows. O `child.kill()` mata só o `cmd`; o vitest (neto) segue, segura os pipes e o `close` só
@@ -21,7 +21,14 @@ beforeAll(async () => {
     path.join(dir, 'resumo.js'),
     "console.log(process.pid); for (const l of process.argv.slice(2)) (l.startsWith('E!') ? console.error(l.slice(2)) : console.log(l)); setInterval(() => {}, 1000);\n",
   );
-  await fs.writeFile(path.join(dir, 'resumo-sai.js'), "for (const l of process.argv.slice(2)) console.log(l); process.exitCode = 1;\n");
+  // R1 (t-8559f1): resumo e saída limpa (a primeira etapa de um comando encadeado), a segunda etapa silenciosa e viva (grava o pid em arquivo), e o resumo seguido de mais saída.
+  await fs.writeFile(path.join(dir, 'resumo-ok.js'), "for (const l of process.argv.slice(2)) console.log(l);\n");
+  await fs.writeFile(path.join(dir, 'silencio.js'), "require('fs').writeFileSync('silencio.pid', String(process.pid)); setInterval(() => {}, 1000);\n");
+  await fs.writeFile(
+    path.join(dir, 'resumo-tarde.js'),
+    "console.log(process.pid); for (const l of process.argv.slice(2)) console.log(l); setTimeout(() => console.log('segunda etapa começou'), 600); setInterval(() => {}, 1000);\n",
+  );
+  await fs.writeFile(path.join(dir, 'resumo-sai.js'),"for (const l of process.argv.slice(2)) console.log(l); process.exitCode = 1;\n");
 });
 afterAll(() => removeTemp(dir));
 
@@ -72,9 +79,9 @@ const GREEN = ['" Test Files  3 passed | 1 skipped (4)"', '"      Tests  40 pass
 const sumario = (...lines: string[]) => lines.join(' ');
 
 describe('runTests: processo que não sai depois do resumo', () => {
-  const run = async (args: string, limit: number, grace: number) => {
+  const run = async (args: string, limit: number, grace: number, script = 'resumo.js') => {
     const started = Date.now();
-    const r = await runTests(dir, `"${process.execPath}" resumo.js ${args}`, limit, undefined, undefined, undefined, grace);
+    const r = await runTests(dir, `"${process.execPath}" ${script} ${args}`, limit, undefined, undefined, undefined, grace);
     const pid = Number(r.output.split(/\s/)[0]);
     try {
       expect(await gone(pid), 'a árvore devia ter saído').toBe(true);
@@ -121,8 +128,82 @@ describe('runTests: processo que não sai depois do resumo', () => {
     expect(r.endedAfterSummary).toBeUndefined();
   }, 60_000);
 
+  it('comando encadeado (resumo verde, e a segunda etapa fica viva e em silêncio): não vale pelo resumo, a folga não entra', async () => {
+    const pidFile = path.join(dir, 'silencio.pid');
+    await fs.rm(pidFile, { force: true });
+    const r = await runTests(dir, `"${process.execPath}" resumo-ok.js ${sumario(...GREEN)} && "${process.execPath}" silencio.js`, 4000, undefined, undefined, undefined, 500);
+    expect(r).toMatchObject({ ok: false, timedOut: true, limitMs: 4000 });
+    expect(r.endedAfterSummary).toBeUndefined();
+    expect(r.output).not.toContain(summaryNote(500).slice(0, 20));
+    const pid = Number(await fs.readFile(pidFile, 'utf8'));
+    try {
+      expect(await gone(pid), 'o corte no limite devia ter levado a segunda etapa').toBe(true);
+    } finally {
+      if (isAlive(pid)) process.kill(pid, 'SIGKILL');
+    }
+  }, 60_000);
+
+  it('comando encadeado cuja segunda etapa sai com 1: falha, com o código dela', async () => {
+    const r = await runTests(dir, `"${process.execPath}" resumo-ok.js ${sumario(...GREEN)} && "${process.execPath}" falha.js`, 60_000, undefined, undefined, undefined, 500);
+    expect(r).toMatchObject({ ok: false, exitCode: 1 });
+    expect(r.endedAfterSummary).toBeUndefined();
+  }, 60_000);
+
+  it('saída nova depois da linha Duration cancela a folga (resumo verde, mas o comando seguiu): cortado no limite', async () => {
+    const { r } = await run(sumario(...GREEN), 4000, 1500, 'resumo-tarde.js');
+    expect(r).toMatchObject({ ok: false, timedOut: true, limitMs: 4000 });
+    expect(r.endedAfterSummary).toBeUndefined();
+    expect(r.output).toContain('segunda etapa começou');
+  }, 60_000);
+
   it('comando de outro projeto (saída que não é do vitest) não muda: sem resumo, nada de folga', async () => {
     const r = await runTests(dir, `"${process.execPath}" longo.js`, 3000, undefined, undefined, undefined, 500);
     expect(r).toMatchObject({ ok: false, timedOut: true });
   }, 60_000);
+});
+
+describe('singleVitestRun (t-8559f1 R1): a folga só vale para UMA chamada do vitest', () => {
+  const withPkg = async (scripts: Record<string, string> | null) => {
+    const d = await fs.mkdtemp(path.join(os.tmpdir(), 'myco-single-'));
+    if (scripts) await fs.writeFile(path.join(d, 'package.json'), JSON.stringify({ scripts }));
+    return d;
+  };
+  const dirs: string[] = [];
+  afterAll(() => Promise.all(dirs.map((d) => removeTemp(d))));
+  const ok = async (scripts: Record<string, string> | null, command: string) => {
+    const d = await withPkg(scripts);
+    dirs.push(d);
+    return singleVitestRun(d, command);
+  };
+
+  it('vale: npm test / npm run X com o script sendo só vitest, e o vitest direto', async () => {
+    expect(await ok({ test: 'vitest run' }, 'npm test')).toBe(true);
+    expect(await ok({ test: 'vitest' }, 'npm test -- tests/a.test.ts')).toBe(true);
+    expect(await ok({ unit: 'npx vitest run --maxWorkers=2' }, 'npm run unit')).toBe(true);
+    expect(await ok(null, 'npx vitest related server/a.ts --run --maxWorkers=2')).toBe(true);
+    expect(await ok(null, 'node run.js "3 passed | 1 skipped"')).toBe(true); // `|` entre aspas é argumento
+  });
+
+  it.each([
+    ['encadeado com &&', { test: 'vitest run && tsc --noEmit' }, 'npm test'],
+    ['encadeado com ||', { test: 'vitest run || echo falhou' }, 'npm test'],
+    ['pipe', { test: 'vitest run | tee saida.txt' }, 'npm test'],
+    ['ponto e vírgula', { test: 'vitest run; eslint .' }, 'npm test'],
+    ['script que não é vitest', { test: 'node scripts/test.mjs' }, 'npm test'],
+    ['posttest', { test: 'vitest run', posttest: 'playwright test' }, 'npm test'],
+    ['pretest', { test: 'vitest run', pretest: 'tsc --noEmit' }, 'npm test'],
+    ['postX de npm run X', { unit: 'vitest run', postunit: 'x' }, 'npm run unit'],
+    ['script inexistente', { test: 'vitest run' }, 'npm run nada'],
+    ['npm com flag que não reconheço', { test: 'vitest run' }, 'npm run --silent test'],
+    ['sem package.json', null, 'npm test'],
+  ])('não vale: %s', async (_nome, scripts, command) => {
+    expect(await ok(scripts as Record<string, string> | null, command)).toBe(false);
+  });
+
+  it('não vale: comando direto encadeado', async () => {
+    expect(await ok(null, 'npx vitest run && npx vitest run -c b')).toBe(false);
+    expect(await ok(null, 'npx vitest run & npx tsc')).toBe(false);
+    expect(await ok(null, 'npx vitest run || echo x')).toBe(false);
+    expect(await ok(null, 'npx vitest run; echo x')).toBe(false);
+  });
 });
