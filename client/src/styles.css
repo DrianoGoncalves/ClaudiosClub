@@ -1323,6 +1323,16 @@ textarea.q-field { resize: vertical; }
 .task-nocode-box :is(p, details) { margin: 0; overflow-wrap: anywhere; }
 /* Aviso neutro do "Devolver" (mensagem guardada, nada falhou): texto --ink, sem o vermelho do erro. */
 .task-nocode-box .task-nocode-note { font-size: var(--fs-md); color: var(--ink); }
+/* Contestação da revisão (tasks/TaskContest.tsx): ampulheta + rótulo curto; com o cartão em :hover/:focus-visible o rótulo vira o texto do estado (só troca dentro do selo, o cartão não muda de altura por fora). Cor só dos tons de alerta. */
+.task-badge.task-contest { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; color: var(--ink); }
+.task-badge.task-contest svg { flex: none; }
+.task-contest-full { display: none; min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
+.task-card:is(:hover, :focus-visible) .task-contest-full { display: inline; }
+.task-card:is(:hover, :focus-visible) .task-contest-short { display: none; }
+.task-card:is(:hover, :focus-visible) .task-badge.task-contest { border-radius: 10px; padding-block: 2px; }
+.task-contest-box { display: grid; gap: 6px; border: 1px dashed var(--line); border-radius: 10px; padding: 8px 12px; min-width: 0; }
+.task-contest-box :is(p, details, ul) { margin: 0; overflow-wrap: anywhere; }
+.task-contest-items { list-style: none; padding: 0; display: grid; gap: 6px; }
 /* Formulário de criar com os opcionais abertos: rola por dentro; sem teto ele empurra o quadro (altura 0 no celular). */
 .tasks-modal .task-form { max-height: 60%; overflow-y: auto; }
 .tasks-modal .task-form > .actions { position: sticky; bottom: -10px; z-index: 1; margin-bottom: -10px; padding: 6px 0 10px; background: var(--panel); }

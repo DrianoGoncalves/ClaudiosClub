@@ -277,6 +277,14 @@ Card é para trabalho de código. Se o funcionário **termina o turno sem editar
 - **Devolver ao responsável** manda uma mensagem na conversa de trabalho dele: o card sai de "sem código" e ele volta a trabalhar. Se a conversa não existe mais, o aviso diz para cancelar o card. Se a mensagem ficou guardada (o funcionário está ocupado em outra tarefa e a recebe quando terminar), a tela avisa em texto comum, sem ser erro: não mande de novo.
 - No diálogo de **Cancelar**, o card sem código diz que o turno já terminou (não há o que interromper), em vez do aviso de tarefa em andamento.
 - Mover o card de coluna também desfaz a marca.
+
+### Contestando a revisão
+
+Quando um card **reprovado** volta do funcionário **sem nenhuma edição** (ele discorda do 🔴 ou diz que a prova já existia), não é rodada nova: o card fica em **Fazendo** e quem espera é o **revisor**, não o funcionário.
+
+- **No cartão**: selo com uma **ampulheta** e **Contestando**. Com o mouse (ou o foco do teclado) sobre o cartão, o rótulo vira o texto do estado: a reprovação contestada e quem confere.
+- **No detalhe**: o bloco **Contestação da revisão** mostra o mesmo texto e, por item, o que o funcionário respondeu (e **mantido** ou **retirado**, quando o revisor já decidiu).
+- **Segundo impasse** (o revisor mantém o item e o funcionário contesta de novo sem editar, ou o revisor não decide): o card vai para **Aguardar** com o selo **Impasse**, e o texto diz **quem decide**: quem pediu o card. Com você, o selo fica amarelo.
 - Para perguntar ou pedir uma análise, converse com o funcionário em vez de criar um card.
 
 ## Dúvida do funcionário
