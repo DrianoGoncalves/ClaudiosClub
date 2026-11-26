@@ -27,6 +27,11 @@ const FILES_LINE = /^\s*Test Files\s.*\((\d+)\)\s*$/;
 /** `      Tests  3 failed | 2 passed (5)`. */
 const TESTS_LINE = /^\s*Tests\s+(.*)\((\d+)\)\s*$/;
 /** Erro do tsc: `src/a.ts(12,5): error TS2322: msg` (saída sem cores), `src/a.ts:12:5 - error TS2322: msg` (com cores) ou, sem arquivo, `error TS5083: msg`. */
+/** `   Duration  1508s (transform …)`: a última linha do resumo do vitest (depois dela não vem mais nada do resumo). */
+const DURATION_LINE = /^\s*Duration\s+\S/;
+/** `     Errors  1 error` (o resumo) e o cabeçalho `⎯⎯ Unhandled Errors ⎯⎯` / `Unhandled Rejection`: erro fora de qualquer teste, que o vitest conta como falha da rodada. */
+const ERRORS_LINE = /^\s*Errors\s+\d/;
+const UNHANDLED_LINE = /\bUnhandled\s+(?:Errors?|Rejections?)\b|\bVitest caught \d+ unhandled\b/i;
 const TS_LINE = /^(?:(\S.*?)(?:\(\d+,\d+\)|:\d+:\d+)\s*[:-]\s+)?error\s+(TS\d+):\s+(.*\S)\s*$/;
 const SOURCE = /\.[cm]?[jt]sx?$/;
 /** Quantos ids de falha a leitura guarda, e o tamanho de cada um: o baseline compara ids, e a saída de uma suíte quebrada pode ter milhares. */
@@ -37,6 +42,23 @@ const ID_MAX = 300;
 export function testFileOf(name: string): string | null {
   const file = name.replace(/\\/g, '/');
   return /^[A-Za-z0-9_@+.][A-Za-z0-9_@+./-]*$/.test(file) && SOURCE.test(file) && !file.split('/').includes('..') ? file : null;
+}
+
+/** `Tests  5 passed | 1 skipped (6)` → { passed: 5, skipped: 1 } (o total entre parênteses fica de fora). */
+function summaryParts(text: string): Map<string, number> {
+  const parts = new Map<string, number>();
+  for (const m of text.replace(/\(\d+\)\s*$/, '').matchAll(/(\d+)\s+([A-Za-z]+)/g)) parts.set(m[2]!.toLowerCase(), (parts.get(m[2]!.toLowerCase()) ?? 0) + Number(m[1]));
+  return parts;
+}
+
+/** Sem falha, só palavras conhecidas (`passed`, `skipped`, `todo`), total maior que zero e a soma das partes igual a ele. */
+function coherent({ parts, total }: { parts: Map<string, number>; total: number }): boolean {
+  let sum = 0;
+  for (const [word, n] of parts) {
+    if (word === 'passed' || word === 'skipped' || word === 'todo') sum += n;
+    else if (n > 0) return false;
+  }
+  return total > 0 && sum === total;
 }
 
 /**
@@ -51,6 +73,11 @@ export class TestScan {
   private typeTotal = 0;
   private total: number | null = null;
   private counts: TestCounts | null = null;
+  /** As partes da linha "Test Files" e "Tests" (`passed`, `failed`, `skipped`…) e o total entre parênteses; null até a linha aparecer. */
+  private fileParts: { parts: Map<string, number>; total: number } | null = null;
+  private testParts: { parts: Map<string, number>; total: number } | null = null;
+  private duration = false;
+  private errors = false;
 
   feed(chunk: string, stream: 0 | 1 = 0): void {
     const lines = (this.rest[stream]! + chunk).split(/\r?\n/);
@@ -83,12 +110,22 @@ export class TestScan {
     const files = FILES_LINE.exec(text);
     if (files) {
       this.total = Number(files[1]);
+      this.fileParts = { parts: summaryParts(text), total: this.total };
       return;
     }
     const tests = TESTS_LINE.exec(text);
     if (tests) {
       const n = (word: string) => Number(new RegExp(`(\\d+)\\s+${word}\\b`).exec(tests[1]!)?.[1] ?? 0);
       this.counts = { passed: n('passed'), failed: n('failed'), total: Number(tests[2]) };
+      this.testParts = { parts: summaryParts(text), total: this.counts.total };
+      return;
+    }
+    if (DURATION_LINE.test(text)) {
+      this.duration = true;
+      return;
+    }
+    if (ERRORS_LINE.test(text) || UNHANDLED_LINE.test(text)) {
+      this.errors = true;
       return;
     }
     const ts = TS_LINE.exec(text);
@@ -100,6 +137,21 @@ export class TestScan {
         if (this.typeIds.size < IDS_MAX) this.typeIds.add(id);
       }
     }
+  }
+
+  /** O resumo final do vitest já foi impresso por inteiro (até a linha "Duration"); só então `greenSummary` tem o que julgar. */
+  summarySeen(): boolean {
+    return this.duration && this.fileParts !== null && this.testParts !== null;
+  }
+
+  /**
+   * O resumo final do vitest é limpo: arquivos e testes sem falha, as contagens fecham (passados + pulados + a fazer = total, nos dois), nenhuma falha, erro de tipo,
+   * "Errors" nem erro não tratado lidos na saída. Fail closed: sem o resumo por inteiro, ou com qualquer dúvida, é false. Serve para julgar uma rodada em que o processo
+   * imprimiu o resumo e não saiu (handle aberto); nunca para saída parcial.
+   */
+  greenSummary(): boolean {
+    if (!this.summarySeen() || this.failed.size || this.typeIds.size || this.errors) return false;
+    return coherent(this.fileParts!) && coherent(this.testParts!);
   }
 
   /** `failedFiles` só vem com falha lida; `files` e `counts` só com as linhas do vitest; `typeErrors`, com erro do tsc lido. Mais falhas primeiro. */

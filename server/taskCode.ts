@@ -479,15 +479,27 @@ export function timeoutNote(limitMs: number): string {
  * por si, mas espera a vez como a suíte, para não rodar por cima de outra validação pesada e piorar a carga que causou a falha. `onWait`: avisa quando a suíte começa e quando deixa
  * de esperar a vez (ver `HeavyWaitFn`), para o estado da fila do funcionário mostrar a espera.
  */
-export function runTests(dir: string, command: string, timeoutMs = TEST_TIMEOUT_MS, queueAs = command, onWait?: HeavyWaitFn, signal?: AbortSignal): Promise<TestRun> {
-  return withHeavyLock(queueAs, (held) => spawnTests(dir, command, timeoutMs, held, signal), { label: `testes de ${path.basename(dir)}`, leaseMs: timeoutMs + LEASE_MARGIN_MS, onWait, signal });
+export function runTests(dir: string, command: string, timeoutMs = TEST_TIMEOUT_MS, queueAs = command, onWait?: HeavyWaitFn, signal?: AbortSignal, graceMs = SUMMARY_GRACE_MS): Promise<TestRun> {
+  return withHeavyLock(queueAs, (held) => spawnTests(dir, command, timeoutMs, held, signal, graceMs), { label: `testes de ${path.basename(dir)}`, leaseMs: timeoutMs + LEASE_MARGIN_MS, onWait, signal });
+}
+
+/**
+ * Depois do resumo final limpo do vitest, o processo tem este tempo para sair. Com um handle aberto (um teste que deixa servidor, timer ou filho vivo) o vitest imprime o resumo e não sai:
+ * a suíte de 6 mil testes passava toda e a rodada era cortada aos 30 min como "tempo esgotado" (t-bc0caf e mais 9 cards). Passado o prazo a árvore é encerrada e a rodada é julgada pelo resumo
+ * (`endedAfterSummary`). 30 s: o vitest fecha os workers em poucos segundos; o que passa disso não vai sair sozinho.
+ */
+export const SUMMARY_GRACE_MS = 30_000;
+
+/** O aviso que a saída leva quando a rodada foi encerrada depois do resumo limpo: quem só lê `output` não vê "tempo esgotado". */
+export function summaryNote(graceMs: number): string {
+  return `[o vitest imprimiu o resumo sem falhas e o processo não saiu: foi encerrado (folga de ${formatLimit(graceMs)}) e a rodada vale pelo resumo.]`;
 }
 
 /**
  * `held`: a chave da trava da fila que esta execução segura; vai no ambiente dela (ver `HEAVY_HELD_ENV`). `signal`: abortado com a rodada em andamento, a árvore de processos sai e a rodada volta com
  * `aborted` (e `ok: false`); abortado antes de rodar, não roda (ver `withHeavyLock`).
  */
-function spawnTests(dir: string, command: string, timeoutMs: number, held: string | null, signal?: AbortSignal): Promise<TestRun> {
+function spawnTests(dir: string, command: string, timeoutMs: number, held: string | null, signal?: AbortSignal, graceMs = SUMMARY_GRACE_MS): Promise<TestRun> {
   const started = Date.now();
   return new Promise((resolve) => {
     let out = '';
@@ -501,7 +513,18 @@ function spawnTests(dir: string, command: string, timeoutMs: number, held: strin
       const text = d.toString('utf8');
       out = (out + text).slice(-6000);
       scan.feed(text, stream);
+      // O resumo inteiro já saiu: o processo tem `graceMs` para sair. Ao fim da folga o resumo é relido (erro tardio, de outro fluxo, ainda derruba).
+      if (!grace && scan.summarySeen()) {
+        grace = setTimeout(() => {
+          if (!scan.greenSummary()) return;
+          lingered = true;
+          console.warn(`[testes] o processo não saiu ${graceMs} ms depois do resumo limpo do vitest; árvore encerrada (algum teste deixa handle aberto): ${command} em ${dir}`);
+          stop();
+        }, graceMs);
+      }
     };
+    let grace: NodeJS.Timeout | undefined;
+    let lingered = false;
     child.stdout.on('data', keep(0));
     child.stderr.on('data', keep(1));
     let cut = false;
@@ -522,20 +545,25 @@ function spawnTests(dir: string, command: string, timeoutMs: number, held: strin
     else signal?.addEventListener('abort', onAbort, { once: true });
     child.on('close', (code) => {
       clearTimeout(timer);
+      clearTimeout(grace);
       signal?.removeEventListener('abort', onAbort);
       scan.end();
       const read = scan.result();
+      // Encerrada por nós (a folga, ou o corte que veio depois do resumo) com o resumo limpo por inteiro: vale pelo resumo. Abortada nunca vale.
+      const afterSummary = (lingered || cut) && !aborted && code !== 0 && scan.greenSummary();
       // Cortada só se o corte valeu: a suíte que acabou limpa (código 0) no instante do corte passou.
-      const timedOut = cut && !aborted && code !== 0;
+      const timedOut = cut && !aborted && code !== 0 && !afterSummary;
       const abortedRun = aborted && code !== 0;
-      const output = timedOut ? `${out.trim()}\n${timeoutNote(timeoutMs)}`.trim() : out.trim();
+      const output = timedOut ? `${out.trim()}\n${timeoutNote(timeoutMs)}`.trim() : afterSummary ? `${out.trim()}\n${summaryNote(graceMs)}`.trim() : out.trim();
       resolve({
         command,
-        ok: code === 0,
+        ok: code === 0 || afterSummary,
         output,
         ms: Date.now() - started,
         at: new Date().toISOString(),
-        ...(code !== null && { exitCode: code }),
+        // O código da árvore morta por nós não diz nada: sem ele, quem lê assume 0 (ver `deliveryProofs`).
+        ...(code !== null && !afterSummary && { exitCode: code }),
+        ...(afterSummary && { endedAfterSummary: true }),
         ...(read.files !== undefined && { files: read.files }),
         ...(read.counts && { counts: read.counts }),
         ...(read.failureIds && { failureIds: read.failureIds }),
@@ -547,6 +575,7 @@ function spawnTests(dir: string, command: string, timeoutMs: number, held: strin
     });
     child.on('error', (err) => {
       clearTimeout(timer);
+      clearTimeout(grace);
       signal?.removeEventListener('abort', onAbort);
       resolve({ command, ok: false, output: err.message, ms: Date.now() - started, at: new Date().toISOString(), spawnFailed: true });
     });

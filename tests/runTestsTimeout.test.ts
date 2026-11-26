@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { isAlive } from '../server/chat/registry';
-import { formatLimit, runTests, TEST_TIMEOUT_MS, timeoutNote } from '../server/taskCode';
+import { formatLimit, runTests, summaryNote, TEST_TIMEOUT_MS, timeoutNote } from '../server/taskCode';
 import { removeTemp } from './support/tmp';
 
 // t-686f25: `runTests` com `shell: true` no Windows. O `child.kill()` mata só o `cmd`; o vitest (neto) segue, segura os pipes e o `close` só
@@ -16,6 +16,12 @@ beforeAll(async () => {
   // Imprime o próprio pid e fica vivo: faz o papel do vitest que não sai.
   await fs.writeFile(path.join(dir, 'longo.js'), 'console.log(process.pid); setInterval(() => {}, 1000);\n');
   await fs.writeFile(path.join(dir, 'falha.js'), "console.log('algo quebrou'); process.exitCode = 1;\n");
+  // t-8559f1: imprime o resumo do vitest (o que vem em argv) e fica vivo, como o vitest com handle aberto. A estrutura do resumo é a do vitest 3: Files, Tests, [Errors], Start at, Duration.
+  await fs.writeFile(
+    path.join(dir, 'resumo.js'),
+    "console.log(process.pid); for (const l of process.argv.slice(2)) (l.startsWith('E!') ? console.error(l.slice(2)) : console.log(l)); setInterval(() => {}, 1000);\n",
+  );
+  await fs.writeFile(path.join(dir, 'resumo-sai.js'), "for (const l of process.argv.slice(2)) console.log(l); process.exitCode = 1;\n");
 });
 afterAll(() => removeTemp(dir));
 
@@ -58,5 +64,65 @@ describe('runTests: tempo esgotado', () => {
     const run = await runTests(dir, `"${process.execPath}" -e "console.log('ok')"`, 60_000);
     expect(run).toMatchObject({ ok: true, output: 'ok' });
     expect(run.timedOut).toBeUndefined();
+  }, 60_000);
+});
+
+// t-8559f1: o vitest imprime o resumo verde e não sai (handle aberto). A folga curta encerra a árvore e a rodada vale pelo resumo; sem resumo limpo nada muda.
+const GREEN = ['" Test Files  3 passed | 1 skipped (4)"', '"      Tests  40 passed | 2 skipped (42)"', '"   Start at  10:00:00"', '"   Duration  1.5s"'];
+const sumario = (...lines: string[]) => lines.join(' ');
+
+describe('runTests: processo que não sai depois do resumo', () => {
+  const run = async (args: string, limit: number, grace: number) => {
+    const started = Date.now();
+    const r = await runTests(dir, `"${process.execPath}" resumo.js ${args}`, limit, undefined, undefined, undefined, grace);
+    const pid = Number(r.output.split(/\s/)[0]);
+    try {
+      expect(await gone(pid), 'a árvore devia ter saído').toBe(true);
+    } finally {
+      if (isAlive(pid)) process.kill(pid, 'SIGKILL');
+    }
+    return { r, ms: Date.now() - started };
+  };
+
+  it('resumo limpo e processo vivo: encerrado pela folga, ok, sem tempo esgotado nem código de saída', async () => {
+    const { r, ms } = await run(sumario(...GREEN), 60_000, 1500);
+    expect(r).toMatchObject({ ok: true, endedAfterSummary: true, files: 4, counts: { passed: 40, failed: 0, total: 42 } });
+    expect(r.timedOut).toBeUndefined();
+    expect(r.limitMs).toBeUndefined();
+    expect(r.exitCode).toBeUndefined();
+    expect(r.output.endsWith(summaryNote(1500))).toBe(true);
+    expect(r.output).not.toMatch(/tempo esgotado/);
+    expect(ms).toBeLessThan(30_000); // bem antes do limite de 60 s: quem encerrou foi a folga
+  }, 60_000);
+
+  it.each([
+    ['um arquivo com falha', ['" FAIL  tests/a.test.ts > a > b"', '" Test Files  1 failed | 3 passed (4)"', '"      Tests  1 failed | 41 passed (42)"', '"   Duration  1.5s"']],
+    ['linha Errors (erro não tratado)', ['" Test Files  4 passed (4)"', '"      Tests  42 passed (42)"', '"     Errors  1 error"', '"   Duration  1.5s"']],
+    ['cabeçalho de Unhandled Errors em stderr', ['"E! Unhandled Errors "', '" Test Files  4 passed (4)"', '"      Tests  42 passed (42)"', '"   Duration  1.5s"']],
+    ['erro de tipo do tsc', ['"src/a.ts(1,1): error TS2322: x"', '" Test Files  4 passed (4)"', '"      Tests  42 passed (42)"', '"   Duration  1.5s"']],
+    ['contagem de arquivos incoerente', ['" Test Files  3 passed | 1 skipped (5)"', '"      Tests  42 passed (42)"', '"   Duration  1.5s"']],
+    ['contagem de testes incoerente', ['" Test Files  4 passed (4)"', '"      Tests  40 passed (42)"', '"   Duration  1.5s"']],
+    ['resumo sem a linha Duration (saída parcial)', ['" Test Files  4 passed (4)"', '"      Tests  42 passed (42)"']],
+  ])('%s e processo vivo: não vale pelo resumo (cortado no limite, tempo esgotado)', async (_nome, lines) => {
+    const { r } = await run(sumario(...lines), 5000, 1000);
+    expect(r).toMatchObject({ ok: false, timedOut: true, limitMs: 5000 });
+    expect(r.endedAfterSummary).toBeUndefined();
+  }, 60_000);
+
+  it('sem resumo nenhum e processo vivo até o limite: tempo esgotado, como antes', async () => {
+    const { r } = await run('"nada de resumo aqui"', 3000, 500);
+    expect(r).toMatchObject({ ok: false, timedOut: true, limitMs: 3000 });
+    expect(r.output.endsWith(timeoutNote(3000))).toBe(true);
+  }, 60_000);
+
+  it('o comando que sai sozinho depois do resumo limpo segue o código dele (a folga não entra)', async () => {
+    const r = await runTests(dir, `"${process.execPath}" resumo-sai.js ${sumario(...GREEN)}`, 60_000, undefined, undefined, undefined, 500);
+    expect(r).toMatchObject({ ok: false, exitCode: 1 });
+    expect(r.endedAfterSummary).toBeUndefined();
+  }, 60_000);
+
+  it('comando de outro projeto (saída que não é do vitest) não muda: sem resumo, nada de folga', async () => {
+    const r = await runTests(dir, `"${process.execPath}" longo.js`, 3000, undefined, undefined, undefined, 500);
+    expect(r).toMatchObject({ ok: false, timedOut: true });
   }, 60_000);
 });
