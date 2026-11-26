@@ -435,7 +435,7 @@ describe('ChatProcess', () => {
       expect(f.written).toHaveLength(1);
     });
 
-    it('avisa quem ouve com as perguntas só de escolha, no formato da dúvida da tarefa; com texto ou número, não avisa', async () => {
+    it('avisa quem ouve com as perguntas, no formato da dúvida da tarefa; texto e número também, com `kind` (quem ouve decide pela política de dúvidas)', async () => {
       const f = fakeClaude();
       const seen: unknown[] = [];
       const chat = new ChatProcess({ sessionId: 'q12', cwd: '.', args: [], spawnImpl: f.spawnImpl, onAsk: (rid, qs) => seen.push([rid, qs]) });
@@ -451,9 +451,11 @@ describe('ChatProcess', () => {
           ],
         ],
       ]);
-      f.emit(ask('q13', input)); // tem texto e número: fica com você
+      f.emit(ask('q13', input)); // tem texto e número: avisa com `kind`, e o cartão segue pendente para você
       await tick();
-      expect(seen).toHaveLength(1);
+      expect(seen).toHaveLength(2);
+      const [, qs13] = seen[1] as [string, Array<{ question: string; kind?: string }>];
+      expect(qs13.filter((q) => q.kind).map((q) => q.kind)).toEqual(['text', 'number']);
       expect(chat.hasPending('q13')).toBe(true);
     });
 
