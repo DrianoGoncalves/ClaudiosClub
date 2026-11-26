@@ -53,7 +53,8 @@ import { readCodexThread } from '../chat/codexProcess';
 import { buildClaudeArgs, buildClaudeConsultArgs, capAutonomy } from './ficha';
 import { mcpAccessOfInput, mergeMcpAccess } from './mcpAccess';
 import { greeting, prepareCodexRun, prepareConsultRun, prepareRun, sessionCwd, writeFicha, type LaunchContext } from './launch';
-import { attachThreadId, recordSession, type NewRegisteredSession } from '../sessionsRegistry';
+import { attachThreadId, getRegisteredSession, recordSession, type NewRegisteredSession } from '../sessionsRegistry';
+import { codexRolloutExists } from '../adapters/codex/rollout';
 import { ensureWorktree, worktreeFor, type Worktree } from './worktree';
 // (`Worktree` também é o formato da worktree de card: `{ path, branch }`.)
 import { convertMcps, duplicateMcpNames, isMcpRef } from '../mcpAccessRefs';
@@ -1270,6 +1271,21 @@ export class StaffService {
     await recordSession(s, file).catch((err) => this.warnRegistry(s.sessionId, err));
   }
 
+  /**
+   * O thread_id do Codex para retomar a conversa: o `codex-thread.json` de run/ e, se a limpeza (`cleanRunDir`, 3 dias) já o levou, o do registro de
+   * conversas do Club, desde que o rollout dele ainda exista no ~/.codex (sem ele o `resume` falharia). Sem nenhum dos dois, null: a conversa abre
+   * thread nova e o CodexProcess leva o pedido original junto (ver `CodexProcess.withOriginal`).
+   */
+  private async codexThreadFor(sessionId: string, threadFile: string): Promise<string | null> {
+    const own = await readCodexThread(threadFile);
+    if (own) return own;
+    const file = this.opts.sessionsFile;
+    if (!file) return null;
+    const registered = (await getRegisteredSession(sessionId, file).catch(() => null))?.threadId ?? null;
+    // A varredura estrita lança se o ~/.codex não lê: sem certeza de que o rollout existe, a conversa abre thread nova (com o pedido original) em vez de falhar ao abrir.
+    return registered && (await codexRolloutExists(registered).catch(() => false)) ? registered : null;
+  }
+
   private warnRegistry(sessionId: string, err: unknown): void {
     const warn = this.opts.log ?? ((line: string) => console.warn(`[staff] ${line}`));
     warn(`registro de conversas: ${sessionId} não foi anotada (${err instanceof Error ? err.message : String(err)})`);
@@ -1390,7 +1406,7 @@ export class StaffService {
         agents: codexRun.agents,
         heavyGuard: codexRun.heavyGuard,
         secrets: { projectPath: project.path, home: os.homedir(), mycoHome: MYCO_HOME },
-        threadId: resume ? await readCodexThread(codexRun.threadFile) : null,
+        threadId: resume ? await this.codexThreadFor(id, codexRun.threadFile) : null,
         threadFile: codexRun.threadFile,
         // O thread_id vai para o registro quando o Codex o dá (só atualiza a conversa já registrada).
         onThread: (threadId) => {
@@ -1474,7 +1490,7 @@ export class StaffService {
         agents: [],
         heavyGuard: null,
         secrets: { projectPath: project.path, home: os.homedir(), mycoHome: MYCO_HOME },
-        threadId: resume ? await readCodexThread(threadFile) : null,
+        threadId: resume ? await this.codexThreadFor(id, threadFile) : null,
         threadFile,
         onThread: (threadId) => {
           const file = this.opts.sessionsFile;
