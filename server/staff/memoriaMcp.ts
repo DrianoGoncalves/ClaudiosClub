@@ -129,7 +129,8 @@ function pessoalBase(api: string): string {
 
 /** Uma chamada à rota da memória pessoal (GET para ler, POST para incluir ou substituir). O erro dela volta com o status, nada muda do lado do Club. */
 async function pessoalCall(p: PessoalOptions, method: 'GET' | 'POST', body?: unknown): Promise<PessoalReply> {
-  const token = p.token?.() ?? process.env.MYCO_TOKEN;
+  // O token vem do ambiente da conversa (MYCO_TOKEN); quem injeta um (os testes) manda só o dele.
+  const token = p.token ? p.token() : process.env.MYCO_TOKEN;
   if (!token) throw new MemoriaError('esta conversa não tem MYCO_TOKEN no ambiente do MCP: a memória pessoal não está disponível aqui');
   const url = `${pessoalBase(p.api)}/api/projects/${p.projectId}/personal-memory`;
   let res: Response;
@@ -409,5 +410,6 @@ export function memoriaMcpCommand(bundled = !import.meta.url.endsWith('.ts')): {
 export function memoriaMcpServer(o: { projectPath: string; staffId: string; pessoal?: { api: string; projectId: string; readOnly: boolean } }, bundled?: boolean): { command: string; args: string[] } {
   const { command, args } = memoriaMcpCommand(bundled);
   const pessoal = o.pessoal ? ['--api', o.pessoal.api, '--projeto', o.pessoal.projectId, ...(o.pessoal.readOnly ? ['--somente-leitura'] : [])] : [];
-  return { command, args: [...args, '--project', o.projectPath, '--staff', o.staffId, ...pessoal] };
+  // A pessoal vai antes: o projeto e a ficha ficam por último, como sempre.
+  return { command, args: [...args, ...pessoal, '--project', o.projectPath, '--staff', o.staffId] };
 }
