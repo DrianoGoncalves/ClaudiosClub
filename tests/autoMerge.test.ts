@@ -5,9 +5,10 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { FlowPolicies } from '../server/flowPolicy';
 import { ensureWorktree } from '../server/staff/worktree';
-import { CodeError, locateCode, mergeCode } from '../server/taskCode';
+import { readFlaky } from '../server/flakyTests';
+import { CodeError, locateCode, mergeCode, type TestExec } from '../server/taskCode';
 import { TaskService, ownAlerts, readTasks } from '../server/tasks';
-import { FLOW_PRESETS, type StaffProfile, type Task } from '../shared/model';
+import { FLOW_PRESETS, type StaffProfile, type Task, type TestRun } from '../shared/model';
 import { removeTemp } from './support/tmp';
 
 // Mescla automática na aprovação (t-98d683): com a conclusão por IA ESCOLHIDA pelo dono, a aprovação mescla a worktree do funcionário até o commit da entrega, sem o clique, e leva a "pronto".
@@ -15,7 +16,7 @@ import { removeTemp } from './support/tmp';
 // Cada teste começa cards (a worktree avança à base, git de verdade) e roda `npm test` na mescla: na máquina cheia passa de 3 min.
 vi.setConfig({ testTimeout: 600_000, hookTimeout: 60_000 });
 
-const probe = vi.hoisted(() => ({ active: 0, max: 0, calls: 0, pause: 0, fail: null as Error | null }));
+const probe = vi.hoisted(() => ({ active: 0, max: 0, calls: 0, pause: 0, fail: null as Error | null, exec: null as import('../server/taskCode').TestExec | null }));
 vi.mock('../server/taskCode', async (original) => {
   const actual = await original<typeof import('../server/taskCode')>();
   return {
@@ -27,7 +28,9 @@ vi.mock('../server/taskCode', async (original) => {
       try {
         if (probe.pause) await new Promise((r) => setTimeout(r, probe.pause));
         if (probe.fail) throw probe.fail;
-        return await actual.mergeCode(...args);
+        // Um runner falso de testes (a repetição de teste instável, t-49bd89), no lugar do `npm test` de verdade.
+        const [dir, place, title, opts] = args;
+        return await actual.mergeCode(dir, place, title, probe.exec ? { ...opts, exec: probe.exec } : opts);
       } finally {
         probe.active--;
       }
@@ -62,7 +65,7 @@ const until = async (fn: () => Promise<unknown>, ms = 240_000) => {
 type Policy = 'auto' | 'unchosen' | 'none';
 
 /** Projeto git com testes que passam ou falham conforme `ok.txt`; Ana e Bia têm worktree, Rui revisa. `policy`: 'auto' = preset Automático (conclusão por IA escolhida); 'unchosen' = só o commit mexido (conclusão 'ai' herdada); 'none' = sem política gravada. */
-async function proj(name: string, opts: { policy?: Policy; tests?: boolean } = {}) {
+async function proj(name: string, opts: { policy?: Policy; tests?: boolean; vitest?: boolean } = {}) {
   const dir = path.join(root, name);
   await fs.mkdir(path.join(dir, '.myco'), { recursive: true });
   git(dir, 'init', '-q', '-b', 'main');
@@ -73,6 +76,12 @@ async function proj(name: string, opts: { policy?: Policy; tests?: boolean } = {
     const test = "node -e \"process.exit(require('fs').readFileSync('ok.txt','utf8').trim()==='sim'?0:1)\"";
     await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { test } }));
     await fs.writeFile(path.join(dir, 'ok.txt'), 'sim');
+  }
+  // Projeto "vitest" (o runner é falso: ver `probe.exec`): `npm test` é `vitest run` e o arquivo que falha existe.
+  if (opts.vitest) {
+    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'vitest run' } }));
+    await fs.mkdir(path.join(dir, 'tests'), { recursive: true });
+    await fs.writeFile(path.join(dir, 'tests', 'a.test.ts'), "import { it } from 'vitest';\nit('a', () => {});\n");
   }
   await fs.writeFile(path.join(dir, 'app.txt'), 'v1\n');
   await fs.writeFile(path.join(dir, '.gitignore'), '.claude/\n');
@@ -374,6 +383,76 @@ describe('mescla automática na aprovação', () => {
     expect(p.head()).toBe(before);
     expect(p.clean()).toBe('');
     expect(await fs.readFile(path.join(p.dir, 'ok.txt'), 'utf8')).toBe('sim');
+  });
+
+  /** Um runner de testes falso: a 1ª rodada falha (2 testes de `tests/a.test.ts`), a repetição devolve `again`. */
+  const flakyExec = (again: Partial<TestRun>) => {
+    const calls: Array<{ dir: string; command: string }> = [];
+    const exec: TestExec = async (dir, command) => {
+      calls.push({ dir, command });
+      const base = { command, output: calls.length === 1 ? 'FAIL tests/a.test.ts' : '', ms: 10, at: '2026-11-26T12:00:00Z' };
+      if (calls.length > 1) return { ...base, ok: true, files: 1, counts: { passed: 2, failed: 0, total: 2 }, ...again };
+      return {
+        ...base,
+        ok: false,
+        exitCode: 1,
+        files: 4,
+        counts: { passed: 8, failed: 2, total: 10 },
+        failedFiles: [{ file: 'tests/a.test.ts', failed: 2 }],
+        failureIds: ['tests/a.test.ts > grupo > primeiro', 'tests/a.test.ts > grupo > segundo'],
+      };
+    };
+    return { exec, calls };
+  };
+
+  it('teste instável: falha na mescla e passa na repetição (uma vez, mesma pasta): a mescla conclui, o card ganha a nota com o teste e o projeto registra na lista de instáveis', async () => {
+    const p = await proj('instavel', { policy: 'auto', vitest: true });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
+    const fake = flakyExec({});
+    probe.exec = fake.exec;
+    try {
+      await p.approve(a);
+      await p.settle();
+    } finally {
+      probe.exec = null;
+    }
+
+    const card = await p.get(a.id);
+    expect(card).toMatchObject({ status: 'done', merged: { branch: 'myco/ana-1', base: 'main' }, tests: { ok: true, flaky: ['tests/a.test.ts > grupo > primeiro', 'tests/a.test.ts > grupo > segundo'] } });
+    expect(notes(card).some((n) => /^teste instável: tests\/a\.test\.ts > grupo > primeiro; tests\/a\.test\.ts > grupo > segundo \(falhou na mescla e passou na repetição\)$/.test(n))).toBe(true);
+    // Uma repetição só, só o arquivo que falhou, na mesma pasta (a mescla do principal).
+    expect(fake.calls.map((c) => c.command)).toEqual(['npm test', 'npm test -- tests/a.test.ts']);
+    expect(new Set(fake.calls.map((c) => path.resolve(c.dir))).size).toBe(1);
+    expect(await fs.readFile(path.join(p.dir, 'a.txt'), 'utf8')).toBe('do A\n');
+    expect(p.merges()).toBe(1);
+    const list = await readFlaky(p.dir);
+    expect(list.map((e) => [e.id, e.file, e.count, e.task])).toEqual([
+      ['tests/a.test.ts > grupo > primeiro', 'tests/a.test.ts', 1, a.id],
+      ['tests/a.test.ts > grupo > segundo', 'tests/a.test.ts', 1, a.id],
+    ]);
+  });
+
+  it('teste que falha de novo na repetição: nada é mesclado e o card volta ao responsável com a saída da 1ª rodada, como sempre (e nada vai à lista de instáveis)', async () => {
+    const p = await proj('instavel-repete', { policy: 'auto', vitest: true });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
+    const before = p.head();
+    const fake = flakyExec({ ok: false, exitCode: 1, counts: { passed: 1, failed: 1, total: 2 }, failedFiles: [{ file: 'tests/a.test.ts', failed: 1 }] });
+    probe.exec = fake.exec;
+    try {
+      await p.approve(a);
+      await p.settle();
+    } finally {
+      probe.exec = null;
+    }
+
+    const card = await p.get(a.id);
+    expect(card).toMatchObject({ status: 'doing', tests: { ok: false } });
+    expect(card.tests?.flaky).toBeUndefined();
+    expect(notes(card).at(-1)).toMatch(/^mescla automática falhou: os testes ficaram vermelhos com a mescla; devolvida ao responsável/);
+    expect(fake.calls).toHaveLength(2);
+    expect(p.head()).toBe(before);
+    expect(p.clean()).toBe('');
+    expect(await readFlaky(p.dir)).toEqual([]);
   });
 
   it('principal sujo num arquivo da mescla: espera sem contar tentativa nem teto, sem tocar o principal nem o quadro, e retoma sozinha no tick quando o dono limpa', async () => {

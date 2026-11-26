@@ -7,7 +7,7 @@ import { killTree } from './chat/registry';
 import { HEAVY_HELD_ENV, withHeavyLock, type HeavyWaitFn } from './heavyQueue';
 import { recordSuite } from './proofBaseline';
 import { worktreeFor } from './staff/worktree';
-import { TestScan } from './testFailures';
+import { ISOLATED_TIMEOUT_MS, retryFailedOnce, TestScan } from './testFailures';
 
 // O código de uma tarefa: onde está (worktree do funcionário ou o próprio projeto), o que mudou,
 // os testes e a mescla. A pasta `.myco/` (fichas, imagens) fica fora de tudo: não é código.
@@ -130,8 +130,8 @@ export async function mergeCode(
   projectPath: string,
   place: CodePlace,
   title: string,
-  opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number } = {},
-): Promise<{ sha: string; base: string; branch: string; tests: TestRun | null }> {
+  opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number; exec?: TestExec } = {},
+): Promise<MergeResult> {
   if (place.where !== 'worktree' || !place.branch) throw new CodeError('só dá para mesclar o trabalho de uma worktree');
   if (place.card) return mergeCard(projectPath, place, title, opts);
   const end = await validEnd(place, opts.upTo);
@@ -178,9 +178,12 @@ export async function mergeCode(
     throw new CodeError(files.length ? `conflito ao mesclar em: ${files.join(', ')}` : `não deu para mesclar: ${firstLine(text)}`, files.length ? 'conflict' : null, null, files);
   }
   let tests: TestRun | null = null;
+  let flaky: string[] = [];
   if (test) {
     // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
-    tests = await runTests(projectPath, test, opts.testTimeoutMs, 'npm test');
+    const ran = await runMergeTests(projectPath, test, { timeoutMs: opts.testTimeoutMs, exec: opts.exec });
+    tests = ran.run;
+    flaky = ran.flaky;
     if (!tests.ok) {
       await git(projectPath, ['merge', '--abort']).catch(() => {});
       if (tests.timedOut) throw new CodeError(`os testes passaram do tempo-limite de ${formatLimit(tests.limitMs ?? TEST_TIMEOUT_MS)} com a mescla: nada foi mesclado (não é falha de teste: confira se a máquina está cheia e tente de novo)`, 'tests-timeout', tests);
@@ -196,7 +199,7 @@ export async function mergeCode(
   });
   const sha = (await git(projectPath, ['rev-parse', '--short', 'HEAD'])).trim();
   await rememberSuite(projectPath, tests, 'HEAD', code.test);
-  return { sha, base: code.base, branch: place.branch, tests };
+  return { sha, base: code.base, branch: place.branch, tests, ...(flaky.length && { flaky }) };
 }
 
 /**
@@ -287,8 +290,8 @@ async function mergeCard(
   projectPath: string,
   place: CodePlace,
   title: string,
-  opts: { skipTests?: boolean; upTo?: string | null; testTimeoutMs?: number },
-): Promise<{ sha: string; base: string; branch: string; tests: TestRun | null }> {
+  opts: { skipTests?: boolean; upTo?: string | null; testTimeoutMs?: number; exec?: TestExec },
+): Promise<MergeResult> {
   const branch = place.branch!;
   const end = await validEnd(place, opts.upTo);
   if (!end)
@@ -312,6 +315,10 @@ async function mergeCard(
   }
 
   let tests: TestRun | null = null;
+  // Uma repetição por mescla: o principal andar no meio (nova rodada) não dá outra.
+  let retried = false;
+  const flaky = new Set<string>();
+  const flakyOf = () => (flaky.size ? { flaky: [...flaky] } : {});
   for (let round = 0; round < CARD_MERGE_ROUNDS; round++) {
     const mainHead = await parse(projectPath, 'HEAD');
     // Barato e antes dos testes: o que o card muda desde onde saiu, e o dono deixou sujo no principal.
@@ -337,7 +344,10 @@ async function mergeCard(
       // O que o ff leva ao principal, já com ele dentro do card: os testes ligados a isso (ver `scopedTestCommand`); a suíte inteira fica no CI do PR.
       const brought = (await git(place.path, ['diff', '--name-only', '-z', mainHead, 'HEAD']).catch(() => '')).split('\0').filter(Boolean);
       // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
-      tests = await runTests(place.path, (await scopedTestCommand(place.path, brought)) ?? test, opts.testTimeoutMs, 'npm test');
+      const ran = await runMergeTests(place.path, (await scopedTestCommand(place.path, brought)) ?? test, { timeoutMs: opts.testTimeoutMs, exec: opts.exec, retry: !retried });
+      tests = ran.run;
+      retried ||= ran.retried;
+      for (const id of ran.flaky) flaky.add(id);
       if (!tests.ok) {
         if (tests.timedOut) throw new CodeError(`os testes passaram do tempo-limite de ${formatLimit(tests.limitMs ?? TEST_TIMEOUT_MS)} no worktree do card: nada foi mesclado (não é falha de teste: confira se a máquina está cheia e tente de novo)`, 'tests-timeout', tests);
         throw new CodeError('os testes falharam no worktree do card com o principal dentro: nada foi mesclado', 'tests-failed', tests);
@@ -359,7 +369,7 @@ async function mergeCard(
     const inMain = await git(projectPath, ['merge-base', '--is-ancestor', tip, mainHead]).then(() => true, () => false);
     if (inMain) {
       await rememberSuite(projectPath, tests, tip, test);
-      return { sha: (await git(projectPath, ['rev-parse', '--short', mainHead])).trim(), base, branch, tests };
+      return { sha: (await git(projectPath, ['rev-parse', '--short', mainHead])).trim(), base, branch, tests, ...flakyOf() };
     }
     const tree = await parse(place.path, `${tip}^{tree}`);
     let joined: string;
@@ -377,7 +387,7 @@ async function mergeCard(
     }
     // A árvore do commit de junção é a da ponta do card (a que os testes viram).
     await rememberSuite(projectPath, tests, joined, test);
-    return { sha: (await git(projectPath, ['rev-parse', '--short', 'HEAD'])).trim(), base, branch, tests };
+    return { sha: (await git(projectPath, ['rev-parse', '--short', 'HEAD'])).trim(), base, branch, tests, ...flakyOf() };
   }
   throw new CodeError('o principal andou durante os testes várias vezes seguidas: a junção tenta de novo');
 }
@@ -481,6 +491,50 @@ export function timeoutNote(limitMs: number): string {
  */
 export function runTests(dir: string, command: string, timeoutMs = TEST_TIMEOUT_MS, queueAs = command, onWait?: HeavyWaitFn, signal?: AbortSignal): Promise<TestRun> {
   return withHeavyLock(queueAs, (held) => spawnTests(dir, command, timeoutMs, held, signal), { label: `testes de ${path.basename(dir)}`, leaseMs: timeoutMs + LEASE_MARGIN_MS, onWait, signal });
+}
+
+/** Quem roda o comando de testes (o `spawnTests`; os testes trocam por um falso). `held`: a chave da trava da fila que esta execução segura. */
+export type TestExec = (dir: string, command: string, timeoutMs: number, held: string | null) => Promise<TestRun>;
+
+/** O que a mescla devolve: o commit, de onde e para onde, a rodada de testes e, se houve, os testes instáveis (ver `runMergeTests`). */
+export interface MergeResult {
+  sha: string;
+  base: string;
+  branch: string;
+  tests: TestRun | null;
+  /** Os testes que falharam na rodada e passaram na repetição (`arquivo > suíte > teste`); ausente = nenhum. */
+  flaky?: string[];
+}
+
+/**
+ * Os testes da mescla: como `runTests` (a fila de validação pesada, o limite de saída e o corte no tempo são os dele), mas, se ficam vermelhos só em arquivos que a saída do vitest lista, roda de
+ * novo UMA vez só esses arquivos (ver `retryFailedOnce`), no mesmo commit e na mesma pasta e dentro da mesma vez da fila (a trava não solta entre as duas rodadas: sem rajada nem fila dupla). Passou
+ * na repetição: `run` é a repetição (verde) e `flaky` traz as falhas da primeira, para o card e a lista de instáveis do projeto; o veredito não muda. Falhou de novo, não deu para extrair os
+ * arquivos ou `retry: false` (a mescla já gastou a sua): `run` é a rodada original, e a mescla segue como sempre (devolve com a saída). `retried`: a repetição rodou.
+ */
+export async function runMergeTests(
+  dir: string,
+  command: string,
+  o: { timeoutMs?: number; exec?: TestExec; retry?: boolean } = {},
+): Promise<{ run: TestRun; flaky: string[]; retried: boolean }> {
+  const timeoutMs = o.timeoutMs ?? TEST_TIMEOUT_MS;
+  const exec = o.exec ?? ((d, c, t, held) => spawnTests(d, c, t, held));
+  return withHeavyLock(
+    'npm test',
+    async (held) => {
+      const first = await exec(dir, command, timeoutMs, held);
+      let retried = false;
+      const again =
+        first.ok || o.retry === false
+          ? null
+          : await retryFailedOnce(dir, first, (cmd) => {
+              retried = true;
+              return exec(dir, cmd, ISOLATED_TIMEOUT_MS, held);
+            }).catch(() => null);
+      return again ? { run: { ...again.run, flaky: again.ids }, flaky: again.ids, retried } : { run: first, flaky: [], retried };
+    },
+    { label: `testes de ${path.basename(dir)}`, leaseMs: timeoutMs + ISOLATED_TIMEOUT_MS + LEASE_MARGIN_MS },
+  );
 }
 
 /**
