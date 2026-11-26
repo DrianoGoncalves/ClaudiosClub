@@ -19,6 +19,8 @@ beforeAll(async () => {
 });
 afterAll(() => removeTemp(root));
 
+/** A partida da dependente sai do `kick` solto (sem await) depois da junção: sob carga o git do teste passa de 1 s (o padrão do `waitFor`). */
+const STARTS = { timeout: 20_000, interval: 50 };
 const AT = '2026-11-25T12:00:00.000Z';
 const card = (id: string, status: Task['status'], extra: Partial<Task> = {}): Task => ({ id, title: `Card ${id}`, status, blockedBy: [], history: [], createdAt: AT, updatedAt: AT, ...extra }) as unknown as Task;
 const joined = { at: AT, sha: 'abc1234', branch: 'myco/ana-1', base: 'main' };
@@ -124,6 +126,8 @@ async function flow(name: string, opts: { worktree: boolean }) {
   const blocker = async () => {
     const t = (await svc.create('p', { title: 'Tipos novos', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
     await svc.start('p', t.id);
+    // No Windows o mtime do arquivo pode ficar até ~15 ms atrás do relógio do Node: escrito logo após o início, o card pareceria "sem código" (ver `codeTouchedSince`). O agente real leva segundos.
+    await new Promise((r) => setTimeout(r, 100));
     await fs.writeFile(path.join(where, 'feito-pelo-card.txt'), 'mudança do card\n');
     await svc.onTurnDone('s-1');
     for (let i = 0; i < 400 && (await get(t.id)).review?.sessionId !== 's-2'; i++) await new Promise((r) => setTimeout(r, 25));
@@ -157,7 +161,7 @@ describe('a fila: a dependente só começa com o trabalho da bloqueadora no proj
     expect((await f.benQueue())?.detail).toContain(`a fila dele espera o card ${a} "Tipos novos" (de Ana, aprovado: espera ser juntado ao projeto)`);
 
     expect(await f.svc.merge('p', a, true)).toMatchObject({ status: 'done', merged: { branch: 'myco/ana-1' } });
-    await vi.waitFor(async () => expect(await f.get(d)).toMatchObject({ status: 'doing' }));
+    await vi.waitFor(async () => expect(await f.get(d)).toMatchObject({ status: 'doing' }), STARTS);
     expect(f.benSessions()).toHaveLength(1);
   });
 
@@ -179,7 +183,7 @@ describe('a fila: a dependente só começa com o trabalho da bloqueadora no proj
     expect((await f.benQueue())?.detail).toContain('(de Ana, pronto: espera ser juntado ao projeto)');
 
     await f.svc.merge('p', a, true);
-    await vi.waitFor(() => expect(f.benSessions()).toHaveLength(1));
+    await vi.waitFor(() => expect(f.benSessions()).toHaveLength(1), STARTS);
     expect(stuckDependencies((await f.svc.list('p'))!)).toEqual([]);
   });
 
@@ -194,7 +198,7 @@ describe('a fila: a dependente só começa com o trabalho da bloqueadora no proj
 
     f.git(f.dir, 'merge', '--no-ff', '-m', 'junta o card', 'myco/ana-1');
     await f.svc.tick(new Date(), 'p');
-    await vi.waitFor(async () => expect(await f.get(d)).toMatchObject({ status: 'doing' }));
+    await vi.waitFor(async () => expect(await f.get(d)).toMatchObject({ status: 'doing' }), STARTS);
     expect(f.benSessions()).toHaveLength(1);
     const after = await f.get(a);
     expect(after).toMatchObject({ status: 'done', merged: { branch: 'myco/ana-1', base: 'main' } });
@@ -208,7 +212,7 @@ describe('a fila: a dependente só começa com o trabalho da bloqueadora no proj
     expect((await f.get(a)).merged).toBeUndefined(); // não há o que juntar: o código já está no principal
 
     await f.dependent(a);
-    await vi.waitFor(async () => expect(await f.benQueue()).toMatchObject({ column: 'doing' }));
+    await vi.waitFor(async () => expect(await f.benQueue()).toMatchObject({ column: 'doing' }), STARTS);
     expect(f.benSessions()).toHaveLength(1);
   });
 
