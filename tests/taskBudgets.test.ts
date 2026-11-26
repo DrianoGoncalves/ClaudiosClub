@@ -162,6 +162,30 @@ describe('limites acumulados por tarefa', () => {
     expect(FlowPolicyInput.safeParse({ taskLimits: { sessions: 3 } }).success).toBe(false);
   });
 
+  it('o dono cancela uma tarefa parada pelo teto e o aviso sai da caixa', async () => {
+    const f = await fixture({ minutes: 1 });
+    const task = await f.start();
+    await f.finish(task.sessionId!, 60_001);
+    await f.fail(task.id, 'minutos');
+    expect(await f.svc.cancel('p', task.id, { by: 'owner' })).toMatchObject({ status: 'cancelled', cancelledBy: 'owner' });
+    expect(await f.get(task.id)).toMatchObject({ status: 'cancelled', waitReason: null });
+    expect(ownAlerts((await f.svc.list('p'))!)).toEqual([]);
+  });
+
+  it('só o dono conclui uma tarefa parada pelo teto e o encerramento conserva a conta', async () => {
+    const f = await fixture({ minutes: 1 });
+    const task = await f.start();
+    await f.finish(task.sessionId!, 60_001);
+    await f.fail(task.id, 'minutos');
+    expect(await f.svc.update('p', task.id, { status: 'done' })).toMatchObject({ status: 'waiting' });
+    expect(await f.svc.update('p', task.id, { status: 'done' }, true)).toMatchObject({ status: 'done' });
+    expect(await f.get(task.id)).toMatchObject({ status: 'done', waitReason: null });
+    expect(ownAlerts((await f.svc.list('p'))!)).toEqual([]);
+    const ledger = new TaskBudgets(f.ledgerDir);
+    await ledger.ready('p');
+    expect(ledger.failure('p', task.id)).toBe('minutes');
+  });
+
   it('só o dono zera ao mover para A fazer, e uma contabilização anterior não volta após zerar', async () => {
     const f = await fixture({ retries: 1, minutes: 1 });
     const task = await f.start();

@@ -572,6 +572,7 @@ export interface TaskServiceDeps {
 type Role = 'work' | 'review' | 'deploy' | 'question' | 'plan' | 'contest';
 type TaskRef = { projectId: string; taskId: string; budgetWait?: string };
 type BudgetTurn = TaskRef & { epoch: number; elapsed: () => number };
+type BudgetAction = 'apply' | 'reset' | 'close';
 class TaskBudgetError extends TaskConflictError {}
 
 const OCCUPIED: TaskStatus[] = ['planning', 'doing'];
@@ -1191,11 +1192,13 @@ export class TaskService {
     const swaps = (t: Task): boolean => !!patch.reviewerId && patch.reviewerId !== t.reviewerId && (patch.status === undefined || patch.status === 'review') && reviewCapped(t);
     const handoff = cur && swaps(cur) ? { from: await this.nameOf(projectId, cur.reviewerId!), to: await this.nameOf(projectId, patch.reviewerId!) } : null;
     const resetsBudget = byOwner && (patch.status === 'todo' || patch.status === 'planning' || patch.status === 'doing' || patch.status === 'review');
+    const closesBudget = byOwner && patch.status === 'done';
     let before: Task | undefined;
     let handed = false;
     const out = await this.change(projectId, taskId, (t, all) => {
       before = t;
-      if (!resetsBudget && isTaskBudgetReason(t.waitReason)) return t;
+      if (t.status === 'cancelled' && patch.status !== undefined) throw new TaskConflictError('a tarefa foi cancelada: reabra antes de mudar de coluna');
+      if (!resetsBudget && !closesBudget && isTaskBudgetReason(t.waitReason)) return t;
       if (patch.blockedBy) checkBlockedBy(t.id, patch.blockedBy, all);
       // Você levou para "a fazer" o card que já tem conversa: o movimento é a ciência do corte (a de Aguardar por ação cortada, ou a que o transcript ainda mostra).
       const acks = byOwner && patch.status === 'todo' && t.status !== 'todo' && !!t.sessionId;
@@ -1211,7 +1214,7 @@ export class TaskService {
       // Conferido de novo na vez da gravação: o card pode ter saído do limite (ou trocado de revisor) entre a leitura e ela.
       handed = !!handoff && swaps(t);
       return handed ? withReviewHandoff(done, handoff!.from, handoff!.to, 0) : done;
-    }, resetsBudget ? 'reset' : undefined);
+    }, resetsBudget ? 'reset' : closesBudget ? 'close' : undefined);
     // O pedido ao novo revisor sai pelo caminho da revisão automática (rodada 1 do novo revisor; falha segue as regras dela: tentar de novo ou ir para a caixa).
     if (handed && out) await this.autoReview(projectId, out);
     // Saiu de "fazendo" à mão (ou mudou de dono, ou tirou dependência): quem estava com ela pode pegar a próxima.
@@ -1333,7 +1336,7 @@ export class TaskService {
         opts.guard?.(t);
         seen.before = t;
         return cancelledTask(t, opts.by, reason);
-      });
+      }, 'close');
       return { out, before: seen.before };
     };
     const staffId = (await readTasks(dir)).find((t) => t.id === taskId)?.staffId;
@@ -3431,8 +3434,8 @@ export class TaskService {
   }
 
   /** `change` de uma operação com prazo (ver `lockedWithDeadline`): `fn` só roda se o prazo não passou, e o que ela decide gravar já não se desfaz (`DeadlineGate.mutating`). */
-  private changeGated(gate: DeadlineGate, projectId: string, taskId: string, fn: (t: Task, all: Task[]) => Task): Promise<Task | null> {
-    return this.change(projectId, taskId, gate.mutating(fn));
+  private changeGated(gate: DeadlineGate, projectId: string, taskId: string, fn: (t: Task, all: Task[]) => Task, budgetAction?: BudgetAction): Promise<Task | null> {
+    return this.change(projectId, taskId, gate.mutating(fn), budgetAction);
   }
 
   /**
@@ -4106,13 +4109,18 @@ export class TaskService {
     const scope = await this.deps.releaseScope?.(projectId).catch(() => null);
     if (scope && !scope.ids.has(taskId)) throw new TaskConflictError(`a versão ${scope.version} está aberta e esta tarefa não está nela: a mescla espera a versão ser preparada (ou inclua a tarefa na versão)`);
     // Antes de o código entrar: a mescla leva a "pronto", e com a conclusão reservada ao dono só o pedido dele (a rota passa `byOwner`) vale.
-    if (!byOwner) await this.needOwnerToFinish(projectId);
+    if (!byOwner) {
+      await this.needOwnerToFinish(projectId);
+      await this.deps.budgets?.ready(projectId);
+      const failed = this.deps.budgets?.failure(projectId, taskId);
+      if (failed && !isClosed(task)) throw new TaskBudgetError(taskBudgetReason(failed));
+    }
     const place = await locateTaskCode(dir, task, !!profile?.worktree);
     if (!place) throw new TaskError('o projeto não é um repositório git');
     try {
       // Na fila do projeto (ver `inProjectQueue`): o clique do dono também não mescla por cima de uma mescla automática, nem de um commit, em andamento.
       const m = await this.inProjectQueue(dir, () => mergeCode(dir, place, task.title, { skipTests, upTo: deliveredAt(task) }));
-      return await this.finishMerge(projectId, taskId, m);
+      return await this.finishMerge(projectId, taskId, m, undefined, byOwner);
     } catch (err) {
       if (err instanceof CodeError && err.tests) await this.change(projectId, taskId, (t) => ({ ...t, tests: err.tests }));
       // O mesmo gate da mescla automática; o clique diz de quem é cada arquivo que colide, como a espera dela.
@@ -4125,7 +4133,7 @@ export class TaskService {
    * A mescla entrou no principal: grava, leva a "pronto" e avisa quem esperava e quem pediu (a do dono e a automática terminam aqui). `valid`: só a automática, que não leva a "pronto" uma tarefa que
    * mudou durante a mescla (saiu de "revisão", ou foi entregue de novo): o código entrou, e fica dito no histórico.
    */
-  private async finishMerge(projectId: string, taskId: string, m: { sha: string; base: string; branch: string; tests: TestRun | null }, valid?: (t: Task) => boolean): Promise<Task | null> {
+  private async finishMerge(projectId: string, taskId: string, m: { sha: string; base: string; branch: string; tests: TestRun | null }, valid?: (t: Task) => boolean, byOwner = false): Promise<Task | null> {
     let cancelledMeanwhile = false;
     const out = await this.change(projectId, taskId, (t) => {
       // A mescla demora: cancelada nesse intervalo, a tarefa NÃO vira pronta (liberaria quem depende dela). O código já entrou, e fica dito no histórico.
@@ -4135,7 +4143,7 @@ export class TaskService {
       }
       if (valid && !valid(t)) return noted({ ...t, autoMerge: undefined }, `mesclado em ${m.base} (${m.sha}), mas a tarefa mudou durante a mescla (entrega nova ou fora de revisão): o código entrou e ela segue como está`);
       return moved({ ...t, tests: m.tests ?? t.tests ?? null, merged: { at: new Date().toISOString(), sha: m.sha, branch: m.branch, base: m.base }, autoMerge: undefined }, 'done', 'auto', `mesclado em ${m.base} (${m.sha})`);
-    });
+    }, byOwner ? 'close' : undefined);
     if (cancelledMeanwhile) throw new TaskConflictError(`a tarefa foi cancelada durante a mescla: o código já entrou em ${m.base} (${m.sha}), mas ela continua cancelada`);
     await this.wakeDependents(projectId, taskId);
     if (out?.status === 'done') await this.settleRequester(projectId, out, `mesclada em ${m.base}, foi para pronto`, null);
@@ -7981,7 +7989,7 @@ export class TaskService {
   }
 
   /** `fn` recebe a tarefa e o quadro inteiro (para conferir dependências); lançar aborta a gravação. */
-  private async change(projectId: string, taskId: string, fn: (t: Task, all: Task[]) => Task, budgetAction?: 'apply' | 'reset'): Promise<Task | null> {
+  private async change(projectId: string, taskId: string, fn: (t: Task, all: Task[]) => Task, budgetAction?: BudgetAction): Promise<Task | null> {
     const seen: { before?: Task; after?: Task } = {};
     const ok = await this.mutate(projectId, async (tasks) => {
       const index = tasks.findIndex((t) => t.id === taskId);
@@ -7989,7 +7997,7 @@ export class TaskService {
       const t = (seen.before = tasks[index]!);
       const failed = this.deps.budgets?.failure(projectId, taskId);
       const resets = budgetAction === 'reset' && (t.status === 'waiting' || t.status === 'done');
-      if (failed && budgetAction !== 'apply' && !resets && !isClosed(t)) {
+      if (failed && budgetAction !== 'apply' && budgetAction !== 'close' && !resets && !isClosed(t)) {
         seen.after = t;
         return tasks;
       }
