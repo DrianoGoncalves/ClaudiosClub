@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { cardWorktreeFor, MIN_FREE_BYTES, rescueRefFor } from '../server/cardWorktree';
 import { FlowPolicies } from '../server/flowPolicy';
+import { TaskBudgets } from '../server/taskBudgets';
 import { CodeError } from '../server/taskCode';
 import { TaskConflictError, TaskForbiddenError, TaskService, readTasks } from '../server/tasks';
 import type { StaffProfile, Task } from '../shared/model';
@@ -46,7 +47,7 @@ interface Sent {
 }
 
 /** Projeto git com testes que passam ou falham conforme `ok.txt` (ou sem git, se `git: false`). Ana e Bia, com ou sem worktree própria na ficha, Rui revisa. */
-async function proj(name: string, opts: { git?: boolean; ownWorktree?: boolean; free?: () => Promise<number | null> } = {}) {
+async function proj(name: string, opts: { git?: boolean; ownWorktree?: boolean; free?: () => Promise<number | null>; budgets?: boolean } = {}) {
   const dir = path.join(root, name);
   await fs.mkdir(path.join(dir, '.myco'), { recursive: true });
   const test = "node -e \"process.exit(require('fs').readFileSync('ok.txt','utf8').trim()==='sim'?0:1)\"";
@@ -72,15 +73,18 @@ async function proj(name: string, opts: { git?: boolean; ownWorktree?: boolean; 
       projectPath: async () => dir,
       projectIds: async () => ['p'],
       readProfile: async (_p, id) => people[id] ?? null,
-      send: async (_p, staffId, text, _force, _override, _reviewOnly, place) => {
+      send: async (_p, staffId, text, _force, _override, _reviewOnly, place, beforeFirstMessage) => {
+        const sessionId = `s-${++n}`;
+        await beforeFirstMessage?.(sessionId);
         sent.push({ staffId, text, ...(place && { place }) });
-        return `s-${++n}`;
+        return sessionId;
       },
       sendTo: async (_p, session) => session,
       branchFor: async (_d, p) => `myco/${p.id}`,
       lastText: () => null,
       notify: async () => {},
       flow: policies,
+      ...(opts.budgets && { budgets: new TaskBudgets(path.join(root, `${name}-budgets`)) }),
       ...(opts.free && { cardFree: opts.free }),
     });
   const svc = mk();
@@ -262,6 +266,22 @@ describe('"pronto" nunca sai com o código fora do principal', () => {
     expect(git(p.dir, 'status', '--porcelain', '--', '.', ':(exclude).myco')).toBe('');
     await until(async () => !existsSync(t.codeAt!.path!));
     expect(git(p.dir, 'branch', '--list', t.codeAt!.branch!)).toBe('');
+  });
+
+  it('o dono aprova uma entrega parada pelo teto e junta o código antes de levar a Pronto', async () => {
+    const p = await proj('aprovar-parada-pelo-teto', { budgets: true });
+    await p.svc.setFlowPolicy('p', { taskLimits: { minutes: 1 } }, true);
+    const t = await deliver(p, 'ana-1', 'Entrega', { 'a.txt': 'do A\n' });
+    const review = t.review!.sessionId;
+    p.svc.taskTurnTime(review, () => 60_001)(60_001);
+    await p.svc.onIdle(review, null, null);
+    expect(await p.get(t.id)).toMatchObject({ status: 'waiting', waitReason: 'falhou: limite acumulado (minutos)' });
+    await expect(p.svc.merge('p', t.id)).rejects.toThrow('limite acumulado (minutos)');
+    expect(existsSync(path.join(p.dir, 'a.txt'))).toBe(false);
+
+    const out = await p.svc.update('p', t.id, { status: 'done' }, true);
+    expect(out).toMatchObject({ status: 'done', merged: { branch: t.codeAt!.branch, base: 'main' } });
+    expect(await fs.readFile(path.join(p.dir, 'a.txt'), 'utf8')).toBe('do A\n');
   });
 
   it('sem testes no projeto: 409 com o código `no-tests` (o dono confirma pela mescla do card), e o card fica em Revisão', async () => {

@@ -1,0 +1,112 @@
+import { randomUUID } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { AccountUsage, Project, TurnCapHit } from '../shared/model';
+import type { ToolAdapter } from '../server/adapters/types';
+import { capText } from '../server/chat/turnCap';
+import { recordSession } from '../server/sessionsRegistry';
+import { StaffService, type StaffServiceOptions } from '../server/staff/service';
+import { removeTemp } from './support/tmp';
+
+// Retomada de uma sessão depois de a ficha trocar de motor: a conversa segue no motor em que abriu (o registro de sessões), não no da ficha.
+// Sem isso, o `--resume` ia ao motor novo, que não acha a sessão, e a tarefa parava em Aguardar com "sem detalhe".
+
+// A trava de consumo lê a config (`readConfig`, de MYCO_HOME): uma pasta temporária, como em tests/engineOverride.test.ts.
+const home = await vi.hoisted(async () => {
+  const os = await import('node:os');
+  const nodePath = await import('node:path');
+  const dir = nodePath.join(os.tmpdir(), `myco-resume-home-${process.pid}-${Date.now()}`);
+  process.env.MYCO_HOME = dir;
+  return dir;
+});
+
+let root: string;
+let projectPath: string;
+let sessionsFile: string;
+beforeAll(async () => {
+  root = await fs.mkdtemp(path.join(os.tmpdir(), 'myco-resume-'));
+  projectPath = path.join(root, 'proj');
+  await fs.mkdir(projectPath, { recursive: true });
+  sessionsFile = path.join(root, 'sessions.json');
+});
+afterAll(() => removeTemp(root, home));
+
+const project = (): Project => ({
+  id: 'proj-id',
+  path: projectPath,
+  name: 'proj',
+  exists: true,
+  worktreeOf: null,
+  hasClaudeMd: false,
+  agentCount: 0,
+  skillCount: 0,
+  sessionCount: 0,
+  lastActivityAt: null,
+});
+const adapter = { listProjects: async () => [project()] } as unknown as ToolAdapter;
+const noUsage = async (): Promise<AccountUsage> => ({ tapInstalled: true, limits: [], updatedAt: null });
+const service = (over: Partial<StaffServiceOptions> = {}) =>
+  new StaffService(adapter, {
+    runDir: path.join(root, 'run'),
+    claudeConfigFile: path.join(root, 'claude.json'),
+    mycoUrl: 'http://127.0.0.1:4848',
+    readUsage: noUsage,
+    codexEnabled: async () => true,
+    sessionsFile,
+    ...over,
+  });
+
+const base = { role: 'Dev', mission: 'Implementar', autonomy: 'acceptEdits', launch: false };
+const optionOf = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
+
+/** Abre uma sessão no registro, como o Club faz ao lançar uma conversa nova. */
+const registerSession = (engine: 'claude' | 'codex', staffId: string) => {
+  const sessionId = randomUUID();
+  return recordSession({ sessionId, engine, projectPath, cwd: projectPath, staffId }, sessionsFile).then(() => sessionId);
+};
+
+describe('retomada no motor em que a sessão abriu', () => {
+  it('ficha trocou para Claude com a sessão do Codex: a retomada sai no Codex, não no Claude', async () => {
+    const svc = service();
+    const p = (await svc.hire('proj-id', { ...base, name: 'Resume Codex Sessao', model: 'sonnet' }, true))!.profile;
+    const sid = await registerSession('codex', p.id);
+    const spawn = (await svc.chatSpawn('proj-id', sid, p.id))!;
+    expect(spawn.engine).toBe('codex');
+    expect(spawn.args).toEqual([]);
+    expect(spawn.codex?.threadId).toBeNull();
+    expect(spawn.sessionId).toBe(sid);
+  });
+
+  it('ficha trocou para Codex com a sessão do Claude: a retomada sai no Claude, com --resume da sessão', async () => {
+    const svc = service();
+    const p = (await svc.hire('proj-id', { ...base, name: 'Resume Claude Sessao', engine: 'codex', model: 'gpt-6-sol' }, true))!.profile;
+    const sid = await registerSession('claude', p.id);
+    const spawn = (await svc.chatSpawn('proj-id', sid, p.id))!;
+    expect(spawn.engine).toBeUndefined();
+    expect(optionOf(spawn.args, '--resume')).toBe(sid);
+    expect(spawn.args).not.toContain('--model');
+    expect(spawn.args).toContain('--permission-mode');
+  });
+
+  it('mesmo motor da ficha: a retomada segue a ficha como antes (Claude com o modelo dela)', async () => {
+    const svc = service();
+    const p = (await svc.hire('proj-id', { ...base, name: 'Resume Mesmo Motor', model: 'sonnet' }, true))!.profile;
+    const sid = await registerSession('claude', p.id);
+    const spawn = (await svc.chatSpawn('proj-id', sid, p.id))!;
+    expect(spawn.engine).toBeUndefined();
+    expect(optionOf(spawn.args, '--resume')).toBe(sid);
+    expect(optionOf(spawn.args, '--model')).toBe('sonnet');
+  });
+});
+
+describe('aviso de parada do motor', () => {
+  it('cita o motor da sessão que falhou (Codex ou Claude), não o da ficha', () => {
+    const codex: TurnCapHit = { kind: 'engine', why: 'error', engine: 'codex', error: 'sessão não encontrada' };
+    const claude: TurnCapHit = { kind: 'engine', why: 'error', engine: 'claude', error: 'sessão não encontrada' };
+    expect(capText(codex)).toContain('O Codex terminou o turno com erro');
+    expect(capText(codex)).not.toContain('Claude');
+    expect(capText(claude)).toContain('O Claude terminou o turno com erro');
+  });
+});
