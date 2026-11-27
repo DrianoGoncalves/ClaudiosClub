@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEscape } from '../chat/usageWarning';
 import {
   CHROME_EXTENSION_URL,
   type Autonomy,
@@ -120,6 +121,7 @@ const TABS: Array<{ id: Tab; label: string; intro: string }> = [
 
 
 export function StaffForm({ board, projectId, mode, simple = false, embedded = false, tab: tabProp, onTab, onDirty, codexReview = false, codexBrowser = false, initial, onClose, onHired, onSaved }: Props) {
+  useEscape(!embedded, onClose);
   const editing = mode.kind === 'edit' ? mode.profile : null;
   const adopting = mode.kind === 'adopt' ? mode.session : null;
   // No simples, a ficha inteira fica a um clique ("Mostrar todos os campos").
