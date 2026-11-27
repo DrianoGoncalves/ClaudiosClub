@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sandboxVerdict, staffMayPost } from '../server/apiPolicy';
 import type { Caller } from '../server/callers';
 import { versionPauseEndId, versionPauseItems } from '../server/inboxItems';
@@ -375,6 +375,10 @@ describe('quem liga e encerra: o dono e o funcionário com a permissão', () => 
 });
 
 describe.each<Engine>(['claude', 'codex'])('com a pausa de versão ligada (funcionário no %s)', (engine) => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('nada novo começa: a fila espera, o "Começar" que não é do dono entra na fila com a nota, o do dono abre; ao sair, a fila anda', async () => {
     const c = await club(`fila-${engine}`, { engine });
     const a = await c.add('A');
@@ -504,18 +508,21 @@ describe.each<Engine>(['claude', 'codex'])('com a pausa de versão ligada (funci
   });
 
   it('sai sozinha no prazo: a fila volta a andar sem ninguém retomar, e a saída fica para a caixa', async () => {
+    // Só o Date é falso: o prazo vence quando o relógio passa dele, sem esperar tempo real (o `until` lê Date.now, por isso não serve aqui).
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(T0);
     const c = await club(`prazo-${engine}`, { engine });
     const a = await c.add('A');
     // Ligada com prazo de 1 h, "há 1 h menos 250 ms": vence em 250 ms.
-    await c.pauses.pauseVersion('p', { minutes: 60, by: GIO }, new Date(Date.now() - (60 * MIN - 250)));
+    await c.pauses.pauseVersion('p', { minutes: 60, by: GIO }, new Date(T0.getTime() - (60 * MIN - 250)));
     expect(await c.pauses.isPaused('p')).toBe(true);
     await c.svc.start('p', a.id); // entra na fila: pausado
     await c.svc.tick();
     expect(c.works()).toHaveLength(0);
-    await new Promise((r) => setTimeout(r, 300));
+    vi.setSystemTime(T0.getTime() + 300); // passam 300 ms: o prazo (250 ms) venceu
     // A primeira pergunta depois do prazo (aqui o tick; no servidor, o de 60 s ou qualquer gate) tira a pausa e liga a rodada do projeto.
     await c.svc.tick();
-    await until(() => c.works().length === 1);
+    await vi.waitFor(() => expect(c.works()).toHaveLength(1), { timeout: 3000, interval: 15 });
     expect(await c.pauses.isPaused('p')).toBe(false);
     expect((await c.pauses.notices()).ended[0]!.end).toMatchObject({ reason: 'expired', pause: { by: GIO } });
   });
