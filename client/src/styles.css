@@ -958,7 +958,9 @@ textarea.q-field { resize: vertical; }
 /* O retrato do organograma (`Portrait`, 28px) vai sobreposto ao vizinho para ocupar pouco; o botão sobe ao passar o mouse/focar, para o sobreposto não ficar escondido. Margem vertical negativa: a altura do cabeçalho não muda. */
 .queue-dots { padding-left: 6px; }
 .queue-dot { display: inline-flex; flex: none; width: 28px; height: 28px; margin: -6px 0 -6px -6px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--ink); cursor: help; position: relative; }
-/* Revisão: quem revisa não leva retrato, só a bolinha de ocupado; a área de toque passa de 24px sem mexer na altura do cabeçalho. */
+/* Revisão: o mesmo retrato de Fazendo; a bolinha de ocupado vai de selo no canto, com a borda da cor do cartão para destacar do traço. */
+.queue-dot-badge { position: absolute; right: -2px; bottom: -2px; width: 10px; height: 10px; box-sizing: border-box; border: 2px solid var(--card); }
+/* Revisão com revisor fora da ficha (sem retrato): só a bolinha de ocupado; a área de toque passa de 24px sem mexer na altura do cabeçalho. */
 .queue-dot.is-plain { align-items: center; justify-content: center; width: 24px; height: 24px; margin: -6px -3px; }
 .queue-dot:hover, .queue-dot:focus-visible { z-index: 1; }
 .queue-dot:focus-visible { outline: 2px solid var(--ink-blue); outline-offset: 1px; }
@@ -967,8 +969,8 @@ textarea.q-field { resize: vertical; }
 .bn-portrait.is-mini img { inset: 3px; width: 22px; height: 22px; }
 /* Quem revisa no painel (ReviewerChip): o mesmo retrato em 22px ao lado do nome; a foto e as iniciais encolhem junto. No cartão do quadro o revisor é só o nome (a foto é de quem executa). */
 .reviewer-chip { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-.reviewer-chip .bn-portrait.is-mini { flex: none; font-size: var(--fs-sm); }
-.reviewer-chip .bn-portrait.is-mini img { inset: 2px; width: 18px; height: 18px; }
+.reviewer-chip .bn-portrait.is-mini, .task-owner .bn-portrait.is-mini { flex: none; font-size: var(--fs-sm); }
+.reviewer-chip .bn-portrait.is-mini img, .task-owner .bn-portrait.is-mini img { inset: 2px; width: 18px; height: 18px; }
 .task-review-who { margin: 0; }
 .reviewer-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queue-tip { position: fixed; z-index: 1000; display: grid; gap: 2px; box-sizing: border-box; max-width: calc(100vw - 16px); padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18); font-size: var(--fs-md); line-height: 1.3; overflow-wrap: anywhere; pointer-events: none; }
@@ -1015,6 +1017,7 @@ textarea.q-field { resize: vertical; }
 .task-badge.tone-done { color: var(--tone-ink); }
 .task-badge.tone-error { color: var(--tone-ink); }
 /* Revisão automática ligada: olho + quem revisa (+ rodadas), discreto como a branch. */
+.task-reviewer > svg { flex: none; }
 .task-reviewer { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: var(--fs-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Revisão automática do quadro: recolhida, com o estado no título; liga/desliga e responsável por dentro. */
 .board-review { flex: none; }
