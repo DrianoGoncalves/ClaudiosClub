@@ -218,6 +218,44 @@ async function rememberSuite(projectPath: string, tests: TestRun | null, rev: st
 /** Quantas vezes a junção do card refaz a atualização + os testes quando o principal anda no meio (commit do dono, outro card junto). Passou disso: erro passageiro, a retentativa refaz. */
 const CARD_MERGE_ROUNDS = 3;
 
+/** Quantos merges de sincronização seguidos a ponta do card pode ter sobre a entrega (um por tentativa que não terminou); passou disso, é trabalho de outra coisa. */
+const SYNC_CHAIN_MAX = 10;
+
+/** O HEAD de `projectPath` (sha inteiro); vazio se o git não responde. */
+export async function headOf(projectPath: string): Promise<string> {
+  return (await git(projectPath, ['rev-parse', '--verify', 'HEAD']).catch(() => '')).trim();
+}
+
+/**
+ * A ponta da worktree do card (o HEAD, já à frente do commit da entrega `end`) só tem, desde a entrega, os merges de sincronização que o próprio Club cria em `mergeCard` (`Merge <base> em <branch>`)? O
+ * que o funcionário commitou depois da entrega NÃO passa. Cada commit do caminho de primeiros pais, do HEAD até `end`, tem de ser: um merge de dois pais, com o assunto exato do Club, cujo segundo pai já
+ * é do principal (ancestral do HEAD dele) e cuja árvore é a de um merge limpo dos dois pais (`merge-tree`): um merge com mudança escondida (ou com conflito resolvido à mão) não é do Club. Sem poder
+ * conferir (git sem `merge-tree --write-tree`, falha), recusa: fail closed, o responsável entrega de novo.
+ */
+async function onlySyncSince(projectPath: string, place: CodePlace, end: string, branch: string): Promise<boolean> {
+  try {
+    const mainHead = await headOf(projectPath);
+    if (!mainHead) return false;
+    const log = (await git(place.path, ['log', '--first-parent', '-z', '--format=%H%x09%P%x09%s', `${end}..HEAD`])).split('\0').filter(Boolean);
+    if (!log.length || log.length > SYNC_CHAIN_MAX) return false;
+    const subject = new RegExp(`^Merge .+ em ${branch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+    let expected = (await git(place.path, ['rev-parse', '--verify', 'HEAD'])).trim();
+    for (const line of log) {
+      const [sha, parents, ...rest] = line.split('\t');
+      const [first, second, ...extra] = (parents ?? '').split(' ').filter(Boolean);
+      if (sha !== expected || !first || !second || extra.length || !subject.test(rest.join('\t'))) return false;
+      if (!(await git(place.path, ['merge-base', '--is-ancestor', second, mainHead]).then(() => true, () => false))) return false;
+      const clean = (await git(place.path, ['merge-tree', '--write-tree', first, second])).split(/\r?\n/)[0]?.trim();
+      if (!clean || clean !== (await git(place.path, ['rev-parse', '--verify', `${sha}^{tree}`])).trim()) return false;
+      expected = first;
+    }
+    // O caminho chegou à entrega: o primeiro pai do mais antigo é o commit entregue.
+    return expected === (await git(place.path, ['rev-parse', '--verify', end])).trim();
+  } catch {
+    return false;
+  }
+}
+
 /** Os arquivos com conflito aberto em `dir` (um merge parado no meio); vazio se não há. */
 export async function unresolvedFiles(dir: string): Promise<string[]> {
   const out = await git(dir, ['diff', '--name-only', '-z', '--diff-filter=U']).catch(() => '');
@@ -233,6 +271,32 @@ const cannotTell = (what: string) => (err: Error): never => {
 async function diffNames(dir: string, args: string[]): Promise<string[]> {
   const out = await git(dir, ['diff', '--name-only', '-z', '--no-renames', ...args, '--', '.', ...NOT_MYCO]).catch(cannotTell('calcular os arquivos da mescla'));
   return out.split('\0').filter(Boolean);
+}
+
+/**
+ * A worktree do card está na entrega (`end`) ou só andou por merges da base depois dela? É o que a própria `mergeCard` deixa quando uma tentativa traz o principal e os testes estouram o tempo: a
+ * retentativa não pode ler isso como edição do card. Vale quando cada commit de `end` até o HEAD que o principal ainda não tem é um merge de dois pais em cadeia a partir de `end`, o segundo pai
+ * já está no principal (`mainHead`) e a árvore do merge é a do merge limpo dos dois pais (sem conflito resolvido à mão nem mudança escondida nele). Qualquer outro commit, ou git que não consiga
+ * dizer, é mudança do card: false (fail closed).
+ */
+async function onlyBaseAfter(dir: string, end: string, mainHead: string): Promise<boolean> {
+  const sha = async (rev: string) => (await git(dir, ['rev-parse', '--verify', rev])).trim();
+  try {
+    if ((await sha('HEAD')) === (await sha(end))) return true;
+    const own = (await git(dir, ['rev-list', '--parents', `${end}..HEAD`, `^${mainHead}`])).split(/\r?\n/).filter(Boolean).map((l) => l.trim().split(' '));
+    const chain = new Set([await sha(end), ...own.map(([c]) => c!)]);
+    for (const [commit, ...parents] of own) {
+      const [first, second] = parents;
+      if (parents.length !== 2 || !chain.has(first!) || !(await git(dir, ['merge-base', '--is-ancestor', second!, mainHead]).then(() => true, () => false))) return false;
+      // `merge-tree` sai com 1 se há conflito (o git() lança): então ou é o merge limpo, ou não é só a base.
+      const clean = (await git(dir, ['merge-tree', '--write-tree', first!, second!])).split(/\r?\n/)[0]!.trim();
+      if (clean !== (await sha(`${commit}^{tree}`))) return false;
+    }
+    // Todo commit entre a entrega e o HEAD que o principal não tem passou pela conferência (os que ele já tem não são do card).
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Os arquivos que mesclar `end` (o commit da entrega, desta worktree) altera: tudo desde onde o branch saiu do HEAD do principal. Recusa (`CodeError`) se o principal já tem sujo algum deles. */
@@ -312,7 +376,8 @@ async function mergeCard(
   if (await git(place.path, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).then(() => true, () => false)) {
     throw new CodeError('a worktree do card está com um merge em andamento: termine o commit dele (git commit) e entregue de novo', 'no-delivery');
   }
-  if ((await dirtyCount(place.path)) || (await parse(place.path, 'HEAD')) !== (await parse(place.path, end))) {
+  // A ponta pode estar à frente da entrega só pelos merges da base (os de sincronização do próprio Club ou outro merge limpo do principal): ver `onlyBaseAfter` e `onlySyncSince`. As duas recusam na dúvida.
+  if ((await dirtyCount(place.path)) || !((await onlyBaseAfter(place.path, end, await parse(projectPath, 'HEAD'))) || (await onlySyncSince(projectPath, place, end, branch)))) {
     throw new CodeError('a worktree do card mudou depois da entrega: entregue de novo antes de mesclar', 'no-delivery');
   }
 
@@ -484,15 +549,59 @@ export function timeoutNote(limitMs: number): string {
  * por si, mas espera a vez como a suíte, para não rodar por cima de outra validação pesada e piorar a carga que causou a falha. `onWait`: avisa quando a suíte começa e quando deixa
  * de esperar a vez (ver `HeavyWaitFn`), para o estado da fila do funcionário mostrar a espera.
  */
-export function runTests(dir: string, command: string, timeoutMs = TEST_TIMEOUT_MS, queueAs = command, onWait?: HeavyWaitFn, signal?: AbortSignal): Promise<TestRun> {
-  return withHeavyLock(queueAs, (held) => spawnTests(dir, command, timeoutMs, held, signal), { label: `testes de ${path.basename(dir)}`, leaseMs: timeoutMs + LEASE_MARGIN_MS, onWait, signal });
+export function runTests(dir: string, command: string, timeoutMs = TEST_TIMEOUT_MS, queueAs = command, onWait?: HeavyWaitFn, signal?: AbortSignal, graceMs = SUMMARY_GRACE_MS): Promise<TestRun> {
+  // A folga só vale para o comando que é UMA chamada do vitest (ver `singleVitestRun`): em qualquer outro o resumo não é o fim do comando.
+  return withHeavyLock(queueAs, async (held) => spawnTests(dir, command, timeoutMs, held, signal, (await singleVitestRun(dir, command)) ? graceMs : null), {
+    label: `testes de ${path.basename(dir)}`,
+    leaseMs: timeoutMs + LEASE_MARGIN_MS,
+    onWait,
+    signal,
+  });
+}
+
+/** Encadeamento de shell fora das aspas (`&&`, `||`, `;`, `|`, `&`, quebra de linha, substituição): o comando faz mais de uma coisa. */
+const SHELL_CHAIN = /[&|;`\r\n]|\$\(/;
+const outsideQuotes = (s: string) => s.replace(/"[^"]*"|'[^']*'/g, '""');
+const NPM_SCRIPT = /^npm(?:\.cmd)?\s+(?:(?:run|run-script)\s+([\w:.-]+)|(test|t|tst))(?=\s|$)/;
+/** Lista de permissão: `vitest …`, `npx vitest …` (com `--no-install`/`-y`) ou o binário do projeto (`node_modules/.bin/vitest`). Qualquer outro executável (pnpm, yarn, bun, make, node script) esconde etapas que não vemos. */
+const VITEST_CALL = /^(?:npx(?:\s+(?:--no-install|--yes|-y))*\s+)?(?:\.?[\\/])?(?:node_modules[\\/]\.bin[\\/])?vitest(?:\.cmd)?(?=\s|$)/;
+
+/**
+ * O comando é UMA chamada do vitest, e só ela? Lista de permissão (fail closed): o comando direto tem de ser `vitest`/`npx vitest`/o binário em `node_modules/.bin`, e o `npm test` / `npm run X`
+ * só vale com o script do `package.json` sendo um `vitest …` sozinho e sem `pre`/`post` dele (o npm os roda antes e depois); nem o comando nem o script têm `&&`/`||`/`;`/`|` fora de aspas.
+ * Só então o resumo do vitest é o fim do comando e a folga pode valer; do contrário (`vitest run && tsc`, `posttest`, duas rodadas, `pnpm test`, `make test`, `node scripts/test.mjs`) segue o
+ * comportamento de antes. Dúvida (script ilegível, executável que não reconheço) é não.
+ */
+export async function singleVitestRun(dir: string, command: string): Promise<boolean> {
+  const cmd = command.trim();
+  if (SHELL_CHAIN.test(outsideQuotes(cmd))) return false;
+  const npm = NPM_SCRIPT.exec(cmd);
+  if (!npm) return VITEST_CALL.test(cmd);
+  const name = npm[1] ?? 'test';
+  const scripts = (await readJson(path.join(dir, 'package.json')))?.scripts as Record<string, unknown> | undefined;
+  const script = scripts?.[name];
+  if (typeof script !== 'string' || SHELL_CHAIN.test(outsideQuotes(script)) || !VITEST_CALL.test(script.trim())) return false;
+  return !(`pre${name}` in scripts!) && !(`post${name}` in scripts!);
+}
+
+/**
+ * Depois do resumo final limpo do vitest, o processo tem este tempo para sair. Com um handle aberto (um teste que deixa servidor, timer ou filho vivo) o vitest imprime o resumo e não sai:
+ * a suíte de 6 mil testes passava toda e a rodada era cortada aos 30 min como "tempo esgotado" (t-bc0caf e mais 9 cards). Passado o prazo a árvore é encerrada e a rodada é julgada pelo resumo
+ * (`endedAfterSummary`). 30 s: o vitest fecha os workers em poucos segundos; o que passa disso não vai sair sozinho.
+ */
+export const SUMMARY_GRACE_MS = 30_000;
+
+/** O aviso que a saída leva quando a rodada foi encerrada depois do resumo limpo: quem só lê `output` não vê "tempo esgotado". */
+export function summaryNote(graceMs: number): string {
+  return `[o vitest imprimiu o resumo sem falhas e o processo não saiu: foi encerrado (folga de ${formatLimit(graceMs)}) e a rodada vale pelo resumo.]`;
 }
 
 /**
  * `held`: a chave da trava da fila que esta execução segura; vai no ambiente dela (ver `HEAVY_HELD_ENV`). `signal`: abortado com a rodada em andamento, a árvore de processos sai e a rodada volta com
- * `aborted` (e `ok: false`); abortado antes de rodar, não roda (ver `withHeavyLock`).
+ * `aborted` (e `ok: false`); abortado antes de rodar, não roda (ver `withHeavyLock`). `graceMs`: a folga pós-resumo (null = sem folga); quem decide é `runTests` (`singleVitestRun`).
+ * Exportada só para os testes da folga, que precisam de um processo falso que imprime o resumo: nada em produção chama sem passar por `runTests`.
  */
-function spawnTests(dir: string, command: string, timeoutMs: number, held: string | null, signal?: AbortSignal): Promise<TestRun> {
+export function spawnTests(dir: string, command: string, timeoutMs: number, held: string | null, signal?: AbortSignal, graceMs: number | null = SUMMARY_GRACE_MS): Promise<TestRun> {
   const started = Date.now();
   return new Promise((resolve) => {
     let out = '';
@@ -506,7 +615,21 @@ function spawnTests(dir: string, command: string, timeoutMs: number, held: strin
       const text = d.toString('utf8');
       out = (out + text).slice(-6000);
       scan.feed(text, stream);
+      // O resumo inteiro já saiu: o processo tem `graceMs` para sair. Ao fim da folga o resumo é relido (erro tardio, de outro fluxo, ainda derruba).
+      // Saída nova depois da linha "Duration" (outra etapa, `posttest`, outra rodada) cancela a folga: o resumo não era o fim do comando.
+      if (grace && scan.lateLines()) clearTimeout(grace);
+      if (graceMs !== null && !grace && scan.summarySeen()) {
+        grace = setTimeout(() => {
+          if (!scan.greenSummary()) return;
+          lingered = true;
+          const notes = scan.teardownNotes();
+          console.warn(`[testes] o processo não saiu ${graceMs} ms depois do resumo limpo do vitest; árvore encerrada (algum teste deixa handle aberto): ${command} em ${dir}${notes.length ? `; avisos do vitest: ${notes.join(' | ')}` : ''}`);
+          stop();
+        }, graceMs);
+      }
     };
+    let grace: NodeJS.Timeout | undefined;
+    let lingered = false;
     child.stdout.on('data', keep(0));
     child.stderr.on('data', keep(1));
     let cut = false;
@@ -527,20 +650,25 @@ function spawnTests(dir: string, command: string, timeoutMs: number, held: strin
     else signal?.addEventListener('abort', onAbort, { once: true });
     child.on('close', (code) => {
       clearTimeout(timer);
+      clearTimeout(grace);
       signal?.removeEventListener('abort', onAbort);
       scan.end();
       const read = scan.result();
+      // Encerrada por nós (a folga, ou o corte que veio depois do resumo) com o resumo limpo por inteiro: vale pelo resumo. Abortada nunca vale.
+      const afterSummary = graceMs !== null && (lingered || cut) && !aborted && code !== 0 && scan.greenSummary();
       // Cortada só se o corte valeu: a suíte que acabou limpa (código 0) no instante do corte passou.
-      const timedOut = cut && !aborted && code !== 0;
+      const timedOut = cut && !aborted && code !== 0 && !afterSummary;
       const abortedRun = aborted && code !== 0;
-      const output = timedOut ? `${out.trim()}\n${timeoutNote(timeoutMs)}`.trim() : out.trim();
+      const output = timedOut ? `${out.trim()}\n${timeoutNote(timeoutMs)}`.trim() : afterSummary ? `${out.trim()}\n${summaryNote(graceMs!)}`.trim() : out.trim();
       resolve({
         command,
-        ok: code === 0,
+        ok: code === 0 || afterSummary,
         output,
         ms: Date.now() - started,
         at: new Date().toISOString(),
-        ...(code !== null && { exitCode: code }),
+        // O código da árvore morta por nós não diz nada: sem ele, quem lê assume 0 (ver `deliveryProofs`).
+        ...(code !== null && !afterSummary && { exitCode: code }),
+        ...(afterSummary && { endedAfterSummary: true }),
         ...(read.files !== undefined && { files: read.files }),
         ...(read.counts && { counts: read.counts }),
         ...(read.failureIds && { failureIds: read.failureIds }),
@@ -552,6 +680,7 @@ function spawnTests(dir: string, command: string, timeoutMs: number, held: strin
     });
     child.on('error', (err) => {
       clearTimeout(timer);
+      clearTimeout(grace);
       signal?.removeEventListener('abort', onAbort);
       resolve({ command, ok: false, output: err.message, ms: Date.now() - started, at: new Date().toISOString(), spawnFailed: true });
     });

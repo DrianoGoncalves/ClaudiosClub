@@ -2108,6 +2108,13 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <div class="card"><h4><span class="mb">Pedir mudanças</span></h4><p>Continua só planejando. Escreva o que mudar.</p></div>
       <div class="card"><h4><span class="mb d">Recusar plano</span></h4><p>Não executa. A tarefa vai para <b>Aguardar</b>, e quem pediu a tarefa é avisado.</p></div>
     </div>
+    <h4>Plano de um card que você pediu</h4>
+    <p>Quando você pede um card com <b>plano primeiro</b>, o funcionário entrega o plano sem editar arquivos e o card fica em <b>Planejando</b>. O plano aparece na <b class="ui">Inbox</b> (card parado, com o começo do plano) e no painel da tarefa, no bloco <b class="ui">Plano para decidir</b>, com o plano inteiro. Dois botões, só com ícone (o nome aparece ao passar o mouse):</p>
+    <ul>
+      <li><b>Visto (Aprovar plano):</b> o funcionário implementa no mesmo card. Em <b class="ui">Observação (opcional)</b> você pode deixar um recado junto.</li>
+      <li><b>X (Recusar plano):</b> abre o campo <b class="ui">Motivo da recusa</b>, obrigatório. Ele ajusta o plano com o seu motivo e entrega de novo.</li>
+    </ul>
+    <p>Decidido, o item some da Inbox. Se o gestor que pediu o card (ou a IA) é quem decide, o painel só mostra o plano e quem decide, sem os botões.</p>
   </article>
 
   <article class="blk" id="precisa-de-voce">
@@ -2204,6 +2211,14 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <div class="card"><h4><span class="mb">Cancelar</span></h4><p>Abre o diálogo de cancelar, com o <b>motivo</b>. O card não vira trabalho de código. O diálogo diz que o turno já terminou, sem nada a interromper.</p></div>
       <div class="card"><h4><span class="mb">Devolver ao responsável</span></h4><p>Manda uma mensagem na conversa de trabalho dele: o card sai de “sem código” e ele volta a trabalhar. Se a mensagem ficar guardada (ele está ocupado em outra tarefa), a tela avisa em texto comum, sem ser erro: não mande de novo.</p></div>
     </div>
+
+    <h4>Contestando a revisão</h4>
+    <ul>
+      <li>Card <b>reprovado</b> que volta do funcionário <b>sem nenhuma edição</b> não é rodada nova: fica em <b>Fazendo</b> e quem espera é o <b>revisor</b>, não o funcionário.</li>
+      <li>No cartão, o selo <b class="ui">Contestando</b> leva uma <b>ampulheta</b>; com o mouse ou o foco do teclado sobre o cartão, o rótulo vira o texto do estado (a reprovação contestada e quem confere).</li>
+      <li>No detalhe, o bloco <b class="ui">Contestação da revisão</b> mostra o mesmo texto e, por item, o que o funcionário respondeu (e <b>mantido</b> ou <b>retirado</b>, quando o revisor já decidiu).</li>
+      <li><b>Segundo impasse</b> (o revisor mantém o item e o funcionário contesta de novo sem editar, ou o revisor não decide): o card vai para <b>Aguardar</b> com o selo <b class="ui">Impasse</b>, e o texto diz <b>quem decide</b>: quem pediu o card. Com você, o selo fica amarelo.</li>
+    </ul>
   </article>
 
   <article class="blk" id="testes-deploy">

@@ -261,6 +261,28 @@ describe('o principal sujo', () => {
     expect(await fs.readFile(path.join(p.dir, 'a.txt'), 'utf8')).toBe('do A\n');
   });
 
+  it('"Aprovar entrega" do dono com a devolução de uma mescla anterior guardada: o clique a descarta (nota), o card segue em Revisão com a junção pedida e nada volta ao responsável (t-52cda9)', async () => {
+    const p = await proj('aprova-descarta-devolucao');
+    const a = await p.start('ana-1', 'A');
+    const ra = await p.deliver(a, { 'a.txt': 'do A\n' });
+    const at = new Date(Date.now() - 60_000).toISOString();
+    const bounce = { id: 'h-merge', at, text: 'a mescla automática falhou: testes vermelhos', reason: 'espera Ana terminar a outra tarefa', auto: true as const, mergeBounce: true as const };
+    const message = { id: 'h-msg', at, text: 'mensagem do dono', reason: 'espera Ana terminar a outra tarefa' };
+    await (p.svc as unknown as { change(pid: string, id: string, fn: (t: Task) => Task): Promise<Task | null> }).change('p', ra.id, (t) => ({ ...t, held: [bounce, message] }));
+    await fs.writeFile(path.join(p.dir, 'a.txt'), 'do dono, sem commit\n'); // a junção espera (principal sujo no arquivo do card): o card fica em Revisão
+
+    const out = await p.svc.update('p', ra.id, { status: 'done' }, true);
+    expect(out?.status).toBe('review');
+    expect(out?.autoMerge).toMatchObject({ byOwner: true });
+    expect(out?.held?.map((m) => m.id)).toEqual(['h-msg']); // só a devolução da mescla sai; a mensagem comum fica
+    expect(p.notes(out!)).toContain('devolução da mescla anterior descartada: o dono aprovou de novo');
+
+    // O funcionário fica livre: a devolução já não existe para ser entregue, e o card continua aprovado em Revisão.
+    await p.svc.kickStaff('p', 'ana-1');
+    expect(p.adjusts.some((x) => x.text.includes('testes vermelhos'))).toBe(false);
+    expect((await p.get(ra.id)).status).toBe('review');
+  });
+
   it('o reinício no meio da espera: um serviço novo continua de onde parou e junta quando limpo', async () => {
     const p = await proj('sujo-reinicio');
     const a = await p.start('ana-1', 'A');
@@ -408,5 +430,103 @@ describe('testes no worktree do card', () => {
     expect(await fs.readFile(path.join(p.dir, 'ok.txt'), 'utf8')).toBe('sim');
     expect(p.adjusts.at(-1)!.text).toContain('testes ficaram vermelhos');
     expect(mainClean(p.dir)).toBe('');
+  });
+});
+
+// t-8f2a96: a junção que o Club tentou e não terminou (reinício, `main-dirty` tardio, tempo-limite) deixa na ponta do card o merge de sincronização que ELE criou (`Merge <base> em <branch>`); a nova tentativa
+// aceita essa ponta. O que o funcionário commitou depois da entrega (ou um merge com a mesma cara e mudança escondida) continua barrado com "entregue de novo".
+describe('a ponta do card com o merge de sincronização do Club', () => {
+  /** O principal anda (commit do dono em `main.txt`) e o Club traz o principal para o card, como a linha `git merge` de `mergeCard`; devolve o sha da ponta. */
+  const syncLikeTheClub = async (p: Awaited<ReturnType<typeof proj>>, card: Task) => {
+    await fs.writeFile(path.join(p.dir, 'main.txt'), 'do principal\n');
+    git(p.dir, 'add', 'main.txt');
+    git(p.dir, 'commit', '-qm', 'commit do dono');
+    git(card.codeAt!.path!, 'merge', '--no-edit', '-m', `Merge main em ${card.codeAt!.branch}`, git(p.dir, 'rev-parse', 'HEAD'));
+    return git(card.codeAt!.path!, 'rev-parse', 'HEAD');
+  };
+  const approveByReviewer = async (p: Awaited<ReturnType<typeof proj>>, card: Task) => {
+    await until(async () => (await p.get(card.id)).review?.sessionId);
+    const review = (await p.get(card.id)).review!.sessionId;
+    p.texts.set(review, 'APROVADO\n\nTudo conferido.');
+    await p.svc.onTurnDone(review);
+    await p.svc.mergesSettled();
+  };
+
+  it('tentativa cortada depois do merge de sincronização: a nova tentativa mescla (a conclusão por IA) e vai a Finalizado', async () => {
+    const p = await proj('sync-do-club', { policy: 'auto' });
+    const a = await p.start('ana-1', 'A');
+    const ra = await p.deliver(a, { 'a.txt': 'do A\n' });
+    const delivered = ra.checkpoint!.sha;
+    const tip = await syncLikeTheClub(p, ra);
+    expect(tip).not.toBe(delivered);
+
+    await approveByReviewer(p, ra);
+    await p.sweep(new Date(Date.now() + 60_000));
+
+    const done = await p.get(ra.id);
+    expect(done.status).toBe('done');
+    expect(done.merged).toBeTruthy();
+    expect(await fs.readFile(path.join(p.dir, 'a.txt'), 'utf8')).toBe('do A\n');
+    expect(await fs.readFile(path.join(p.dir, 'main.txt'), 'utf8')).toBe('do principal\n');
+    expect(mainClean(p.dir)).toBe('');
+  });
+
+  it('o "Aprovar entrega" do dono também passa com a ponta sincronizada', async () => {
+    const p = await proj('sync-do-dono');
+    const a = await p.start('ana-1', 'A');
+    const ra = await p.deliver(a, { 'a.txt': 'do A\n' });
+    await syncLikeTheClub(p, ra);
+    expect((await p.svc.update('p', ra.id, { status: 'done' }, true))?.status).toBe('done');
+    expect(await fs.readFile(path.join(p.dir, 'a.txt'), 'utf8')).toBe('do A\n');
+  });
+
+  it('commit do funcionário DEPOIS da entrega continua barrado: "entregue de novo", e nada entra no principal', async () => {
+    const p = await proj('sync-mais-commit', { policy: 'auto' });
+    const a = await p.start('ana-1', 'A');
+    const ra = await p.deliver(a, { 'a.txt': 'do A\n' });
+    await syncLikeTheClub(p, ra);
+    await fs.writeFile(path.join(ra.codeAt!.path!, 'extra.txt'), 'depois da entrega\n');
+    git(ra.codeAt!.path!, 'add', 'extra.txt');
+    git(ra.codeAt!.path!, 'commit', '-qm', 'mexi depois da entrega');
+    const head = git(p.dir, 'rev-parse', 'HEAD');
+
+    await approveByReviewer(p, ra);
+    await p.sweep(new Date(Date.now() + 60_000));
+
+    const stopped = await p.get(ra.id);
+    expect(stopped.status).toBe('review');
+    expect(stopped.autoMerge?.stopped?.detail).toContain('entregue de novo');
+    expect(git(p.dir, 'rev-parse', 'HEAD')).toBe(head);
+    expect(existsSync(path.join(p.dir, 'extra.txt'))).toBe(false);
+  });
+
+  it('merge com o assunto do Club mas mudança escondida (ou com o segundo pai fora do principal) também é barrado', async () => {
+    const p = await proj('sync-falso');
+    const a = await p.start('ana-1', 'A');
+    const ra = await p.deliver(a, { 'a.txt': 'do A\n' });
+    const wt = ra.codeAt!.path!;
+    await fs.writeFile(path.join(p.dir, 'main.txt'), 'do principal\n');
+    git(p.dir, 'add', 'main.txt');
+    git(p.dir, 'commit', '-qm', 'commit do dono');
+    git(wt, 'merge', '--no-commit', '--no-ff', git(p.dir, 'rev-parse', 'HEAD'));
+    await fs.writeFile(path.join(wt, 'escondido.txt'), 'não revisado\n'); // vai no merge, fora do que o git juntaria sozinho
+    git(wt, 'add', 'escondido.txt');
+    git(wt, 'commit', '-qm', `Merge main em ${ra.codeAt!.branch}`);
+    const head = git(p.dir, 'rev-parse', 'HEAD');
+
+    await expect(p.svc.update('p', ra.id, { status: 'done' }, true)).rejects.toThrow(/entregue de novo/);
+    expect(git(p.dir, 'rev-parse', 'HEAD')).toBe(head);
+    expect(existsSync(path.join(p.dir, 'escondido.txt'))).toBe(false);
+
+    // Segundo pai que o principal não tem (commit de outro branch): não é "o principal para dentro do card".
+    git(wt, 'reset', '-q', '--hard', ra.checkpoint!.sha);
+    git(wt, 'checkout', '-q', '-b', 'lateral');
+    await fs.writeFile(path.join(wt, 'lateral.txt'), 'x\n');
+    git(wt, 'add', 'lateral.txt');
+    git(wt, 'commit', '-qm', 'lateral');
+    git(wt, 'checkout', '-q', ra.codeAt!.branch!);
+    git(wt, 'merge', '--no-edit', '-m', `Merge main em ${ra.codeAt!.branch}`, 'lateral');
+    await expect(p.svc.update('p', ra.id, { status: 'done' }, true)).rejects.toThrow(/entregue de novo/);
+    expect(git(p.dir, 'rev-parse', 'HEAD')).toBe(head);
   });
 });
