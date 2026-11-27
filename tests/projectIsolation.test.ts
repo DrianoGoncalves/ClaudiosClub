@@ -564,6 +564,19 @@ describe('o caso do hold: nada é gravado na tarefa de outro projeto', () => {
     }
   });
 
+  it('o despertador (wake e wake/cancel) prova a conversa do URL antes de agendar, cancelar ou ler (ordem no código)', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.ts'), 'utf8');
+    for (const route of ['^/api/projects/${ID}/chat/${ID}/wake$`', '^/api/projects/${ID}/chat/${ID}/wake/cancel$`']) {
+      const from = src.indexOf(route);
+      expect(from, route).toBeGreaterThan(-1);
+      const body = src.slice(from, from + 700);
+      const proof = body.indexOf("assertSessionOf(caller, 'POST', url, pid!, sid!)");
+      expect(proof, route).toBeGreaterThan(-1);
+      expect(proof, route).toBeLessThan(body.indexOf('checkReach('));
+      expect(proof, route).toBeLessThan(body.indexOf('chats.'));
+    }
+  });
+
   it('os GETs de conversa por id (histórico e mensagens guardadas, mudanças, MCP) provam a conversa antes de ler; o SSE fica atrás do gate', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.ts'), 'utf8');
     for (const [route, read] of [

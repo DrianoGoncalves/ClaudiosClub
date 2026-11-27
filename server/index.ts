@@ -1533,7 +1533,9 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   [
     'POST',
     new RegExp(`^/api/projects/${ID}/chat/${ID}/wake$`),
-    async ({ params: [pid, sid], body, caller }) => {
+    async ({ params: [pid, sid], url, body, caller }) => {
+      // Primeiro a prova de que a conversa é deste projeto (o token só alcança o projeto dele; o id da conversa vem do URL): ver assertSessionOf.
+      await assertSessionOf(caller, 'POST', url, pid!, sid!);
       const b = parse(WakeBody, body);
       await checkReach(caller, pid!, { sessionId: sid!, staffId: null });
       const done = await chats.scheduleWake(pid!, sid!, b).catch((err) => {
@@ -1546,7 +1548,8 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   [
     'POST',
     new RegExp(`^/api/projects/${ID}/chat/${ID}/wake/cancel$`),
-    async ({ params: [pid, sid], caller }) => {
+    async ({ params: [pid, sid], url, caller }) => {
+      await assertSessionOf(caller, 'POST', url, pid!, sid!);
       await checkReach(caller, pid!, { sessionId: sid!, staffId: null });
       const done = await chats.cancelWake(pid!, sid!, 'staff');
       return done === null ? null : { ok: done };
