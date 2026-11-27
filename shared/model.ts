@@ -1959,6 +1959,11 @@ export interface TestRun {
   timedOut?: boolean;
   /** O tempo-limite que valia, em ms; vem junto com `timedOut`. */
   limitMs?: number;
+  /**
+   * O vitest imprimiu o resumo final sem falhas e o processo não saiu: foi encerrado pelo Club e a rodada vale pelo resumo (`ok` true, sem `timedOut` nem `exitCode`).
+   * Ausente = o comando saiu sozinho.
+   */
+  endedAfterSummary?: boolean;
   /** O código de saída do comando (ausente se ele foi morto por sinal ou nem abriu). */
   exitCode?: number;
   /** As linhas "Tests" do vitest: quantos testes passaram, falharam e o total; ausente se a saída não é a do vitest. */
