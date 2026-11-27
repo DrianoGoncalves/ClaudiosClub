@@ -23,6 +23,8 @@ Permite memória compartilhada entre motores de LLM e reutilização por funcion
 Organiza tasks em filas de dev por funcionário
 CI/CD automatizado
 Otimização de consumo de tokens
+Possibilita projetos diversos, em várias frentes, moldando fichas dos funcionários
+linux & windows platform
 
 ## Fora do escopo
 
@@ -43,6 +45,7 @@ Ex.: dados sensíveis só no servidor; dependência nova só com aprovação.
 Dados sensíveis apenas em .env com gitignore garantido
 Não usar dependencias pagas sem permissão explicita.
 Pedir autorização informando bonus e onus antes de instalar alguma dependencia nova
+Quando uma doc conflitar com pedido, deve questionar o usuario e registrar a decisão.
 
 
 ## Glossário
@@ -96,6 +99,7 @@ Ex.: 2026-11-06: toda rota que grava confere o cabeçalho x-myco.
 - 2026-11-26: rodada de testes (`runTests`) só é julgada pelo resumo do vitest quando o resumo é o fim do comando: uma chamada só do vitest, por LISTA DE PERMISSÃO (`vitest`/`npx vitest`/`.bin/vitest`, ou `npm test` cujo script é só `vitest …`; pnpm, yarn, make, `node script` e o resto ficam de fora), sem `&&`/`||`/`;`/`|` nem `pre`/`post`, e nenhuma saída depois da linha `Duration` (fora os avisos de fechamento do próprio vitest); encadeado, `posttest` ou segunda rodada ficam como antes (`singleVitestRun`, `TestScan.greenSummary`). Atalho que aprova pelo que já foi impresso precisa de teste com a etapa seguinte viva e em silêncio.
 
 - 2026-11-25: classificar mensagem por origem (quem enviou), nunca só pelo texto: o que decide o balão (usuário × plataforma) é uma marca posta pelo servidor (`[MyCo]`, `platformTaskText` em `server/chat/items.ts`), e o mesmo texto digitado pelo usuário tem que seguir como dele (teste com os dois casos).
+- 2026-11-27: no Windows, PID não identifica processo: o `ParentProcessId` aponta para o PID do pai mesmo depois que ele morre, e esse PID pode ser reutilizado. Antes de matar um processo achado pela lista (filho, neto, raiz registrada), conferir a data de criação: o filho nasceu depois do pai, e a raiz é a mesma (data igual). Sem a data, não mata.
 
 ## Desempenho: regras que não podem voltar atrás
 

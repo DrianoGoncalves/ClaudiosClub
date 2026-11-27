@@ -468,3 +468,32 @@ export function LifeBuoyIcon({ size = 16 }: { size?: number }) {
     </svg>
   );
 }
+
+/** Visto: aprovar. */
+export function CheckIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} aria-hidden="true" {...base}>
+      <path d="M20 6 9 17l-5-5" />
+    </svg>
+  );
+}
+
+/** X: recusar. */
+export function XIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} aria-hidden="true" {...base}>
+      <path d="M18 6 6 18" />
+      <path d="m6 6 12 12" />
+    </svg>
+  );
+}
+
+/** Seta que volta: desistir do que está aberto. */
+export function UndoIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} aria-hidden="true" {...base}>
+      <path d="M9 14 4 9l5-5" />
+      <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+    </svg>
+  );
+}

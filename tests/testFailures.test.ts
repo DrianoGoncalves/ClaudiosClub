@@ -504,33 +504,33 @@ describe('o pedido de revisão e o aviso ao gestor (TaskService)', () => {
     expect(green.ran.map((r) => r.command)).toEqual([RELATED]);
     expect(green.sent.at(-1)).toContain(`(\`${RELATED}\`, código de saída 0, 5 s): 120 passaram, 0 falharam (de 120).`);
 
-    // O comando saiu com erro e a saída não é a do vitest: não há falha lida, e a prova não finge uma (fica indisponível, e diz por quê).
+    // O comando saiu com erro e a saída não é a do vitest: não há falha lida, e a prova não finge uma (fica indisponível, e diz por quê). Prova que não rodou NÃO vai ao revisor (t-ad6eef):
+    // o card espera em Revisão na etapa "aguardando provas" e o tick a refaz.
     const plain = await flow('sem-formato', run({ output: 'quebrou de um jeito que ninguém lê', exitCode: 1 }), again);
     await plain.svc.onTurnDone('s-1');
     expect(plain.ran.map((r) => r.command)).toEqual([RELATED]);
-    expect(plain.sent.at(-1)).toContain('INDISPONÍVEL');
-    expect(plain.sent.at(-1)).toContain('o comando terminou com código 1 sem nenhuma falha de teste lida na saída');
-    expect(plain.sent.at(-1)).toContain('NÃO é motivo de reprovação e não consome rodada');
-    expect((await plain.svc.list('p'))![0]!.status).toBe('review'); // a revisão segue
+    expect(plain.sent.filter((s) => s.startsWith('[Revisão da tarefa'))).toEqual([]);
+    expect(plain.told).toEqual([]);
+    const held = (await plain.svc.list('p'))![0]!;
+    expect(held.status).toBe('review');
+    expect(held.proofWait).toMatchObject({ kind: 'error', tries: 1, reason: expect.stringContaining('o comando terminou com código 1 sem nenhuma falha de teste lida na saída') });
   });
 
-  it('tempo estourado: a prova fica INDISPONÍVEL (não é falha de teste) e a revisão é pedida do mesmo jeito', async () => {
+  it('tempo estourado: a prova fica INDISPONÍVEL (não é falha de teste) e o card espera as provas em Revisão, sem pedido de revisão (t-ad6eef: antes a revisão saía do mesmo jeito)', async () => {
     const f = await flow('tempo-esgotado', run({ ms: 600_000, output: 'cortada', timedOut: true, limitMs: 600_000 }), again);
     await f.svc.onTurnDone('s-1');
     expect(f.ran.map((r) => r.command)).toEqual([RELATED]); // sem lista de falhas: não há o que rodar de novo
-    for (const text of [f.sent.at(-1)!, f.told.join('\n')]) {
-      expect(text).toContain('INDISPONÍVEL');
-      expect(text).toContain('tempo esgotado: cortado aos 10 min; não diz nada sobre o código');
-      expect(text).not.toContain('FALHARAM');
-    }
+    expect(f.sent.filter((s) => s.startsWith('[Revisão da tarefa'))).toEqual([]);
+    expect(f.told).toEqual([]);
     const saved = (await f.svc.list('p'))![0]!;
     expect(saved.status).toBe('review');
-    expect(saved.review?.staffId).toBe('rev-1');
-    expect(saved.proofs?.tests).toMatchObject({ status: 'unavailable', command: RELATED });
+    expect(saved.review).toBeUndefined();
+    expect(saved.proofWait).toMatchObject({ kind: 'timeout', tries: 1, reason: expect.stringContaining('tempo esgotado: cortado aos 10 min; não diz nada sobre o código') });
+    expect(saved.proofs?.tests).toMatchObject({ status: 'unavailable', command: RELATED, transient: 'timeout' });
     expect(saved.tests).toMatchObject({ ok: false, timedOut: true, limitMs: 600_000 });
   });
 
-  it('o comando que quebra (a rodada lança): a prova fica INDISPONÍVEL com o motivo, e a entrega não cai', async () => {
+  it('o comando que quebra (a rodada lança): a prova fica INDISPONÍVEL com o motivo, e o card espera as provas (a entrega não cai)', async () => {
     const dir = await project('quebrou');
     const sent: string[] = [];
     const svc = new TaskService({
@@ -559,9 +559,9 @@ describe('o pedido de revisão e o aviso ao gestor (TaskService)', () => {
     all.find((x) => x.id === t.id)!.changedFiles = ['server/y.ts'];
     await fs.writeFile(file, JSON.stringify(all));
     await svc.onTurnDone('s-1');
-    const review = sent.at(-1)!;
-    expect(review).toContain('INDISPONÍVEL');
-    expect(review).toContain('o comando não rodou: sem rede');
-    expect((await svc.list('p'))![0]!.status).toBe('review');
+    expect(sent.filter((s) => s.startsWith('[Revisão da tarefa'))).toEqual([]);
+    const held = (await svc.list('p'))![0]!;
+    expect(held.status).toBe('review');
+    expect(held.proofWait).toMatchObject({ kind: 'error', reason: expect.stringContaining('o comando não rodou: sem rede') });
   });
 });

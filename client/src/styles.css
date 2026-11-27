@@ -1326,6 +1326,20 @@ textarea.q-field { resize: vertical; }
 .task-nocode-box :is(p, details) { margin: 0; overflow-wrap: anywhere; }
 /* Aviso neutro do "Devolver" (mensagem guardada, nada falhou): texto --ink, sem o vermelho do erro. */
 .task-nocode-box .task-nocode-note { font-size: var(--fs-md); color: var(--ink); }
+/* Plano para decidir (tasks/TaskPlanBlock.tsx, tasks/PlanDecisionForm.tsx): o bloco do detalhe no padrão do sem código; os botões só com ícone (o texto vai no title). */
+.task-plan-box { display: grid; gap: 6px; border: 1px dashed var(--line); border-radius: 10px; padding: 8px 12px; min-width: 0; }
+.task-plan-box :is(p, details) { margin: 0; overflow-wrap: anywhere; }
+.task-plan-box .task-plan-text { max-height: 320px; }
+.plan-decide { display: grid; gap: 6px; min-width: 0; }
+.plan-decide-note summary { cursor: pointer; color: var(--muted); width: fit-content; min-height: 24px; font-size: var(--fs-md); }
+.plan-decide :is(textarea) { width: 100%; box-sizing: border-box; resize: vertical; }
+.plan-decide-field { display: grid; gap: 4px; }
+.plan-decide-btns { display: flex; gap: 8px; }
+.plan-decide .btn-icon.plan-decide-btn { flex: none; width: var(--btn-h); height: var(--btn-h); padding: 0; display: inline-grid; place-items: center; }
+.plan-decide .btn-icon.plan-decide-btn.is-reject:not(:disabled) { color: var(--danger); border-color: var(--danger); }
+.inbox-plan { padding: 0 10px 8px calc(var(--inbox-kind-w) + 20px); display: grid; gap: 4px; min-width: 0; }
+.inbox-plan .inbox-fu-text { padding: 0; }
+@media (max-width: 640px) { .plan-decide-note summary { min-height: 40px; padding: 8px 0; box-sizing: border-box; } .inbox-plan { padding-left: 14px; } }
 /* Contestação da revisão (tasks/TaskContest.tsx): ampulheta + rótulo curto; com o cartão em :hover/:focus-visible o rótulo vira o texto do estado (só troca dentro do selo, o cartão não muda de altura por fora). Cor só dos tons de alerta. */
 .task-badge.task-contest { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; color: var(--ink); }
 .task-badge.task-contest svg { flex: none; }

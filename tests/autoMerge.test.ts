@@ -15,7 +15,7 @@ import { removeTemp } from './support/tmp';
 // Cada teste começa cards (a worktree avança à base, git de verdade) e roda `npm test` na mescla: na máquina cheia passa de 3 min.
 vi.setConfig({ testTimeout: 600_000, hookTimeout: 60_000 });
 
-const probe = vi.hoisted(() => ({ active: 0, max: 0, calls: 0, integrated: 0, pause: 0, fail: null as Error | null }));
+const probe = vi.hoisted(() => ({ active: 0, max: 0, calls: 0, integrated: 0, pause: 0, fail: null as Error | null, onRun: null as (() => void) | null }));
 vi.mock('../server/taskCode', async (original) => {
   const actual = await original<typeof import('../server/taskCode')>();
   return {
@@ -31,6 +31,7 @@ vi.mock('../server/taskCode', async (original) => {
       probe.max = Math.max(probe.max, probe.active);
       try {
         if (probe.pause) await new Promise((r) => setTimeout(r, probe.pause));
+        probe.onRun?.();
         if (probe.fail) throw probe.fail;
         return await actual.mergeCode(...args);
       } finally {
@@ -498,6 +499,31 @@ describe('mescla automática na aprovação', () => {
     expect(existsSync(path.join(p.dir, 'a.txt'))).toBe(false);
   });
 
+  it('tempo-limite na mescla: a próxima tentativa conta do FIM da tentativa, não do começo (o `now` da varredura é de antes da fila e dos testes e nascia vencida)', async () => {
+    const p = await proj('backoff-fim', { policy: 'auto' });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
+    const timeout = new CodeError('os testes passaram do tempo-limite de 30 min com a mescla: nada foi mesclado', 'tests-timeout');
+    vi.useFakeTimers({ toFake: ['Date'] }); // só o relógio: a tentativa "dura" 40 min sem esperar nada
+    try {
+      probe.fail = timeout;
+      probe.onRun = () => vi.setSystemTime(Date.now() + 40 * 60_000);
+      await p.approve(a);
+      await p.settle();
+      const end = Date.now(); // o fim da tentativa
+      const card = await p.get(a.id);
+      expect(card.autoMerge).toMatchObject({ retry: { attempts: 1 }, wait: { why: 'retry', detail: expect.stringMatching(/passaram do tempo-limite/) } });
+      const next = Date.parse(card.autoMerge!.retry!.nextAt);
+      // O backoff da 1ª falha é de 1 min × 0,8 a 1,2: a partir do fim, e nunca já vencida (a partir do começo, a conta dava ~39 min no passado).
+      expect(next).toBeGreaterThanOrEqual(end + 0.8 * 60_000 - 1000);
+      expect(next).toBeLessThanOrEqual(end + 1.2 * 60_000 + 1000);
+      expect(Date.parse(card.autoMerge!.wait!.since)).toBeGreaterThanOrEqual(end - 1000);
+    } finally {
+      probe.fail = null;
+      probe.onRun = null;
+      vi.useRealTimers();
+    }
+  });
+
   it('projeto sem testes: a mescla automática nunca pula os testes, para na hora e o dono decide', async () => {
     const p = await proj('sem-testes', { policy: 'auto', tests: false });
     const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
@@ -788,6 +814,37 @@ describe('aprovados parados: o tick os leva adiante (t-8f2a96)', () => {
     expect((await p.get(b.id)).autoMerge).toBeUndefined();
     expect(probe.calls).toBe(calls); // nenhuma mescla, nenhum teste
     expect(p.merges()).toBe(1);
+  });
+
+  // t-ad6eef (visto em 26/11: t-745966 e t-8f2a96, já mesclados à mão, ficaram em Revisão atrás da mescla de 30 min de t-322330).
+  it('card aprovado com o commit já no principal vai a Finalizado na rodada seguinte do tick, mesmo com outra mescla rodando testes na vez do projeto', async () => {
+    const p = await proj('integrado-na-frente', { policy: 'auto' });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
+    const b = await p.deliver('bia-1', 'Tarefa B', { 'b.txt': 'do B\n' });
+    probe.pause = 20_000; // a mescla de A "roda os testes" por 20 s, segurando a vez do projeto
+    try {
+      await p.approve(a);
+      await until(async () => probe.active === 1);
+      await p.approve(b); // B entra na fila do projeto, atrás de A
+      git(p.dir, 'merge', '--no-ff', '-m', 'mescla do dono', b.sha!); // o dono mescla o B à mão
+      const mergeSha = git(p.dir, 'rev-parse', '--short', 'HEAD');
+      const t0 = Date.now();
+
+      await p.svc.tick(new Date()); // não espera a mescla: roda em segundo plano
+      await until(async () => (await p.get(b.id)).status === 'done');
+
+      expect(Date.now() - t0).toBeLessThan(15_000); // antes de a mescla de A acabar (20 s): sem a conferência fora da fila, B esperava a vez
+      expect((await p.get(a.id)).status).toBe('review'); // A ainda está na vez do projeto
+      expect(probe.active).toBe(1);
+      expect(await p.get(b.id)).toMatchObject({ status: 'done', merged: { sha: mergeSha, base: 'main', branch: 'myco/bia-1' } });
+      expect((await p.get(b.id)).autoMerge).toBeUndefined();
+    } finally {
+      probe.pause = 0;
+    }
+    await p.svc.mergesSettled();
+    expect(await p.get(a.id)).toMatchObject({ status: 'done' });
+    expect(notes(await p.get(b.id)).filter((n) => n.startsWith('mesclado em main ('))).toHaveLength(1); // a tentativa que estava na fila não regrava nem avisa de novo
+    expect(p.merges()).toBe(2); // a do dono e a de A; nenhuma segunda mescla de B
   });
 
   it('aprovado antes de ligar a conclusão por IA, com o código na worktree: o tick o põe na mescla automática, sem reinício', async () => {

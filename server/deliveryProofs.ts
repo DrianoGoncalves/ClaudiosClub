@@ -276,7 +276,7 @@ function fileOfId(id: string, kind: 'tests' | 'typecheck'): string {
 }
 
 /** Um comando que não chegou a rodar (fila cancelada pelo orçamento, erro de sistema). */
-type Fault = { unavailable: string };
+type Fault = { unavailable: string; transient: 'queue' | 'error' };
 
 /** Uma prova com as falhas que ela leu (`ids`, vazio sem falha) e a rodada que a gerou (null se nada rodou). */
 interface Outcome {
@@ -289,10 +289,10 @@ interface Outcome {
 function judge(kind: 'tests' | 'typecheck', command: string, run: TestRun, budgetMs: number): Outcome {
   const exitCode = run.exitCode ?? (run.ok ? 0 : undefined);
   const base = { command, ms: run.ms, ...(exitCode !== undefined && { exitCode }) };
-  const gone = (reason: string): Outcome => ({ proof: { status: 'unavailable', ...base, reason, tail: tail(run) }, ids: [], run });
-  if (run.spawnFailed) return gone(`o comando não abriu: ${run.output.slice(0, 200)}`);
-  if (run.aborted) return gone(`o orçamento das provas (${formatLimit(budgetMs)}) acabou com o comando rodando`);
-  if (run.timedOut) return gone(`tempo esgotado: cortado aos ${formatLimit(run.limitMs ?? run.ms)}; não diz nada sobre o código`);
+  const gone = (reason: string, transient?: 'timeout' | 'error'): Outcome => ({ proof: { status: 'unavailable', ...base, reason, ...(transient && { transient }), tail: tail(run) }, ids: [], run });
+  if (run.spawnFailed) return gone(`o comando não abriu: ${run.output.slice(0, 200)}`, 'error');
+  if (run.aborted) return gone(`o orçamento das provas (${formatLimit(budgetMs)}) acabou com o comando rodando`, 'timeout');
+  if (run.timedOut) return gone(`tempo esgotado: cortado aos ${formatLimit(run.limitMs ?? run.ms)}; não diz nada sobre o código`, 'timeout');
   if (run.ok) return { proof: { status: 'ran', ...base, ...(run.counts && { counts: run.counts }) }, ids: [], run };
   const ids = (kind === 'tests' ? run.failureIds : run.typeErrors) ?? [];
   if (!ids.length) {
@@ -300,6 +300,7 @@ function judge(kind: 'tests' | 'typecheck', command: string, run: TestRun, budge
       kind === 'tests'
         ? `o comando terminou com código ${run.exitCode ?? '?'} sem nenhuma falha de teste lida na saída (não é a saída do vitest ou o comando quebrou antes de rodar os testes)`
         : `o comando terminou com código ${run.exitCode ?? '?'} sem nenhum erro de tipos lido na saída (o comando quebrou antes de checar)`,
+      'error',
     );
   }
   const total = kind === 'tests' ? ids.length : (run.typeErrorsTotal ?? ids.length);
@@ -311,15 +312,16 @@ async function exec(run: RunFn, cwd: string, command: string, timeoutMs: number,
   try {
     return await run(cwd, command, timeoutMs, queueAs, onWait, signal);
   } catch (err) {
-    if (err instanceof HeavyAbortedError || signal.aborted) return { unavailable: `a fila de validação da máquina não andou dentro do orçamento das provas (${formatLimit(budgetMs)})` };
-    return { unavailable: `o comando não rodou: ${err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200)}` };
+    if (err instanceof HeavyAbortedError || signal.aborted) return { unavailable: `a fila de validação da máquina não andou dentro do orçamento das provas (${formatLimit(budgetMs)})`, transient: 'queue' };
+    return { unavailable: `o comando não rodou: ${err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200)}`, transient: 'error' };
   }
 }
 
 const isFault = (x: unknown): x is Fault => !!x && typeof x === 'object' && 'unavailable' in x;
 
-export function unavailableProofs(reason: string, at = new Date().toISOString()): DeliveryProofs {
-  return { at, typecheck: { status: 'unavailable', reason }, tests: { status: 'unavailable', reason } };
+export function unavailableProofs(reason: string, at = new Date().toISOString(), transient?: 'error'): DeliveryProofs {
+  const proof: DeliveryProof = { status: 'unavailable', reason, ...(transient && { transient }) };
+  return { at, typecheck: { ...proof }, tests: { ...proof } };
 }
 
 /**
@@ -347,7 +349,7 @@ export async function generateProofs(input: ProofInput, deps: ProofDeps): Promis
     const first = async (plan: Plan, kind: 'tests' | 'typecheck', timeoutMs: number, onWait?: HeavyWaitFn): Promise<Outcome> => {
       if (plan.kind !== 'run') return { proof: { status: plan.kind, reason: plan.reason }, ids: [], run: null };
       const ran = await exec(deps.run, input.cwd, plan.command, timeoutMs, plan.command, onWait, ac.signal, budgetMs);
-      if (isFault(ran)) return { proof: { status: 'unavailable', command: plan.command, reason: ran.unavailable }, ids: [], run: null };
+      if (isFault(ran)) return { proof: { status: 'unavailable', command: plan.command, reason: ran.unavailable, transient: ran.transient }, ids: [], run: null };
       return judge(kind, plan.command, ran, budgetMs);
     };
     // Os dois ao mesmo tempo: o tsc espera a vez da fila pesada, os relacionados são leves e rodam já.
@@ -364,7 +366,7 @@ export async function generateProofs(input: ProofInput, deps: ProofDeps): Promis
     }
     return { proofs: { at: new Date().toISOString(), typecheck: tsc.proof, tests: tst.proof }, testRun: tst.run };
   } catch (err) {
-    return { proofs: unavailableProofs(`erro ao gerar as provas: ${err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200)}`), testRun: null };
+    return { proofs: unavailableProofs(`erro ao gerar as provas: ${err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200)}`, undefined, 'error'), testRun: null };
   } finally {
     clearTimeout(timer);
   }
@@ -559,7 +561,7 @@ function proofLines(title: string, kind: 'tests' | 'typecheck', p: DeliveryProof
   if (p.status === 'na') return [`- ${title}: não se aplica (${p.reason ?? 'sem motivo'}).`];
   const cmd = p.command ? `\`${clean(p.command, 200)}\`` : '';
   if (p.status === 'unavailable') {
-    return [`- ${title}: INDISPONÍVEL${cmd ? ` (${cmd})` : ''}: ${clean(p.reason ?? 'sem motivo', 300)}. Prova indisponível NÃO é motivo de reprovação e não consome rodada: confira só o que for essencial.`];
+    return [`- ${title}: INDISPONÍVEL${cmd ? ` (${cmd})` : ''}: ${clean(p.reason ?? 'sem motivo', 300)}. Isto é limitação do projeto, não falha da entrega, e NÃO vale como prova passada: confira você mesmo o essencial dos arquivos da tarefa.`];
   }
   const head = `- ${title} (${cmd}, código de saída ${p.exitCode ?? '?'}, ${secs(p.ms)})`;
   const counts = p.counts ? `${plural(p.counts.passed, 'passou', 'passaram')}, ${plural(p.counts.failed, 'falhou', 'falharam')} (de ${p.counts.total})` : '';

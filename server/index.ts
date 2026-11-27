@@ -55,6 +55,7 @@ import { searchConversations } from './chatSearch';
 import { searchFiles } from './fileSearch';
 import { CodeError, detectTest, locateCode, mergeCode, readCode, runTests } from './taskCode';
 import { ChatRegistry } from './chat/registry';
+import { sweepTestRuns } from './testRuns';
 import { AutoContinue } from './chat/autoContinue';
 import { WakeBody, WakeStreakError, watchWakeups } from './chat/wake';
 import { wakeOwnedBy } from './chat/wakeAccess';
@@ -3692,6 +3693,8 @@ server.listen(PORT, HOST, () => {
   });
   // Só quem conseguiu a porta limpa: um segundo servidor que falhou não mexe nos processos do outro.
   chats.cleanOrphans().catch((err) => console.error('[chat] limpeza de órfãos falhou:', err));
+  // Árvores de teste cujo servidor dono já saiu (ver testRuns): o boot recolhe o que o servidor anterior deixou.
+  void sweepTestRuns().catch((err) => console.error('[testes] recolha falhou:', err));
   // Só o servidor que ficou com a porta agenda: um segundo que falhou não dispara rotinas em dobro.
   routines.start();
   // Tarefas que trocaram de motor voltam ao secundário ANTES do "continue", do despertador e da fila: o override vive só na
@@ -3746,6 +3749,8 @@ server.listen(PORT, HOST, () => {
         setInterval(() => void releases.sweep().catch(() => {}), 60_000).unref();
         // Deploy como código: acompanha só os deploys que rodam (uma rodada por vez, ver DeployService.sweep).
         setInterval(() => void deploys.sweep().catch(() => {}), 60_000).unref();
+        // Recolha das árvores de teste de servidor morto (uma rodada por vez, ver sweepTestRuns; no Unix não faz nada).
+        setInterval(() => void sweepTestRuns().catch(() => {}), 60_000).unref();
       }).catch((err) => console.error('[retomar] falhou:', err));
     });
   // Temporários parados há dias saem do quadro (arquivados, nada apagado).

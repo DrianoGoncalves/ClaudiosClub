@@ -12,9 +12,6 @@ export function heavyLockDir(): string {
   return path.join(mycoHomeOf(), 'run', 'heavy');
 }
 
-/** Quanto o servidor espera pela vez antes de rodar mesmo assim: 3 suítes inteiras na frente (10 min cada) já é fila demais. */
-export const HEAVY_WAIT_MAX_MS = 30 * 60_000;
-
 /** A variável com a chave da trava no ambiente do que o servidor rodou sob ela: quem nasce ali dentro é parte da mesma validação. */
 export const HEAVY_HELD_ENV = 'MYCO_HEAVY_HELD';
 
@@ -22,7 +19,7 @@ export const HEAVY_HELD_ENV = 'MYCO_HEAVY_HELD';
  * Quem pediu a validação sabe que ela está esperando a vez: `{ since, holder }` ao começar a esperar (`holder`: o nome de quem segura a fila agora) e `null` quando a espera acaba
  * (a vez chegou, o prazo passou ou a fila falhou). Só informa: erro aqui não derruba a validação (ver `safely`).
  */
-export type HeavyWaitFn = (wait: { since: string; holder: string } | null) => void;
+export type HeavyWaitFn = (wait: { since: string; holder: string; holderSince?: string } | null) => void;
 
 /** `signal` abortado antes de a validação rodar: a vez foi desistida, nada rodou. */
 export class HeavyAbortedError extends Error {
@@ -43,7 +40,7 @@ const safely = (fn: () => void): void => {
 /**
  * Roda `run` na fila quando `command` é validação pesada (suíte completa, tsc do projeto); senão, direto. `run` recebe a chave da trava que
  * este servidor segura (o que ele abrir deve levá-la em `HEAVY_HELD_ENV`) ou null, sem trava. `leaseMs`: o prazo da trava (o tempo que `run`
- * pode levar): passou dele, a trava vale como órfã. Sem a fila (disco, tempo de espera esgotado) roda do mesmo jeito.
+ * pode levar): passou dele, a trava vale como órfã, mesmo com o dono vivo. A espera NÃO tem teto (nunca roda "sem trava" por ter esperado muito): só o `signal` a interrompe. Só o disco da trava falhar roda sem a fila.
  * Quem roda DENTRO de uma validação que já tem a trava não espera por ela (esperaria a si mesmo, até o prazo): a suíte do Club tem testes que
  * chamam o runTests de verdade. Reconhece pela chave em `HEAVY_HELD_ENV` (a suíte que o servidor abriu) ou pela conversa dona da trava, que o
  * hook do terminal registra pelo MYCO_SESSION_ID (a suíte que um funcionário abriu).
@@ -53,7 +50,7 @@ const safely = (fn: () => void): void => {
 export async function withHeavyLock<T>(
   command: string,
   run: (held: string | null) => Promise<T>,
-  o: { label: string; leaseMs: number; dir?: string; maxWaitMs?: number; onWait?: HeavyWaitFn; signal?: AbortSignal },
+  o: { label: string; leaseMs: number; dir?: string; onWait?: HeavyWaitFn; signal?: AbortSignal },
 ): Promise<T> {
   if (o.signal?.aborted) throw new HeavyAbortedError();
   if (!isHeavyCommand(command)) return run(null);
@@ -72,11 +69,14 @@ export async function withHeavyLock<T>(
         pid: process.pid,
         label: o.label,
         leaseMs: o.leaseMs,
-        maxWaitMs: o.maxWaitMs ?? HEAVY_WAIT_MAX_MS,
+        // Sem teto: quem espera segue esperando (só o `signal` desiste). A trava órfã (prazo vencido ou dono morto) é tirada pelo `acquire`: é a rede de segurança.
+        maxWaitMs: Infinity,
         signal: o.signal,
         onWait: (holder) => {
-          console.log(`[fila] ${o.label}: esperando a vez (outra validação pesada roda: ${holder.label || 'sem nome'})`);
-          safely(() => o.onWait?.({ since: new Date().toISOString(), holder: holder.label || 'sem nome' }));
+          const since = new Date().toISOString();
+          const holderSince = Number.isFinite(holder.since) ? new Date(holder.since).toISOString() : undefined;
+          console.log(`[fila] ${o.label}: esperando a vez (outra validação pesada roda: ${holder.label || 'sem nome'}${holderSince ? `, desde ${holderSince}` : ''})`);
+          safely(() => o.onWait?.({ since, holder: holder.label || 'sem nome', ...(holderSince && { holderSince }) }));
         },
       });
       held = got.acquired;
@@ -84,7 +84,6 @@ export async function withHeavyLock<T>(
         safely(() => o.onWait?.(null));
         throw new HeavyAbortedError();
       }
-      if (!got.acquired) console.warn(`[fila] ${o.label}: esperou ${Math.round(got.waitedMs / 1000)} s e a fila não andou; roda sem trava`);
     }
   } catch (err) {
     if (err instanceof HeavyAbortedError) throw err;
@@ -96,7 +95,7 @@ export async function withHeavyLock<T>(
     safely(() => o.onWait?.(null));
     throw new HeavyAbortedError();
   }
-  // Acabou a espera (pegou a vez, esgotou o prazo ou a fila falhou): a suíte vai rodar.
+  // Acabou a espera (pegou a vez ou o disco da fila falhou): a suíte vai rodar.
   safely(() => o.onWait?.(null));
   try {
     return await run(held ? key : null);

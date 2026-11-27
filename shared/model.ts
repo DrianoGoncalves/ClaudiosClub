@@ -1059,6 +1059,11 @@ export interface Task {
   tests?: TestRun | null;
   /** As provas que o Claudio’s Club gerou na última entrega (tsc e testes relacionados, com baseline); só o servidor grava. Ver `DeliveryProofs`. */
   proofs?: DeliveryProofs;
+  /**
+   * A etapa "aguardando provas": a entrega está em Revisão, mas o tsc ou os testes relacionados ainda não rodaram (fila da máquina cheia, tempo esgotado, comando que não rodou), então o pedido de revisão
+   * NÃO saiu e a aprovação (revisor ou dono) é recusada (409) até as provas rodarem. O tick as roda de novo (`retry`). Só o servidor grava; some quando as provas rodam, ou com entrega nova.
+   */
+  proofWait?: TaskProofWait;
   /** Segunda opinião do Codex sobre o diff (Markdown), quando você pediu. */
   secondOpinion?: { at: string; text: string } | null;
   /** Gestor (funcionário) que pediu a tarefa pela API; recebe o resumo quando ela é entregue. */
@@ -1794,6 +1799,20 @@ export interface RetryState {
   lastError?: string;
 }
 
+/**
+ * A espera por provas da entrega (ver `Task.proofWait`). `kind`: `queue` = a fila de validação da máquina não andou no orçamento das provas (espera sem teto de tentativas); `timeout` e `error` = o comando
+ * estourou o tempo ou não rodou (contam em `tries`; no teto a entrega volta ao responsável como falha). `reason`: o motivo em uma linha. `deliveryAt`: a entrega a que a espera pertence.
+ */
+export interface TaskProofWait {
+  since: string;
+  deliveryAt: string | null;
+  kind: 'queue' | 'timeout' | 'error';
+  reason: string;
+  /** Quantas vezes as provas já voltaram indisponíveis por `timeout` ou `error` (a fila não conta). */
+  tries: number;
+  retry: RetryState;
+}
+
 /** O que só você resolve numa tarefa parada (ver `stuckState` em server/tasks.ts): responder a dúvida, revisar, reenviar o ajuste ou decidir. */
 export type HumanAction = 'answer' | 'review' | 'resend' | 'decide';
 
@@ -2020,6 +2039,8 @@ export interface DeliveryProof {
   tail?: string;
   /** `na`: por que não se aplica; `unavailable`: por que não deu para provar. */
   reason?: string;
+  /** Só em `unavailable` por causa passageira (repetir pode resolver): a entrega espera as provas (ver `Task.proofWait`). Ausente = causa estrutural (comando ou projeto sem o que provar): não segura o card. */
+  transient?: 'queue' | 'timeout' | 'error';
   /** O commit da base contra o qual as falhas foram comparadas; ausente = sem comparação (sem falha, ou base indisponível). */
   baseSha?: string;
   /** De onde veio o baseline: `suite` = a última suíte completa no mesmo sha, `checkout` = rodada num checkout destacado, `cache` = rodada anterior de só estes arquivos. */
