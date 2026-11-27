@@ -43,6 +43,7 @@ import { AUTO_MERGE_MAX_TRIES, BACKGROUND_WAIT_MS, ESCALATE_AFTER_MS, HELD_MAX_F
 import { BLOCKERS_FORMAT, CONTEST_FORMAT, REJECTIONS_MAX, REPLY_MAX, citedIds, contestItems, doubtIsAboutRejection, fitReviewText, keptContestIds, nextBlockerId, parseBlockers, parseContestAnswer, priorBlockers, type ParsedBlock } from './reviewBlockers';
 import type { CommitLeftovers, CommitLeftoversDone, DeliveryPhase, DeliveryProofs, FlowPolicy, QueueColumn, QueueDelivery, QueueReview, QueueWait, Rejection, ReviewBlocker, StaffQueue, TaskAutoMerge, TaskCommitLeft, TaskContest, TaskContestItem, TaskOwnerGate, TaskPlanAi, TaskPlanApproval } from '../shared/model';
 import { FlowPolicyInput, applyFlowInput, legacyPolicy, ownerGateOf, type FlowPolicies } from './flowPolicy';
+import { DEFAULT_TASK_LIMITS, isTaskBudgetReason, taskBudgetReason, type TaskBudgets, type TaskBudgetUsage } from './taskBudgets';
 import type { HeavyWaitFn } from './heavyQueue';
 import { appendRun, newRunId, readRuns, type RunOutcome, type RunTrigger, type TaskRunEvent } from './taskRuns';
 import { hashSkillFolders } from './skillLibrary';
@@ -403,7 +404,8 @@ export interface TaskServiceDeps {
    * Abre uma conversa nova com o funcionário e manda a mensagem; devolve a sessão. `override`: o motor secundário (ver `Switch`).
    * `reviewOnly`: conversa de revisão, que não edita arquivos do projeto (só a memória dele, pelo MCP); ver `requestReview`.
    */
-  send: (projectId: string, staffId: string, text: string, force: boolean, override?: EngineOverride, reviewOnly?: boolean, place?: Worktree) => Promise<string>;
+  send: (projectId: string, staffId: string, text: string, force: boolean, override?: EngineOverride, reviewOnly?: boolean, place?: Worktree, beforeFirstMessage?: (sessionId: string) => Promise<void>) => Promise<string>;
+  budgets?: TaskBudgets;
   /**
    * O Codex está ligado nas configurações ("Usar o Codex")? Desligado, o revisor que roda nele revisa no Claude (só leitura), no mesmo commit da entrega (ver `requestReview`). Sem esta
    * dependência, o pedido segue ao motor da ficha, como sempre (e o erro "o Codex está desligado" para a revisão).
@@ -574,6 +576,10 @@ export interface TaskServiceDeps {
  * o revisor que reprovou mantém ou retira cada 🔴 que o executor contestou (ver `requestContest`).
  */
 type Role = 'work' | 'review' | 'deploy' | 'question' | 'plan' | 'contest';
+type TaskRef = { projectId: string; taskId: string; budgetWait?: string };
+type BudgetTurn = TaskRef & { epoch: number; elapsed: () => number };
+type BudgetAction = 'apply' | 'reset' | 'close';
+class TaskBudgetError extends TaskConflictError {}
 
 const OCCUPIED: TaskStatus[] = ['planning', 'doing'];
 /** Tarefas cuja conversa de troca volta no boot e segue no secundário: tudo, menos pronta (que sai do quadro ou é arquivada). */
@@ -691,6 +697,9 @@ export class TaskService {
    * (`Task.autoCreated`), e a conversa continua sendo uma conversa direta (sem fila, troca de motor da tarefa nem mensagem guardada).
    */
   private readonly bySession = new Map<string, { projectId: string; taskId: string; role: Role; auto?: boolean }>();
+  private readonly budgetOpening = new Map<string, TaskRef>();
+  private readonly budgetTurns = new Map<string, Promise<BudgetTurn | null>>();
+  private readonly budgetTurnEnds = new Map<string, Promise<void>>();
   /** Edições de código por conversa, uma de cada vez; o fim do turno espera por elas (ver `onCodeEdit` e `workDone`). */
   private readonly edits = new Map<string, Promise<void>>();
   /** Conversas que a troca de motor já deixou para trás: o que chegar delas (fim do turno, limite…) não é da tarefa. */
@@ -744,6 +753,118 @@ export class TaskService {
   private readonly overlapRuns = new Set<Promise<void>>();
 
   constructor(private readonly deps: TaskServiceDeps) {}
+
+  /** A conta é conferida antes do próximo trabalho e o desfecho é recuperável se o quadro falhar depois de gravá-la. */
+  private async checkTaskBudget(projectId: string, taskId: string, usage?: TaskBudgetUsage, liveMs?: (epoch: number) => number): Promise<string | undefined> {
+    const budgets = this.deps.budgets;
+    if (!budgets) return;
+    const policy = await this.deps.flow?.get(projectId);
+    const failed = await budgets.check(projectId, taskId, { ...DEFAULT_TASK_LIMITS, ...policy?.taskLimits }, usage, liveMs);
+    if (!failed) return;
+    const reason = taskBudgetReason(failed);
+    let before: Task | undefined;
+    const parked = await this.change(projectId, taskId, (t) => {
+      if (budgets.failure(projectId, taskId) !== failed || isClosed(t) || (t.status === 'waiting' && t.waitReason === reason)) return t;
+      before = t;
+      const stopped = { ...t, waitReason: reason, runId: null, held: [], queuedAt: null, queuedForce: false, resourceWait: null, startRetry: undefined };
+      return t.status === 'waiting' ? noted(stopped, reason) : moved(stopped, 'waiting', 'auto', reason);
+    }, 'apply');
+    if (before && parked) {
+      const stillFailed = () => budgets.failure(projectId, taskId) === failed;
+      const work = before.autoCreated ? null : before.sessionId;
+      const sessions = new Set([work, before.review?.sessionId, before.planWait?.ai?.sessionId, before.contest?.sessionId, before.question?.managerSession, before.deploy?.sessionId]);
+      await Promise.all([...sessions].filter((sid): sid is string => !!sid).map(async (sid) => {
+        if (!stillFailed()) return;
+        await this.silenceSession(sid, reason, stillFailed);
+        if (stillFailed()) this.deps.stopSession?.(sid);
+      }));
+      if (parked.staffId) void this.kick(projectId, parked.staffId);
+      if (stillFailed()) this.warnDependents(projectId, taskId, reason);
+      await this.logEnd(projectId, before, 'limit', reason);
+    }
+    return budgets.failure(projectId, taskId) === failed ? reason : undefined;
+  }
+
+  private async budgetSession(sessionId: string): Promise<TaskRef | null> {
+    if (!this.deps.budgets) return null;
+    const opening = this.budgetOpening.get(sessionId);
+    if (opening) return opening;
+    const ref = await this.where(sessionId);
+    if (!ref || ref.auto) return null;
+    const dir = await this.deps.projectPath(ref.projectId);
+    const task = dir && (await readActiveTasks(dir)).find((t) => t.id === ref.taskId);
+    if (!task || isClosed(task)) return null;
+    return task.waitReason && isTaskBudgetReason(task.waitReason) ? { ...ref, budgetWait: task.waitReason } : ref;
+  }
+
+  async beforeTaskMessage(sessionId: string, retry = false): Promise<void> {
+    const ref = await this.budgetSession(sessionId);
+    if (!ref) return;
+    if (ref.budgetWait) throw new TaskBudgetError(ref.budgetWait);
+    const reason = await this.checkTaskBudget(ref.projectId, ref.taskId, retry ? 'retries' : undefined);
+    if (reason) throw new TaskBudgetError(reason);
+  }
+
+  taskTurnTime(sessionId: string, elapsed: () => number): (ms: number) => void {
+    let active = true;
+    const turn = this.budgetSession(sessionId).then(async (ref): Promise<BudgetTurn | null> =>
+      ref ? { ...ref, elapsed: () => active ? elapsed() : 0, epoch: await this.deps.budgets!.epoch(ref.projectId, ref.taskId) } : null,
+    );
+    this.budgetTurns.set(sessionId, turn);
+    void turn.catch(() => {});
+    return (ms) => {
+      active = false;
+      if (this.budgetTurns.get(sessionId) === turn) this.budgetTurns.delete(sessionId);
+      const ended = turn.then(async (ref) => {
+        if (ref) await this.checkTaskBudget(ref.projectId, ref.taskId, { turnMs: Math.round(ms), epoch: ref.epoch });
+      });
+      this.budgetTurnEnds.set(sessionId, ended);
+      const release = () => { if (this.budgetTurnEnds.get(sessionId) === ended) this.budgetTurnEnds.delete(sessionId); };
+      void ended.then(release, (err) => {
+        release();
+        (this.deps.log ?? console.warn)(`[tarefas] tempo acumulado: ${(err as Error).message}`);
+      });
+    };
+  }
+
+  private async checkLiveBudgets(projectId: string, tasks: Task[]): Promise<void> {
+    const budgets = this.deps.budgets;
+    if (!budgets) return;
+    await budgets.ready(projectId);
+    const live = new Map<string, BudgetTurn[]>();
+    for (const pending of this.budgetTurns.values()) {
+      const turn = await pending.catch(() => null);
+      if (turn?.projectId !== projectId) continue;
+      const turns = live.get(turn.taskId) ?? [];
+      turns.push(turn);
+      live.set(turn.taskId, turns);
+    }
+    for (const task of tasks) {
+      if (isClosed(task)) continue;
+      const failed = budgets.failure(projectId, task.id);
+      const turns = live.get(task.id);
+      if ((failed && (task.status !== 'waiting' || task.waitReason !== taskBudgetReason(failed))) || turns)
+        await this.checkTaskBudget(projectId, task.id, undefined, turns && ((epoch) => turns.reduce((sum, turn) => sum + (turn.epoch === epoch ? turn.elapsed() : 0), 0)));
+    }
+  }
+
+  private async sendTaskConversation(projectId: string, taskId: string, ...args: [staffId: string, text: string, force: boolean, override?: EngineOverride, reviewOnly?: boolean, place?: Worktree]): Promise<string> {
+    if (!this.deps.budgets) return this.deps.send(projectId, ...args);
+    const reason = await this.checkTaskBudget(projectId, taskId);
+    if (reason) throw new TaskBudgetError(reason);
+    let opening: string | undefined;
+    try {
+      const [staffId, text, force, override, reviewOnly, place] = args;
+      return await this.deps.send(projectId, staffId, text, force, override, reviewOnly, place, async (sessionId) => {
+        const exhausted = await this.checkTaskBudget(projectId, taskId, 'conversations');
+        if (exhausted) throw new TaskBudgetError(exhausted);
+        opening = sessionId;
+        this.budgetOpening.set(sessionId, { projectId, taskId });
+      });
+    } finally {
+      if (opening) this.budgetOpening.delete(opening);
+    }
+  }
 
   async list(projectId: string): Promise<Task[] | null> {
     const dir = await this.deps.projectPath(projectId);
@@ -1080,10 +1201,14 @@ export class TaskService {
     // o patch com o mesmo revisor não muda nada; delegar de novo ao mesmo é o "Delegar revisão" (`requestReview`).
     const swaps = (t: Task): boolean => !!patch.reviewerId && patch.reviewerId !== t.reviewerId && (patch.status === undefined || patch.status === 'review') && reviewCapped(t);
     const handoff = cur && swaps(cur) ? { from: await this.nameOf(projectId, cur.reviewerId!), to: await this.nameOf(projectId, patch.reviewerId!) } : null;
+    const resetsBudget = byOwner && (patch.status === 'todo' || patch.status === 'planning' || patch.status === 'doing' || patch.status === 'review');
+    const closesBudget = byOwner && patch.status === 'done';
     let before: Task | undefined;
     let handed = false;
     const out = await this.change(projectId, taskId, (t, all) => {
       before = t;
+      if (t.status === 'cancelled' && patch.status !== undefined) throw new TaskConflictError('a tarefa foi cancelada: reabra antes de mudar de coluna');
+      if (!resetsBudget && !closesBudget && isTaskBudgetReason(t.waitReason)) return t;
       if (patch.blockedBy) checkBlockedBy(t.id, patch.blockedBy, all);
       // Você levou para "a fazer" o card que já tem conversa: o movimento é a ciência do corte (a de Aguardar por ação cortada, ou a que o transcript ainda mostra).
       const acks = byOwner && patch.status === 'todo' && t.status !== 'todo' && !!t.sessionId;
@@ -1099,7 +1224,7 @@ export class TaskService {
       // Conferido de novo na vez da gravação: o card pode ter saído do limite (ou trocado de revisor) entre a leitura e ela.
       handed = !!handoff && swaps(t);
       return handed ? withReviewHandoff(done, handoff!.from, handoff!.to, 0) : done;
-    });
+    }, resetsBudget ? 'reset' : closesBudget ? 'close' : undefined);
     // O pedido ao novo revisor sai pelo caminho da revisão automática (rodada 1 do novo revisor; falha segue as regras dela: tentar de novo ou ir para a caixa).
     if (handed && out) await this.autoReview(projectId, out);
     // Saiu de "fazendo" à mão (ou mudou de dono, ou tirou dependência): quem estava com ela pode pegar a próxima.
@@ -1221,7 +1346,7 @@ export class TaskService {
         opts.guard?.(t);
         seen.before = t;
         return cancelledTask(t, opts.by, reason);
-      });
+      }, 'close');
       return { out, before: seen.before };
     };
     const staffId = (await readTasks(dir)).find((t) => t.id === taskId)?.staffId;
@@ -1269,20 +1394,20 @@ export class TaskService {
    * nega o que esperava de você (o cartão do plano não executa nada depois), assenta o limite que acabou de agendar o "continue" e tira
    * o "continue" e o despertador. Cada passo falha em silêncio (sem turno aberto, conversa fechada).
    */
-  private async silenceSession(sessionId: string): Promise<void> {
+  private async silenceSession(sessionId: string, message = 'A tarefa foi cancelada: não execute nada.', stillStopped?: () => boolean): Promise<void> {
     try {
       this.deps.interruptSession?.(sessionId);
     } catch {
       // sem turno aberto
     }
     try {
-      this.deps.dismissPending?.(sessionId, 'A tarefa foi cancelada: não execute nada.');
+      this.deps.dismissPending?.(sessionId, message);
     } catch {
       // conversa já fechada
     }
     // O limite que acabou de agendar o "continue" tem de ter terminado de agendar para o cancelamento pegá-lo.
     await this.deps.settleLimit?.(sessionId).catch(() => {});
-    await this.deps.cancelContinue?.(sessionId).catch(() => {});
+    if (stillStopped?.() !== false) await this.deps.cancelContinue?.(sessionId).catch(() => {});
   }
 
   /**
@@ -2151,6 +2276,8 @@ export class TaskService {
       // Outro começo (a fila, ou um "Começar" repetido, ou o que passou do prazo) abriu a conversa enquanto esperava a vez: não começa de novo,
       // nem volta a pô-la na fila.
       if (now?.sessionId) return now;
+      if (isTaskBudgetReason(now?.waitReason)) return now ?? null;
+      if (await this.checkTaskBudget(projectId, taskId)) return (await this.fresh(projectId, taskId)) ?? null;
       // Bloqueada: entra na fila com o motivo, sem erro. Começa sozinha quando as dependências ficarem prontas (ver wakeDependents).
       const open = blockers(now ?? task, fresh);
       // O motivo (quem falta) não fica gravado: a caixa e o quadro o calculam na leitura (ver blockers e stuckDependencies).
@@ -2261,13 +2388,15 @@ export class TaskService {
     let sessionId: string;
     timer?.stage('conversa');
     try {
+      if (task.startRetry && await this.checkTaskBudget(projectId, taskId, 'retries')) return (await this.fresh(projectId, taskId)) ?? null;
       // Sem override, o envio é o de sempre (4 argumentos): só a troca carrega o motor secundário.
       sessionId = place
-        ? await this.deps.send(projectId, profile.id, text, force, s?.override, undefined, place)
+        ? await this.sendTaskConversation(projectId, taskId, profile.id, text, force, s?.override, undefined, place)
         : s?.override
-          ? await this.deps.send(projectId, profile.id, text, force, s.override)
-          : await this.deps.send(projectId, profile.id, text, force);
+          ? await this.sendTaskConversation(projectId, taskId, profile.id, text, force, s.override)
+          : await this.sendTaskConversation(projectId, taskId, profile.id, text, force);
     } catch (err) {
+      if (err instanceof TaskBudgetError) return (await this.fresh(projectId, taskId)) ?? null;
       if (!s) throw err;
       // Reiniciando: não foi o motor secundário que falhou; quem chamou põe na fila (no meio do turno, ver `sw`).
       if (err instanceof ChatClosingError && !sw) throw err;
@@ -2285,6 +2414,7 @@ export class TaskService {
       // Limite da empresa (UsageStopError) sobe: quem chamou põe na fila, como sempre.
       if (err instanceof UsageStopError) throw err;
       // No início, a tarefa continua na fila, como estaria sem fallback. A troca não é gravada: a fila tenta de novo com o limite de hoje.
+      if (task.history.at(-1)?.note === why && await this.checkTaskBudget(projectId, taskId, 'retries')) return (await this.fresh(projectId, taskId)) ?? null;
       return this.change(projectId, taskId, (t) => {
         const from = t.status === 'waiting' ? moved(t, 'todo', 'auto', 'saiu de aguardar') : t;
         const queued = { ...from, queuedAt: from.queuedAt ?? new Date().toISOString(), queuedForce: force, unqueued: undefined };
@@ -2596,7 +2726,7 @@ export class TaskService {
     let sessionId: string;
     try {
       // Sem override: é o motor da ficha, como numa partida. O consumo do principal é conferido no envio (sem `force`).
-      sessionId = await this.deps.send(projectId, profile.id, handoff, false);
+      sessionId = await this.sendTaskConversation(projectId, task.id, profile.id, handoff, false);
     } catch (err) {
       // Reiniciando não é falha do principal: quem chamou tenta a antiga e recebe o mesmo erro. Os outros ficam no histórico (uma vez).
       if (!(err instanceof ChatClosingError)) {
@@ -2734,6 +2864,7 @@ export class TaskService {
     const task = tasks.find((t) => t.id === where.taskId);
     // Cancelada ou pronta já não é a tarefa dele: a mensagem não espera a vez de ninguém, vai direto para a conversa (guardada, ela seria descartada, ver `withoutClosedHeld`).
     if (!task?.staffId || isClosed(task)) return null;
+    if (task.waitReason && isTaskBudgetReason(task.waitReason)) throw new TaskBudgetError(task.waitReason);
     const busyWith = occupant(tasks, task.staffId, task.id);
     // `auto`: a mensagem não é sua (outro funcionário, a decisão do revisor, o gestor respondendo): com o projeto pausado ela não acorda a conversa, espera ser retomado.
     // A sua nunca espera por isso (chat direto é ação manual).
@@ -2864,6 +2995,7 @@ export class TaskService {
    * ao fim de turno do Codex: ver `onReviewTurn` abaixo.
    */
   async onIdle(sessionId: string, projectId: string | null, staffId: string | null, reason?: 'turn' | 'background' | 'exit', engine?: 'claude' | 'codex'): Promise<void> {
+    await this.budgetTurnEnds.get(sessionId)?.catch(() => {});
     if (this.deps.closing?.()) return;
     // Revisão que deu o veredito enquanto ainda trabalhava: parou, fecha agora (ver `closeReview`).
     if (this.closeAfterTurn.has(sessionId)) {
@@ -2893,6 +3025,7 @@ export class TaskService {
   async tick(now = new Date(), only?: string): Promise<void> {
     for (const projectId of only ? [only] : await this.deps.projectIds()) {
       const tasks = (await this.list(projectId)) ?? [];
+      await this.safely(() => this.checkLiveBudgets(projectId, tasks));
       // Projeto pausado (ver `paused`): a rodada mantém o que não abre trabalho de execução (avisos, notas, a fila ganhando cartão, a revisão das entregas já feitas) e o que o `takeNext`
       // deixa passar (o seu ajuste guardado). A retomada das órfãs e o prazo do segundo plano ficam para quando ele for retomado, e a rodada que o retoma pega tudo na ordem de
       // sempre. Sem a leitura da pausa (arquivo ilegível), vale como pausado.
@@ -3048,7 +3181,8 @@ export class TaskService {
       opened++;
       try {
         const fresh = ((await this.list(projectId)) ?? []).find((x) => x.id === t.id);
-        if (fresh && fresh.reviewRetry && onDelivery(fresh, fresh.reviewRetry.deliveryAt)) await this.autoReview(projectId, fresh);
+        if (fresh?.reviewRetry && onDelivery(fresh, fresh.reviewRetry.deliveryAt) && !(await this.checkTaskBudget(projectId, fresh.id, 'retries')))
+          await this.autoReview(projectId, fresh);
       } finally {
         this.inFlight.delete(key);
       }
@@ -3147,6 +3281,7 @@ export class TaskService {
     const t = ((await this.list(projectId)) ?? []).find((x) => x.id === taskId);
     const r = t && liveReview(t);
     if (!t || t.status !== 'review' || !r || r.sessionId !== sessionId || r.reasked || r.verdict || !r.reaskAt || !t.reviewerId || t.reviewerId !== r.staffId) return;
+    if (await this.checkTaskBudget(projectId, taskId, 'retries')) return;
     let error: string | null = null;
     try {
       if (!this.deps.sendTo) throw new TaskError('sem envio para a conversa do revisor');
@@ -3261,6 +3396,7 @@ export class TaskService {
       if (isWorking(projectId, staffId)) return false;
       if (cut) return !!(await this.parkForCap(projectId, taskId, t.sessionId, cut));
       const at = now.toISOString();
+      if (await this.checkTaskBudget(projectId, t.id, 'retries')) return true;
       try {
         if (!this.deps.sendTo) throw new TaskError('sem envio para a conversa de trabalho');
         // No secundário com o principal liberado, a retomada vai numa conversa nova no principal (ver `backToPrimary`).
@@ -3381,8 +3517,8 @@ export class TaskService {
   }
 
   /** `change` de uma operação com prazo (ver `lockedWithDeadline`): `fn` só roda se o prazo não passou, e o que ela decide gravar já não se desfaz (`DeadlineGate.mutating`). */
-  private changeGated(gate: DeadlineGate, projectId: string, taskId: string, fn: (t: Task, all: Task[]) => Task): Promise<Task | null> {
-    return this.change(projectId, taskId, gate.mutating(fn));
+  private changeGated(gate: DeadlineGate, projectId: string, taskId: string, fn: (t: Task, all: Task[]) => Task, budgetAction?: BudgetAction): Promise<Task | null> {
+    return this.change(projectId, taskId, gate.mutating(fn), budgetAction);
   }
 
   /**
@@ -3744,7 +3880,7 @@ export class TaskService {
     const at = Date.now();
     const sendable = (t: Task) => (t.held ?? []).filter((m) => (m.attempts ?? 0) < HELD_MAX_FAILS && (!m.nextAt || Date.parse(m.nextAt) <= at) && !(paused && m.auto && !(version && inFlight(t))));
     const adjusts = tasks
-      .filter((t) => t.staffId === staffId && t.sessionId && !isClosed(t) && (!occ || t.id === occ.id) && sendable(t).length)
+      .filter((t) => t.staffId === staffId && t.sessionId && !isClosed(t) && !isTaskBudgetReason(t.waitReason) && (!occ || t.id === occ.id) && sendable(t).length)
       .sort((a, b) => sendable(a)[0]!.at.localeCompare(sendable(b)[0]!.at));
     // Mandar o ajuste a um card em "a fazer" ou Aguardar o leva a fazendo (mais abaixo): quem não segura a vaga de escrita passa por ela (ver `takeSlot`). Com a vaga ocupada o ajuste dele espera
     // (o motivo fica em `Task.resourceWait`) e o seguinte vai.
@@ -3767,6 +3903,7 @@ export class TaskService {
     if (adjust && this.deps.sendTo) {
       const sid = adjust.sessionId!;
       const held = sendable(adjust);
+      if (held.some((m) => m.attempts) && await this.checkTaskBudget(projectId, adjust.id, 'retries')) return;
       // A resposta a uma pergunta por opções vai para a pergunta pendente da conversa; sem ela (a conversa reabriu), o texto vai como mensagem, como os outros.
       const answered = held.filter((m) => m.ask && this.deps.hasAsk?.(sid, m.ask.requestId) && this.deps.answerAsk?.(sid, m.ask.requestId, m.ask.answers, m.ask.by));
       const rest = held.filter((m) => !answered.includes(m));
@@ -4058,13 +4195,18 @@ export class TaskService {
     const scope = await this.deps.releaseScope?.(projectId).catch(() => null);
     if (scope && !scope.ids.has(taskId)) throw new TaskConflictError(`a versão ${scope.version} está aberta e esta tarefa não está nela: a mescla espera a versão ser preparada (ou inclua a tarefa na versão)`);
     // Antes de o código entrar: a mescla leva a "pronto", e com a conclusão reservada ao dono só o pedido dele (a rota passa `byOwner`) vale.
-    if (!byOwner) await this.needOwnerToFinish(projectId);
+    if (!byOwner) {
+      await this.needOwnerToFinish(projectId);
+      await this.deps.budgets?.ready(projectId);
+      const failed = this.deps.budgets?.failure(projectId, taskId);
+      if (failed && !isClosed(task)) throw new TaskBudgetError(taskBudgetReason(failed));
+    }
     const place = await locateTaskCode(dir, task, !!profile?.worktree);
     if (!place) throw new TaskError('o projeto não é um repositório git');
     try {
       // Na fila do projeto (ver `inProjectQueue`): o clique do dono também não mescla por cima de uma mescla automática, nem de um commit, em andamento.
       const m = await this.inProjectQueue(dir, () => mergeCode(dir, place, task.title, { skipTests, upTo: deliveredAt(task) }));
-      return await this.finishMerge(projectId, taskId, m);
+      return await this.finishMerge(projectId, taskId, m, undefined, byOwner);
     } catch (err) {
       if (err instanceof CodeError && err.tests) await this.change(projectId, taskId, (t) => ({ ...t, tests: err.tests }));
       // O mesmo gate da mescla automática; o clique diz de quem é cada arquivo que colide, como a espera dela.
@@ -4077,7 +4219,7 @@ export class TaskService {
    * A mescla entrou no principal: grava, leva a "pronto" e avisa quem esperava e quem pediu (a do dono e a automática terminam aqui). `valid`: só a automática, que não leva a "pronto" uma tarefa que
    * mudou durante a mescla (saiu de "revisão", ou foi entregue de novo): o código entrou, e fica dito no histórico.
    */
-  private async finishMerge(projectId: string, taskId: string, m: { sha: string; base: string; branch: string; tests: TestRun | null }, valid?: (t: Task) => boolean): Promise<Task | null> {
+  private async finishMerge(projectId: string, taskId: string, m: { sha: string; base: string; branch: string; tests: TestRun | null }, valid?: (t: Task) => boolean, byOwner = false): Promise<Task | null> {
     let cancelledMeanwhile = false;
     const out = await this.change(projectId, taskId, (t) => {
       // A mescla demora: cancelada nesse intervalo, a tarefa NÃO vira pronta (liberaria quem depende dela). O código já entrou, e fica dito no histórico.
@@ -4087,7 +4229,7 @@ export class TaskService {
       }
       if (valid && !valid(t)) return noted({ ...t, autoMerge: undefined }, `mesclado em ${m.base} (${m.sha}), mas a tarefa mudou durante a mescla (entrega nova ou fora de revisão): o código entrou e ela segue como está`);
       return moved({ ...t, tests: m.tests ?? t.tests ?? null, merged: { at: new Date().toISOString(), sha: m.sha, branch: m.branch, base: m.base }, autoMerge: undefined }, 'done', 'auto', `mesclado em ${m.base} (${m.sha})`);
-    });
+    }, byOwner ? 'close' : undefined);
     if (cancelledMeanwhile) throw new TaskConflictError(`a tarefa foi cancelada durante a mescla: o código já entrou em ${m.base} (${m.sha}), mas ela continua cancelada`);
     await this.wakeDependents(projectId, taskId);
     if (out?.status === 'done') await this.settleRequester(projectId, out, `mesclada em ${m.base}, foi para pronto`, null);
@@ -4186,7 +4328,7 @@ export class TaskService {
     // Só aprova ou reprova: a conversa abre sem edição de arquivo (ver `reviewOnly`) e não entra na fila de trabalho dele (ver `staffBusy`).
     // Quem revisava até agora, para a nota de quando o pedido é a delegação de uma tarefa parada no limite (abaixo).
     const prevName = opts.assign && !opts.delivery && task.reviewerId ? await this.nameOf(projectId, task.reviewerId) : null;
-    const sessionId = await this.deps.send(projectId, reviewer.id, text, force, onClaude ?? undefined, true);
+    const sessionId = await this.sendTaskConversation(projectId, taskId, reviewer.id, text, force, onClaude ?? undefined, true);
     this.bySession.set(sessionId, { projectId, taskId, role: 'review' });
     const at = new Date().toISOString();
     try {
@@ -4239,7 +4381,7 @@ export class TaskService {
     ]
       .filter(Boolean)
       .join('\n\n');
-    const sessionId = await this.deps.send(projectId, infra.id, text, force);
+    const sessionId = await this.sendTaskConversation(projectId, taskId, infra.id, text, force);
     this.bySession.set(sessionId, { projectId, taskId, role: 'deploy' });
     try {
       return await this.change(projectId, taskId, (t) => {
@@ -4595,6 +4737,7 @@ export class TaskService {
       const q = t?.question;
       const manager = t && q ? addressee(t, q) : null;
       if (!t || !manager || isClosed(t) || !q || q.id !== qid || q.status === 'answered' || q.managerSession) return false;
+      if (q.pending?.attempts && await this.checkTaskBudget(projectId, taskId, 'retries')) return false;
       try {
         const { engine, apiUrl, known } = await this.doubtRoute(projectId, manager);
         if (!known) throw new PermanentError(q.to === 'reviewer' ? 'o revisor não está mais na equipe' : 'o gestor não está mais na equipe');
@@ -4602,7 +4745,7 @@ export class TaskService {
         const who = (t.staffId ? await this.deps.readProfile(projectId, t.staffId) : null)?.name ?? 'O funcionário';
         // A dúvida ao revisor abre a conversa dele só para responder (sem edição de arquivo, como a da revisão) e leva os 🔴 da reprovação.
         const toReviewer = q.to === 'reviewer';
-        const managerSession = await this.deps.send(projectId, manager, toReviewer ? reviewerDoubtText(apiUrl, projectId, t, who, q) : doubtText(apiUrl, projectId, t, who, q), false, undefined, toReviewer ? true : undefined);
+        const managerSession = await this.sendTaskConversation(projectId, taskId, manager, toReviewer ? reviewerDoubtText(apiUrl, projectId, t, who, q) : doubtText(apiUrl, projectId, t, who, q), false, undefined, toReviewer ? true : undefined);
         this.bySession.set(managerSession, { projectId, taskId, role: 'question' });
         await this.change(projectId, taskId, (x) =>
           x.question?.id === qid && !x.question.managerSession
@@ -5518,6 +5661,7 @@ export class TaskService {
    * anota que a resposta chegou (a tarefa não muda de coluna sozinha por isso).
    */
   async onTurnDone(sessionId: string): Promise<void> {
+    await this.budgetTurnEnds.get(sessionId)?.catch(() => {});
     // Fechando: nada conclui (ver `onIdle`). A tarefa fica em "fazendo" e a órfã do boot retoma a conversa.
     if (this.deps.closing?.()) return;
     await this.onReviewTurn(sessionId);
@@ -5692,6 +5836,7 @@ export class TaskService {
     // Veredito que chega depois de a tarefa sair de "revisão" (cancelada, por exemplo), ou já decidido (ver `decided`): não manda ajuste nenhum.
     if (task.status !== 'review' || !isVerdictOf(task, verdict) || decided(task)) return;
     if (!task.staffId || !task.sessionId) {
+      if (await this.checkTaskBudget(projectId, taskId, { rejection: JSON.stringify(verdict) })) return;
       await this.change(projectId, taskId, (t) => (t.status === 'review' && !decided(t) ? noted(t, `reprovada por ${reviewer}, mas não tem conversa de trabalho: fica com você`) : t));
       return;
     }
@@ -5705,6 +5850,7 @@ export class TaskService {
       const now = ((await this.list(projectId)) ?? []).find((t) => t.id === taskId);
       // A conversa de trabalho pode ter voltado ao motor principal enquanto esperava a vez (ver `backToPrimary`): vale a de agora.
       if (now?.status !== 'review' || !now.sessionId || !isVerdictOf(now, verdict) || decided(now)) return;
+      if (await this.checkTaskBudget(projectId, taskId, { rejection: JSON.stringify(verdict) })) return;
       const target = now.sessionId;
       // Os 🔴 e a rodada saem do que está gravado agora (os ids dependem da reprovação anterior), não do que a leitura de antes da vez dele viu.
       const { msg, rejection } = rejectionOf(now, reviewer, reviewText, lesson);
@@ -5983,6 +6129,7 @@ export class TaskService {
     const task = all.find((t) => t.id === taskId);
     const am = task?.autoMerge;
     if (!task || !am || am.stopped || task.status !== 'review') return;
+    if (await this.checkTaskBudget(projectId, taskId, am.retry ? 'retries' : undefined)) return;
     // A aprovação vale para ESTA entrega: entrega nova (ou outra revisão) não é a que o revisor aprovou, e a marca sai sem mesclar nada.
     if (!verdictHolds(task, am) || am.sha !== deliveredAt(task)) {
       return async () => {
@@ -6546,6 +6693,7 @@ export class TaskService {
       const t = await this.fresh(projectId, taskId);
       const c = t?.contest;
       if (!t || !c || c.sessionId || t.status !== 'doing') return;
+      if (c.retry?.attempts && await this.checkTaskBudget(projectId, taskId, 'retries')) return;
       const [reviewer, worker] = await Promise.all([this.deps.readProfile(projectId, c.reviewer.staffId).catch(() => null), t.staffId ? this.deps.readProfile(projectId, t.staffId).catch(() => null) : null]);
       if (!reviewer) {
         await this.escalateContest(projectId, taskId, c.at, 'o revisor que reprovou não está mais no projeto');
@@ -6553,7 +6701,7 @@ export class TaskService {
       }
       let sessionId: string | null = null;
       try {
-        sessionId = await this.deps.send(projectId, reviewer.id, contestText(t, c, worker?.name ?? 'O responsável'), false, undefined, true);
+        sessionId = await this.sendTaskConversation(projectId, taskId, reviewer.id, contestText(t, c, worker?.name ?? 'O responsável'), false, undefined, true);
         this.bySession.set(sessionId, { projectId, taskId, role: 'contest' });
         const opened = sessionId;
         let recorded = false;
@@ -7199,6 +7347,7 @@ export class TaskService {
       const n = t?.planWait;
       const ai = n?.ai;
       if (!t || !n || !ai || ai.sessionId || !waitsPlan(t)) return;
+      if (ai.retry?.attempts && await this.checkTaskBudget(projectId, taskId, 'retries')) return;
       const [decider, worker] = await Promise.all([this.deps.readProfile(projectId, ai.staffId).catch(() => null), t.staffId ? this.deps.readProfile(projectId, t.staffId).catch(() => null) : null]);
       if (!decider) {
         await this.escalatePlanAi(projectId, taskId, n.since, 'quem decide o plano não está mais no projeto');
@@ -7206,7 +7355,7 @@ export class TaskService {
       }
       let sessionId: string | null = null;
       try {
-        sessionId = await this.deps.send(projectId, decider.id, await this.planDecisionText(projectId, t, n.text, worker), false, undefined, true);
+        sessionId = await this.sendTaskConversation(projectId, taskId, decider.id, await this.planDecisionText(projectId, t, n.text, worker), false, undefined, true);
         this.bySession.set(sessionId, { projectId, taskId, role: 'plan' });
         const opened = sessionId;
         let recorded = false;
@@ -7984,23 +8133,33 @@ export class TaskService {
   }
 
   /** `fn` recebe a tarefa e o quadro inteiro (para conferir dependências); lançar aborta a gravação. */
-  private async change(projectId: string, taskId: string, fn: (t: Task, all: Task[]) => Task): Promise<Task | null> {
+  private async change(projectId: string, taskId: string, fn: (t: Task, all: Task[]) => Task, budgetAction?: BudgetAction): Promise<Task | null> {
     const seen: { before?: Task; after?: Task } = {};
-    const ok = await this.mutate(projectId, (tasks) =>
-      tasks.map((t) => {
-        if (t.id !== taskId) return t;
-        seen.before = t;
-        // O que volta a quem chamou já é o que `mutate` grava (ver `withoutClosedHeld`): a tarefa que acabou de fechar não devolve o ajuste guardado que vai sair.
-        seen.after = withoutClosedHeld(fn(t, tasks));
-        return seen.after;
-      }),
-    );
+    const ok = await this.mutate(projectId, async (tasks) => {
+      const index = tasks.findIndex((t) => t.id === taskId);
+      if (index < 0) return tasks;
+      const t = (seen.before = tasks[index]!);
+      const failed = this.deps.budgets?.failure(projectId, taskId);
+      const resets = budgetAction === 'reset' && (t.status === 'waiting' || t.status === 'done');
+      if (failed && budgetAction !== 'apply' && budgetAction !== 'close' && !resets && !isClosed(t)) {
+        seen.after = t;
+        return tasks;
+      }
+      const next = fn(t, tasks);
+      if (resets && next.status !== t.status) await this.deps.budgets?.reset(projectId, taskId);
+      // Devolve o mesmo estado que a mutação grava, inclusive o descarte de ajustes ao encerrar.
+      seen.after = withoutClosedHeld(next);
+      if (seen.after === t) return tasks;
+      const updated = tasks.slice();
+      updated[index] = seen.after;
+      return updated;
+    });
     if (ok && seen.before && seen.after) await this.syncOverride(projectId, seen.before, seen.after);
     return ok ? (seen.after ?? null) : null;
   }
 
   /** Lê, muda e grava o arquivo do projeto, um pedido por vez (duas mudanças juntas não se perdem). */
-  private async mutate(projectId: string, fn: (tasks: Task[]) => Task[]): Promise<boolean> {
+  private async mutate(projectId: string, fn: (tasks: Task[]) => Task[] | Promise<Task[]>): Promise<boolean> {
     const dir = await this.deps.projectPath(projectId);
     if (!dir) return false;
     const file = tasksFile(dir);
@@ -8011,7 +8170,7 @@ export class TaskService {
       // Leitura estrita: arquivo preso ou corrompido lança aqui, e nada é gravado por cima (ver `readTasksForWrite`). `fn` recebe o quadro inteiro (o ativo e o arquivo morto).
       const read = await readTasksForWrite(dir);
       const before = mergeBoard(read.active, read.cold);
-      const next = clearClosedHeld(clearStaleRanks(clearBlockAlerts(fn(before))));
+      const next = clearClosedHeld(clearStaleRanks(clearBlockAlerts(await fn(before))));
       await writeBoard(dir, read, before, next);
       // Toda tarefa que ficou pronta por qualquer caminho (a tela, a aprovação da revisão, a mescla) passa por aqui: é o ponto do commit automático (ver `autoCommit`).
       const was = new Map(before.map((t) => [t.id, t.status]));
@@ -8630,6 +8789,10 @@ export function ownAlerts(tasks: Task[], now = Date.now()): OwnAlert[] {
     if (isClosed(task)) continue;
     const state = stuckState(task, now);
     if (!state) continue;
+    if (task.status === 'waiting' && isTaskBudgetReason(task.waitReason)) {
+      out.push({ task, state: { ...state, humanAction: 'decide' } });
+      continue;
+    }
     if (state.humanAction === 'answer' || state.humanAction === 'review' || state.humanAction === 'resend') out.push({ task, state: { ...state, humanAction: state.humanAction } });
     // Card sem código: o gestor que pediu recebe o aviso na conversa dele; é do usuário quando foi ele que pediu ou o aviso ao gestor se perdeu (`TaskNoCode.to`).
     else if (state.humanAction === 'decide' && markedNoCode(task) && task.noCode!.to === 'owner') out.push({ task, state: { ...state, humanAction: 'decide' } });
