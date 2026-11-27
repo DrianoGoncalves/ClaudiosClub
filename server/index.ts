@@ -57,6 +57,7 @@ import { CodeError, detectTest, locateCode, mergeCode, readCode, runTests } from
 import { ChatRegistry } from './chat/registry';
 import { AutoContinue } from './chat/autoContinue';
 import { WakeBody, WakeStreakError, watchWakeups } from './chat/wake';
+import { wakeOwnedBy } from './chat/wakeAccess';
 import { StaffSendLimitError, StaffSendRate, sendTargetKey } from './chat/sendRate';
 import { StaffBusyError, StaffError, StaffOpenTasksError, StaffService, StaffTeamExistsError } from './staff/service';
 import { sweepFreelas } from './freelaSweep';
@@ -1536,6 +1537,8 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     async ({ params: [pid, sid], url, body, caller }) => {
       // Primeiro a prova de que a conversa é deste projeto (o token só alcança o projeto dele; o id da conversa vem do URL): ver assertSessionOf.
       await assertSessionOf(caller, 'POST', url, pid!, sid!);
+      // E de que é a própria conversa do token: o despertador de outra não se agenda daqui (ver wakeAccess.ts).
+      if (!wakeOwnedBy(caller, sid!)) throw new Forbidden('o despertador é da própria conversa: o token desta conversa não agenda nem cancela em outra');
       const b = parse(WakeBody, body);
       await checkReach(caller, pid!, { sessionId: sid!, staffId: null });
       const done = await chats.scheduleWake(pid!, sid!, b).catch((err) => {
@@ -1550,6 +1553,7 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     new RegExp(`^/api/projects/${ID}/chat/${ID}/wake/cancel$`),
     async ({ params: [pid, sid], url, caller }) => {
       await assertSessionOf(caller, 'POST', url, pid!, sid!);
+      if (!wakeOwnedBy(caller, sid!)) throw new Forbidden('o despertador é da própria conversa: o token desta conversa não agenda nem cancela em outra');
       await checkReach(caller, pid!, { sessionId: sid!, staffId: null });
       const done = await chats.cancelWake(pid!, sid!, 'staff');
       return done === null ? null : { ok: done };
