@@ -7,12 +7,13 @@ import { writeAtomic } from './staff/store';
 
 // Árvore dos testes que o Claude's Club abriu (`spawnTests`). No Windows, `taskkill /T` só alcança quem ainda tem o pai vivo: o neto de um
 // `cmd` que já saiu, ou de um `npm` que morreu antes, não tem elo para ser achado. Por isso a lista de processos é tirada na saída do pai e no
-// corte (tempo ou aborto), os descendentes são achados pelo pai gravado em cada processo e saem os que a lista seguinte ainda mostra com a mesma
-// data de criação (é o mesmo processo). Cada rodada grava a raiz (pid, data de criação e o servidor dono) em `run/testes/`: a recolha do tick mata
-// a raiz de rodada cujo servidor dono já saiu, se ela ainda for o mesmo processo. Fora do Windows, nada disto roda (o grupo do Unix já cobre).
-// Limite: um processo cujo pai intermediário morreu antes da saída do pai e não está mais na lista não é achado (sem polling não há como saber dele).
+// corte (tempo ou aborto), e os descendentes são achados pelo `ParentProcessId`, desde que tenham nascido depois do pai (ver `descendantsOf`).
+// Cada rodada grava a raiz (pid, data de criação e o servidor dono) em `run/testes/`: a recolha do tick mata a raiz de rodada cujo servidor dono já
+// saiu, se ela ainda for o mesmo processo. Fora do Windows, nada disto roda (o grupo do Unix já cobre).
+// Limite: um processo cujo pai intermediário morreu antes da saída da raiz não é achado (a lista não mostra mais o elo); só a recolha pela raiz o alcança
+// enquanto a raiz viver.
 
-/** Um processo da lista do Windows. `created` (data de criação) é a identidade: um PID reutilizado tem outra. */
+/** Um processo da lista do Windows. `created` (data de criação, UTC com ms) é a identidade: um PID reutilizado tem outra. */
 export interface ProcRow {
   pid: number;
   parent: number;
@@ -29,7 +30,7 @@ interface RunRecord {
 
 const POWERSHELL = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 // O script não leva nada de fora: a lista é de todos os processos e o que interessa é filtrado em JS.
-const LIST_SCRIPT = "Get-CimInstance Win32_Process | ForEach-Object { $c = ''; if ($_.CreationDate) { $c = $_.CreationDate.ToString('o') }; Write-Output ('{0}|{1}|{2}' -f $_.ProcessId, $_.ParentProcessId, $c) }";
+const LIST_SCRIPT = "Get-CimInstance Win32_Process | ForEach-Object { $c = ''; if ($_.CreationDate) { $c = $_.CreationDate.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture) }; Write-Output ('{0}|{1}|{2}' -f $_.ProcessId, $_.ParentProcessId, $c) }";
 
 const runsDir = () => path.join(MYCO_HOME, 'run', 'testes');
 
@@ -52,8 +53,13 @@ export function listProcesses(): Promise<ProcRow[] | null> {
   });
 }
 
-/** Os descendentes de `root` na lista (a raiz pode já ter saído): filhos pelo pai, netos pelos filhos, mesmo que um elo do meio já não exista. */
-export function descendantsOf(rows: ProcRow[], root: number): ProcRow[] {
+/**
+ * Os descendentes de `root` na lista (a raiz pode já ter saído). Um filho só conta se nasceu depois do pai: no Windows o `ParentProcessId`
+ * continua apontando para o PID do pai depois que ele morre, e esse PID pode ter sido reutilizado por um processo alheio que nasceu antes.
+ * `rootBorn`: o instante (ms) em que a raiz nasceu ou um limite inferior dele (o spawn). Os netos seguem a regra pelo pai da lista.
+ * Sem data (NaN), não conta.
+ */
+export function descendantsOf(rows: ProcRow[], root: number, rootBorn: number): ProcRow[] {
   const byParent = new Map<number, ProcRow[]>();
   for (const r of rows) {
     const list = byParent.get(r.parent);
@@ -62,13 +68,14 @@ export function descendantsOf(rows: ProcRow[], root: number): ProcRow[] {
   }
   const seen = new Set<number>([root]);
   const out: ProcRow[] = [];
-  const queue: number[] = [root];
+  const queue: Array<{ pid: number; born: number }> = [{ pid: root, born: rootBorn }];
   for (const current of queue) {
-    for (const child of byParent.get(current) ?? []) {
-      if (seen.has(child.pid)) continue;
+    for (const child of byParent.get(current.pid) ?? []) {
+      const born = Date.parse(child.created);
+      if (seen.has(child.pid) || !(born >= current.born)) continue;
       seen.add(child.pid);
       out.push(child);
-      queue.push(child.pid);
+      queue.push({ pid: child.pid, born });
     }
   }
   return out;
@@ -76,15 +83,16 @@ export function descendantsOf(rows: ProcRow[], root: number): ProcRow[] {
 
 /**
  * Encerra a árvore de uma rodada: a raiz (se `rootAlive`) e o que ficou dela. Fora do Windows é o `killTree` de antes (o grupo). No Windows,
- * a lista sai antes de matar a raiz; depois, só morre o que a lista seguinte ainda mostra com a mesma data de criação.
+ * os descendentes só saem com `rootBorn` (ver `descendantsOf`); sem ele, nenhum descendente é morto. A lista sai antes de matar a raiz; depois,
+ * só morre o que a lista seguinte ainda mostra com a mesma data de criação.
  */
-export async function killRunTree(root: number, rootAlive: boolean): Promise<void> {
+export async function killRunTree(root: number, rootAlive: boolean, rootBorn: number | null): Promise<void> {
   if (process.platform !== 'win32') {
     if (rootAlive) await killTree(root);
     return;
   }
-  const before = await listProcesses();
-  const leftovers = before ? descendantsOf(before, root) : [];
+  const before = rootBorn === null ? null : await listProcesses();
+  const leftovers = before && rootBorn !== null ? descendantsOf(before, root, rootBorn) : [];
   if (rootAlive) await killTree(root);
   if (!leftovers.length) return;
   const now = await listProcesses();
@@ -92,14 +100,15 @@ export async function killRunTree(root: number, rootAlive: boolean): Promise<voi
   await Promise.all(leftovers.filter((r) => created.get(r.pid) === r.created).map((r) => killTree(r.pid)));
 }
 
-/** Registra a raiz da rodada (com a data de criação) para a recolha. Se a raiz já saiu, não registra nada. */
-export async function recordRun(id: string, root: number, owner: number): Promise<void> {
+/** Registra a raiz da rodada (com a data de criação) para a recolha e devolve essa data. Se a raiz já saiu, não registra e devolve `null`. */
+export async function recordRun(id: string, root: number, owner: number): Promise<string | null> {
   const rows = await listProcesses();
   const me = rows?.find((r) => r.pid === root);
-  if (!me?.created) return;
+  if (!me?.created) return null;
   const rec: RunRecord = { id, root, created: me.created, owner, startedAt: new Date().toISOString() };
   await fs.mkdir(runsDir(), { recursive: true });
   await writeAtomic(path.join(runsDir(), `${id}.json`), `${JSON.stringify(rec)}\n`);
+  return me.created;
 }
 
 /** A rodada acabou (saiu ou foi cortada): tira o registro. */
@@ -151,7 +160,7 @@ export async function sweepTestRuns(): Promise<number> {
     let killed = 0;
     for (const { file, rec } of gone) {
       if (rows.find((r) => r.pid === rec.root)?.created === rec.created) {
-        await killRunTree(rec.root, true);
+        await killRunTree(rec.root, true, Date.parse(rec.created));
         killed++;
         console.log(`[testes] rodada ${rec.id} (raiz ${rec.root}): o servidor ${rec.owner} já saiu; árvore encerrada`);
       }

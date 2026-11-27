@@ -564,9 +564,19 @@ function spawnTests(dir: string, command: string, timeoutMs: number, held: strin
     // (`killRunTree`, ver `testRuns`): `child.kill()` mataria só o shell, o vitest seguiria e o `close` esperaria o fim dele nos pipes.
     const unix = process.platform !== 'win32';
     const child = spawn(command, { cwd: dir, shell: true, env: { ...cleanEnv(), CI: '1', ...(held && { [HEAVY_HELD_ENV]: held }) }, windowsHide: true, detached: unix });
-    // Windows: a rodada fica registrada (raiz, data de criação e este servidor) para a recolha achar a árvore se o servidor cair.
+    // Windows: a rodada fica registrada (raiz, data de criação e este servidor) para a recolha achar a árvore se o servidor cair. `born`: o
+    // instante a partir do qual um descendente pode ter nascido (o início da rodada, ou a data de criação da raiz quando o registro a conhece).
+    let born = started;
     const runId = randomUUID();
-    const recorded = process.platform === 'win32' && child.pid ? recordRun(runId, child.pid, process.pid).catch(() => {}) : null;
+    const recorded =
+      process.platform === 'win32' && child.pid
+        ? recordRun(runId, child.pid, process.pid)
+            .then((created) => {
+              if (created) born = Math.max(born, Date.parse(created));
+              return created;
+            })
+            .catch(() => null)
+        : null;
     // O fim da saída (6 mil caracteres) perde o começo: a lista dos arquivos com falha vem da leitura da saída inteira, à medida que chega.
     const scan = new TestScan();
     const keep = (stream: 0 | 1) => (d: Buffer) => {
@@ -579,7 +589,7 @@ function spawnTests(dir: string, command: string, timeoutMs: number, held: strin
     let cut = false;
     let aborted = false;
     const stop = () => {
-      if (child.pid) void killRunTree(child.pid, child.exitCode === null && child.signalCode === null);
+      if (child.pid) void killRunTree(child.pid, child.exitCode === null && child.signalCode === null, born);
       else child.kill();
     };
     let done = false;
@@ -625,11 +635,11 @@ function spawnTests(dir: string, command: string, timeoutMs: number, held: strin
     };
     child.on('close', (code) => finish(code));
     // O pai saiu com filho ou neto ainda vivo (o `close` espera os pipes deles): a sobra sai agora, sem esperar o tempo-limite. Quem ficou
-    // para trás sem pai visível (um elo do meio já morto) não sai; mas um neto que segura o pipe não pode travar a fila: passado o prazo de
+    // sem pai na lista (um elo do meio que já saiu) não sai; mas um neto que segura o pipe não pode travar a fila: passado o prazo de
     // graça, a rodada fecha com o código do pai e solta os pipes.
     child.on('exit', (code) => {
       if (process.platform !== 'win32' || !child.pid) return; // Unix: sem mudança (o grupo já cobre)
-      void killRunTree(child.pid, false);
+      void killRunTree(child.pid, false, born);
       graceTimer = setTimeout(() => {
         child.stdout.destroy();
         child.stderr.destroy();

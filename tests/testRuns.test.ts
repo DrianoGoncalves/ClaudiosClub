@@ -29,6 +29,9 @@ let tmp: string;
 beforeAll(async () => {
   tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'myco-runs-'));
   await fs.writeFile(path.join(tmp, 'keep.js'), 'setInterval(() => {}, 1000);\n');
+  // Abre o filho (que fica vivo), solta-o e sai: o filho vira o neto órfão da lista.
+  // `detached`: sem console compartilhado, o filho não morre junto com quem o abriu (no Windows, sem isso ele morria com o pai).
+  await fs.writeFile(path.join(tmp, 'spawner.js'), "const { spawn } = require('child_process');\nconst c = spawn(process.execPath, [process.argv[2]], { stdio: 'ignore', windowsHide: true, detached: true });\nc.unref();\nconsole.log(c.pid);\n");
 });
 afterAll(() => removeTemp(tmp, home));
 
@@ -41,6 +44,17 @@ async function gone(pid: number) {
 function keep(): ChildProcess {
   const file = path.join(tmp, 'keep.js');
   return spawn(process.execPath, [file], { stdio: 'ignore', windowsHide: true });
+}
+
+/** Um pai que abre um filho vivo e sai: o filho fica sem pai na lista (o neto de quem já saiu). Devolve os pids. */
+function parentThatLeaves(): Promise<{ parent: number; child: number }> {
+  return new Promise((resolve, reject) => {
+    const p = spawn(process.execPath, [path.join(tmp, 'spawner.js'), path.join(tmp, 'keep.js')], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    let out = '';
+    p.stdout.on('data', (d: Buffer) => (out += d.toString('utf8')));
+    p.on('error', reject);
+    p.on('close', () => resolve({ parent: p.pid!, child: Number(out.trim()) }));
+  });
 }
 
 /** O pid de um processo que já saiu (um dono morto). */
@@ -56,15 +70,23 @@ async function records(): Promise<string[]> {
 }
 
 describe('descendantsOf (a lista)', () => {
-  it('acha o neto cujo pai (o elo do meio) já saiu; a raiz não entra', () => {
+  const T = Date.parse('2026-11-27T10:00:00.000Z');
+  const at = (ms: number) => new Date(ms).toISOString();
+
+  it('filho e neto nascidos depois da raiz entram; alheio que aponta para o PID da raiz e nasceu antes dela não entra', () => {
     const rows = [
-      { pid: 10, parent: 1, created: 'a' },
-      { pid: 11, parent: 10, created: 'b' },
-      { pid: 12, parent: 11, created: 'c' },
-      { pid: 13, parent: 99, created: 'd' },
+      { pid: 11, parent: 10, created: at(T + 5) }, // filho
+      { pid: 12, parent: 11, created: at(T + 6) }, // neto
+      { pid: 13, parent: 10, created: at(T - 1000) }, // alheio: o PID da raiz foi reutilizado; nasceu antes dela
+      { pid: 14, parent: 13, created: at(T + 7) }, // filho do alheio: não entra
+      { pid: 15, parent: 11, created: at(T + 1) }, // nasceu antes do pai (11): não entra
+      { pid: 16, parent: 99, created: at(T + 9) }, // de outra árvore
     ];
-    expect(descendantsOf(rows, 10).map((r) => r.pid)).toEqual([11, 12]);
-    expect(descendantsOf(rows, 11).map((r) => r.pid)).toEqual([12]);
+    expect(descendantsOf(rows, 10, T).map((r) => r.pid)).toEqual([11, 12]);
+  });
+
+  it('sem data válida não conta (não dá para provar que nasceu depois da raiz)', () => {
+    expect(descendantsOf([{ pid: 11, parent: 10, created: '' }], 10, T)).toEqual([]);
   });
 });
 
@@ -136,7 +158,22 @@ describe.runIf(process.platform === 'win32')('árvore de teste no Windows', () =
   it('killRunTree: mata a raiz viva (e a árvore dela)', async () => {
     const root = keep();
     const pid = root.pid!;
-    await killRunTree(pid, true);
+    await killRunTree(pid, true, null);
     expect(await gone(pid)).toBe(true);
+  }, 60_000);
+
+  it('killRunTree: o filho que sobrou do pai (já morto) só sai com a data da raiz; sem ela, ou com ela depois do filho, fica', async () => {
+    const { parent, child } = await parentThatLeaves();
+    try {
+      expect(isAlive(child)).toBe(true);
+      await killRunTree(parent, false, null); // sem a data da raiz, nenhum descendente é morto
+      expect(isAlive(child)).toBe(true);
+      await killRunTree(parent, false, Date.now() + 60_000); // a raiz "nasceu" depois do filho: o filho não é dela
+      expect(isAlive(child)).toBe(true);
+      await killRunTree(parent, false, Date.now() - 60_000); // nasceu antes: o filho é da rodada e sai
+      expect(await gone(child)).toBe(true);
+    } finally {
+      if (isAlive(child)) await killTree(child);
+    }
   }, 60_000);
 });
