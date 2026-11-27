@@ -46,6 +46,8 @@ import { followUpsOf } from './followUp';
 import { chatFollowUpIds, conversationItemFor, verdictShown } from './followUpNotice';
 import { giveBackBody, giveBackHeldNote, noCodeOf } from './noCode';
 import { NoCodeBadge, NoCodeBlock } from './TaskNoCode';
+import { TaskPlanBlock } from './TaskPlanBlock';
+import { planWaitOf } from './planDecision';
 import { ContestBadge, ContestBlock } from './TaskContest';
 import { contestOf } from './contest';
 import { TaskCloseDialog } from './TaskCloseDialog';
@@ -1227,6 +1229,7 @@ function TaskDetail({
             'followup',
             <FollowUpBlock task={task} tasks={tasks} team={staff} nameOf={nameOf} now={now} projectId={projectId} chatIds={chatFollowUps} onOpenChat={onOpenChat} onOpenTask={onOpenTask} onChanged={onChanged} />,
           )}
+        {planWaitOf(task) && slot('plan', <TaskPlanBlock projectId={projectId} task={task} nameOf={nameOf} onChanged={onChanged} />)}
         {noCodeOf(task) && slot('nocode', <NoCodeBlock task={task} nameOf={nameOf} note={giveBackNote} />)}
         {contestOf(task) && slot('contest', <ContestBlock task={task} nameOf={nameOf} />)}
         {task.cancelRequest && slot('cancelreq', <CancelRequestBlock request={task.cancelRequest} staffName={who?.name ?? null} nameOf={nameOf} now={now} open={!isClosed(task)} />)}

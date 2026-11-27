@@ -289,6 +289,29 @@ describe('o principal sujo', () => {
     expect(await fs.readFile(path.join(p.dir, 'a.txt'), 'utf8')).toBe('do A\n');
   });
 
+  it('"Aprovar entrega" do dono com a devolução de uma mescla anterior guardada: o clique a descarta (nota), o card segue em Revisão com a junção pedida e nada volta ao responsável (t-52cda9)', async () => {
+    const p = await proj('aprova-descarta-devolucao');
+    const a = await p.start('ana-1', 'A');
+    const ra = await p.deliver(a, { 'a.txt': 'do A\n' });
+    const at = new Date(Date.now() - 60_000).toISOString();
+    const bounce = { id: 'h-merge', at, text: 'a mescla automática falhou: testes vermelhos', reason: 'espera Ana terminar a outra tarefa', auto: true as const, mergeBounce: true as const };
+    const message = { id: 'h-msg', at, text: 'mensagem do dono', reason: 'espera Ana terminar a outra tarefa' };
+    await (p.svc as unknown as { change(pid: string, id: string, fn: (t: Task) => Task): Promise<Task | null> }).change('p', ra.id, (t) => ({ ...t, held: [bounce, message] }));
+    await fs.writeFile(path.join(p.dir, 'a.txt'), 'do dono, sem commit\n'); // a junção espera (principal sujo no arquivo do card): o card fica em Revisão
+
+    const out = await p.svc.update('p', ra.id, { status: 'done' }, true);
+    expect(out?.status).toBe('review');
+    expect(out?.autoMerge).toMatchObject({ byOwner: true });
+    expect(out?.held?.map((m) => m.id)).toEqual(['h-msg']); // só a devolução da mescla sai; a mensagem comum fica
+    expect(p.notes(out!)).toContain('devolução da mescla anterior descartada: o dono aprovou de novo');
+
+    await p.svc.mergesSettled(); // a junção em segundo plano (principal sujo no arquivo do card) já registrou a espera
+    // O funcionário fica livre: a devolução já não existe para ser entregue, e o card continua aprovado em Revisão.
+    await p.svc.kickStaff('p', 'ana-1');
+    expect(p.adjusts.some((x) => x.text.includes('testes vermelhos'))).toBe(false);
+    expect((await p.get(ra.id)).status).toBe('review');
+  });
+
   it('o reinício no meio da espera: um serviço novo continua de onde parou e junta quando limpo', async () => {
     const p = await proj('sujo-reinicio');
     const a = await p.start('ana-1', 'A');

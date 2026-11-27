@@ -53,7 +53,7 @@ import { readCodexThread } from '../chat/codexProcess';
 import { buildClaudeArgs, buildClaudeConsultArgs, capAutonomy } from './ficha';
 import { mcpAccessOfInput, mergeMcpAccess } from './mcpAccess';
 import { greeting, prepareCodexRun, prepareConsultRun, prepareRun, sessionCwd, writeFicha, type LaunchContext } from './launch';
-import { attachThreadId, recordSession, type NewRegisteredSession } from '../sessionsRegistry';
+import { attachThreadId, getRegisteredSession, recordSession, type NewRegisteredSession } from '../sessionsRegistry';
 import { ensureWorktree, worktreeFor, type Worktree } from './worktree';
 // (`Worktree` também é o formato da worktree de card: `{ path, branch }`.)
 import { convertMcps, duplicateMcpNames, isMcpRef } from '../mcpAccessRefs';
@@ -209,7 +209,7 @@ const engineOf = (p: Pick<StaffProfile, 'engine'>) => p.engine ?? 'claude';
  * ficha Codex: se ela é `plan` ou `manual`, fica a dela. Modo desconhecido já chega como `manual` (ver tasks.ts).
  */
 function asEngine(profile: StaffProfile, o: EngineOverride): StaffProfile {
-  const base: StaffProfile = { ...profile, engine: o.engine, model: o.model, effort: o.effort ?? null, ...(o.autonomy && { autonomy: o.autonomy }) };
+  const base: StaffProfile = { ...profile, engine: o.engine, model: o.model || null, effort: o.effort ?? null, ...(o.autonomy && { autonomy: o.autonomy }) };
   if (o.engine === 'claude' && profile.engine === 'codex') {
     const teto = profile.autonomy;
     const autonomy = teto === 'plan' || teto === 'manual' ? teto : atMostAutonomy(atMostAutonomy(o.autonomy ?? 'acceptEdits', teto), 'acceptEdits');
@@ -1314,11 +1314,16 @@ export class StaffService {
     const resume = !!sessionId && !forkFrom;
     const id = resume ? sessionId! : randomUUID();
     const origin = profile.sessions.find((x) => x.id === (forkFrom ?? sessionId));
+    // Retomada: a conversa segue no motor em que abriu (o registro de sessões), não no da ficha. A ficha pode ter trocado de motor com a sessão
+    // aberta, e um `--resume` no motor novo não acha a sessão (falha sem detalhe). Sem registro, ou com o mesmo motor, vale a ficha como antes.
+    const registered = resume && !engineOverride && this.opts.sessionsFile ? await getRegisteredSession(sessionId!, this.opts.sessionsFile).catch(() => null) : null;
+    const via: EngineOverride | undefined =
+      engineOverride ?? (registered && registered.engine !== engineOf(profile) ? { engine: registered.engine, model: origin?.model ?? '' } : undefined);
     // A revisão vale desde a abertura e ao reabrir (a entrada da conversa guarda): a cópia de uma conversa de revisão também não edita.
     const readOnly = reviewOnly || origin?.readOnly === true;
-    // Motor da conversa: o da ficha, ou o secundário (`engineOverride`), montado como se a ficha fosse dele. Só a montagem muda:
+    // Motor da conversa: o da ficha, ou o secundário (`via`), montado como se a ficha fosse dele. Só a montagem muda:
     // o que grava a ficha (selo, JSON) segue o `profile` de verdade.
-    const asRun = engineOverride ? asEngine(profile, engineOverride) : profile;
+    const asRun = via ? asEngine(profile, via) : profile;
     // Revisão no Codex: modo "manual" (sandbox de só leitura), para o modo mostrado e a ficha dizerem o que a conversa faz; o CodexProcess garante a sandbox.
     const runProfile = readOnly && engineOf(asRun) === 'codex' ? { ...asRun, autonomy: atMostAutonomy('manual', asRun.autonomy) } : asRun;
     const codex = runProfile.engine === 'codex';
@@ -1366,8 +1371,8 @@ export class StaffService {
     const effective: StaffProfile = {
       ...runProfile,
       browser,
-      model: engineOverride ? runProfile.model : (origin?.model ?? profile.model ?? profile.lastModel ?? null),
-      effort: engineOverride ? runProfile.effort : (origin?.effort ?? profile.effort ?? profile.lastEffort ?? null),
+      model: via ? runProfile.model : (origin?.model ?? profile.model ?? profile.lastModel ?? null),
+      effort: via ? runProfile.effort : (origin?.effort ?? profile.effort ?? profile.lastEffort ?? null),
     };
     const chosen = (origin?.model || origin?.effort) && { chosen: true };
     if (codexRun) {

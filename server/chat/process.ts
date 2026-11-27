@@ -131,6 +131,8 @@ export interface ChatProcessOptions {
    * manager decide retomar sozinho, e ele precisa registrar a espera de forma síncrona antes de a conversa ser dada como parada.
    */
   onTurnEnd?: (end: TurnEnd) => void;
+  /** Medição acumulada da tarefa, usando o relógio ativo do turno. */
+  onTurnTime?: (elapsed: () => number) => (ms: number) => void;
   /** O processo saiu (`error` com o motivo, se saiu com erro). */
   onExit?: (pid: number | null, error: string | null) => void;
   /**
@@ -588,6 +590,7 @@ export class ChatProcess {
     if (this.budget.active) return;
     this.turnKey = randomUUID().slice(0, 8);
     this.budget.begin(this.clock());
+    this.finishTurnTime = this.opts.onTurnTime?.(() => this.budget.elapsedMs(this.clock()));
     const caps = this.opts.turnCaps?.();
     if (caps) void caps.then((c) => { this.budget.setCaps(c); this.checkTurnCap(); }, () => {});
     this.capTimer = setInterval(() => this.checkTurnCap(), 15_000);
@@ -596,10 +599,14 @@ export class ChatProcess {
 
   /** O turno acabou (ou o processo saiu): para de contar e de conferir. */
   protected endTurnBudget(): void {
+    this.finishTurnTime?.(this.budget.elapsedMs(this.clock()));
+    this.finishTurnTime = undefined;
     this.budget.end();
     if (this.capTimer) clearInterval(this.capTimer);
     this.capTimer = null;
   }
+
+  private finishTurnTime?: (ms: number) => void;
 
   /**
    * Estourou o teto: avisa o manager (que guarda o motivo antes da interrupção), põe o aviso no chat e interrompe como o

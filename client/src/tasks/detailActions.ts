@@ -3,6 +3,7 @@ import { isClosed } from '../../../shared/model';
 import type { MsgKey } from '../i18n';
 import { openFollowUps } from './followUp';
 import { noCodeOf } from './noCode';
+import { planOfOwner } from './planDecision';
 import { canPickReviewer } from './reviewPick';
 import type { ReviewPlan } from './reviewRule';
 
@@ -10,7 +11,7 @@ import type { ReviewPlan } from './reviewRule';
 // quando ela existe é a regra de sempre (a mesma dos botões que estavam espalhados pelo painel).
 
 /** Os cartões do painel a que a faixa leva (o `data-card` do wrapper). */
-export type AskCard = 'permission' | 'nocode' | 'doubt' | 'followup' | 'review';
+export type AskCard = 'permission' | 'plan' | 'nocode' | 'doubt' | 'followup' | 'review';
 
 export interface OwnerAsk {
   card: AskCard;
@@ -35,6 +36,7 @@ interface AskInput {
 export function ownerAsks({ task, hasPermission, plan }: AskInput): OwnerAsk[] {
   const asks: OwnerAsk[] = [];
   if (hasPermission) asks.push({ card: 'permission', reason: 'tasks.askPermission' });
+  if (planOfOwner(task)) asks.push({ card: 'plan', reason: 'tasks.askPlan' });
   const nc = noCodeOf(task);
   if (nc?.to === 'owner') asks.push({ card: 'nocode', reason: 'tasks.askNoCode' });
   if (task.question?.status === 'escalated') asks.push({ card: 'doubt', reason: 'tasks.askDoubt' });
