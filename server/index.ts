@@ -46,6 +46,7 @@ import { createSkill } from './skillCreate';
 import { projectClaudeDir } from './adapters/claude/projects';
 import { ChatClosingError, ChatError, ChatManager, CloseRefusedError, findTranscript } from './chat/manager';
 import { ResumeFile, bootResume, resumeText } from './chat/resume';
+import { sessionLost } from './chat/sessionLost';
 import { platformTaskText } from './chat/items';
 import { AnnotationsField, AnswersField, TaskAnswerBody } from './chat/questions';
 import { touchedFiles } from './chatChanges';
@@ -720,6 +721,8 @@ const tasks = new TaskService({
   holdEngine: (sessionId) => chats.holdEngineStop(sessionId),
   restartCut: (projectId, sessionId) => chats.restartCut(projectId, sessionId),
   setOverride: (sessionId, override) => chats.setOverride(sessionId, override),
+  // A conversa de trabalho perdeu o histórico no motor (sem transcript nem rollout, e sem processo vivo)? Então a retomada abre conversa nova com o contexto do card (ver chat/sessionLost.ts).
+  sessionLost: (sessionId, engine) => sessionLost({ claudeProjectsDir: defaultTranscripts, runDir: path.join(MYCO_HOME, 'run'), alive: (sid) => chats.liveWork(sid) !== null }, sessionId, engine),
   // O limite de cada motor agora (ver taskFallback.ts). Sem leitura, 'unknown': não troca às cegas.
   readLimit: readLimitOf,
   settleLimit: (sessionId) => chats.settledLimit(sessionId),
