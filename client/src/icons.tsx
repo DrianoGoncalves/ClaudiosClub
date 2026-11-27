@@ -288,6 +288,16 @@ export function ClockIcon({ size = 14 }: { size?: number }) {
   );
 }
 
+/** Ampulheta: o card espera uma resposta de outra pessoa (a contestação da revisão aguarda o revisor). */
+export function HourglassIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} aria-hidden="true" {...base}>
+      <path d="M6 3h12M6 21h12" />
+      <path d="M7 3v3.5a5 5 0 0 0 2 4l1.5 1.5-1.5 1.5a5 5 0 0 0-2 4V21M17 3v3.5a5 5 0 0 1-2 4L13.5 12l1.5 1.5a5 5 0 0 1 2 4V21" />
+    </svg>
+  );
+}
+
 /**
  * Terminal preenchido (janela cheia com o >_ vazado): o login do CLI no topo, na cor do semáforo. O >_
  * é furo (evenodd), então mostra o fundo do topo em qualquer tema.
