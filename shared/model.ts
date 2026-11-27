@@ -1344,8 +1344,14 @@ export interface TaskAutoMerge {
   /** Esperando para tentar de novo: o motivo, e quando; `retry` só conta as falhas que se repetem (testes cortados no tempo, falha de git), com teto. Principal sujo num arquivo da mescla e card aberto no caminho esperam sem `retry` e sem teto. */
   wait?: { why: 'open-card' | 'main-dirty' | 'retry'; detail: string; since: string };
   retry?: RetryState;
-  /** A mescla automática parou e só o dono segue (mescla pelo card): o motivo e quando. */
-  stopped?: { detail: string; at: string };
+  /**
+   * A mescla automática parou e só o dono segue (mescla pelo card): o motivo e quando. `code`: o motivo que o Club reavalia no tick e retoma sozinho quando a causa some (`policy`: a política deixou de mandar
+   * a IA concluir; `worktree`: a worktree do card só recebeu merge da base depois da entrega). Sem `code` (parada antiga, ou motivo que não se retoma) é terminal; as antigas dos dois motivos são
+   * reconhecidas pelo texto de `detail`.
+   */
+  stopped?: { detail: string; at: string; code?: 'policy' | 'worktree' };
+  /** A última retomada de uma parada com `code` (`code`, e `sig`: o que a causa era na hora, a parada retomada para `policy`, a ponta da worktree para `worktree`): a mesma causa não retoma outra vez (sem laço). */
+  resumed?: { code: 'policy' | 'worktree'; sig: string; at: string };
   /**
    * O pedido é do DONO ("Aprovar entrega" num card de worktree por card): vale sem veredito de revisão nem a política de conclusão por IA, e a junção que não pôde rodar (principal sujo nos arquivos
    * do card, testes cortados) espera aqui, com o motivo em `wait`, e roda sozinha depois; `verdict` é só o da revisão que havia (pode não existir).
