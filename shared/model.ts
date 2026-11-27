@@ -1782,6 +1782,8 @@ export interface HeldMessage {
   doubt?: true;
   /** Veio de um funcionário ou de uma decisão automática (reprovação da revisão, resposta do gestor, mensagem de outro funcionário), não de você: com o projeto pausado ela espera (ver `ProjectPause`); a sua segue. */
   auto?: true;
+  /** É a devolução da mescla automática (conflito ou teste vermelho, ver `bounceMerge` em server/tasks.ts): vale só para a aprovação que a pediu, e a aprovação seguinte do mesmo card a descarta. */
+  mergeBounce?: true;
 }
 
 /** Pendência de uma tentativa que falhou e vai ser repetida (ver server/retryPolicy.ts): quantas já foram, a próxima, a primeira e o último erro. */
