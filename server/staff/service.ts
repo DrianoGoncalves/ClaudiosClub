@@ -1651,6 +1651,8 @@ export class StaffService {
       managerNames: managers.filter((m): m is StaffProfile => !!m).map((m) => `${m.name} (${m.role})`),
       // A sandbox do Codex só alcança 127.0.0.2: a ficha dele cita esse endereço.
       mycoUrl: profile.engine === 'codex' ? (this.opts.codexUrl ?? this.opts.mycoUrl) : this.opts.mycoUrl,
+      // O MCP da memória pessoal sai da sandbox: o Club pelo loopback, mesmo no Codex (ver memoriaLaunchOf).
+      loopbackUrl: this.opts.mycoUrl,
       runDir: this.opts.runDir,
       claudeConfigFile: this.opts.claudeConfigFile,
       worktree,

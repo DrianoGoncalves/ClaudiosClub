@@ -59,6 +59,8 @@ export interface LaunchContext {
   projectPath: string;
   managerNames: string[];
   mycoUrl: string;
+  /** O Club pelo loopback 127.0.0.1, para os MCP que rodam fora da sandbox (o do Codex também). No Codex, `mycoUrl` é o da sandbox (127.0.0.2): o MCP não o alcança como API. */
+  loopbackUrl?: string;
   /** Onde ficam os arquivos de lançamento (fora do projeto: a config de MCP pode ter segredos). */
   runDir: string;
   claudeConfigFile: string;
@@ -442,15 +444,17 @@ export function sshServersOf(profile: Pick<StaffProfile, 'servers'>, servers: Se
  */
 export function memoriaLaunchOf(
   profile: Pick<StaffProfile, 'id' | 'autonomy' | 'mcpAccess' | 'projectId'>,
-  ctx: Pick<LaunchContext, 'projectPath'> & Partial<Pick<LaunchContext, 'mycoUrl'>>,
+  ctx: Pick<LaunchContext, 'projectPath'> & Partial<Pick<LaunchContext, 'mycoUrl' | 'loopbackUrl'>>,
   readOnly = false,
 ): { info?: MemoriaInfo; server: { command: string; args: string[] } | null } {
   // A conversa de revisão (`readOnly`) também não edita arquivo: a memória dela segue o mesmo caminho do plan, mesmo com a ficha em outra autonomia.
   if (profile.autonomy !== 'plan' && !readOnly) return { server: null };
   const review = readOnly && profile.autonomy !== 'plan';
   if (!codexMcpAccess(profile.mcpAccess, MEMORIA_MCP_NAME, [], null).attached) return { info: { mcp: false, ...(review && { review }) }, server: null };
-  // A memória pessoal entra junto (ver memoriaMcp.ts): só com o endereço do Club; na revisão, só leitura.
-  const pessoal = ctx.mycoUrl ? { api: ctx.mycoUrl, projectId: profile.projectId, readOnly } : undefined;
+  // A memória pessoal entra junto (ver memoriaMcp.ts): o MCP sai da sandbox, então usa o loopback do Club (127.0.0.1), não o da sandbox do Codex;
+  // na revisão, só leitura.
+  const api = ctx.loopbackUrl ?? ctx.mycoUrl;
+  const pessoal = api ? { api, projectId: profile.projectId, readOnly } : undefined;
   return { info: { mcp: true, ...(review && { review }) }, server: memoriaMcpServer({ projectPath: ctx.projectPath, staffId: profile.id, pessoal }) };
 }
 
