@@ -46,6 +46,7 @@ import { createSkill } from './skillCreate';
 import { projectClaudeDir } from './adapters/claude/projects';
 import { ChatClosingError, ChatError, ChatManager, CloseRefusedError, findTranscript } from './chat/manager';
 import { ResumeFile, bootResume, resumeText } from './chat/resume';
+import { sessionLost } from './chat/sessionLost';
 import { platformTaskText } from './chat/items';
 import { AnnotationsField, AnswersField, TaskAnswerBody } from './chat/questions';
 import { touchedFiles } from './chatChanges';
@@ -126,6 +127,7 @@ import { CiService } from './ciStatus';
 import { DeployError, DeployService } from './deploy';
 import { parsePrUrl } from '../shared/ci';
 import { FlowPolicies, publishOf } from './flowPolicy';
+import { TaskBudgets } from './taskBudgets';
 import { deliverToAsker } from './consult/deliver';
 import { ConsultLinks } from './consult/links';
 import { ConsultError, ConsultService } from './consult/service';
@@ -520,6 +522,8 @@ const chats: ChatManager = new ChatManager({
   wakeups,
   retries: turnRetries,
   retryLedger: turnLedger,
+  beforeTaskMessage: (sessionId, retry) => tasks.beforeTaskMessage(sessionId, retry),
+  onTaskTurnTime: (sessionId, elapsed) => tasks.taskTurnTime(sessionId, elapsed),
   inbox: inboxState,
   contextSwitch: async () => (await readConfig()).contextSwitch,
   // Teto por turno (ferramentas e minutos): lido a cada turno, mudança vale sem reiniciar (0 = desligado).
@@ -622,7 +626,7 @@ const readLimitOf = async (engine: 'claude' | 'codex'): Promise<LimitHit | null 
 };
 
 /** Abre uma conversa nova com o funcionário e manda o texto. Sem `force`, confere o consumo antes. Usado pelas tarefas e pelas ações do guia. */
-const sendNewConversation = async (projectId: string, staffId: string, text: string, force: boolean, override?: EngineOverride, reviewOnly = false, place?: Worktree) => {
+const sendNewConversation = async (projectId: string, staffId: string, text: string, force: boolean, override?: EngineOverride, reviewOnly = false, place?: Worktree, beforeFirstMessage?: (sessionId: string) => Promise<void>) => {
   // Lenta (2 s ou mais), escreve no log quanto levou a trava de consumo e quanto levou abrir a conversa (ver stageTimer.ts).
   const timer = new StageTimer(`abrir conversa de ${staffId}`);
   try {
@@ -631,7 +635,7 @@ const sendNewConversation = async (projectId: string, staffId: string, text: str
     timer.stage('consumo');
     if (!force) await staff.checkUsage(projectId, { staffId, ...(override && { engine: override.engine }) });
     timer.stage('abrir');
-    return await chats.send(projectId, null, staffId, platformTaskText(text), undefined, [], [], false, undefined, override, reviewOnly, undefined, place);
+    return await chats.send(projectId, null, staffId, platformTaskText(text), undefined, [], [], false, undefined, override, reviewOnly, undefined, place, beforeFirstMessage);
   } finally {
     timer.finish();
   }
@@ -721,6 +725,8 @@ const tasks = new TaskService({
   holdEngine: (sessionId) => chats.holdEngineStop(sessionId),
   restartCut: (projectId, sessionId) => chats.restartCut(projectId, sessionId),
   setOverride: (sessionId, override) => chats.setOverride(sessionId, override),
+  // A conversa de trabalho perdeu o histórico no motor (sem transcript nem rollout, e sem processo vivo)? Então a retomada abre conversa nova com o contexto do card (ver chat/sessionLost.ts).
+  sessionLost: (sessionId, engine) => sessionLost({ claudeProjectsDir: defaultTranscripts, runDir: path.join(MYCO_HOME, 'run'), alive: (sid) => chats.liveWork(sid) !== null }, sessionId, engine),
   // O limite de cada motor agora (ver taskFallback.ts). Sem leitura, 'unknown': não troca às cegas.
   readLimit: readLimitOf,
   settleLimit: (sessionId) => chats.settledLimit(sessionId),
@@ -754,6 +760,7 @@ const tasks = new TaskService({
   // Versão aberta: só as tarefas dela saem da fila e mesclam (ver server/release.ts). `releases` vem logo abaixo; a pergunta só acontece depois da subida.
   releaseScope: (projectId) => releases.scope(projectId),
   flow: flowPolicies,
+  budgets: new TaskBudgets(path.join(MYCO_HOME, 'task-budgets')),
 });
 // Versão com escopo (ver server/release.ts): o git e o gh sem hooks do projeto e com ambiente controlado, como o MCP de git; push e tag só pelos botões do dono.
 const releaseHooks = path.join(MYCO_HOME, 'run', 'release-nohooks');

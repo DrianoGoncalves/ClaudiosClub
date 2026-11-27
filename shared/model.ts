@@ -763,8 +763,17 @@ export const FLOW_PRESETS: Record<'auto' | 'supervised' | 'manual', FlowGates> =
 export interface FlowPolicy extends FlowGates {
   mode: FlowMode;
   source: 'default' | 'stored';
+  /** Tetos acumulados por tarefa. Campo ausente usa o padrão global, 0 desliga o teto. */
+  taskLimits?: Partial<TaskLimits>;
   /** O dono escolheu a conclusão (um preset, ou `completion` no corpo): só então 'ai' sem revisor vira aviso na caixa. Sempre false na política virtual. */
   completionChosen: boolean;
+}
+
+export interface TaskLimits {
+  conversations: number;
+  minutes: number;
+  retries: number;
+  rejections: number;
 }
 
 /** Quantos arquivos do commit e quantos deixados de fora uma tarefa guarda (`TaskCommit.files` e `left`); o resto só entra na contagem da nota. */
@@ -1773,6 +1782,8 @@ export interface HeldMessage {
   doubt?: true;
   /** Veio de um funcionário ou de uma decisão automática (reprovação da revisão, resposta do gestor, mensagem de outro funcionário), não de você: com o projeto pausado ela espera (ver `ProjectPause`); a sua segue. */
   auto?: true;
+  /** É a devolução da mescla automática (conflito ou teste vermelho, ver `bounceMerge` em server/tasks.ts): vale só para a aprovação que a pediu, e a aprovação seguinte do mesmo card a descarta. */
+  mergeBounce?: true;
 }
 
 /** Pendência de uma tentativa que falhou e vai ser repetida (ver server/retryPolicy.ts): quantas já foram, a próxima, a primeira e o último erro. */
@@ -1948,6 +1959,11 @@ export interface TestRun {
   timedOut?: boolean;
   /** O tempo-limite que valia, em ms; vem junto com `timedOut`. */
   limitMs?: number;
+  /**
+   * O vitest imprimiu o resumo final sem falhas e o processo não saiu: foi encerrado pelo Club e a rodada vale pelo resumo (`ok` true, sem `timedOut` nem `exitCode`).
+   * Ausente = o comando saiu sozinho.
+   */
+  endedAfterSummary?: boolean;
   /** O código de saída do comando (ausente se ele foi morto por sinal ou nem abriu). */
   exitCode?: number;
   /** As linhas "Tests" do vitest: quantos testes passaram, falharam e o total; ausente se a saída não é a do vitest. */
