@@ -1079,15 +1079,20 @@ export function systemPrompt(p: StaffProfile, ctx: FichaContext, ficha: string, 
     `Se avisarem que a ficha foi atualizada, releia ${ctx.fichaPath}: vale a versão do arquivo.`,
     '',
     // Memória pessoal antes da ficha: o estilo de comunicação (última seção da ficha) fica no fim do prompt.
-    ...(personal ? [personalMemorySection(personal), ''] : []),
+    ...(personal ? [personalMemorySection(personal, `${ctx.mycoUrl}/api/projects/${p.projectId}`), ''] : []),
     ficha.trim(),
   ].join('\n');
 }
 
-/** A memória pessoal no prompt: o texto atual (null/vazio = ainda não tem) e se esta conversa pode gravar (o MCP `myco-memoria` está nela). */
+/**
+ * Como esta conversa mexe na memória pessoal: `mcp` (plan: pelo `myco-memoria`), `api` (outras autonomias: pela rota da conversa, com o token),
+ * `read` (revisão, ou sem Club: só lê).
+ */
+export type PersonalAccess = 'mcp' | 'api' | 'read';
+/** A memória pessoal no prompt: o texto atual (null/vazio = ainda não tem) e como esta conversa grava. */
 export interface PersonalSection {
   text: string | null;
-  canWrite: boolean;
+  access: PersonalAccess;
 }
 
 /** O aviso da abertura: o índice da memória passa do teto (ver memory-cap.mjs). Só no prompt, ao lado de "leia a memória" (ver `systemPrompt`). */
@@ -1102,11 +1107,13 @@ function memoryOverLine(ctx: FichaContext, size: { bytes: number; lines: number 
  * é dele: o que vai nela e o que não vai (o que é só do projeto fica na memória do projeto; segredo fica no cofre) aparece sempre, mesmo vazia.
  * Gravar só onde o MCP `myco-memoria` entra (`canWrite`); nas outras, leitura, e o que valer guardar vai ao usuário ou à memória do projeto.
  */
-function personalMemorySection({ text, canWrite }: PersonalSection): string {
+function personalMemorySection({ text, access }: PersonalSection, api: string): string {
   const body = text?.trim() ? text.trim() : '(ainda vazia)';
-  const write = canWrite
-    ? 'Para gravar, use o MCP `myco-memoria`: `memoria_pessoal_ler` (a versão atual e a `revision`), `memoria_pessoal_incluir` (soma o texto ao fim, sem revisão) e `memoria_pessoal_substituir` (troca o texto inteiro; mande a `revision` que leu, e se ela não for a atual, leia de novo).'
-    : 'Nesta conversa ela é só para leitura: se achar algo que vale guardar, conte ao usuário, ou leve para a memória do projeto.';
+  const write = {
+    mcp: 'Para gravar, use o MCP `myco-memoria`: `memoria_pessoal_ler` (a versão atual e a `revision`), `memoria_pessoal_incluir` (soma o texto ao fim, sem revisão) e `memoria_pessoal_substituir` (troca o texto inteiro; mande a `revision` que leu, e se ela não for a atual, leia de novo).',
+    api: `Para gravar, use a API da sua conversa (o token já está em $MYCO_TOKEN): GET ${api}/personal-memory devolve a versão atual e a \`revision\`; POST ${api}/personal-memory com os cabeçalhos \`x-myco: 1\` e \`x-myco-token: $MYCO_TOKEN\` e {"op": "append", "text": "<o texto>"} soma ao fim, ou {"op": "replace", "text": "<o texto inteiro>", "revision": "<a que você leu>"} troca tudo (409: a memória mudou, leia de novo). Não grave o arquivo da memória pessoal no disco.`,
+    read: 'Nesta conversa ela é só para leitura: se achar algo que vale guardar, conte ao usuário, ou leve para a memória do projeto.',
+  }[access];
   return [
     '## Memória pessoal (sua, vale em todos os projetos em que você trabalha)',
     'Guarde aqui o que vale levar de um projeto para outro: aprendizado reaproveitável (como resolver algo que volta em outros projetos), preferências do dono (jeito de ele querer as coisas) e o seu jeito de trabalhar. Não guarde o que é só deste projeto (isso fica na memória do projeto). Senha, chave, token ou qualquer credencial não entra em nenhuma memória: o que for segredo fica no cofre do Claudio’s Club.',

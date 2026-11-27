@@ -96,7 +96,7 @@ import {
 } from './projectFiles';
 import { openEditorRoute } from './openInEditor';
 import { openProjectTerminalRoute } from './openProjectTerminal';
-import { actingStaff, requesterSessionOf, SANDBOX_HOST, SessionTokens, type Caller } from './callers';
+import { actingStaff, personalAccessError, requesterSessionOf, SANDBOX_HOST, SessionTokens, type Caller } from './callers';
 import { isUnverifiedOrigin, staffOrigin, type OriginDeps } from './chat/origin';
 import { RequesterAskLimiter } from './chat/requesterAsk';
 import { gate, refusalLine } from './gate';
@@ -1122,9 +1122,10 @@ function actorOf(caller: Caller | null, declared: string | undefined): string | 
  * A pessoa da ficha dona do token (a conversa de quem chama). Sem token de funcionário com ficha, ou de outro projeto, 403: quem chama não
  * escolhe ficha, pessoa nem arquivo. A ficha sem personId ganha um só para ela (ver `personOf`).
  */
-async function ownPerson(projectId: string, caller: Caller | null): Promise<{ personId: string }> {
+async function ownPerson(projectId: string, caller: Caller | null, write: boolean): Promise<{ personId: string }> {
+  const refused = personalAccessError(caller, projectId, write);
+  if (refused) throw new Forbidden(refused);
   if (!caller?.staffId) throw new Forbidden('só um funcionário, com o token da conversa dele (x-myco-token), mexe na própria memória pessoal');
-  if (caller.projectId !== projectId) throw new Forbidden('a memória pessoal é a da ficha da sua conversa, no projeto dela');
   const who = await staff.personOf(projectId, caller.staffId);
   if (!who) throw new BadRequest('a sua ficha não existe mais neste projeto');
   return who;
@@ -1428,12 +1429,12 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   ],
   // Memória pessoal pela própria conversa (o MCP `myco-memoria`, com o token da conversa): a pessoa é a da ficha dona do token. Só o dono dela edita;
   // a consulta (sem token) e a outra ficha levam 403. Depois de gravar, as conversas dessa pessoa reabrem com a memória nova.
-  ['GET', new RegExp(`^/api/projects/${ID}/personal-memory$`), async ({ params: [pid], caller }) => readPersonMemoryVersion((await ownPerson(pid!, caller)).personId)],
+  ['GET', new RegExp(`^/api/projects/${ID}/personal-memory$`), async ({ params: [pid], caller }) => readPersonMemoryVersion((await ownPerson(pid!, caller, false)).personId)],
   [
     'POST',
     new RegExp(`^/api/projects/${ID}/personal-memory$`),
     async ({ params: [pid], body, caller }) => {
-      const { personId } = await ownPerson(pid!, caller);
+      const { personId } = await ownPerson(pid!, caller, true);
       const saved = await editPersonMemory(personId, parsePersonalEdit(body));
       chats.personChanged(await staff.sessionsOfPerson(personId));
       return { text: saved.text, status: saved.status, revision: saved.revision };

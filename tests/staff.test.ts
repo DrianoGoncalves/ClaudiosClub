@@ -477,7 +477,7 @@ describe('estilo de comunicação', () => {
   it('prompt de sistema: memória pessoal antes da ficha; o estilo, última seção da ficha, fica por último', () => {
     const p = profile({ personality: 'yoda' });
     const ficha = renderFicha(p, ctx);
-    const sys = systemPrompt(p, ctx, ficha, { text: 'Ana prefere respostas curtas.', canWrite: false });
+    const sys = systemPrompt(p, ctx, ficha, { text: 'Ana prefere respostas curtas.', access: 'read' });
     expect(sys.indexOf('## Memória pessoal')).toBeGreaterThan(-1);
     expect(sys.indexOf('## Memória pessoal')).toBeLessThan(sys.indexOf(ficha.trim()));
     expect(sys.trimEnd().endsWith(personalitySection('yoda'))).toBe(true);

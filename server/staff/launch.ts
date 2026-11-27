@@ -32,14 +32,22 @@ import { hasGuide } from '../projectGuide';
 import { readConsultGuide } from './consultGuide';
 import { ensureMemory, fichaFile, historyDir, memoryFile, profileFile, staffDir, writeAtomic } from './store';
 import { readPersonMemory } from './personalMemory';
+import type { PersonalAccess } from './ficha';
 
 /**
  * A memória pessoal para o prompt: o texto da pessoa (sem personId, ainda não tem: vazia) e se a conversa pode gravar. Só a conversa
  * que não é de consulta chama isto (a consulta usa o próprio prompt, sem memória pessoal).
  */
-async function personalOf(profile: Pick<StaffProfile, 'personId'>, canWrite: boolean): Promise<PersonalSection> {
+async function personalOf(profile: Pick<StaffProfile, 'personId'>, access: PersonalAccess): Promise<PersonalSection> {
   const text = profile.personId ? (await readPersonMemory(profile.personId)).text : null;
-  return { text, canWrite };
+  return { text, access };
+}
+
+/** Como a conversa grava a pessoal: plan pelo MCP (se ele entrou); fora do plan, pela API com o token; na revisão ou sem o Club, só leitura. */
+function personalAccessOf(readOnly: boolean, mcp: boolean, mycoUrl: string | undefined): PersonalAccess {
+  if (readOnly) return 'read';
+  if (mcp) return 'mcp';
+  return mycoUrl ? 'api' : 'read';
 }
 import type { Worktree } from './worktree';
 
@@ -169,7 +177,7 @@ export async function prepareRun(profile: StaffProfile, ctx: LaunchContext, sess
   const fichaCtx = await writeFicha(profile, await withCwdSkills(ctx, cwd, away), away, { ssh: ssh.info, cleanBrowser: clean.info, memoria: memoria.info, git: git.info, tarefa: tarefa.info });
   const systemPromptFile = path.join(dir, 'system.md');
   // Memória pessoal: só no system.md desta execução (fora do .md da ficha, que vai para o git do projeto).
-  const personal = await personalOf(profile, memoria.server !== null && !readOnly);
+  const personal = await personalOf(profile, personalAccessOf(readOnly, memoria.server !== null, ctx.mycoUrl));
   await writeAtomic(systemPromptFile, systemPrompt(profile, fichaCtx, renderFicha(profile, fichaCtx), personal));
   // FTP: as conexões da ficha que existem e têm senha (ctx.servers já vem filtrado assim).
   const ftpServers = ftpServersOf(profile, ctx.servers);
@@ -579,7 +587,8 @@ export async function prepareCodexRun(profile: StaffProfile, ctx: LaunchContext,
   if (ssh.server) sshMcp = { ...ssh.server, cwd: ROOT, ...(ssh.enabledTools ? { enabledTools: ssh.enabledTools } : {}) };
   // Memória da própria ficha: em plan (e na revisão) a sandbox é de só leitura e não aceita exceção por caminho, então o MCP (fora dela) é a porta de escrita.
   const memoria = memoriaLaunchOf(profile, ctx, readOnly);
-  const memoriaMcp: CodexMcpServer | null = memoria.server ? { ...memoria.server, cwd: ROOT } : null;
+  // O token da conversa chega ao MCP pelo nome da variável (MYCO_TOKEN herdada do Codex), nunca pelo valor na configuração.
+  const memoriaMcp: CodexMcpServer | null = memoria.server ? { ...memoria.server, cwd: ROOT, envVars: ['MYCO_TOKEN'] } : null;
   // Git: na sandbox o `.git` é só leitura e não há rede, então commit, push e PR vão por este MCP, fora dela (ver gitLaunchOf). A cópia do pacote e a política ficam em run/<sessão>.
   const git = await gitLaunchOf(profile, ctx, cwd, path.join(ctx.runDir, sessionId), readOnly);
   const gitMcp: CodexMcpServer | null = git.server ? { ...git.server, cwd: ROOT, ...(git.enabledTools ? { enabledTools: git.enabledTools } : {}) } : null;
@@ -652,7 +661,7 @@ export async function prepareCodexRun(profile: StaffProfile, ctx: LaunchContext,
       return null;
     });
   return {
-    instructions: systemPrompt(profile, fichaCtx, renderFicha(profile, fichaCtx), await personalOf(profile, memoria.server !== null && !readOnly)),
+    instructions: systemPrompt(profile, fichaCtx, renderFicha(profile, fichaCtx), await personalOf(profile, personalAccessOf(readOnly, memoria.server !== null, ctx.mycoUrl))),
     writableRoots: away ? [staffDir(ctx.projectPath)] : [],
     readOnlyPaths: [
       profileFile(ctx.projectPath, profile.id),
