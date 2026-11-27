@@ -210,6 +210,8 @@ export interface ChatManagerOptions {
   now?: () => number;
   /** Teto por turno (ferramentas e minutos), lido a cada turno que começa (ver turnCap.ts); sem ele, sem teto. */
   turnCaps?: () => Promise<TurnCaps>;
+  beforeTaskMessage?: (sessionId: string, retry?: boolean) => Promise<void>;
+  onTaskTurnTime?: (sessionId: string, elapsed: () => number) => (ms: number) => void;
 }
 
 export class ChatError extends Error {}
@@ -342,6 +344,7 @@ type DeliverRest = [
   reviewOnly?: boolean,
   consult?: ConsultStamp,
   place?: Worktree,
+  beforeFirstMessage?: (sessionId: string) => Promise<void>,
 ];
 
 /** Conversas abertas pelo Claudio’s Club, uma por sessão (= funcionário). */
@@ -685,8 +688,9 @@ export class ChatManager {
     reviewOnly = false,
     consult?: ConsultStamp,
     place?: Worktree,
+    beforeFirstMessage?: (sessionId: string) => Promise<void>,
   ): Promise<string> {
-    return this.deliver(projectId, sessionId, staffId, text, priority, images, files, delegated, false, origin, engineOverride, undefined, reviewOnly, consult, place);
+    return this.deliver(projectId, sessionId, staffId, text, priority, images, files, delegated, false, origin, engineOverride, undefined, reviewOnly, consult, place, beforeFirstMessage);
   }
 
   /**
@@ -717,6 +721,7 @@ export class ChatManager {
     const still = () => !!this.opts.retries?.current(p) && (this.retryGen.get(p.sessionId) ?? 0) === gen;
     if (!still()) throw new ChatError('a retomada foi cancelada');
     if (this.isBusy(p.sessionId)) return;
+    await this.opts.beforeTaskMessage?.(p.sessionId, true);
     await this.deliver(p.projectId, p.sessionId, p.staffId, p.text ?? RETRY_TEXT, undefined, [], [], this.delegated.has(p.sessionId), true, undefined, undefined, still);
   }
 
@@ -726,6 +731,7 @@ export class ChatManager {
    */
   async resumeChat(entry: ResumeEntry): Promise<void> {
     try {
+      await this.opts.beforeTaskMessage?.(entry.sessionId, true);
       const sid = await this.deliver(entry.projectId, entry.sessionId, entry.staffId, resumeText(entry.hadPending), undefined, [], [], false, true);
       this.chats.get(sid)?.addNotice('Retomada após o reinício do Claudio’s Club.');
       // O turno já voltou por aqui: a retomada por falha passageira que ainda estivesse marcada mandaria um segundo "continue".
@@ -845,10 +851,12 @@ export class ChatManager {
     reviewOnly = false,
     consult?: ConsultStamp,
     place?: Worktree,
+    beforeFirstMessage?: (sessionId: string) => Promise<void>,
   ): Promise<string> {
     this.assertOpen();
     // Antes de qualquer mudança de estado (a retomada abaixo, o que `ensure` abre): a conversa aberta de outro projeto não é desta chamada.
     this.assertSameProject(projectId, sessionId);
+    if (sessionId) await this.opts.beforeTaskMessage?.(sessionId);
     // Mensagem que não é da plataforma abre turno original novo: a retomada em voo (decidindo, ou no meio do envio) deixa de valer já, de forma
     // síncrona. A pendência e o orçamento só saem quando a mensagem entra (abaixo): se a conversa não abrir, a retomada marcada segue valendo.
     if (!auto && sessionId) this.voidRetry(sessionId);
@@ -876,6 +884,16 @@ export class ChatManager {
     const used = chat.contextUsed;
     const big = used !== null && used >= NOTICE_AT ? contextNotice(used, chat.model, CONTEXT_NOTICE, chat.fast) : null;
     const boost = await this.applyBoost(chat);
+    if (beforeFirstMessage) {
+      try {
+        await beforeFirstMessage(chat.sessionId);
+      } catch (err) {
+        await this.closeIdle((c) => c.sessionId === chat.sessionId).catch(() => {});
+        throw err;
+      }
+    } else if (sessionId) {
+      await this.opts.beforeTaskMessage?.(sessionId);
+    }
     // Último passo assíncrono: daqui até o `send` nada espera, então a conferência vale para a escrita.
     if (guard && !guard()) throw new ChatError('a retomada foi cancelada');
     // "continue" e despertador são da plataforma, mesmo na conversa delegada: só a mensagem do colega leva a marca.
@@ -1817,6 +1835,7 @@ export class ChatManager {
       },
       onCommands: (commands) => this.commands.set(projectId, commands),
       turnCaps: this.opts.turnCaps,
+      onTurnTime: this.opts.onTaskTurnTime && ((elapsed) => this.opts.onTaskTurnTime!(spawn.sessionId, elapsed)),
       onTurnCap: (hit) => this.turnCapped(spawn.sessionId, hit),
       onAsk: (requestId, questions) => this.opts.onAsk?.(spawn.sessionId, requestId, questions),
       // O Codex não tem ExitPlanMode (a sandbox decide): o gancho só dispara no Claude, e `onPlan` confere o motor da conversa de novo.
