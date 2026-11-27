@@ -1,9 +1,9 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { isAlive } from '../server/chat/registry';
-import { formatLimit, runTests, singleVitestRun, summaryNote, TEST_TIMEOUT_MS, timeoutNote } from '../server/taskCode';
+import { formatLimit, runTests, singleVitestRun, spawnTests, summaryNote, TEST_TIMEOUT_MS, timeoutNote } from '../server/taskCode';
 import { removeTemp } from './support/tmp';
 
 // t-686f25: `runTests` com `shell: true` no Windows. O `child.kill()` mata só o `cmd`; o vitest (neto) segue, segura os pipes e o `close` só
@@ -28,7 +28,11 @@ beforeAll(async () => {
     path.join(dir, 'resumo-tarde.js'),
     "console.log(process.pid); for (const l of process.argv.slice(2)) console.log(l); setTimeout(() => console.log('segunda etapa começou'), 600); setInterval(() => {}, 1000);\n",
   );
-  await fs.writeFile(path.join(dir, 'resumo-sai.js'),"for (const l of process.argv.slice(2)) console.log(l); process.exitCode = 1;\n");
+  await fs.writeFile(
+    path.join(dir, 'resumo-fecha.js'),
+    "console.log(process.pid); for (const l of process.argv.slice(2)) console.log(l); setTimeout(() => { console.error('close timed out after 10000ms'); console.error('Tests closed successfully but something prevents Vite server from exiting'); console.error('You can try to identify the cause by enabling \"hanging-process\" reporter.'); }, 300); setInterval(() => {}, 1000);\n",
+  );
+  await fs.writeFile(path.join(dir, 'resumo-sai.js'), "for (const l of process.argv.slice(2)) console.log(l); process.exitCode = 1;\n");
 });
 afterAll(() => removeTemp(dir));
 
@@ -81,7 +85,8 @@ const sumario = (...lines: string[]) => lines.join(' ');
 describe('runTests: processo que não sai depois do resumo', () => {
   const run = async (args: string, limit: number, grace: number, script = 'resumo.js') => {
     const started = Date.now();
-    const r = await runTests(dir, `"${process.execPath}" ${script} ${args}`, limit, undefined, undefined, undefined, grace);
+    // `spawnTests` direto: o processo falso (`node resumo.js`) não está na lista de permissão de `runTests` (só vitest), e aqui o que se prova é a mecânica da folga.
+    const r = await spawnTests(dir, `"${process.execPath}" ${script} ${args}`, limit, null, undefined, grace);
     const pid = Number(r.output.split(/\s/)[0]);
     try {
       expect(await gone(pid), 'a árvore devia ter saído').toBe(true);
@@ -123,9 +128,35 @@ describe('runTests: processo que não sai depois do resumo', () => {
   }, 60_000);
 
   it('o comando que sai sozinho depois do resumo limpo segue o código dele (a folga não entra)', async () => {
-    const r = await runTests(dir, `"${process.execPath}" resumo-sai.js ${sumario(...GREEN)}`, 60_000, undefined, undefined, undefined, 500);
+    const r = await spawnTests(dir, `"${process.execPath}" resumo-sai.js ${sumario(...GREEN)}`, 60_000, null, undefined, 500);
     expect(r).toMatchObject({ ok: false, exitCode: 1 });
     expect(r.endedAfterSummary).toBeUndefined();
+  }, 60_000);
+
+  it('R1 (rodada 2): `runTests` só dá a folga a vitest; resumo verde de outro executável (node, aqui) segue cortado no limite', async () => {
+    const r = await runTests(dir, `"${process.execPath}" resumo.js ${sumario(...GREEN)}`, 3000, undefined, undefined, undefined, 500);
+    expect(r).toMatchObject({ ok: false, timedOut: true, limitMs: 3000 });
+    expect(r.endedAfterSummary).toBeUndefined();
+    const pid = Number(r.output.split(/\s/)[0]);
+    try {
+      expect(await gone(pid)).toBe(true);
+    } finally {
+      if (isAlive(pid)) process.kill(pid, 'SIGKILL');
+    }
+  }, 60_000);
+
+  it('avisos de fechamento do vitest depois do resumo (close timed out, something prevents Vite...) não cancelam a folga e vão para o log', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { r } = await run(sumario(...GREEN), 60_000, 1500, 'resumo-fecha.js');
+      expect(r).toMatchObject({ ok: true, endedAfterSummary: true });
+      expect(r.output).toContain('close timed out after 10000ms');
+      const logged = warn.mock.calls.map((c) => String(c[0])).join('\n');
+      expect(logged).toContain('close timed out after 10000ms');
+      expect(logged).toContain('something prevents Vite server from exiting');
+    } finally {
+      warn.mockRestore();
+    }
   }, 60_000);
 
   it('comando encadeado (resumo verde, e a segunda etapa fica viva e em silêncio): não vale pelo resumo, a folga não entra', async () => {
@@ -157,7 +188,7 @@ describe('runTests: processo que não sai depois do resumo', () => {
   }, 60_000);
 
   it('comando de outro projeto (saída que não é do vitest) não muda: sem resumo, nada de folga', async () => {
-    const r = await runTests(dir, `"${process.execPath}" longo.js`, 3000, undefined, undefined, undefined, 500);
+    const r = await spawnTests(dir, `"${process.execPath}" longo.js`, 3000, null, undefined, 500);
     expect(r).toMatchObject({ ok: false, timedOut: true });
   }, 60_000);
 });
@@ -181,8 +212,18 @@ describe('singleVitestRun (t-8559f1 R1): a folga só vale para UMA chamada do vi
     expect(await ok({ test: 'vitest' }, 'npm test -- tests/a.test.ts')).toBe(true);
     expect(await ok({ unit: 'npx vitest run --maxWorkers=2' }, 'npm run unit')).toBe(true);
     expect(await ok(null, 'npx vitest related server/a.ts --run --maxWorkers=2')).toBe(true);
-    expect(await ok(null, 'node run.js "3 passed | 1 skipped"')).toBe(true); // `|` entre aspas é argumento
+    expect(await ok(null, 'vitest run "3 passed | 1 skipped"')).toBe(true); // `|` entre aspas é argumento
+    expect(await ok(null, 'npx --no-install vitest run')).toBe(true);
+    expect(await ok(null, './node_modules/.bin/vitest run')).toBe(true);
+    expect(await ok(null, 'node_modules\\.bin\\vitest.cmd related a.ts --run')).toBe(true);
   });
+
+  it.each(['pnpm test', 'pnpm run test', 'yarn test', 'bun run test', 'make test', 'node scripts/test.mjs', 'node run.js "3 passed | 1 skipped"', 'composer test', 'vendor\\bin\\phpunit', 'npx vitestx run', 'npx jest'])(
+    'não vale (fora da lista de permissão, mesmo com package.json "vitest run"): %s',
+    async (command) => {
+      expect(await ok({ test: 'vitest run' }, command)).toBe(false);
+    },
+  );
 
   it.each([
     ['encadeado com &&', { test: 'vitest run && tsc --noEmit' }, 'npm test'],

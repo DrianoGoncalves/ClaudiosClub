@@ -493,21 +493,24 @@ export function runTests(dir: string, command: string, timeoutMs = TEST_TIMEOUT_
 const SHELL_CHAIN = /[&|;`\r\n]|\$\(/;
 const outsideQuotes = (s: string) => s.replace(/"[^"]*"|'[^']*'/g, '""');
 const NPM_SCRIPT = /^npm(?:\.cmd)?\s+(?:(?:run|run-script)\s+([\w:.-]+)|(test|t|tst))(?=\s|$)/;
-const VITEST_SCRIPT = /^(?:npx\s+)?vitest(?:\s|$)/;
+/** Lista de permissão: `vitest …`, `npx vitest …` (com `--no-install`/`-y`) ou o binário do projeto (`node_modules/.bin/vitest`). Qualquer outro executável (pnpm, yarn, bun, make, node script) esconde etapas que não vemos. */
+const VITEST_CALL = /^(?:npx(?:\s+(?:--no-install|--yes|-y))*\s+)?(?:\.?[\\/])?(?:node_modules[\\/]\.bin[\\/])?vitest(?:\.cmd)?(?=\s|$)/;
 
 /**
- * O comando é UMA chamada só? Sem `&&`/`||`/`;`/`|` fora de aspas e, se for `npm test` / `npm run X`, com o script do `package.json` sendo um `vitest …` sozinho e sem `pre`/`post` dele
- * (o npm os roda antes e depois). Só então o resumo do vitest é o fim do comando e a folga pode valer; do contrário (`vitest run && tsc`, `posttest`, duas rodadas) segue o comportamento
- * de antes. Dúvida (script ilegível, comando que não reconheço) é não.
+ * O comando é UMA chamada do vitest, e só ela? Lista de permissão (fail closed): o comando direto tem de ser `vitest`/`npx vitest`/o binário em `node_modules/.bin`, e o `npm test` / `npm run X`
+ * só vale com o script do `package.json` sendo um `vitest …` sozinho e sem `pre`/`post` dele (o npm os roda antes e depois); nem o comando nem o script têm `&&`/`||`/`;`/`|` fora de aspas.
+ * Só então o resumo do vitest é o fim do comando e a folga pode valer; do contrário (`vitest run && tsc`, `posttest`, duas rodadas, `pnpm test`, `make test`, `node scripts/test.mjs`) segue o
+ * comportamento de antes. Dúvida (script ilegível, executável que não reconheço) é não.
  */
 export async function singleVitestRun(dir: string, command: string): Promise<boolean> {
-  if (SHELL_CHAIN.test(outsideQuotes(command))) return false;
-  const npm = NPM_SCRIPT.exec(command.trim());
-  if (!npm) return !/^npm(?:\.cmd)?\b/.test(command.trim());
+  const cmd = command.trim();
+  if (SHELL_CHAIN.test(outsideQuotes(cmd))) return false;
+  const npm = NPM_SCRIPT.exec(cmd);
+  if (!npm) return VITEST_CALL.test(cmd);
   const name = npm[1] ?? 'test';
   const scripts = (await readJson(path.join(dir, 'package.json')))?.scripts as Record<string, unknown> | undefined;
   const script = scripts?.[name];
-  if (typeof script !== 'string' || SHELL_CHAIN.test(outsideQuotes(script)) || !VITEST_SCRIPT.test(script.trim())) return false;
+  if (typeof script !== 'string' || SHELL_CHAIN.test(outsideQuotes(script)) || !VITEST_CALL.test(script.trim())) return false;
   return !(`pre${name}` in scripts!) && !(`post${name}` in scripts!);
 }
 
@@ -525,9 +528,10 @@ export function summaryNote(graceMs: number): string {
 
 /**
  * `held`: a chave da trava da fila que esta execução segura; vai no ambiente dela (ver `HEAVY_HELD_ENV`). `signal`: abortado com a rodada em andamento, a árvore de processos sai e a rodada volta com
- * `aborted` (e `ok: false`); abortado antes de rodar, não roda (ver `withHeavyLock`).
+ * `aborted` (e `ok: false`); abortado antes de rodar, não roda (ver `withHeavyLock`). `graceMs`: a folga pós-resumo (null = sem folga); quem decide é `runTests` (`singleVitestRun`).
+ * Exportada só para os testes da folga, que precisam de um processo falso que imprime o resumo: nada em produção chama sem passar por `runTests`.
  */
-function spawnTests(dir: string, command: string, timeoutMs: number, held: string | null, signal?: AbortSignal, graceMs: number | null = SUMMARY_GRACE_MS): Promise<TestRun> {
+export function spawnTests(dir: string, command: string, timeoutMs: number, held: string | null, signal?: AbortSignal, graceMs: number | null = SUMMARY_GRACE_MS): Promise<TestRun> {
   const started = Date.now();
   return new Promise((resolve) => {
     let out = '';
@@ -543,12 +547,13 @@ function spawnTests(dir: string, command: string, timeoutMs: number, held: strin
       scan.feed(text, stream);
       // O resumo inteiro já saiu: o processo tem `graceMs` para sair. Ao fim da folga o resumo é relido (erro tardio, de outro fluxo, ainda derruba).
       // Saída nova depois da linha "Duration" (outra etapa, `posttest`, outra rodada) cancela a folga: o resumo não era o fim do comando.
-      if (grace && scan.outputAfterSummary()) clearTimeout(grace);
+      if (grace && scan.lateLines()) clearTimeout(grace);
       if (graceMs !== null && !grace && scan.summarySeen()) {
         grace = setTimeout(() => {
           if (!scan.greenSummary()) return;
           lingered = true;
-          console.warn(`[testes] o processo não saiu ${graceMs} ms depois do resumo limpo do vitest; árvore encerrada (algum teste deixa handle aberto): ${command} em ${dir}`);
+          const notes = scan.teardownNotes();
+          console.warn(`[testes] o processo não saiu ${graceMs} ms depois do resumo limpo do vitest; árvore encerrada (algum teste deixa handle aberto): ${command} em ${dir}${notes.length ? `; avisos do vitest: ${notes.join(' | ')}` : ''}`);
           stop();
         }, graceMs);
       }

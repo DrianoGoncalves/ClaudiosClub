@@ -162,6 +162,21 @@ describe('TestScan.greenSummary (t-8559f1): só o resumo final limpo e coerente 
     expect(scan.greenSummary()).toBe(false);
   });
 
+  it('os avisos de fechamento do vitest depois do resumo não contam como saída de outra etapa (e ficam guardados para o log)', () => {
+    const teardown =
+      'close timed out after 10000ms\nTests closed successfully but something prevents Vite server from exiting\n\u001b[2mYou can try to identify the cause by enabling "hanging-process" reporter.\u001b[22m\n';
+    const scan = read(green);
+    scan.feed(teardown, 1);
+    expect(scan.lateLines()).toBe(false);
+    expect(scan.outputAfterSummary()).toBe(false);
+    expect(scan.greenSummary()).toBe(true);
+    expect(scan.teardownNotes()).toHaveLength(3);
+    expect(scan.teardownNotes()[0]).toBe('close timed out after 10000ms');
+    // sem quebra de linha no fim também vale; o aviso mais outra linha qualquer não
+    expect(read(green + 'close timed out after 10000ms').greenSummary()).toBe(true);
+    expect(read(green + teardown + 'tsc --noEmit\n').greenSummary()).toBe(false);
+  });
+
   it('Unhandled Errors em stderr, mesmo depois do resumo, derruba', () => {
     const scan = read(green);
     expect(scan.greenSummary()).toBe(true);
