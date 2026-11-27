@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { acquire, currentHolder, release } from '../scripts/hooks/heavy-lock.mjs';
+import { isAlive } from '../server/chat/registry';
 import type { DeliveryProofs, Engine, ProofFailure, StaffProfile, TestRun } from '../shared/model';
 import { FAILURES_MAX, PROOFS_BUDGET_MS, RELATED_MAX, generateProofs, normalizeChanged, proofBaseSha, proofsBlock, readProofConfig, testsPlan, typecheckPlan, unavailableProofs, type RunFn } from '../server/deliveryProofs';
 import { HeavyAbortedError, withHeavyLock } from '../server/heavyQueue';
@@ -586,7 +587,7 @@ describe('a fila de validação pesada: quem desiste da vez não roda depois', (
 
   it('`runTests` com o comando em andamento: o sinal mata a árvore de processos e a rodada volta `aborted` (não é falha de teste)', async () => {
     const dir = await dirOf('fila-roda');
-    await write(dir, 'longo.js', 'setTimeout(() => {}, 60000);');
+    await write(dir, 'longo.js', 'console.log(process.pid); setTimeout(() => {}, 60000);');
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 700);
     const started = Date.now();
@@ -594,6 +595,11 @@ describe('a fila de validação pesada: quem desiste da vez não roda depois', (
     expect(Date.now() - started).toBeLessThan(30_000);
     expect(out).toMatchObject({ ok: false, aborted: true });
     expect(out.timedOut).toBeUndefined();
+    // O aborto leva o node que o teste abriu: o pid é a primeira linha da saída, e ele não pode ficar vivo.
+    const pid = Number(out.output.split(/\s/)[0]);
+    expect(Number.isInteger(pid) && pid > 0, `o filho não imprimiu o pid: ${JSON.stringify(out.output)}`).toBe(true);
+    for (let i = 0; i < 50 && isAlive(pid); i++) await new Promise((r) => setTimeout(r, 100));
+    expect(isAlive(pid)).toBe(false);
   }, 60_000);
 });
 

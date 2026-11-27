@@ -1,11 +1,12 @@
 import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { TaskCode, TaskCodeFile, TestRun } from '../shared/model';
 import { cleanEnv } from './auth';
-import { killTree } from './chat/registry';
 import { HEAVY_HELD_ENV, withHeavyLock, type HeavyWaitFn } from './heavyQueue';
 import { recordSuite } from './proofBaseline';
+import { forgetRun, killRunTree, recordRun } from './testRuns';
 import { worktreeFor } from './staff/worktree';
 import { TestScan } from './testFailures';
 
@@ -526,6 +527,9 @@ export const TEST_TIMEOUT_MS = 30 * 60_000;
 /** A margem do prazo da trava da fila pesada sobre o tempo-limite: o dono solta a trava logo depois do corte, e a trava não pode valer como órfã antes disso. */
 const LEASE_MARGIN_MS = 60_000;
 
+/** Quanto a rodada espera os pipes depois que o pai saiu (ver `spawnTests`): a sobra da árvore sai em segundos; o que segurar o pipe além disso não trava a fila. */
+const EXIT_GRACE_MS = 15_000;
+
 /** O tempo-limite em texto: "30 min" (de 1 min para cima) ou "3 s". */
 export function formatLimit(limitMs: number): string {
   return limitMs >= 60_000 ? `${Math.round(limitMs / 60_000)} min` : `${Math.max(1, Math.round(limitMs / 1000))} s`;
@@ -557,9 +561,12 @@ function spawnTests(dir: string, command: string, timeoutMs: number, held: strin
   return new Promise((resolve) => {
     let out = '';
     // No Unix o `sh -c` vira líder do próprio grupo; no Windows o `cmd /c` é só o pai do npm/vitest. No tempo esgotado a árvore inteira sai
-    // (`killTree`: grupo, ou `taskkill /T /F`): `child.kill()` mataria só o shell, o vitest seguiria e o `close` esperaria o fim dele nos pipes.
+    // (`killRunTree`, ver `testRuns`): `child.kill()` mataria só o shell, o vitest seguiria e o `close` esperaria o fim dele nos pipes.
     const unix = process.platform !== 'win32';
     const child = spawn(command, { cwd: dir, shell: true, env: { ...cleanEnv(), CI: '1', ...(held && { [HEAVY_HELD_ENV]: held }) }, windowsHide: true, detached: unix });
+    // Windows: a rodada fica registrada (raiz, data de criação e este servidor) para a recolha achar a árvore se o servidor cair.
+    const runId = randomUUID();
+    const recorded = process.platform === 'win32' && child.pid ? recordRun(runId, child.pid, process.pid).catch(() => {}) : null;
     // O fim da saída (6 mil caracteres) perde o começo: a lista dos arquivos com falha vem da leitura da saída inteira, à medida que chega.
     const scan = new TestScan();
     const keep = (stream: 0 | 1) => (d: Buffer) => {
@@ -572,9 +579,11 @@ function spawnTests(dir: string, command: string, timeoutMs: number, held: strin
     let cut = false;
     let aborted = false;
     const stop = () => {
-      if (child.pid) void killTree(child.pid);
+      if (child.pid) void killRunTree(child.pid, child.exitCode === null && child.signalCode === null);
       else child.kill();
     };
+    let done = false;
+    let graceTimer: NodeJS.Timeout | undefined;
     const timer = setTimeout(() => {
       cut = true;
       stop();
@@ -585,9 +594,13 @@ function spawnTests(dir: string, command: string, timeoutMs: number, held: strin
     };
     if (signal?.aborted) onAbort();
     else signal?.addEventListener('abort', onAbort, { once: true });
-    child.on('close', (code) => {
+    const finish = (code: number | null) => {
+      if (done) return;
+      done = true;
       clearTimeout(timer);
+      clearTimeout(graceTimer);
       signal?.removeEventListener('abort', onAbort);
+      if (recorded) void recorded.then(() => forgetRun(runId));
       scan.end();
       const read = scan.result();
       // Cortada só se o corte valeu: a suíte que acabou limpa (código 0) no instante do corte passou.
@@ -609,6 +622,19 @@ function spawnTests(dir: string, command: string, timeoutMs: number, held: strin
         ...(timedOut && { timedOut: true, limitMs: timeoutMs }),
         ...(abortedRun && { aborted: true }),
       });
+    };
+    child.on('close', (code) => finish(code));
+    // O pai saiu com filho ou neto ainda vivo (o `close` espera os pipes deles): a sobra sai agora, sem esperar o tempo-limite. Quem ficou
+    // para trás sem pai visível (um elo do meio já morto) não sai; mas um neto que segura o pipe não pode travar a fila: passado o prazo de
+    // graça, a rodada fecha com o código do pai e solta os pipes.
+    child.on('exit', (code) => {
+      if (process.platform !== 'win32' || !child.pid) return; // Unix: sem mudança (o grupo já cobre)
+      void killRunTree(child.pid, false);
+      graceTimer = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(code);
+      }, EXIT_GRACE_MS);
     });
     child.on('error', (err) => {
       clearTimeout(timer);

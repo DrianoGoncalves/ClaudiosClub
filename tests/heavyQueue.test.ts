@@ -5,7 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { acquire, currentHolder, isFullSuiteCommand, isHeavyCommand, LOCK_FILE, release } from '../scripts/hooks/heavy-lock.mjs';
-import { isAlive } from '../server/chat/registry';
+import { isAlive, killTree } from '../server/chat/registry';
+import { procsComMarca } from './support/procs';
 import { removeTemp } from './support/tmp';
 
 // t-aafb19: uma validação pesada (suíte completa, tsc do projeto) por vez na máquina. A lógica (heavy-lock.mjs), o hook do terminal
@@ -475,22 +476,23 @@ fs.appendFileSync(log, 'start ' + Date.now() + '\\n'); setTimeout(() => { fs.app
     }
   });
 
-  it('tempo esgotado: a árvore do processo sai e a trava solta (a fila não fica presa)', async () => {
+  it('tempo esgotado: a árvore inteira sai (o npm, o cmd e o node) e a trava solta; nada da rodada fica vivo', async () => {
     const dir = path.join(tmp, 'trava-presa');
+    // Nome só deste teste: a linha de comando de todos os filhos o leva, e é por ele que se acha o que ficou vivo.
+    const marca = `longo-${process.pid}-${Date.now()}`;
     await fs.mkdir(dir, { recursive: true });
-    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'presa', scripts: { test: 'node longo.js' } }));
-    await fs.writeFile(path.join(dir, 'longo.js'), `require('fs').writeFileSync(${JSON.stringify(path.join(tmp, 'presa.pid'))}, String(process.pid)); setInterval(() => {}, 1000);\n`);
-    const res = await runTests(dir, 'npm test', 5000);
-    const pid = Number(await fs.readFile(path.join(tmp, 'presa.pid'), 'utf8'));
+    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'presa', scripts: { test: `node ${marca}.js` } }));
+    await fs.writeFile(path.join(dir, `${marca}.js`), 'setInterval(() => {}, 1000);\n');
     try {
-      expect(res.ok).toBe(false);
+      const res = await runTests(dir, 'npm test', 5000);
+      expect(res).toMatchObject({ ok: false, timedOut: true });
       expect(await currentHolder(heavyLockDir())).toBeNull();
-      for (let i = 0; i < 50 && isAlive(pid); i++) await sleep(100);
-      expect(isAlive(pid)).toBe(false);
+      expect(await procsComMarca(marca)).toEqual([]);
     } finally {
-      if (isAlive(pid)) process.kill(pid, 'SIGKILL');
+      // Rede de segurança: o teste não deixa nada vivo, mesmo se o `runTests` falhar.
+      for (const pid of await procsComMarca(marca)) await killTree(pid);
     }
-  }, 60_000);
+  }, 90_000);
 
   it('passou do limite de espera: roda sem trava e não solta a de quem estava na frente', async () => {
     await hold(heavyLockDir(), {});
