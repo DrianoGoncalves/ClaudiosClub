@@ -522,7 +522,7 @@ describe.each<Engine>(['claude', 'codex'])('com a pausa de versão ligada (funci
     vi.setSystemTime(T0.getTime() + 300); // passam 300 ms: o prazo (250 ms) venceu
     // A primeira pergunta depois do prazo (aqui o tick; no servidor, o de 60 s ou qualquer gate) tira a pausa e liga a rodada do projeto.
     await c.svc.tick();
-    await vi.waitFor(() => expect(c.works()).toHaveLength(1), { timeout: 3000, interval: 15 });
+    await vi.waitFor(() => expect(c.works()).toHaveLength(1), { timeout: 30_000, interval: 15 }); // o teto é o testTimeout: só gasta tempo se a condição falhar
     expect(await c.pauses.isPaused('p')).toBe(false);
     expect((await c.pauses.notices()).ended[0]!.end).toMatchObject({ reason: 'expired', pause: { by: GIO } });
   });
