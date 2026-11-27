@@ -2217,6 +2217,8 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li>Card <b>reprovado</b> que volta do funcionário <b>sem nenhuma edição</b> não é rodada nova: fica em <b>Fazendo</b> e quem espera é o <b>revisor</b>, não o funcionário.</li>
       <li>No cartão, o selo <b class="ui">Contestando</b> leva uma <b>ampulheta</b>; com o mouse ou o foco do teclado sobre o cartão, o rótulo vira o texto do estado (a reprovação contestada e quem confere).</li>
       <li>No detalhe, o bloco <b class="ui">Contestação da revisão</b> mostra o mesmo texto e, por item, o que o funcionário respondeu (e <b>mantido</b> ou <b>retirado</b>, quando o revisor já decidiu).</li>
+      <li><b>O revisor decide</b>: o revisor que reprovou recebe só a resposta do funcionário e diz, item a item, <b>mantido</b> ou <b>retirado</b>. Retirou todos os 🔴: a aprovação segue. Manteve algum: o ajuste volta ao funcionário (se ele estiver ocupado, fica guardado e o card segue em <b>Revisão</b>). Item sem resposta não é retirado: o revisor é perguntado uma vez de novo.</li>
+      <li><b>Não conta no limite</b>: a contestação não é rodada de revisão nova, então não entra nas <b>3</b> revisões automáticas.</li>
       <li><b>Segundo impasse</b> (o revisor mantém o item e o funcionário contesta de novo sem editar, ou o revisor não decide): o card vai para <b>Aguardar</b> com o selo <b class="ui">Impasse</b>, e o texto diz <b>quem decide</b>: quem pediu o card. Com você, o selo fica amarelo.</li>
     </ul>
   </article>
