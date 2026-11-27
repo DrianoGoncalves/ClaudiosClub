@@ -284,7 +284,7 @@ Quando um card **reprovado** volta do funcionário **sem nenhuma edição** (ele
 
 - **No cartão**: selo com uma **ampulheta** e **Contestando**. Com o mouse (ou o foco do teclado) sobre o cartão, o rótulo vira o texto do estado: a reprovação contestada e quem confere.
 - **No detalhe**: o bloco **Contestação da revisão** mostra o mesmo texto e, por item, o que o funcionário respondeu (e **mantido** ou **retirado**, quando o revisor já decidiu).
-- **O revisor decide**: o revisor que reprovou recebe só a resposta do funcionário e diz, item a item, **mantido** ou **retirado**. Retirou todos os 🔴: a aprovação segue. Manteve algum: o ajuste volta ao funcionário (se ele estiver ocupado, fica guardado e o card segue em **Revisão**). Item sem resposta não é retirado: o revisor é perguntado uma vez de novo.
+- **O revisor decide**: o revisor que reprovou recebe os itens da reprovação dele e a resposta do funcionário a cada um (sem refazer a revisão) e diz, item a item, **mantido** ou **retirado**. Retirou todos os 🔴: a aprovação segue. Manteve algum: o ajuste volta ao funcionário (se ele estiver ocupado, fica guardado e o card segue em **Revisão**). Item sem resposta não é retirado: o revisor é perguntado uma vez de novo.
 - **Não conta no limite**: a contestação não é rodada de revisão nova, então não entra nas **3** revisões automáticas.
 - **Segundo impasse** (o revisor mantém o item e o funcionário contesta de novo sem editar, ou o revisor não decide): o card vai para **Aguardar** com o selo **Impasse**, e o texto diz **quem decide**: quem pediu o card. Com você, o selo fica amarelo.
 - Para perguntar ou pedir uma análise, converse com o funcionário em vez de criar um card.
