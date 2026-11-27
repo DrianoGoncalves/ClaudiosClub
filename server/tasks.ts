@@ -20,6 +20,7 @@ import { fitDeliverySummary, looksLikeDelivery, parseDeliveryNotes } from './del
 import { hasGuide } from './projectGuide';
 import type { LimitHit } from './chat/usageLimit';
 import { RESUME_TEXT } from './chat/items';
+import { isSessionMissingError } from './chat/sessionLost';
 import { BRIEF_RULES, REVIEW_RUBRIC } from './deliveryRules';
 import { failureBlock } from './testFailures';
 import { generateProofs, proofBaseSha, proofsBlock, unavailableProofs } from './deliveryProofs';
@@ -495,6 +496,11 @@ export interface TaskServiceDeps {
   restartCut?: (projectId: string, sessionId: string) => Promise<TurnCapHit | null>;
   /** Põe a conversa no motor secundário (ver `restoreFallbacks`): só na memória do servidor. */
   setOverride?: (sessionId: string, override: EngineOverride) => void;
+  /**
+   * A conversa de trabalho perdeu o histórico no motor (sem transcript do Claude nem rollout do Codex, e sem processo vivo)? Então retomá-la só dá "erro sem detalhe": a tarefa abre uma conversa
+   * nova com o contexto do card (ver `replaceLost`). Ver server/chat/sessionLost.ts. Sem esta dependência, ou com erro ao conferir, a retomada segue na conversa de sempre.
+   */
+  sessionLost?: (sessionId: string, engine: Engine) => Promise<boolean>;
   /** Limite agora de um motor: LimitHit, null (sem limite) ou 'unknown' (sem leitura: não troca às cegas). */
   readLimit?: (engine: Engine) => Promise<LimitHit | null | 'unknown'>;
   /**
@@ -698,6 +704,10 @@ export class TaskService {
   private readonly edits = new Map<string, Promise<void>>();
   /** Conversas que a troca de motor já deixou para trás: o que chegar delas (fim do turno, limite…) não é da tarefa. */
   private readonly retired = new Set<string>();
+  /** Quando cada card trocou a conversa perdida por uma nova (ver `replaceLost`): a troca por erro de turno não se repete dentro de `LOST_WINDOW_MS`, para a conversa nova que também erra não abrir outra em laço. */
+  private readonly lostSwaps = new Map<string, number>();
+  /** Quando cada conversa de trabalho terminou um turno em "erro sem detalhe" (ver `recoverLostTurn`): o segundo, dentro de `LOST_WINDOW_MS`, vale como conversa perdida. Só em memória. */
+  private readonly blindStops = new Map<string, number>();
   /** Conversas de revisão com veredito gravado que ainda trabalhavam: fecham quando o turno terminar (ver `closeReview` e `onIdle`). Some no reinício, sem custo (o reap fecha). */
   private readonly closeAfterTurn = new Set<string>();
   /** Última leitura do limite do Codex feita para a fila de início (ver readLimit). */
@@ -2653,14 +2663,17 @@ export class TaskService {
     wakeAt: number | null,
     /** A volta ao principal (sem `hit`): leva também a mensagem que a retomada mandaria à conversa antiga. */
     back?: { message: string },
+    /** A conversa antiga se perdeu (ver `replaceLost`): o texto leva também o estado do card, e o git é lido na pasta onde o card escreve. */
+    lost?: boolean,
   ): Promise<string> {
     const old = oldConversationExtract(snap ?? { history: [], live: null });
-    const place = await locateCode(dir, profile.id, !!profile.worktree).catch(() => null);
+    const place = lost ? await locateTaskCode(dir, task, !!profile.worktree).catch(() => null) : await locateCode(dir, profile.id, !!profile.worktree).catch(() => null);
     const git = await collectGit(place?.path ?? dir).catch(() => null);
     return buildHandoff({
       task: { id: task.id, title: task.title, description: task.description, goal: task.goal, acceptance: task.acceptance },
-      from: { engine: from, reason: back ? 'back' : 'limit', resetsAt: hit?.resetsAt ?? null },
+      from: { engine: from, reason: lost ? 'lost' : back ? 'back' : 'limit', resetsAt: hit?.resetsAt ?? null },
       to,
+      ...(lost && { card: cardStateOf(task, place) }),
       ...(back && { message: back.message }),
       userMessages: old.userMessages,
       lastAssistantText: old.lastAssistantText,
@@ -2723,15 +2736,21 @@ export class TaskService {
       return null;
     }
     const note = `motor principal liberado: voltou ao ${ENGINE_LABEL[primary]} em conversa nova, com o resumo da anterior`;
+    return this.adoptWork(projectId, task, old, sessionId, profile, primary, note, { fallback: undefined, fallbackBlocked: undefined });
+  }
+
+  /**
+   * A conversa nova `sessionId` (já aberta, com a mensagem) passa a ser a de trabalho da tarefa no lugar de `old`: `sessionId`, `patch`, a conversa em `Task.sessions` com o motor certo e a nota no
+   * histórico. A antiga sai da tarefa (retirada, sem override, parada). Lança `TaskConflictError` (e para a nova) se a tarefa mudou durante a abertura. Dentro da vez do funcionário (`locked`).
+   */
+  private async adoptWork(projectId: string, task: Task, old: string, sessionId: string, profile: StaffProfile, engine: Engine, note: string, patch: Partial<Task>): Promise<{ sessionId: string; task: Task }> {
     const next = await this.change(projectId, task.id, (t) =>
-      t.sessionId === old && !isClosed(t)
-        ? noted(withSession({ ...t, sessionId, fallback: undefined, fallbackBlocked: undefined }, { id: sessionId, role: 'work', staffId: profile.id, engine: primary, at: new Date().toISOString() }), note)
-        : t,
+      t.sessionId === old && !isClosed(t) ? noted(withSession({ ...t, ...patch, sessionId }, { id: sessionId, role: 'work', staffId: profile.id, engine, at: new Date().toISOString() }), note) : t,
     );
     if (next?.sessionId !== sessionId) {
       // Cancelada (ou a conversa trocou) enquanto a nova abria: a nova não é de ninguém.
       this.deps.stopSession?.(sessionId);
-      throw new TaskConflictError('a tarefa mudou enquanto a conversa nova abria no motor principal');
+      throw new TaskConflictError('a tarefa mudou enquanto a conversa nova abria');
     }
     // A antiga deixa de ser da tarefa antes de parar (o fim de turno e o resto que chegar dela não mexem na tarefa) e volta a ser só uma conversa.
     this.retired.add(old);
@@ -2743,12 +2762,74 @@ export class TaskService {
   }
 
   /**
+   * A conversa de trabalho da tarefa perdeu o histórico no motor (`deps.sessionLost`): o motor que ela usava, ou null se ela existe (ou não deu para conferir: a retomada segue como sempre).
+   * Só a de trabalho de card comum e aberto, sem processo vivo e fora de um turno.
+   */
+  private async lostEngine(task: Task, profile: StaffProfile | null): Promise<Engine | null> {
+    const sid = task.sessionId;
+    if (!sid || !this.deps.sessionLost || task.autoCreated || isClosed(task) || this.deps.isSessionWorking?.(sid)) return null;
+    const engine = workEngineOf(task, sid, profile);
+    return (await this.deps.sessionLost(sid, engine).catch(() => false)) ? engine : null;
+  }
+
+  /**
+   * Conversa de trabalho perdida (o motor não acha mais o histórico: `--resume` aponta para sessão inexistente e cada retomada acaba em "erro sem detalhe"): abre uma conversa NOVA para o
+   * mesmo card, no motor em que a tarefa estava (o secundário, se ela estava nele), com o contexto do card (pedido, critério, plano aprovado, última entrega, último motivo de volta, branch e
+   * commit da entrega, git) e `text` (o que a retomada mandaria) no fim. A tarefa passa para ela, com a nota "conversa anterior perdida: aberta nova" no histórico. Devolve a conversa nova, ou
+   * null se ela não abriu (a tarefa fica como estava, com a nota do motivo, e quem chamou manda à antiga). Dentro da vez do funcionário (`locked`). Lança `TaskConflictError` se a tarefa mudou.
+   */
+  private async replaceLost(projectId: string, task: Task, profile: StaffProfile, text: string, from: Engine, why = ''): Promise<{ sessionId: string; task: Task } | null> {
+    const old = task.sessionId;
+    const dir = await this.deps.projectPath(projectId);
+    if (!old || !dir) return null;
+    const fb = task.fallback;
+    // No secundário por limite, a nova abre no mesmo motor: o principal está barrado e a troca só se desfaz pela volta (`primaryReady`).
+    const override: EngineOverride | undefined = fb ? { engine: fb.engine, model: fb.model, ...(fb.effort && { effort: fb.effort }) } : undefined;
+    const to = override ? { engine: override.engine, model: override.model } : { engine: primaryEngine(profile), model: profile.model ?? profile.lastModel ?? 'o da ficha' };
+    const wakeAt = await (this.deps.cancelContinue?.(old) ?? Promise.resolve(null)).catch(() => null);
+    const snap = await (this.deps.snapshot?.(projectId, old) ?? Promise.resolve(null)).catch(() => null);
+    const handoff = await this.handoffText(projectId, dir, task, profile, from, to, null, snap, wakeAt ?? null, { message: text }, true);
+    // A pasta do card (worktree própria) vale para a conversa nova também: o código dele está lá.
+    const spot = await locateTaskCode(dir, task, !!profile.worktree).catch(() => null);
+    const place: Worktree | undefined = spot?.card ? { path: spot.path, branch: spot.branch ?? '' } : undefined;
+    let sessionId: string;
+    try {
+      // O consumo do motor é conferido no envio (sem `force`).
+      sessionId = place ? await this.deps.send(projectId, profile.id, handoff, false, override, undefined, place) : override ? await this.deps.send(projectId, profile.id, handoff, false, override) : await this.deps.send(projectId, profile.id, handoff, false);
+    } catch (err) {
+      // Reiniciando não é falha da conversa nova: quem chamou tenta a antiga e recebe o mesmo erro. Os outros ficam no histórico (uma vez).
+      if (!(err instanceof ChatClosingError)) {
+        const reason = `conversa anterior perdida, mas a nova não abriu (${(err as Error).message}); segue na antiga`;
+        await this.change(projectId, task.id, (t) => (t.history.at(-1)?.note === reason ? t : noted(t, reason))).catch(() => {});
+      }
+      return null;
+    }
+    if (override) this.deps.setOverride?.(sessionId, override);
+    const note = `conversa anterior perdida: aberta nova${why ? ` (${why})` : ''}, com o contexto do card`;
+    const out = await this.adoptWork(projectId, task, old, sessionId, profile, to.engine, note, {});
+    this.lostSwaps.set(task.id, Date.now());
+    return out;
+  }
+
+  /**
    * `primaryReady` + `moveToPrimary` para quem só quer tentar (ajuste, resposta, reprovação, órfã). Null: segue como antes, mandando à conversa de sempre.
    * Mensagem com print (data URL) ou com carimbo de outro funcionário (`origin`) não vai pela conversa nova (que abre só com texto): espera a próxima retomada.
    */
   private async backToPrimary(projectId: string, task: Task, text: string, opts: { images?: string[]; origin?: string } = {}, profile?: StaffProfile): Promise<{ sessionId: string; task: Task } | null> {
-    if (!task.fallback || !task.staffId || opts.images?.length || opts.origin) return null;
-    const who = profile ?? (await this.deps.readProfile(projectId, task.staffId));
+    if (!task.staffId) return null;
+    let who = profile ?? null;
+    // Conversa perdida (o motor não acha mais o histórico): retomá-la só dá erro, então a mensagem vai numa conversa nova com o contexto do card (ver `replaceLost`). Vale também para o que a
+    // conversa nova não leva (imagem): a mensagem vai sem elas, com o aviso, em vez de ir para uma conversa que não abre.
+    if (this.deps.sessionLost && task.sessionId) {
+      who ??= await this.deps.readProfile(projectId, task.staffId);
+      const lost = who ? await this.lostEngine(task, who) : null;
+      if (who && lost) {
+        const dropped = opts.images?.length ? `\n\n(A mensagem tinha ${opts.images.length} imagem(ns) que não dá para levar a uma conversa nova: peça de novo se precisar delas.)` : '';
+        return this.replaceLost(projectId, task, who, text + dropped, lost);
+      }
+    }
+    if (!task.fallback || opts.images?.length || opts.origin) return null;
+    who ??= await this.deps.readProfile(projectId, task.staffId);
     if (!who || !(await this.primaryReady(projectId, task, who))) return null;
     return this.moveToPrimary(projectId, task, who, text);
   }
@@ -2761,7 +2842,8 @@ export class TaskService {
     const where = await this.where(sessionId);
     if (where?.role !== 'work' || where.auto || where.projectId !== projectId) return false;
     const task = await this.fresh(projectId, where.taskId);
-    if (!task?.staffId || task.sessionId !== sessionId || !task.fallback) return false;
+    // No secundário, ou com a conversa perdida (o motor não acha mais o histórico: abre uma nova com o contexto do card, ver `replaceLost`).
+    if (!task?.staffId || task.sessionId !== sessionId || !(task.fallback || (await this.lostEngine(task, null)))) return false;
     return this.locked(projectId, task.staffId, `voltar-ao-principal ${task.id}`, async () => {
       const now = await this.fresh(projectId, task.id);
       if (now?.sessionId !== sessionId) return false;
@@ -3961,7 +4043,10 @@ export class TaskService {
         return null;
       }
     }
-    const back = toPrimary ? await this.moveToPrimary(projectId, task, profile, 'A tarefa voltou para "A fazer" e chegou a sua vez: retome-a de onde parou (o que já foi feito vale).') : null;
+    const lost = toPrimary ? null : await this.lostEngine(task, profile);
+    const resumeLine = 'A tarefa voltou para "A fazer" e chegou a sua vez: retome-a de onde parou (o que já foi feito vale).';
+    // Conversa perdida (o motor não acha mais o histórico): a vez dele abre uma conversa nova com o contexto do card, em vez de retomar a que não existe (ver `replaceLost`).
+    const back = toPrimary ? await this.moveToPrimary(projectId, task, profile, resumeLine) : lost ? await this.replaceLost(projectId, task, profile, resumeLine, lost) : null;
     if (back) sessionId = back.sessionId;
     else {
       // Sem volta (ou ela não abriu): a conversa de sempre, com a trava de consumo do motor dela.
@@ -3987,7 +4072,7 @@ export class TaskService {
     return this.change(projectId, task.id, (t) => {
       if (t.status !== 'todo' || t.sessionId !== sessionId) return t;
       const next: TaskStatus = profile.autonomy === 'plan' && !t.plan ? 'planning' : 'doing';
-      const how = back ? `retomada na fila, em conversa nova no motor principal, com ${profile.name}` : `retomada na fila, na conversa que ela já tinha, com ${profile.name}`;
+      const how = back ? (lost ? `retomada na fila, em conversa nova (a anterior se perdeu), com ${profile.name}` : `retomada na fila, em conversa nova no motor principal, com ${profile.name}`) : `retomada na fila, na conversa que ela já tinha, com ${profile.name}`;
       return moved({ ...t, queuedAt: null, queuedForce: false, resourceWait: null, startRetry: undefined, unqueued: undefined, cutAck: undefined, runId }, next, 'auto', task.cutAck ? `${how}; você tinha confirmado a retomada, sem a checagem de ação cortada` : how);
     });
   }
@@ -6261,6 +6346,8 @@ export class TaskService {
     const stop = where.auto ? null : (this.deps.engineStop?.(sessionId) ?? null);
     const cap = where.auto ? null : (stop ?? this.deps.turnCap?.(sessionId));
     if (cap) {
+      // O motor disse que a sessão não existe, ou o "erro sem detalhe" se repetiu na mesma conversa: ela se perdeu, e a tarefa segue numa conversa nova em vez de parar (ver `recoverLostTurn`).
+      if (stop && (await this.recoverLostTurn(where.projectId, where.taskId, sessionId, stop))) return;
       const parked = await this.parkForCap(where.projectId, where.taskId, sessionId, cap);
       if (parked && stop) await this.engineStopped(where.projectId, parked, stop);
       if (parked?.staffId) void this.kick(where.projectId, parked.staffId);
@@ -7582,6 +7669,41 @@ export class TaskService {
       const error = (err as Error).message;
       const held: HeldMessage = { id: randomBytes(4).toString('hex'), at: new Date().toISOString(), text, reason: `não foi enviado: ${error}` };
       await this.change(projectId, t.id, (x) => noted({ ...x, held: [...(x.held ?? []), held] }, `${what} não foi enviada: ${error}`));
+    }
+  }
+
+  /**
+   * O turno de trabalho terminou em erro do motor (`engineStop`): é conversa perdida (ver `replaceLost`)? Sim quando o motor diz que a sessão não existe ("No conversation found…") ou quando o
+   * "erro sem detalhe" é o segundo da mesma conversa em menos de `LOST_WINDOW_MS`. Então abre a conversa nova, no lugar de ir a Aguardar; devolve true (o fim de turno não decide mais nada).
+   * Falso: segue como sempre (Aguardar com o aviso). O erro de autenticação nunca entra, e cada card troca no máximo uma vez por janela (a conversa nova que também erra vai a Aguardar).
+   */
+  private async recoverLostTurn(projectId: string, taskId: string, sessionId: string, stop: Extract<TurnCapHit, { kind: 'engine' }>): Promise<boolean> {
+    if (stop.why !== 'error') return false;
+    const now = Date.now();
+    const blind = stop.error === 'sem detalhe';
+    const prev = blind ? this.blindStops.get(sessionId) : undefined;
+    if (blind) this.blindStops.set(sessionId, now);
+    const repeated = prev !== undefined && now - prev <= LOST_WINDOW_MS;
+    if (!repeated && !isSessionMissingError(stop.error)) return false;
+    const swapped = this.lostSwaps.get(taskId);
+    if (swapped !== undefined && now - swapped <= LOST_WINDOW_MS) return false;
+    try {
+      const task = await this.fresh(projectId, taskId);
+      if (!task?.staffId || task.sessionId !== sessionId || task.autoCreated || (task.status !== 'doing' && task.status !== 'todo' && task.status !== 'planning')) return false;
+      const profile = await this.deps.readProfile(projectId, task.staffId);
+      if (!profile) return false;
+      const why = repeated ? 'o erro sem detalhe se repetiu na mesma conversa' : `o motor não achou a sessão: ${untrustedLine(stop.error, 80)}`;
+      const text = `A conversa anterior terminou o turno com erro (${untrustedLine(stop.error, 80)}) e foi trocada por esta: retome a tarefa de onde parou (o que já foi feito vale).`;
+      return await this.locked(projectId, task.staffId, `conversa-perdida ${taskId}`, async () => {
+        const cur = await this.fresh(projectId, taskId);
+        if (cur?.sessionId !== sessionId || isClosed(cur)) return false;
+        const out = await this.replaceLost(projectId, cur, profile, text, workEngineOf(cur, sessionId, profile), why);
+        if (out) this.blindStops.delete(sessionId);
+        return !!out;
+      });
+    } catch {
+      // A troca não deu (a tarefa mudou, o envio falhou): segue para Aguardar, como sem esta saída.
+      return false;
     }
   }
 
@@ -9817,6 +9939,38 @@ const approvedIdle = (x: Task): boolean => x.status === 'review' && !x.autoMerge
 
 /** A mescla automática parada nesta entrega (só o que o dono destrava): ver `stuckState`. */
 const stoppedMerge = (t: Task) => (t.status === 'review' && t.autoMerge?.stopped && t.autoMerge.verdict.deliveryAt === (t.delivery?.at ?? null) ? t.autoMerge.stopped : undefined);
+
+/** O "erro sem detalhe" repetido na mesma conversa vale como conversa perdida dentro desta janela, e o card troca de conversa por esse motivo no máximo uma vez nela (ver `recoverLostTurn`). */
+const LOST_WINDOW_MS = 5 * 60_000;
+
+/**
+ * O que a conversa perdida de um card sabia e que está no card: onde o código é escrito (branch, worktree, commit da entrega), o plano aprovado, a última entrega, o último motivo de volta
+ * (reprovação, ajuste guardado, motivo de Aguardar) e o fim do histórico. Vai no texto de início da conversa nova (ver `buildHandoff`, `card`); o que está vazio não entra.
+ */
+function cardStateOf(task: Task, place: CodePlace | null): Array<{ title: string; text: string }> {
+  const rej = task.rejections?.at(-1);
+  const held = task.held?.at(-1);
+  const sha = task.checkpoint?.sha ?? task.checkpoints?.at(-1);
+  const where = [
+    `Coluna do card: ${task.status}`,
+    task.branch && `Branch: ${task.branch}`,
+    place && `Pasta do código: ${place.path}${place.card ? ' (worktree própria do card)' : ''}`,
+    sha && `Commit da entrega: ${sha}`,
+  ].filter(Boolean);
+  const back = [
+    rej && [`Última reprovação (rodada ${rej.round}, ${rej.at}):`, ...(rej.blockers.length ? rej.blockers.map((b) => `- ${b.id} ${b.where}: ${b.problem}`) : [rej.raw ?? '(sem itens lidos)'])].join('\n'),
+    held && `Ajuste guardado (${held.at}; ${held.reason}):\n${held.text}`,
+    task.waitReason && `Motivo de estar em Aguardar: ${task.waitReason}`,
+  ].filter(Boolean);
+  const recent = task.history.slice(-4).map((h) => `${h.at} · ${h.status}${h.note ? ` · ${h.note}` : ''}`);
+  return [
+    { title: 'Onde o card está', text: where.join('\n') },
+    { title: 'Plano aprovado', text: task.plan ?? '' },
+    { title: 'Última entrega', text: task.delivery ? `${task.delivery.at}\n${task.delivery.summary}` : '' },
+    { title: 'Último motivo de volta ou ajuste', text: back.join('\n\n') },
+    { title: 'Histórico recente do card', text: recent.join('\n') },
+  ];
+}
 
 /** Uma linha no histórico, sem mudar de coluna. */
 /**
