@@ -260,7 +260,9 @@ describe('"pronto" nunca sai com o código fora do principal', () => {
     const p = await proj('aprovar');
     const t = await deliver(p, 'ana-1', 'Entrega', { 'a.txt': 'do A\n' });
     expect(t.status).toBe('review');
-    const out = await p.svc.update('p', t.id, { status: 'done' }, true);
+    await p.svc.update('p', t.id, { status: 'done' }, true); // responde na hora (t-ad6eef): a junção segue em segundo plano
+    await p.svc.mergesSettled();
+    const out = await p.get(t.id);
     expect(out).toMatchObject({ status: 'done', merged: { branch: t.codeAt!.branch, base: 'main' } });
     expect(await fs.readFile(path.join(p.dir, 'a.txt'), 'utf8')).toBe('do A\n');
     expect(git(p.dir, 'status', '--porcelain', '--', '.', ':(exclude).myco')).toBe('');
