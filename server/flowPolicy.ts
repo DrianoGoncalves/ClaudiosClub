@@ -24,12 +24,15 @@ export function ownerGateOf(t: Task): TaskOwnerGate | undefined {
 }
 
 const PUBLISH = z.enum(['manual', 'staff-pr', 'staff-all']);
+const taskLimit = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const TaskLimitsInput = z.object({ conversations: taskLimit, minutes: taskLimit, retries: taskLimit, rejections: taskLimit }).partial().strict();
 const GatesShape = z.object({ plan: z.enum(['owner', 'ai']), completion: z.enum(['ai', 'owner']), commit: z.boolean(), publish: PUBLISH.optional() });
 
 /** Quem publica a versão neste projeto (ver `FlowGates.publish`): sem política, sem o portão gravado ou ilegível, só o dono. */
 export const publishOf = (p: FlowPolicy | null | undefined): PublishGate => p?.publish ?? 'manual';
 
 const Entry = GatesShape.extend({
+  taskLimits: TaskLimitsInput.optional(),
   mode: z.enum(['auto', 'supervised', 'manual', 'custom']),
   completionChosen: z.boolean(),
   at: z.string().datetime(),
@@ -49,17 +52,20 @@ export const FlowPolicyInput = z
     completion: z.enum(['ai', 'owner'], { message: "completion: use 'ai' ou 'owner'" }).optional(),
     commit: z.boolean({ message: 'commit: use true ou false' }).optional(),
     publish: z.enum(['manual', 'staff-pr', 'staff-all'], { message: "publish: use 'manual', 'staff-pr' ou 'staff-all'" }).optional(),
+    taskLimits: TaskLimitsInput.optional(),
   })
   .strict()
   .superRefine((v, ctx) => {
     const gates = v.plan !== undefined || v.completion !== undefined || v.commit !== undefined || v.publish !== undefined;
-    if (v.mode === undefined && !gates) ctx.addIssue({ code: 'custom', message: 'mande um preset (mode) ou um portão (plan, completion, commit, publish)' });
+    if (v.mode === undefined && !gates && !Object.keys(v.taskLimits ?? {}).length) ctx.addIssue({ code: 'custom', message: 'mande um preset (mode), um portão (plan, completion, commit, publish) ou taskLimits' });
     if (v.mode !== undefined && gates) ctx.addIssue({ code: 'custom', message: 'mande um preset (mode) ou os portões, não os dois' });
   });
 export type FlowPolicyInput = z.infer<typeof FlowPolicyInput>;
 
 /** A política como o resto do servidor e a tela a leem: sem a hora da gravação. */
-const viewOf = ({ mode, plan, completion, commit, completionChosen, publish }: Stored): FlowPolicy => ({ mode, plan, completion, commit, completionChosen, source: 'stored', ...(publish && { publish }) });
+const viewOf = ({ mode, plan, completion, commit, completionChosen, publish, taskLimits }: Stored): FlowPolicy => ({
+  mode, plan, completion, commit, completionChosen, source: 'stored', ...(publish && { publish }), ...(taskLimits && { taskLimits }),
+});
 
 const sameGates = (a: FlowGates, b: FlowGates): boolean =>
   a.plan === b.plan && a.completion === b.completion && a.commit === b.commit && (a.publish ?? 'manual') === (b.publish ?? 'manual');
@@ -70,7 +76,9 @@ const sameGates = (a: FlowGates, b: FlowGates): boolean =>
  * 'ai' do projeto antigo não conta como escolha do dono: ver o aviso "sem revisor" em TaskService).
  */
 export function applyFlowInput(current: FlowPolicy, input: FlowPolicyInput): Omit<FlowPolicy, 'source'> {
-  if (input.mode !== undefined) return { mode: input.mode, ...FLOW_PRESETS[input.mode], publish: PUBLISH_PRESETS[input.mode], completionChosen: true };
+  const taskLimits = input.taskLimits ? { ...current.taskLimits, ...input.taskLimits } : current.taskLimits;
+  const limits = taskLimits ? { taskLimits } : {};
+  if (input.mode !== undefined) return { mode: input.mode, ...FLOW_PRESETS[input.mode], publish: PUBLISH_PRESETS[input.mode], completionChosen: true, ...limits };
   const publish = input.publish ?? current.publish;
   const gates: FlowGates = {
     plan: input.plan ?? current.plan,
@@ -79,7 +87,7 @@ export function applyFlowInput(current: FlowPolicy, input: FlowPolicyInput): Omi
     ...(publish && { publish }),
   };
   const mode: FlowMode = current.source === 'stored' && current.mode !== 'custom' && sameGates(gates, current) ? current.mode : 'custom';
-  return { mode, ...gates, completionChosen: current.completionChosen || input.completion !== undefined };
+  return { mode, ...gates, completionChosen: current.completionChosen || input.completion !== undefined, ...limits };
 }
 
 export class FlowPolicies {
@@ -120,6 +128,7 @@ export class FlowPolicies {
       completion: policy.completion,
       commit: policy.commit,
       ...(policy.publish && { publish: policy.publish }),
+      ...(policy.taskLimits && { taskLimits: policy.taskLimits }),
       completionChosen: policy.completionChosen,
       at: now.toISOString(),
     };

@@ -2211,6 +2211,14 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <div class="card"><h4><span class="mb">Cancelar</span></h4><p>Abre o diálogo de cancelar, com o <b>motivo</b>. O card não vira trabalho de código. O diálogo diz que o turno já terminou, sem nada a interromper.</p></div>
       <div class="card"><h4><span class="mb">Devolver ao responsável</span></h4><p>Manda uma mensagem na conversa de trabalho dele: o card sai de “sem código” e ele volta a trabalhar. Se a mensagem ficar guardada (ele está ocupado em outra tarefa), a tela avisa em texto comum, sem ser erro: não mande de novo.</p></div>
     </div>
+
+    <h4>Contestando a revisão</h4>
+    <ul>
+      <li>Card <b>reprovado</b> que volta do funcionário <b>sem nenhuma edição</b> não é rodada nova: fica em <b>Fazendo</b> e quem espera é o <b>revisor</b>, não o funcionário.</li>
+      <li>No cartão, o selo <b class="ui">Contestando</b> leva uma <b>ampulheta</b>; com o mouse ou o foco do teclado sobre o cartão, o rótulo vira o texto do estado (a reprovação contestada e quem confere).</li>
+      <li>No detalhe, o bloco <b class="ui">Contestação da revisão</b> mostra o mesmo texto e, por item, o que o funcionário respondeu (e <b>mantido</b> ou <b>retirado</b>, quando o revisor já decidiu).</li>
+      <li><b>Segundo impasse</b> (o revisor mantém o item e o funcionário contesta de novo sem editar, ou o revisor não decide): o card vai para <b>Aguardar</b> com o selo <b class="ui">Impasse</b>, e o texto diz <b>quem decide</b>: quem pediu o card. Com você, o selo fica amarelo.</li>
+    </ul>
   </article>
 
   <article class="blk" id="testes-deploy">

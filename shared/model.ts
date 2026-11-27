@@ -763,8 +763,17 @@ export const FLOW_PRESETS: Record<'auto' | 'supervised' | 'manual', FlowGates> =
 export interface FlowPolicy extends FlowGates {
   mode: FlowMode;
   source: 'default' | 'stored';
+  /** Tetos acumulados por tarefa. Campo ausente usa o padrão global, 0 desliga o teto. */
+  taskLimits?: Partial<TaskLimits>;
   /** O dono escolheu a conclusão (um preset, ou `completion` no corpo): só então 'ai' sem revisor vira aviso na caixa. Sempre false na política virtual. */
   completionChosen: boolean;
+}
+
+export interface TaskLimits {
+  conversations: number;
+  minutes: number;
+  retries: number;
+  rejections: number;
 }
 
 /** Quantos arquivos do commit e quantos deixados de fora uma tarefa guarda (`TaskCommit.files` e `left`); o resto só entra na contagem da nota. */
