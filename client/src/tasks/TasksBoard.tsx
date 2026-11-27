@@ -46,6 +46,10 @@ import { followUpsOf } from './followUp';
 import { chatFollowUpIds, conversationItemFor, verdictShown } from './followUpNotice';
 import { giveBackBody, giveBackHeldNote, noCodeOf } from './noCode';
 import { NoCodeBadge, NoCodeBlock } from './TaskNoCode';
+import { TaskPlanBlock } from './TaskPlanBlock';
+import { planWaitOf } from './planDecision';
+import { ContestBadge, ContestBlock } from './TaskContest';
+import { contestOf } from './contest';
 import { TaskCloseDialog } from './TaskCloseDialog';
 import { TaskCostBlock } from './TaskCostBlock';
 import { SectionSummary } from './SectionSummary';
@@ -488,6 +492,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
         {/* Selos de situação (plano, sem código, veredito, revisor, follow-up, commit): no fim do cartão, depois de quem revisa. */}
         <StatusBadge task={task} hasDeploy={hasDeploy} planWaiting={awaitingPlan(task)} />
         <NoCodeBadge task={task} />
+        <ContestBadge task={task} nameOf={nameOf} />
         <VerdictBadge task={task} nameOf={nameOf} />
         {task.status === 'review' && <OwnerBadge plan={reviewPlan(task, boardReview.config)} />}
         <FollowUpBadge task={task} />
@@ -1157,7 +1162,7 @@ function TaskDetail({
         ? t('tasks.startBusyHint', { who: who?.name ?? '', title: busyWith.title })
         : t('tasks.startHint', { who: who?.name ?? '' });
   /** O cartão de um pedido: o `data-card` é o alvo do atalho da faixa e do rodapé. */
-  const slot = (card: AskCard | 'cancelreq', body: ReactNode) => (
+  const slot = (card: AskCard | 'cancelreq' | 'contest', body: ReactNode) => (
     <div className="task-card-slot" data-card={card} tabIndex={-1}>
       {body}
     </div>
@@ -1224,7 +1229,9 @@ function TaskDetail({
             'followup',
             <FollowUpBlock task={task} tasks={tasks} team={staff} nameOf={nameOf} now={now} projectId={projectId} chatIds={chatFollowUps} onOpenChat={onOpenChat} onOpenTask={onOpenTask} onChanged={onChanged} />,
           )}
+        {planWaitOf(task) && slot('plan', <TaskPlanBlock projectId={projectId} task={task} nameOf={nameOf} onChanged={onChanged} />)}
         {noCodeOf(task) && slot('nocode', <NoCodeBlock task={task} nameOf={nameOf} note={giveBackNote} />)}
+        {contestOf(task) && slot('contest', <ContestBlock task={task} nameOf={nameOf} />)}
         {task.cancelRequest && slot('cancelreq', <CancelRequestBlock request={task.cancelRequest} staffName={who?.name ?? null} nameOf={nameOf} now={now} open={!isClosed(task)} />)}
         {/* Explica por que o card está parado em Fazendo e leva à subtarefa (ou ao card de origem); no celular o detalhe cobre o quadro. */}
         <SubtaskBlock task={task} tasks={tasks} labels={LABEL} staffName={who?.name ?? null} onOpen={onOpenTask} />

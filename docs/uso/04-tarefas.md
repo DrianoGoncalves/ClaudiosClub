@@ -151,7 +151,7 @@ Se a ficha do funcionário está em **Só planeja**, ao começar a tarefa vai pa
 Quem cria a tarefa pela API manda `"planFirst": true` (ou `false` para dispensar; o campo também se edita antes de a tarefa começar). Sem o campo, o Club reconhece na descrição frases como "comece pelo plano" ou "plano primeiro". O funcionário, em qualquer ficha que edita e nos dois motores (Claude e Codex), termina o turno com o plano escrito e sem editar arquivos. Esse plano **não é uma entrega**: o card vai para **Planejando** com o plano pendente de quem pediu, sem abrir revisão, sem contar rodada e sem registrar reprovação.
 
 - **Pedida por um gestor:** o plano chega na conversa em que ele pediu, com os dois caminhos. Ele decide com `POST /api/projects/<projeto>/tasks/<id>/plan`: `{"decision": "approve"}` (o card segue em **Fazendo**, no mesmo card, com o plano guardado em **Plano aprovado**; `note` opcional acrescenta uma observação) ou `{"decision": "reject", "reason": "<o que ajustar>"}` (o motivo vai ao funcionário, o card volta a **Fazendo** e ele entrega o plano de novo). Só quem pediu e o usuário decidem (403 para os outros; 409 se o card não espera plano).
-- **Pedida por você, ou se o aviso ao gestor não chegou em 30 minutos:** o plano vira um item de **card parado** na caixa de entrada, com o começo do plano. A decisão é a mesma rota (a tela de botões para este caso é uma tarefa à parte).
+- **Pedida por você, ou se o aviso ao gestor não chegou em 30 minutos:** o plano vira um item de **card parado** na caixa de entrada, com o começo do plano, e um bloco **Plano para decidir** no painel da tarefa, com o plano inteiro. Nos dois lugares há dois botões de ícone (o texto aparece ao passar o mouse): o **visto** aprova, com uma observação opcional (**Observação (opcional)**), e o **X** recusa, abrindo o campo **Motivo da recusa**, obrigatório (o botão de enviar só liga com o motivo escrito). Decidido, o item sai da caixa. Se o plano já foi decidido por outro caminho, a tela avisa e relê. A decisão é a mesma rota. Quando quem decide é o gestor que pediu o card ou a IA, o painel mostra o plano e quem decide, sem os botões.
 - Uma mensagem na conversa do card também devolve o funcionário ao trabalho, mas só a aprovação grava o plano. O card segue ocupando o funcionário até a decisão, como o cartão de plano de cima.
 - Quem só planeja (**Só planeja**) continua pelo cartão de plano do chat, como acima.
 
@@ -277,6 +277,14 @@ Card é para trabalho de código. Se o funcionário **termina o turno sem editar
 - **Devolver ao responsável** manda uma mensagem na conversa de trabalho dele: o card sai de "sem código" e ele volta a trabalhar. Se a conversa não existe mais, o aviso diz para cancelar o card. Se a mensagem ficou guardada (o funcionário está ocupado em outra tarefa e a recebe quando terminar), a tela avisa em texto comum, sem ser erro: não mande de novo.
 - No diálogo de **Cancelar**, o card sem código diz que o turno já terminou (não há o que interromper), em vez do aviso de tarefa em andamento.
 - Mover o card de coluna também desfaz a marca.
+
+### Contestando a revisão
+
+Quando um card **reprovado** volta do funcionário **sem nenhuma edição** (ele discorda do 🔴 ou diz que a prova já existia), não é rodada nova: o card fica em **Fazendo** e quem espera é o **revisor**, não o funcionário.
+
+- **No cartão**: selo com uma **ampulheta** e **Contestando**. Com o mouse (ou o foco do teclado) sobre o cartão, o rótulo vira o texto do estado: a reprovação contestada e quem confere.
+- **No detalhe**: o bloco **Contestação da revisão** mostra o mesmo texto e, por item, o que o funcionário respondeu (e **mantido** ou **retirado**, quando o revisor já decidiu).
+- **Segundo impasse** (o revisor mantém o item e o funcionário contesta de novo sem editar, ou o revisor não decide): o card vai para **Aguardar** com o selo **Impasse**, e o texto diz **quem decide**: quem pediu o card. Com você, o selo fica amarelo.
 - Para perguntar ou pedir uma análise, converse com o funcionário em vez de criar um card.
 
 ## Dúvida do funcionário
