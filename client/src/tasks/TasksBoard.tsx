@@ -46,6 +46,8 @@ import { followUpsOf } from './followUp';
 import { chatFollowUpIds, conversationItemFor, verdictShown } from './followUpNotice';
 import { giveBackBody, giveBackHeldNote, noCodeOf } from './noCode';
 import { NoCodeBadge, NoCodeBlock } from './TaskNoCode';
+import { TaskPlanBlock } from './TaskPlanBlock';
+import { planWaitOf } from './planDecision';
 import { TaskCloseDialog } from './TaskCloseDialog';
 import { TaskCostBlock } from './TaskCostBlock';
 import { SectionSummary } from './SectionSummary';
@@ -1224,6 +1226,7 @@ function TaskDetail({
             'followup',
             <FollowUpBlock task={task} tasks={tasks} team={staff} nameOf={nameOf} now={now} projectId={projectId} chatIds={chatFollowUps} onOpenChat={onOpenChat} onOpenTask={onOpenTask} onChanged={onChanged} />,
           )}
+        {planWaitOf(task) && slot('plan', <TaskPlanBlock projectId={projectId} task={task} nameOf={nameOf} onChanged={onChanged} />)}
         {noCodeOf(task) && slot('nocode', <NoCodeBlock task={task} nameOf={nameOf} note={giveBackNote} />)}
         {task.cancelRequest && slot('cancelreq', <CancelRequestBlock request={task.cancelRequest} staffName={who?.name ?? null} nameOf={nameOf} now={now} open={!isClosed(task)} />)}
         {/* Explica por que o card está parado em Fazendo e leva à subtarefa (ou ao card de origem); no celular o detalhe cobre o quadro. */}
