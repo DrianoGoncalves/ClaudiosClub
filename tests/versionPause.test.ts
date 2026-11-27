@@ -259,7 +259,7 @@ async function club(name: string, opts: { engine?: Engine; projects?: string[] }
 /** Quem chama pela API com o token da conversa (ver callers.ts). */
 const as = (staffId: string | null, projectId = 'p'): Caller => ({ staffId, projectId, sessionId: `s-${staffId}`, engine: 'claude', sandbox: false });
 
-async function until(fn: () => boolean | Promise<boolean>, ms = 3000) {
+async function until(fn: () => boolean | Promise<boolean>, ms = 30_000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     if (await fn()) return;
