@@ -23,6 +23,8 @@ Permite memória compartilhada entre motores de LLM e reutilização por funcion
 Organiza tasks em filas de dev por funcionário
 CI/CD automatizado
 Otimização de consumo de tokens
+Possibilita projetos diversos, em várias frentes, moldando fichas dos funcionários
+linux & windows platform
 
 ## Fora do escopo
 
@@ -43,6 +45,7 @@ Ex.: dados sensíveis só no servidor; dependência nova só com aprovação.
 Dados sensíveis apenas em .env com gitignore garantido
 Não usar dependencias pagas sem permissão explicita.
 Pedir autorização informando bonus e onus antes de instalar alguma dependencia nova
+Quando uma doc conflitar com pedido, deve questionar o usuario e registrar a decisão.
 
 
 ## Glossário
