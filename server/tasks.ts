@@ -2644,7 +2644,7 @@ export class TaskService {
    * na tarefa e vai quando ele ficar livre. Devolve o motivo, ou null se pode mandar já. `byOwner` (você, pelo navegador; nunca o corpo do pedido): guardada a
    * mensagem, a pergunta dele a esta conversa sai da caixa, como sairia se ela tivesse ido (ver `ChatManager.deliver`); a de outro funcionário não responde por você.
    */
-  async hold(sessionId: string, msg: { text: string; images?: string[]; origin?: string; ask?: HeldMessage['ask']; doubt?: true; byOwner?: true; auto?: true }): Promise<string | null> {
+  async hold(sessionId: string, msg: { text: string; images?: string[]; origin?: string; ask?: HeldMessage['ask']; doubt?: true; byOwner?: true; auto?: true; mergeBounce?: true }): Promise<string | null> {
     const where = await this.where(sessionId);
     // Card automático: a conversa é direta, a sua mensagem não espera a vez de outra tarefa.
     if (!where || where.role !== 'work' || where.auto) return null;
@@ -2659,7 +2659,7 @@ export class TaskService {
     if (!busyWith && !pausedWait && !this.staffBusy(where.projectId, tasks, task.staffId, sessionId)) return null;
     const name = (await this.deps.readProfile(where.projectId, task.staffId))?.name ?? 'ele';
     const reason = pausedWait ? 'espera o projeto ser retomado' : busyWith ? `espera ${name} terminar “${busyWith.title}”` : `espera ${name} terminar a conversa em que está`;
-    const held: HeldMessage = { id: randomBytes(4).toString('hex'), at: new Date().toISOString(), text: msg.text, ...(msg.images?.length && { images: msg.images }), ...(msg.origin && { origin: msg.origin }), ...(msg.ask && { ask: msg.ask }), ...(msg.doubt && { doubt: true as const }), ...(msg.auto && { auto: true as const }), reason };
+    const held: HeldMessage = { id: randomBytes(4).toString('hex'), at: new Date().toISOString(), text: msg.text, ...(msg.images?.length && { images: msg.images }), ...(msg.origin && { origin: msg.origin }), ...(msg.ask && { ask: msg.ask }), ...(msg.doubt && { doubt: true as const }), ...(msg.auto && { auto: true as const }), ...(msg.mergeBounce && { mergeBounce: true as const }), reason };
     await this.change(where.projectId, task.id, (t) => noted({ ...t, held: [...(t.held ?? []), held] }, `ajuste guardado: ${reason}`));
     if (msg.byOwner) this.deps.dismissQuestion?.(sessionId);
     return reason;
@@ -3635,6 +3635,12 @@ export class TaskService {
     return this.mutate(projectId, clearClosedHeld).catch(() => false);
   }
 
+  /** Tira o ajuste guardado que é devolução da mescla anterior ao `autoMerge.since` do card (ver `withoutStaleMergeBounce`). True: gravou; falha de disco não derruba a fila (false, e a próxima rodada tenta de novo). */
+  private async dropStaleMergeBounce(projectId: string, tasks: Task[]): Promise<boolean> {
+    if (!tasks.some((t) => t.autoMerge && t.held?.some((m) => staleMergeBounce(m, t.autoMerge!.since)))) return false;
+    return this.mutate(projectId, (all) => all.map((t) => (t.autoMerge ? withoutStaleMergeBounce(t, t.autoMerge.since, 'devolução da mescla anterior descartada: a aprovação é mais recente que ela') : t))).catch(() => false);
+  }
+
   private async takeNext(projectId: string, staffId: string): Promise<void> {
     // A vaga de escrita que o ajuste guardado pegou (ver `takeSlot`) nunca fica presa, mesmo se algo lançar.
     const claim: { release?: () => void } = {};
@@ -3655,6 +3661,8 @@ export class TaskService {
     // Tarefa encerrada não recebe ajuste guardado: o que ficou nela (de antes de `withoutClosedHeld` valer, ou de uma corrida) sai agora, com nota, e nunca passa na frente do ajuste de uma tarefa aberta.
     // Falhou em gravar: o filtro de `adjusts` abaixo já a pula, e a fila dele segue.
     if (await this.dropClosedHeld(projectId, tasks)) tasks = (await this.list(projectId)) ?? [];
+    // Rede de segurança: a devolução da mescla guardada de ANTES da aprovação atual (`autoMerge.since`) não é enviada, senão tiraria o card aprovado de revisão (a aprovação já a descarta; isto cobre o que ela não alcançou).
+    if (await this.dropStaleMergeBounce(projectId, tasks)) tasks = (await this.list(projectId)) ?? [];
     // A tarefa parada (dúvida escalada sem edição, ou com a resposta dela guardada esperando a vez dele) não ocupa: a próxima da fila começa, e o ajuste vai antes dela.
     // Quem ocupa (planejando ou fazendo) segura a fila; só o ajuste guardado dela própria pode ir, para a conversa que está rodando.
     const occ = occupant(tasks, staffId);
@@ -3944,7 +3952,9 @@ export class TaskService {
         ? { ...prior, byOwner: true, stopped: undefined, retry: undefined, wait: undefined }
         : { verdict: { sessionId: t.review?.sessionId ?? '', deliveryAt: t.delivery?.at ?? null }, sha: deliveredAt(t), by: 'o dono', since: now.toISOString(), byOwner: true };
       // O limite de revisões que esperava a decisão (`Task.capWait`) acaba aqui: o clique do dono decide.
-      return noted({ ...t, autoMerge: mark, capWait: undefined }, 'aprovada pelo dono; a junção do código vem a seguir');
+      // A devolução da mescla guardada de antes do clique não vale mais: entregue depois, anularia a aprovação (o card voltaria a "fazendo").
+      const approved = noted({ ...t, autoMerge: mark, capWait: undefined }, 'aprovada pelo dono; a junção do código vem a seguir');
+      return withoutStaleMergeBounce(approved, now.toISOString(), 'devolução da mescla anterior descartada: o dono aprovou de novo');
     });
     if (!asked || asked.status !== 'review') return asked;
     await this.mergeOne(projectId, dir, cur.id, now);
@@ -5565,8 +5575,10 @@ export class TaskService {
         if (!current(t)) return t;
         wrote = true;
         const gated = owner ? withOwnerGate(accept(t), 'approved', cap ? `${reviewer} (trade-off)` : reviewer) : accept(t);
-        const asked: Task = auto ? { ...gated, autoMerge: { verdict: { sessionId: verdict.sessionId, deliveryAt: verdict.deliveryAt }, sha: deliveredAt(t), by: reviewer, since: new Date().toISOString() } } : gated;
-        return noted(asked, note);
+        const since = new Date().toISOString();
+        const asked: Task = auto ? { ...gated, autoMerge: { verdict: { sessionId: verdict.sessionId, deliveryAt: verdict.deliveryAt }, sha: deliveredAt(t), by: reviewer, since } } : gated;
+        const noteOf = noted(asked, note);
+        return auto ? withoutStaleMergeBounce(noteOf, since, 'devolução da mescla anterior descartada: a mescla automática foi pedida de novo') : noteOf;
       });
       if (!wrote) return false;
       if (auto) {
@@ -5847,7 +5859,11 @@ export class TaskService {
         const place = await locateTaskCode(dir, t, !!profile?.worktree).catch(() => null);
         if (place?.where === 'worktree' && !(await this.cardEmpty(dir, t, place))) {
           const by = (await this.deps.readProfile(projectId, r.staffId).catch(() => null))?.name ?? 'o revisor';
-          const out = await this.change(projectId, t.id, (x) => (approvedIdle(x) && isVerdictOf(x, verdict) ? noted({ ...x, autoMerge: { verdict, sha: deliveredAt(x), by, since: new Date().toISOString() } }, 'mescla automática pedida: aprovada antes de a conclusão por IA ser ligada') : x));
+          const out = await this.change(projectId, t.id, (x) => {
+            if (!(approvedIdle(x) && isVerdictOf(x, verdict))) return x;
+            const since = new Date().toISOString();
+            return withoutStaleMergeBounce(noted({ ...x, autoMerge: { verdict, sha: deliveredAt(x), by, since } }, 'mescla automática pedida: aprovada antes de a conclusão por IA ser ligada'), since, 'devolução da mescla anterior descartada: a mescla automática foi pedida de novo');
+          });
           touched ||= !!out?.autoMerge;
           conclusive = true;
         }
@@ -6062,7 +6078,7 @@ export class TaskService {
       const target = now.sessionId;
       const msg = `[MyCo] Tarefa “${titleOf(now)}” (id ${now.id}): ${instruction}`;
       const note = `mescla automática falhou: ${why}; devolvida ao responsável`;
-      const reason = await this.hold(target, { text: msg, auto: true });
+      const reason = await this.hold(target, { text: msg, auto: true, mergeBounce: true });
       if (reason) {
         await this.change(projectId, task.id, (t) => (current(t) ? noted({ ...(tests ? { ...t, tests } : t), autoMerge: undefined }, `${note} (ajuste guardado: ${reason})`) : t));
         return;
@@ -6075,7 +6091,7 @@ export class TaskService {
       } catch (err) {
         // Não foi (limite de consumo, conversa fechada…): fica guardado e volta para revisão; o vigia manda depois (como na reprovação).
         const error = (err as Error).message;
-        const held: HeldMessage = { id: randomBytes(4).toString('hex'), at: new Date().toISOString(), text: msg, reason: `não foi enviado: ${error}` };
+        const held: HeldMessage = { id: randomBytes(4).toString('hex'), at: new Date().toISOString(), text: msg, reason: `não foi enviado: ${error}`, mergeBounce: true };
         await this.change(projectId, task.id, (t) => {
           const back = t.status === 'doing' ? moved(t, 'review', 'auto', `ajuste da mescla automática não foi enviado: ${error}`) : t;
           return { ...back, held: [...(back.held ?? []), held] };
@@ -8720,6 +8736,19 @@ function withoutClosedHeld(t: Task): Task {
 }
 
 const clearClosedHeld = (tasks: Task[]): Task[] => tasks.map(withoutClosedHeld);
+
+/** A devolução da mescla (`HeldMessage.mergeBounce`) é anterior à aprovação que pediu a junção (`since`)? Ela falou de uma aprovação que já não vale. */
+const staleMergeBounce = (m: HeldMessage, since: string): boolean => !!m.mergeBounce && Date.parse(m.at) < Date.parse(since);
+
+/**
+ * Tira do ajuste guardado as devoluções da mescla anteriores a `since` (a aprovação de agora, do dono ou de quem pediu), com `note` no histórico: entregues depois, mandariam o card de volta
+ * a "fazendo" e anulariam a aprovação. O ajuste que não é devolução da mescla (a mensagem do dono ou de quem pediu) fica e segue como sempre. Sem o que tirar, devolve a mesma tarefa.
+ */
+function withoutStaleMergeBounce(t: Task, since: string, note: string): Task {
+  const held = t.held ?? [];
+  const keep = held.filter((m) => !staleMergeBounce(m, since));
+  return keep.length === held.length ? t : noted({ ...t, held: keep }, note);
+}
 
 /** O aviso ao gestor de quem espera: quem parou, o motivo e os dependentes dele (um gestor, uma mensagem). */
 function blockedText(blocker: Task, deps: Task[], reason: string): string {
