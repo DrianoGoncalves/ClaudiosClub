@@ -1409,7 +1409,7 @@ export class StaffService {
       return { sessionId: id, cwd, args: [], engine: 'codex', codex: spawn, ...chosen };
     }
     const args = buildClaudeArgs(effective, { ...run!, sessionId: id, resume, firstPrompt: null, ...(forkFrom && { forkFrom }), ...(readOnly && { readOnly: true }) });
-    return { sessionId: id, cwd, args, ...chosen };
+    return { sessionId: id, cwd, args, ...(readOnly && { readOnly: true }), ...chosen };
   }
 
   /**

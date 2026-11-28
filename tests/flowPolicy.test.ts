@@ -187,6 +187,27 @@ describe('onde a política fica gravada', () => {
 });
 
 describe('só o dono muda a política', () => {
+  it('guarda lista e prazo só pelo navegador e conserva ambos ao editar outro portão', async () => {
+    const p = await project('f-permissions');
+    const permissions = { allow: ['Bash(printf ok)', 'Read(src/**)'], timeoutMs: 2_000 };
+    await p.svc.setFlowPolicy('p', { permissions }, true);
+    await expect(p.svc.setFlowPolicy('p', { permissions: { allow: ['Edit'], timeoutMs: 60_000 } }, false)).rejects.toBeInstanceOf(TaskForbiddenError);
+    await p.svc.setFlowPolicy('p', { plan: 'ai' }, true);
+    expect((await new FlowPolicies(p.policyFile).get('p'))?.permissions).toEqual(permissions);
+    await p.svc.setFlowPolicy('p', { permissions: null }, true);
+    expect((await p.svc.flowPolicy('p'))?.permissions).toBeUndefined();
+  });
+
+  it('valida limites e mantém a lista vazia em todos os presets', () => {
+    for (const mode of ['manual', 'supervised', 'auto'] as const) {
+      expect(applyFlowInput(legacyPolicy(false), { mode }).permissions).toEqual({ allow: [], timeoutMs: 900_000 });
+    }
+    for (const allow of [['bypassPermissions'], ['Bash'], ['Bash(*)'], ['Write,Read'], ['AskUserQuestion'], ['ExitPlanMode']]) {
+      expect(FlowPolicyInput.safeParse({ permissions: { allow, timeoutMs: 1_000 } }).success).toBe(false);
+    }
+    expect(FlowPolicyInput.safeParse({ permissions: { allow: [], timeoutMs: 0 } }).success).toBe(false);
+  });
+
   it('sem fromBrowser é 403, antes de ler o corpo, e nada é gravado', async () => {
     const p = await project('f-403');
     await expect(p.svc.setFlowPolicy('p', { mode: 'auto' }, false)).rejects.toBeInstanceOf(TaskForbiddenError);
