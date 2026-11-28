@@ -144,6 +144,8 @@ import { codexSession, rolloutStat, rolloutUpdatedAt } from './adapters/codex/ro
 import { readSessionRegistry, REGISTRY_FILE } from './sessionsRegistry';
 import { TitleService } from './titles/generator';
 import { codexUsageOf } from './adapters/codex/usage';
+import { codexCallsOf } from './adapters/codex/calls';
+import { projectStaffUsage, staffUsageOf, type StaffUsageInput } from './staffUsage';
 import type { TranscriptCost } from './adapters/claude/costs';
 import { claudeFilesBy, taskCostOf, taskCostRanking, type CostSources } from './taskCost';
 import { TtlCache } from './ttlCache';
@@ -592,6 +594,30 @@ const projectPathOf = (projectId: string) => adapter.projectPath(projectId);
 async function taskCostSources(files: TranscriptCost[]): Promise<CostSources> {
   const registry = await readSessionRegistry().catch((): Map<string, { threadId?: string }> => new Map());
   return { claudeFiles: claudeFilesBy(files), registry, codexUsage: (threadId) => codexUsageOf(threadId) };
+}
+/**
+ * Entradas do uso por funcionário (ver server/staffUsage.ts): as fontes do custo por tarefa, a equipe e o quadro do projeto,
+ * e as chamadas do Codex. Projeto fora do quadro: null.
+ */
+async function staffUsageInput(projectId: string): Promise<StaffUsageInput | null> {
+  const dir = await projectPathOf(projectId);
+  if (!dir) return null;
+  const [{ files, scanning }, staff, tasks, registry] = await Promise.all([
+    adapter.getAllSessionCostFiles(),
+    listProjectStaff(dir, projectId),
+    readTasks(dir),
+    readSessionRegistry().catch(() => null),
+  ]);
+  return {
+    projectId,
+    staff,
+    tasks,
+    transcripts: files,
+    scanning,
+    registry: registry ?? new Map(),
+    codexUsage: (threadId) => codexUsageOf(threadId),
+    codexCalls: (threadId) => codexCallsOf(threadId),
+  };
 }
 /** Codex CLI só como segunda opinião na revisão de tarefas (o motor dos funcionários é o Claude). */
 const codex = new CodexAdapter();
@@ -1366,6 +1392,24 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     },
   ],
   ['GET', new RegExp(`^/api/projects/${ID}/staff/${ID}/versions$`), ({ params: [id, staffId] }) => staff.versions(id!, staffId!)],
+  // Uso por funcionário (server/staffUsage.ts): tokens e chamadas das conversas (Claude e Codex; o que o Codex não traz vem como ausente). Só leitura,
+  // com a regra das rotas de staff: o token só alcança o próprio projeto (outro projeto leva 403) e a sandbox do Codex não lê (apiPolicy.ts). Sem texto de conversa.
+  [
+    'GET',
+    new RegExp(`^/api/projects/${ID}/staff/usage$`),
+    async ({ params: [id] }) => {
+      const input = await staffUsageInput(id!);
+      return input ? projectStaffUsage(input) : null;
+    },
+  ],
+  [
+    'GET',
+    new RegExp(`^/api/projects/${ID}/staff/${ID}/usage$`),
+    async ({ params: [id, staffId] }) => {
+      const input = await staffUsageInput(id!);
+      return input ? staffUsageOf(input, staffId!) : null;
+    },
+  ],
   // Registro de acesso aos servidores: os comandos ssh/scp/vps das conversas do funcionário.
   [
     'GET',
