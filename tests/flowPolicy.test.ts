@@ -198,10 +198,15 @@ describe('só o dono muda a política', () => {
     expect((await p.svc.flowPolicy('p'))?.permissions).toBeUndefined();
   });
 
-  it('valida limites e mantém a lista vazia em todos os presets', () => {
+  it('preset não grava prazo: a espera volta a ser indefinida, mesmo com um prazo que o dono tinha definido', () => {
+    const withDeadline = { ...legacyPolicy(false), permissions: { allow: [], timeoutMs: 2_000 } };
     for (const mode of ['manual', 'supervised', 'auto'] as const) {
-      expect(applyFlowInput(legacyPolicy(false), { mode }).permissions).toEqual({ allow: [], timeoutMs: 900_000 });
+      expect(applyFlowInput(legacyPolicy(false), { mode }).permissions).toBeUndefined();
+      expect(applyFlowInput(withDeadline, { mode }).permissions).toBeUndefined();
     }
+  });
+
+  it('valida os limites das permissões', () => {
     for (const allow of [['bypassPermissions'], ['Bash'], ['Bash(*)'], ['Write,Read'], ['AskUserQuestion'], ['ExitPlanMode']]) {
       expect(FlowPolicyInput.safeParse({ permissions: { allow, timeoutMs: 1_000 } }).success).toBe(false);
     }
