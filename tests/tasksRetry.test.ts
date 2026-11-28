@@ -656,13 +656,21 @@ describe('revisão automática: retry e veredito', () => {
 
     await b.svc.tick(later(5));
     expect(b.h.delivered).toEqual([]);
+    expect(b.h.sent.filter((s) => s.staffId === 'rev-1')).toHaveLength(1);
     await b.svc.tick(later(11));
-    expect(b.h.delivered).toEqual([{ sessionId: review, text: expect.stringContaining('APROVADO ou REPROVADO') }]);
+    // O re-pedido é uma conversa NOVA com o pacote completo e o motivo no topo; a velha não recebe nada.
+    expect(b.h.delivered).toEqual([]);
+    const reviews = b.h.sent.filter((s) => s.staffId === 'rev-1');
+    expect(reviews).toHaveLength(2);
+    expect(reviews[1]!.text).toContain('[Revisão da tarefa');
+    expect(reviews[1]!.text).toContain('a resposta anterior não trouxe APROVADO nem REPROVADO');
+    expect(reviews[1]!.text).toContain('APROVADO ou REPROVADO');
     t = await b.get(id);
-    expect(t.review).toMatchObject({ reasked: true });
+    expect(t.review).toMatchObject({ sessionId: reviews[1]!.session, reasked: true });
+    expect(t.reviewRounds).toBe(1);
     await b.svc.tick(later(12));
     await b.svc.tick(later(25));
-    expect(b.h.delivered).toHaveLength(1); // uma vez só
+    expect(b.h.sent.filter((s) => s.staffId === 'rev-1')).toHaveLength(2); // uma vez só
 
     // O revisor respondeu de novo sem veredito (a resposta é depois do re-pedido): a tarefa é sua.
     await b.edit((all) => void (all[0]!.review.doneAt = new Date(Date.parse(all[0]!.review.reaskAt) + 1000).toISOString()));
@@ -688,9 +696,14 @@ describe('revisão automática: retry e veredito', () => {
     expect((await b.get(id)).review).toMatchObject({ reaskAt: expect.any(String) });
     expect((await b.get(id)).review!.reasked).toBeUndefined();
     await b.svc.tick(later(14));
-    expect(b.h.delivered).toEqual([{ sessionId: review, text: expect.stringContaining('APROVADO ou REPROVADO') }]);
+    expect(b.h.delivered).toEqual([]);
+    const reviews = b.h.sent.filter((s) => s.staffId === 'rev-1');
+    expect(reviews).toHaveLength(2);
+    expect(reviews[1]!.text).toContain('a conversa anterior não respondeu');
+    expect((await b.get(id)).review).toMatchObject({ sessionId: reviews[1]!.session, reasked: true });
+    expect(review).not.toBe(reviews[1]!.session);
     await b.svc.tick(later(20));
-    expect(b.h.delivered).toHaveLength(1);
+    expect(b.h.sent.filter((s) => s.staffId === 'rev-1')).toHaveLength(2);
     expect(stuckState(await b.get(id), Date.now() + 10 * MIN)).toBeNull(); // ainda dentro dos 30 min do re-pedido
     expect(stuckState(await b.get(id), Date.now() + 60 * MIN)).toMatchObject({ humanAction: 'review' });
   });
@@ -699,10 +712,12 @@ describe('revisão automática: retry e veredito', () => {
     const b = await board('r-rev-reask-falha');
     const { id } = await entregue(b);
     await b.svc.tick(later(3));
-    b.h.failSendTo = () => new Error('conversa não abre');
+    b.h.failSend = () => new Error('conversa não abre');
+    const calls = b.h.calls.length;
     await b.svc.tick(later(14));
     await b.svc.tick(later(15));
-    expect(b.h.sendToCalls).toBe(1);
+    expect(b.h.calls.length).toBe(calls + 1); // uma tentativa de abrir a conversa nova, não repete
+    expect(b.h.sendToCalls).toBe(0);
     const t = await b.get(id);
     expect(t.review).toMatchObject({ reasked: true });
     expect(t.history.at(-1)?.note).toContain('não deu para pedir o veredito de novo');

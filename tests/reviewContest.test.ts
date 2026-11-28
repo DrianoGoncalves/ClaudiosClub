@@ -7,6 +7,7 @@ import { ESCALATE_AFTER_MS } from '../server/retryPolicy';
 import { contestItems, keptContestIds, parseContestAnswer, replyLineFor } from '../server/reviewBlockers';
 import { TaskService, stuckState } from '../server/tasks';
 import type { Engine, Rejection, StaffProfile } from '../shared/model';
+import { BLOCK } from './support/reviewText';
 import { removeTemp } from './support/tmp';
 
 // Contestação da reprovação (t-973be5): o card reprovado cujo executor reentrega SEM editar nada nessa rodada não volta a "revisão" como rodada nova. Fica em "fazendo" com `Task.contest`, o revisor
@@ -490,11 +491,18 @@ describe('contestação: o que não muda e as bordas', () => {
     expect(t.reviewRounds).toBe(1);
   });
 
-  it('reprovação sem bloco válido: um item só (GERAL), e o revisor responde GERAL', async () => {
+  it('reprovação gravada sem bloco válido (card de antes da t-8934b8): um item só (GERAL), e o revisor responde GERAL', async () => {
     const b = await club('geral');
     const { id, work } = await begin(b);
     const review = await deliver(b, id, work, 'Fiz a tela.');
-    await answer(b, review, 'REPROVADO\n🔴 a.ts:1 quebra com lista vazia');
+    await answer(b, review, 'REPROVADO\n🔴 a.ts:1 quebra com lista vazia' + BLOCK);
+    // O Club não produz mais reprovação sem bloco (vira falha de protocolo, não rejeição): o card legado a tinha gravada assim, e a contestação segue lendo.
+    const file = path.join(b.dir, '.myco', 'tasks.json');
+    const raw = JSON.parse(await fs.readFile(file, 'utf8')) as { tasks?: Array<Record<string, any>> } | Array<Record<string, any>>;
+    const legacy = (Array.isArray(raw) ? raw : raw.tasks!).find((t) => t.id === id)!;
+    legacy.rejections[0] = { ...legacy.rejections[0], block: 'absent', blockers: [], raw: '🔴 a.ts:1 quebra com lista vazia' };
+    await fs.writeFile(file, JSON.stringify(raw));
+    b.restart();
     const { t, session } = await contested(b, id, work, 'Já estava feito: a prova está em .myco/prints/x.png');
     expect(t.contest!.items).toEqual([{ id: 'GERAL', where: '(texto do revisor)', problem: expect.stringContaining('a.ts:1 quebra com lista vazia'), answer: 'Já estava feito: a prova está em .myco/prints/x.png' }]);
     await answer(b, session, 'GERAL: RETIRADO — vi o print');

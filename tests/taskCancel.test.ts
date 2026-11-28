@@ -10,6 +10,7 @@ import { blockedInboxItem, notStartedInboxItem } from '../server/inboxItems';
 import { blockers, cancelRequest, deleteRequest, NOT_STARTED_AFTER_DAYS, notStartedTasks, readTasks, stuckDependencies, stuckReason, TaskConflictError, TaskError, TaskForbiddenError, TaskService } from '../server/tasks';
 import { readRuns } from '../server/taskRuns';
 import { removeTemp } from './support/tmp';
+import { BLOCK } from './support/reviewText';
 
 // Tarefa cancelada: fecha sem entrega, guarda o histórico e NÃO libera quem depende dela (só 'done' satisfaz dependência).
 
@@ -379,7 +380,7 @@ describe('cancelada: veredito tardio, reabrir e travas', () => {
     await b.svc.start('p', t.id); // s-1
     await b.finish('s-1'); // revisão em s-2
     await b.svc.cancel('p', t.id, { by: 'user' });
-    b.texts.set('s-2', 'REPROVADO\n\n🔴 falta teste');
+    b.texts.set('s-2', 'REPROVADO\n\n🔴 falta teste' + BLOCK);
     await b.finish('s-2');
     expect(b.delivered).toHaveLength(0);
     expect(await b.get(t.id)).toMatchObject({ status: 'cancelled' });
@@ -943,7 +944,7 @@ describe('limite de revisões automáticas', () => {
     const reviews = () => b.sent.filter((m) => m.staffId === 'rev-1').length;
     for (const round of [1, 2, 3]) {
       expect(reviews()).toBe(round);
-      b.texts.set(`s-${round + 1}`, `REPROVADO\n\najuste ${round}`);
+      b.texts.set(`s-${round + 1}`, `REPROVADO\n\najuste ${round}${BLOCK}`);
       await b.svc.onTurnDone(`s-${round + 1}`); // reprovou
       await b.svc.onTurnDone('s-1'); // ajustou e terminou: pede a rodada seguinte, se ainda cabe
     }
@@ -1038,7 +1039,7 @@ describe('cancelar no meio de outra operação: a cancelada não volta a andar',
     const hold = await holdAna(b);
     const cancelling = b.svc.cancel('p', t.id, { by: 'user' }); // espera a vez da Ana, atrás do "Começar"
     await b.settle();
-    b.texts.set('s-2', 'REPROVADO\n\n🔴 falta teste');
+    b.texts.set('s-2', 'REPROVADO\n\n🔴 falta teste' + BLOCK);
     const verdict = b.svc.onTurnDone('s-2'); // vê "revisão" e entra na fila da vez, atrás do cancelamento
     await b.settle();
     hold.release();
@@ -1200,7 +1201,7 @@ describe('limite de revisões automáticas: tarefa parada no limite antigo (2) s
     await b.svc.start('p', t.id); // s-1
     await b.svc.onTurnDone('s-1'); // rodada 1 (s-2)
     for (const round of [1, 2, 3]) {
-      b.texts.set(`s-${round + 1}`, `REPROVADO\n\najuste ${round}`);
+      b.texts.set(`s-${round + 1}`, `REPROVADO\n\najuste ${round}${BLOCK}`);
       await b.svc.onTurnDone(`s-${round + 1}`); // reprovou
       await b.svc.onTurnDone('s-1'); // ajustou e entregou: pede a rodada seguinte, ou fica com o dono no limite
     }
