@@ -386,6 +386,7 @@ Clicar no item abre o quadro de tarefas do projeto já no cartão; o **follow-up
 
 - **Rodar testes**: aparece se o projeto tem comando de teste (`npm test`, `composer test` ou `phpunit`). O cartão mostra **Testes** com "passaram" ou "falharam". Se falhou, **Saída dos testes** mostra o fim do log.
 - **Mesclar em {base}** (só com código em worktree): pede confirmação, roda os testes e mescla. Teste vermelho desfaz a mescla. Com a cópia própria do card, é a mesma junção do **Aprovar entrega** (veja **Cada card na sua cópia**): os testes rodam na cópia e o projeto só é movido se passarem. Se não há teste para rodar, o Club pergunta se mescla mesmo assim. Depois de mesclada, a tarefa vai para **Finalizado** e mostra "mesclada em ... (commit)".
+- **Testes reaproveitados na mescla**: se a entrega já passou nos testes e nada mudou desde então (mesma árvore de arquivos, mesmo comando de testes, mesmas dependências e mesmo ambiente), a mescla não roda os testes de novo; a prova do card diz "reaproveitado", com a execução, a árvore e a hora de origem. Se o principal avançou ou qualquer coisa difere, os testes rodam como sempre, e o card guarda a espera na fila, a duração e quantos arquivos de teste rodaram.
 - **Pedir deploy** (em tarefa **Finalizado** ou mesclada): escolha **Quem faz o deploy**. Só aparecem funcionários com servidor na ficha. O checklist pede backup, estado antes e depois, e runbook. Ele pede confirmação antes de qualquer passo que não tem volta.
 - **Pedir ao Codex** (segunda opinião): aparece só com **Usar o Codex (GPT)** ligado. Ver 06.
 

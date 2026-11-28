@@ -24,6 +24,7 @@ import { isSessionMissingError } from './chat/sessionLost';
 import { BRIEF_RULES, REVIEW_RUBRIC } from './deliveryRules';
 import { failureBlock } from './testFailures';
 import { failureWeight, generateProofs, proofBaseSha, proofsBlock, unavailableProofs } from './deliveryProofs';
+import { metricOf, recordLedger, testsNote } from './testLedger';
 import { maskSecretQuery } from './chat/secrets';
 import { capReason, presumedStop } from './chat/turnCap';
 import { ChatClosingError } from './chat/manager';
@@ -35,7 +36,7 @@ import { StateBusyError } from './atomicWrite';
 import { backupTasks, BoardCorruptError, type BoardFile, boardFilePath, boardReadOk, hasBackups, isBoardCorrupt, knownCorruptVersion, recoverTasks } from './boardGuard';
 import { writeAtomic } from './staff/store';
 import { cancelWith, limitWith, tarefaMcpOn, tarefaToolName } from './staff/tarefaText';
-import { abortStaleMerge, checkpoint, CodeError, codeTouchedSince, commitsToMerge, detectTest, formatLimit, headOf, integratedSha, locateCode, mergeCode, mergeCollision, readCode, runTests, unresolvedFiles, type CodePlace } from './taskCode';
+import { abortStaleMerge, checkpoint, cleanTree, CodeError, codeTouchedSince, commitsToMerge, detectTest, formatLimit, headOf, integratedSha, ledgerProbe, locateCode, mergeCode, mergeCollision, readCode, runTests, unresolvedFiles, type CodePlace } from './taskCode';
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
 import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
 import { UsageStopError } from './usageStop';
@@ -4230,10 +4231,11 @@ export class TaskService {
     if (!place) throw new TaskError('o projeto não é um repositório git');
     try {
       // Na fila do projeto (ver `inProjectQueue`): o clique do dono também não mescla por cima de uma mescla automática, nem de um commit, em andamento.
-      const m = await this.inProjectQueue(dir, () => mergeCode(dir, place, task.title, { skipTests, upTo: deliveredAt(task) }));
+      const m = await this.inProjectQueue(dir, () => mergeCode(dir, place, task.title, { skipTests, upTo: deliveredAt(task), taskId }));
       return await this.finishMerge(projectId, taskId, m, undefined, byOwner);
     } catch (err) {
-      if (err instanceof CodeError && err.tests) await this.change(projectId, taskId, (t) => ({ ...t, tests: err.tests }));
+      const failedRun = err instanceof CodeError ? err.tests : null;
+      if (failedRun) await this.change(projectId, taskId, (t) => withMergeTests(t, failedRun));
       // O mesmo gate da mescla automática; o clique diz de quem é cada arquivo que colide, como a espera dela.
       if (err instanceof CodeError && err.code === 'main-dirty' && err.files.length) throw new CodeError(await this.dirtyDetail(projectId, err), err.code, err.tests, err.files);
       throw err;
@@ -4259,7 +4261,9 @@ export class TaskService {
         return noted(t, `mesclado em ${m.base} (${m.sha}) depois de cancelada: a tarefa continua cancelada`);
       }
       if (valid && !valid(t)) return noted({ ...t, autoMerge: undefined }, `mesclado em ${m.base} (${m.sha}), mas a tarefa mudou durante a mescla (entrega nova ou fora de revisão): o código entrou e ela segue como está`);
-      return moved({ ...t, tests: m.tests ?? t.tests ?? null, merged: { at: new Date().toISOString(), sha: m.sha, branch: m.branch, base: m.base }, autoMerge: undefined }, 'done', 'auto', `mesclado em ${m.base} (${m.sha})`);
+      const withRun = m.tests ? withMergeTests(t, m.tests) : t;
+      const about = testsNote(m.tests);
+      return moved({ ...withRun, tests: m.tests ?? t.tests ?? null, merged: { at: new Date().toISOString(), sha: m.sha, branch: m.branch, base: m.base }, autoMerge: undefined }, 'done', 'auto', `mesclado em ${m.base} (${m.sha})${about ? `; ${about}` : ''}`);
     }, byOwner ? 'close' : undefined);
     if (settled) return out;
     if (cancelledMeanwhile) throw new TaskConflictError(`a tarefa foi cancelada durante a mescla: o código já entrou em ${m.base} (${m.sha}), mas ela continua cancelada`);
@@ -6262,7 +6266,7 @@ export class TaskService {
     const marked = await this.change(projectId, taskId, (t) => (valid(t) ? { ...t, autoMerge: { ...t.autoMerge!, merging: new Date().toISOString(), wait: t.autoMerge!.wait?.why === 'main-dirty' ? t.autoMerge!.wait : undefined } } : t));
     if (!marked?.autoMerge?.merging) return;
     // Os testes são obrigatórios e a mescla automática nunca os pula (sem `skipTests`): sem testes ou com teste vermelho, não entra.
-    const result = await mergeCode(dir, place, task.title, { upTo: sha }).then(
+    const result = await mergeCode(dir, place, task.title, { upTo: sha, taskId }).then(
       (merged) => ({ merged }),
       (err: unknown) => ({ err }),
     );
@@ -6347,7 +6351,7 @@ export class TaskService {
       if (!stillAsked(t, am)) return t;
       const cur = t.autoMerge!;
       const retry = failedRetry(cur.retry, new Error(detail), now);
-      const withTests = tests ? { ...t, tests } : t;
+      const withTests = tests ? withMergeTests(t, tests) : t;
       if (retry.attempts >= AUTO_MERGE_MAX_TRIES) {
         const text = `desisti depois de ${retry.attempts} tentativas: ${detail}`;
         return (stopped = noted({ ...withTests, autoMerge: { ...cur, merging: undefined, wait: undefined, retry, stopped: { detail: text, at: now.toISOString() } } }, `mescla automática parou: ${text}`));
@@ -6363,7 +6367,7 @@ export class TaskService {
     let stopped = null as Task | null;
     await this.change(projectId, task.id, (t) => {
       if (!stillAsked(t, am) || t.autoMerge!.stopped) return t;
-      return (stopped = noted({ ...(tests ? { ...t, tests } : t), autoMerge: { ...t.autoMerge!, merging: undefined, wait: undefined, stopped: { detail, at: new Date().toISOString() } } }, `mescla automática parou: ${detail}`));
+      return (stopped = noted({ ...(tests ? withMergeTests(t, tests) : t), autoMerge: { ...t.autoMerge!, merging: undefined, wait: undefined, stopped: { detail, at: new Date().toISOString() } } }, `mescla automática parou: ${detail}`));
     });
     if (stopped) await this.announceMergeStopped(projectId, stopped);
   }
@@ -6383,7 +6387,7 @@ export class TaskService {
     await this.sendBack(projectId, task, {
       op: `mescla ${task.id}`,
       current: (t) => stillAsked(t, am),
-      strip: (t) => ({ ...(tests ? { ...t, tests } : t), autoMerge: undefined }),
+      strip: (t) => ({ ...(tests ? withMergeTests(t, tests) : t), autoMerge: undefined }),
       instruction,
       note: `mescla automática falhou: ${why}; devolvida ao responsável`,
       failNote: 'ajuste da mescla automática não foi enviado',
@@ -6602,7 +6606,7 @@ export class TaskService {
     const written = await this.change(projectId, delivered.id, (t) => {
       if (!onDelivery(t, at)) return t;
       live = true;
-      const proven = made ? { ...t, proofs: made.proofs, ...(made.tests && { tests: made.tests }) } : t;
+      const proven = made ? { ...t, proofs: made.proofs, ...(made.tests && { tests: made.tests, testMetrics: { ...t.testMetrics, delivery: metricOf(made.tests) } }) } : t;
       if (!hold || exhausted) return proven.proofWait ? { ...proven, proofWait: undefined } : proven;
       const proofWait: TaskProofWait = { since: prior?.since ?? now.toISOString(), deliveryAt: at, kind: hold.kind, reason: hold.reason, tries, retry: failedRetry(prior?.retry, new Error(hold.reason), now) };
       return prior ? { ...proven, proofWait } : noted({ ...proven, proofWait }, `aguardando provas: ${hold.reason}`);
@@ -8165,7 +8169,13 @@ export class TaskService {
       const cwd = place?.path ?? dir;
       const base = this.deps.runTests ?? runTests;
       const run = (c: string, cmd: string, timeoutMs: number, queueAs: string, wait?: HeavyWaitFn, signal?: AbortSignal) => base(c, cmd, timeoutMs, queueAs, wait, signal);
+      // A árvore testada (só com a worktree limpa, a do commit da entrega) antes e depois: mudou no meio, a rodada não vale para a mescla reaproveitar (ver testLedger.ts).
+      const treeBefore = place?.where === 'worktree' ? await cleanTree(cwd).catch(() => null) : null;
       const { proofs, testRun } = await generateProofs({ projectDir: dir, cwd, changed: task.changedFiles ?? [], baseSha: await proofBaseSha(dir, place), onWait }, { run });
+      if (treeBefore && testRun && (await cleanTree(cwd).catch(() => null)) === treeBefore) {
+        const probe = await ledgerProbe(cwd, testRun.command, treeBefore).catch(() => null);
+        if (probe) await recordLedger(dir, probe, testRun, { source: 'delivery', taskId: task.id });
+      }
       return { proofs, tests: testRun };
     } catch (err) {
       return { proofs: unavailableProofs(`erro ao gerar as provas: ${oneLine(err instanceof Error ? err.message : String(err), 200)}`), tests: null };
@@ -10209,6 +10219,11 @@ async function locateTaskCode(projectPath: string, task: Pick<Task, 'staffId' | 
   }
   if (task.codeAt?.where === 'project') return locateCode(projectPath, null, false);
   return locateCode(projectPath, task.staffId, task.codeAt?.where === 'worktree' ? true : ownWorktree);
+}
+
+/** A rodada de testes da mescla vira o último teste do card e a medida da mescla (`Task.testMetrics.merge`). */
+function withMergeTests(t: Task, tests: TestRun): Task {
+  return { ...t, tests, testMetrics: { ...t.testMetrics, merge: metricOf(tests) } };
 }
 
 function noted(t: Task, note: string): Task {
