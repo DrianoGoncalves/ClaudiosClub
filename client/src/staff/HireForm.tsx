@@ -755,7 +755,7 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
             ))}
           </select>
         </label>
-        {playbook && <p className="muted small">{codex ? t('staff.codexPlaybookNote') : PLAYBOOK_OPTIONS.find((o) => o.value === playbook)?.help}</p>}
+        {playbook && <p className="muted small">{codex && roster.length ? t('staff.codexPlaybookNote') : PLAYBOOK_OPTIONS.find((o) => o.value === playbook)?.help}</p>}
         {playbook && <PlaybookRoster rows={roster} />}
         {tip && (
           <p className="badge warn" role="note">
