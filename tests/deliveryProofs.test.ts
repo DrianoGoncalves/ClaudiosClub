@@ -7,7 +7,7 @@ import { acquire, currentHolder, release } from '../scripts/hooks/heavy-lock.mjs
 import { isAlive } from '../server/chat/registry';
 import type { DeliveryProofs, Engine, ProofFailure, StaffProfile, TestRun } from '../shared/model';
 import { FAILURES_MAX, PROOFS_BUDGET_MS, RELATED_MAX, generateProofs, normalizeChanged, proofBaseSha, proofsBlock, readProofConfig, testsPlan, typecheckPlan, unavailableProofs, type RunFn } from '../server/deliveryProofs';
-import { HeavyAbortedError, withHeavyLock } from '../server/heavyQueue';
+import { HEAVY_RANK, HeavyAbortedError, type HeavyRunOpts, withHeavyLock } from '../server/heavyQueue';
 import { readBaseline, putBaseline, recordSuite, suiteKey, tscKey, fileKey } from '../server/proofBaseline';
 import { ensureWorktree } from '../server/staff/worktree';
 import { locateCode, mergeCode, runTests } from '../server/taskCode';
@@ -38,6 +38,8 @@ const exists = (p: string) => fs.stat(p).then(() => true, () => false);
 
 /** Um `TestRun` à mão. */
 const tr = (over: Partial<TestRun> = {}): TestRun => ({ command: 'x', ok: false, output: '', ms: 1000, at: '2026-11-24T12:00:00Z', ...over });
+// O `runTests` real como RunFn (a fila, a prioridade e o orçamento de execução são dele).
+const realRun: RunFn = (c, cmd, t, q, w, o) => runTests(c, cmd, t, q, w, undefined, undefined, o);
 const fileOf = (id: string) => id.split(' > ')[0]!;
 /** Uma rodada de testes que falhou nos `ids` (o `failedFiles` sai deles, como o `TestScan`). */
 const failing = (ids: string[], over: Partial<TestRun> = {}): TestRun => {
@@ -193,7 +195,7 @@ describe('as provas geradas pelo Club, com processo de verdade (comando, código
       ].join('\n'),
     );
     await write(dir, '.myco/proofs.json', JSON.stringify({ typecheck: 'node tsc-falso.js', tests: 'node vitest-falso.js {files}' }));
-    const { proofs, testRun } = await generateProofs({ projectDir: dir, cwd: dir, changed: ['src/lib.ts'], baseSha: null }, { run: runTests });
+    const { proofs, testRun } = await generateProofs({ projectDir: dir, cwd: dir, changed: ['src/lib.ts'], baseSha: null }, { run: realRun });
 
     expect(proofs.typecheck).toMatchObject({ status: 'ran', command: 'node tsc-falso.js', exitCode: 2, errors: 1, failuresTotal: 1 });
     expect(proofs.typecheck.failures).toEqual([{ id: "src/lib.ts: TS2322 Type 'string' is not assignable to type 'number'.", file: 'src/lib.ts', baseline: 'unknown', touches: 'src/lib.ts' }]);
@@ -208,7 +210,7 @@ describe('as provas geradas pelo Club, com processo de verdade (comando, código
     await write(dir, 'ok-tipos.js', "console.log('ok');");
     await write(dir, 'ok-testes.js', "console.log(' Test Files  1 passed (1)'); console.log('      Tests  7 passed (7)');");
     await write(dir, '.myco/proofs.json', JSON.stringify({ typecheck: 'node ok-tipos.js', tests: 'node ok-testes.js {files}' }));
-    const { proofs } = await generateProofs({ projectDir: dir, cwd: dir, changed: ['src/lib.ts'], baseSha: null }, { run: runTests });
+    const { proofs } = await generateProofs({ projectDir: dir, cwd: dir, changed: ['src/lib.ts'], baseSha: null }, { run: realRun });
     expect(proofs.typecheck).toMatchObject({ status: 'ran', exitCode: 0 });
     expect(proofs.typecheck.failures).toBeUndefined();
     expect(proofs.tests).toMatchObject({ status: 'ran', exitCode: 0, counts: { passed: 7, failed: 0, total: 7 } });
@@ -219,7 +221,7 @@ describe('as provas geradas pelo Club, com processo de verdade (comando, código
     const dir = path.join(root, 'real-quebrado');
     await write(dir, 'src/lib.ts', '');
     await write(dir, '.myco/proofs.json', JSON.stringify({ typecheck: false, tests: 'comando-que-nao-existe-xyz {files}' }));
-    const { proofs } = await generateProofs({ projectDir: dir, cwd: dir, changed: ['src/lib.ts'], baseSha: null }, { run: runTests });
+    const { proofs } = await generateProofs({ projectDir: dir, cwd: dir, changed: ['src/lib.ts'], baseSha: null }, { run: realRun });
     expect(proofs.tests.status).toBe('unavailable');
     expect(proofs.tests.reason).toContain('sem nenhuma falha de teste lida na saída');
     expect(proofs.tests.failures).toBeUndefined();
@@ -483,32 +485,53 @@ describe('tempo limitado e não bloqueante: indisponível, nunca reprovação', 
     };
     const { proofs } = await generateProofs(input(dir), { run });
     // 	ransient: a prova que o servidor repete (Task.proofWait): a fila não conta tentativa (queue), o comando que não rodou conta (error).
-    expect(proofs.typecheck).toMatchObject({ status: 'unavailable', transient: 'queue', reason: expect.stringContaining('a fila de validação da máquina não andou dentro do orçamento das provas') });
+    // Motivo mudou (t-d90edd): a espera não tem mais o orçamento como limite; o texto diz que a prova segue na fila.
+    expect(proofs.typecheck).toMatchObject({ status: 'unavailable', transient: 'queue', reason: expect.stringContaining('a fila de validação da máquina segue ocupada') });
     expect(proofs.tests).toMatchObject({ status: 'unavailable', transient: 'error', reason: 'o comando não rodou: ENOENT sem o npx' });
   });
 
-  it('o orçamento acaba com a espera pendurada na fila: o sinal é abortado, as duas provas saem indisponíveis e nada fica esperando a fila', async () => {
-    const dir = await ts('tempo-orcamento');
-    const signals: AbortSignal[] = [];
-    const hang: RunFn = (_c, _cmd, _t, _q, _w, signal) =>
-      new Promise((_resolve, reject) => {
-        signals.push(signal!);
-        signal!.addEventListener('abort', () => reject(new HeavyAbortedError()));
-      });
-    const started = Date.now();
-    const { proofs } = await generateProofs(input(dir), { run: hang, budgetMs: 120 });
-    expect(Date.now() - started).toBeLessThan(5000);
-    expect(signals).toHaveLength(2);
-    expect(signals.every((s) => s.aborted)).toBe(true);
-    expect(proofs.typecheck).toMatchObject({ status: 'unavailable', transient: 'queue' });
-    expect(proofs.tests).toMatchObject({ status: 'unavailable', transient: 'queue' });
+  it('a espera pela vez não gasta o orçamento de execução: a prova que espera mais que o orçamento e roda em pouco tempo sai verde (não é falha)', async () => {
+    const dir = await ts('tempo-espera-verde');
+    const opts: HeavyRunOpts[] = [];
+    // A fila demora 300 ms (mais que o orçamento de 120 ms); a execução gasta 10 ms. Quem conta é a execução (`ms`), não o relógio.
+    const run: RunFn = async (_c, _cmd, _t, _q, _w, o) => {
+      opts.push(o!);
+      await new Promise((r) => setTimeout(r, 300));
+      return tr({ ok: true, exitCode: 0, ms: 10 });
+    };
+    const { proofs } = await generateProofs(input(dir), { run, budgetMs: 120 });
+    expect(proofs.typecheck).toMatchObject({ status: 'ran', exitCode: 0 });
+    expect(proofs.tests).toMatchObject({ status: 'ran', exitCode: 0 });
+    // Cada rodada leva a prioridade da prova (1) e o orçamento que sobra para a execução dela.
+    expect(opts.every((o) => o.rank === HEAVY_RANK.proof && o.runBudgetMs! > 0)).toBe(true);
     expect(PROOFS_BUDGET_MS).toBe(12 * 60_000);
+  });
+
+  it('a espera que passa do teto da chamada devolve a prova como "fila" (não é falha, não conta tentativa); a repetição leva a vez de quando chegou', async () => {
+    const dir = await ts('tempo-teto-espera');
+    const seen: HeavyRunOpts[] = [];
+    // Simula a fila que não andou no teto desta chamada: o `runTests` real faz isso com `HeavyAbortedError`.
+    const run: RunFn = async (_c, _cmd, _t, _q, _w, o) => {
+      seen.push(o!);
+      if (o?.waitMaxMs) throw new HeavyAbortedError();
+      return tr({ ok: true, exitCode: 0 });
+    };
+    const arrivedAt = Date.parse('2026-11-28T10:00:00Z');
+    const first = await generateProofs({ ...input(dir), waitMaxMs: 300_000 }, { run });
+    expect(first.proofs.typecheck).toMatchObject({ status: 'unavailable', transient: 'queue', reason: expect.stringContaining('segue ocupada') });
+    expect(first.proofs.tests).toMatchObject({ status: 'unavailable', transient: 'queue' });
+    // A repetição (sem teto de espera, e com a vez de quando a prova chegou) roda.
+    const again = await generateProofs({ ...input(dir), arrivedAt }, { run });
+    expect(again.proofs.typecheck).toMatchObject({ status: 'ran' });
+    expect(seen.filter((o) => o.arrivedAt === arrivedAt)).toHaveLength(2);
+    expect(seen.filter((o) => o.waitMaxMs === 300_000)).toHaveLength(2);
   });
 
   it('o orçamento acaba com o comando RODANDO: a rodada volta `aborted` e a prova diz que o orçamento acabou (não é falha)', async () => {
     const dir = await ts('tempo-orcamento-rodando');
-    const run: RunFn = (_c, command, _t, _q, _w, signal) =>
-      new Promise((resolve) => signal!.addEventListener('abort', () => resolve(tr({ aborted: true, command, output: 'meio da saída', ms: 120 }))));
+    // O comando corta no orçamento que a rodada recebeu (`runBudgetMs`, que começa quando ela pega a vez), como o `runTests` real.
+    const run: RunFn = (_c, command, _t, _q, _w, o) =>
+      new Promise((resolve) => setTimeout(() => resolve(tr({ aborted: true, command, output: 'meio da saída', ms: o!.runBudgetMs })), o!.runBudgetMs));
     const { proofs } = await generateProofs(input(dir), { run, budgetMs: 120 });
     for (const p of [proofs.typecheck, proofs.tests]) {
       expect(p).toMatchObject({ status: 'unavailable', transient: 'timeout' });
@@ -519,10 +542,11 @@ describe('tempo limitado e não bloqueante: indisponível, nunca reprovação', 
   it('a base que estoura o orçamento: as falhas ficam "sem base para comparar" (a prova da entrega segue valendo)', async () => {
     const r = await repo('tempo-base');
     let n = 0;
-    const run: RunFn = async (cwd, command, _t, _q, _w, signal) => {
-      if (!cwd.includes('myco-base-')) return command.startsWith('npx vitest related') ? failing(['tests/lib.test.ts > a']) : tr({ ok: true, exitCode: 0 });
+    const run: RunFn = async (cwd, command, _t, _q, _w, o) => {
+      if (!cwd.includes('myco-base-')) return command.startsWith('npx vitest related') ? failing(['tests/lib.test.ts > a'], { ms: 100 }) : tr({ ok: true, exitCode: 0, ms: 100 });
       n++;
-      return new Promise((resolve) => signal!.addEventListener('abort', () => resolve(tr({ aborted: true }))));
+      // A base corre até o orçamento que sobrou (a execução gasta o resto).
+      return new Promise((resolve) => setTimeout(() => resolve(tr({ aborted: true, ms: o!.runBudgetMs })), o!.runBudgetMs));
     };
     const { proofs } = await generateProofs({ projectDir: r.dir, cwd: r.dir, changed: ['src/lib.ts'], baseSha: r.base }, { run, budgetMs: 1500 });
     expect(n).toBeGreaterThan(0);

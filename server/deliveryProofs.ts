@@ -3,7 +3,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { DeliveryProof, DeliveryProofs, ProofBaseline, ProofFailure, TestRun } from '../shared/model';
 import { linkDeps, unlinkAll } from './cardWorktree';
-import { HeavyAbortedError, type HeavyWaitFn } from './heavyQueue';
+import { HEAVY_RANK, HeavyAbortedError, type HeavyRunOpts, type HeavyWaitFn } from './heavyQueue';
 import { fileKey, putBaseline, readBaseline, suiteKey, tscKey, type BaselineEntry, type BaselineStore } from './proofBaseline';
 import { gitReason, hasWorktree, runGit, type GitRun } from './staff/worktree';
 import { detectTest, formatLimit, scopedTestCommand } from './taskCode';
@@ -18,8 +18,10 @@ export const TYPECHECK_TIMEOUT_MS = 5 * 60_000;
 export const TESTS_TIMEOUT_MS = 10 * 60_000;
 /** O tempo das rodadas na base (tsc ou os arquivos que falharam). */
 export const BASE_TIMEOUT_MS = 5 * 60_000;
-/** O orçamento de TODAS as provas de uma entrega, fila e base inclusas: passou, o que ainda esperava ou rodava é cancelado e a prova sai "indisponível". */
+/** O orçamento de EXECUÇÃO das provas de uma entrega (rodadas e base): o tempo na fila da máquina não entra. Passou, o que roda é cancelado e a prova sai "indisponível". */
 export const PROOFS_BUDGET_MS = 12 * 60_000;
+/** Quanto a chamada que não pode ficar presa (o tick, quem pede a entrega) espera a vez da fila antes de devolver a prova como "aguardando a vez" (não é falha; a repetição segue na fila). */
+export const PROOF_INLINE_WAIT_MS = 5 * 60_000;
 /** Os arquivos alterados que vão ao comando dos relacionados: acima disso a linha de comando do Windows não cabe e o resultado seria quase a suíte. */
 export const RELATED_MAX = 60;
 /** As falhas listadas no pedido de revisão; o resto vai como contagem. */
@@ -245,8 +247,8 @@ async function withBase<T>(projectDir: string, sha: string, git: GitRun, timeout
 // A execução.
 // ---------------------------------------------------------------------------------------------------------------------------------
 
-/** O `runTests` do servidor (a fila de validação pesada, o limite de saída e o corte no tempo são os dele); `signal` cancela a espera e a rodada em andamento. */
-export type RunFn = (cwd: string, command: string, timeoutMs: number, queueAs: string, onWait?: HeavyWaitFn, signal?: AbortSignal) => Promise<TestRun>;
+/** O `runTests` do servidor (a fila de validação pesada, o limite de saída e o corte no tempo são os dele); `o`: a prioridade e os tempos (ver `HeavyRunOpts`). */
+export type RunFn = (cwd: string, command: string, timeoutMs: number, queueAs: string, onWait?: HeavyWaitFn, o?: HeavyRunOpts) => Promise<TestRun>;
 
 export interface ProofInput {
   /** O checkout principal do projeto (onde `.myco/` mora). */
@@ -259,6 +261,10 @@ export interface ProofInput {
   baseSha: string | null;
   /** A fase de espera da fila de validação pesada: quem pediu mostra "esperando a vez" (só a rodada da entrega espera). */
   onWait?: HeavyWaitFn;
+  /** Quando a prova começou a esperar a vez (ms): a repetição mantém a vez de quando chegou primeiro. */
+  arrivedAt?: number;
+  /** O teto da espera desta chamada (ver `PROOF_INLINE_WAIT_MS`); sem ele, a espera não tem teto (a repetição em segundo plano). */
+  waitMaxMs?: number;
 }
 
 export interface ProofDeps {
@@ -276,7 +282,7 @@ function fileOfId(id: string, kind: 'tests' | 'typecheck'): string {
 }
 
 /** Um comando que não chegou a rodar (fila cancelada pelo orçamento, erro de sistema). */
-type Fault = { unavailable: string; transient: 'queue' | 'error' };
+type Fault = { unavailable: string; transient: 'queue' | 'error' | 'timeout' };
 
 /** Uma prova com as falhas que ela leu (`ids`, vazio sem falha) e a rodada que a gerou (null se nada rodou). */
 interface Outcome {
@@ -307,12 +313,14 @@ function judge(kind: 'tests' | 'typecheck', command: string, run: TestRun, budge
   return { proof: { status: 'ran', ...base, ...(run.counts && { counts: run.counts }), ...(kind === 'typecheck' && { errors: total }), failuresTotal: total }, ids, run };
 }
 
-/** Roda um comando pela fila; o que não deu (fila cancelada, erro de sistema) vira `Fault`. */
-async function exec(run: RunFn, cwd: string, command: string, timeoutMs: number, queueAs: string, onWait: HeavyWaitFn | undefined, signal: AbortSignal, budgetMs: number): Promise<TestRun | Fault> {
+/**
+ * Roda um comando pela fila; o que não deu vira `Fault`: a espera que passou do teto desta chamada (a prova segue na fila: não é falha) ou um erro de sistema.
+ */
+async function exec(run: RunFn, cwd: string, command: string, timeoutMs: number, queueAs: string, onWait: HeavyWaitFn | undefined, o: HeavyRunOpts): Promise<TestRun | Fault> {
   try {
-    return await run(cwd, command, timeoutMs, queueAs, onWait, signal);
+    return await run(cwd, command, timeoutMs, queueAs, onWait, o);
   } catch (err) {
-    if (err instanceof HeavyAbortedError || signal.aborted) return { unavailable: `a fila de validação da máquina não andou dentro do orçamento das provas (${formatLimit(budgetMs)})`, transient: 'queue' };
+    if (err instanceof HeavyAbortedError) return { unavailable: `a fila de validação da máquina segue ocupada${o.waitMaxMs ? ` (a espera desta chamada passou de ${formatLimit(o.waitMaxMs)})` : ''}: a prova espera a vez, não é falha`, transient: 'queue' };
     return { unavailable: `o comando não rodou: ${err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200)}`, transient: 'error' };
   }
 }
@@ -339,16 +347,20 @@ export async function generateProofs(input: ProofInput, deps: ProofDeps): Promis
   const testsMs = scale ?? TESTS_TIMEOUT_MS;
   const baseMs = scale ?? BASE_TIMEOUT_MS;
 
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), budgetMs);
-  timer.unref?.();
-  const startedAt = Date.now();
-  const left = () => Math.max(1000, budgetMs - (Date.now() - startedAt));
+  // O orçamento é de EXECUÇÃO (ver PROOFS_BUDGET_MS): a espera pela vez não entra; cada rodada começa o seu relógio quando pega a vez. `spent`: o que as rodadas já gastaram.
+  const spent = { ms: 0 };
+  const left = () => Math.max(0, budgetMs - spent.ms);
+  const execute = async (cwd: string, command: string, timeoutMs: number, queueAs = command, onWait?: HeavyWaitFn): Promise<TestRun | Fault> => {
+    if (left() <= 0) return { unavailable: `o orçamento das provas (${formatLimit(budgetMs)}) acabou antes de rodar`, transient: 'timeout' };
+    const ran = await exec(deps.run, cwd, command, timeoutMs, queueAs, onWait, { rank: HEAVY_RANK.proof, arrivedAt: input.arrivedAt, waitMaxMs: input.waitMaxMs, runBudgetMs: left() });
+    if (!isFault(ran)) spent.ms += ran.ms;
+    return ran;
+  };
   try {
     const [tscPlan, tests] = await Promise.all([typecheckPlan(input.cwd, changed, config), testsPlan(input.cwd, changed, config)]);
     const first = async (plan: Plan, kind: 'tests' | 'typecheck', timeoutMs: number, onWait?: HeavyWaitFn): Promise<Outcome> => {
       if (plan.kind !== 'run') return { proof: { status: plan.kind, reason: plan.reason }, ids: [], run: null };
-      const ran = await exec(deps.run, input.cwd, plan.command, timeoutMs, plan.command, onWait, ac.signal, budgetMs);
+      const ran = await execute(input.cwd, plan.command, timeoutMs, plan.command, onWait);
       if (isFault(ran)) return { proof: { status: 'unavailable', command: plan.command, reason: ran.unavailable, transient: ran.transient }, ids: [], run: null };
       return judge(kind, plan.command, ran, budgetMs);
     };
@@ -358,7 +370,7 @@ export async function generateProofs(input: ProofInput, deps: ProofDeps): Promis
     // Falhas: compara com a base e separa a instável (passa sozinha).
     if (tsc.ids.length || tst.ids.length) {
       const verdicts = await compareWithBase(
-        { input, changed, git, signal: ac.signal, baseMs, left, run: deps.run, budgetMs },
+        { input, changed, git, baseMs, left, run: execute },
         { typecheck: { ids: tsc.ids, command: tscPlan.kind === 'run' ? tscPlan.command : null }, tests: { ids: tst.ids, run: tst.run, plan: tests } },
       );
       applyVerdicts(tsc.proof, 'typecheck', tsc.ids, verdicts.typecheck, verdicts.baseSha, verdicts.baseFrom.typecheck);
@@ -367,8 +379,6 @@ export async function generateProofs(input: ProofInput, deps: ProofDeps): Promis
     return { proofs: { at: new Date().toISOString(), typecheck: tsc.proof, tests: tst.proof }, testRun: tst.run };
   } catch (err) {
     return { proofs: unavailableProofs(`erro ao gerar as provas: ${err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200)}`, undefined, 'error'), testRun: null };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -386,11 +396,11 @@ interface CompareCtx {
   input: ProofInput;
   changed: string[];
   git: GitRun;
-  signal: AbortSignal;
   baseMs: number;
+  /** O orçamento de execução que ainda sobra. */
   left: () => number;
-  run: RunFn;
-  budgetMs: number;
+  /** Uma rodada pela fila, com o orçamento que sobra; o que não deu vem como `Fault`. */
+  run: (cwd: string, command: string, timeoutMs: number, queueAs?: string) => Promise<TestRun | Fault>;
 }
 
 interface Compared {
@@ -439,10 +449,10 @@ async function compareWithBase(ctx: CompareCtx, work: { typecheck: { ids: string
     const runnable = work.tests.plan.onlyFiles;
     if (needTsc || (rest.length && runnable)) {
       try {
-        await withBase(input.projectDir, sha, git, Math.min(ADD_TIMEOUT_MS, ctx.left()), async (dir) => {
+        await withBase(input.projectDir, sha, git, Math.min(ADD_TIMEOUT_MS, Math.max(1000, ctx.left())), async (dir) => {
           if (needTsc) {
             const cmd = work.typecheck.command!;
-            const ran = await exec(ctx.run, dir, cmd, ctx.baseMs, cmd, undefined, ctx.signal, ctx.budgetMs);
+            const ran = await ctx.run(dir, cmd, ctx.baseMs, cmd);
             if (!isFault(ran) && !ran.timedOut && !ran.aborted && !ran.spawnFailed && (ran.ok || ran.typeErrors?.length)) {
               fresh[tscKey(sha)] = { at: new Date().toISOString(), ids: ran.typeErrors ?? [], complete: (ran.typeErrorsTotal ?? 0) <= IDS_MAX };
               out.baseFrom.typecheck = 'checkout';
@@ -456,7 +466,7 @@ async function compareWithBase(ctx: CompareCtx, work: { typecheck: { ids: string
             }
             if (present.length) {
               const cmd = runnable(present);
-              const ran = await exec(ctx.run, dir, cmd, ctx.baseMs, cmd, undefined, ctx.signal, ctx.budgetMs);
+              const ran = await ctx.run(dir, cmd, ctx.baseMs, cmd);
               // Rodada completa: terminou limpa ou com falhas lidas. Cortada, cancelada ou quebrada não prova nada.
               if (!isFault(ran) && !ran.timedOut && !ran.aborted && !ran.spawnFailed && (ran.ok || ran.failureIds?.length)) {
                 const ids = ran.failureIds ?? [];
@@ -503,10 +513,15 @@ async function compareWithBase(ctx: CompareCtx, work: { typecheck: { ids: string
 /** A falha de teste que a entrega pode ter trazido e que passa quando só o arquivo dela roda de novo: instável sob carga ou por ordem, não prova nada contra a entrega. */
 async function markFlaky(ctx: CompareCtx, tests: { ids: string[]; run: TestRun | null; plan: TestsPlan }, verdicts: Map<string, Verdict>): Promise<void> {
   const run = tests.run;
-  if (!run || ctx.signal.aborted) return;
+  if (!run || ctx.left() <= 0) return;
   const candidates = (run.failedFiles ?? []).filter((f) => [...verdicts].some(([id, v]) => v.baseline !== 'base' && fileOfId(id, 'tests') === f.file));
   if (!candidates.length) return;
-  const rerun = (cwd: string, command: string, timeoutMs: number, queueAs: string) => ctx.run(cwd, command, timeoutMs, queueAs, undefined, ctx.signal);
+  // Quem não roda (fila que não andou no teto, orçamento gasto) não diz nada: a repetição vira "sem repetição", como a base que falta.
+  const rerun = async (cwd: string, command: string, timeoutMs: number, queueAs: string): Promise<TestRun> => {
+    const ran = await ctx.run(cwd, command, timeoutMs, queueAs);
+    if (isFault(ran)) throw new Error(ran.unavailable);
+    return ran;
+  };
   const isolation = await isolateFailures(ctx.input.cwd, { ...run, failedFiles: candidates }, ctx.changed, rerun, 'npm test').catch(() => undefined);
   const passed = new Set((isolation?.files ?? []).filter((f) => f.status === 'pass').map((f) => f.file));
   for (const [id, v] of verdicts) if (v.baseline !== 'base' && passed.has(fileOfId(id, 'tests'))) v.flaky = true;

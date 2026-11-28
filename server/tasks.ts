@@ -23,7 +23,7 @@ import { RESUME_TEXT } from './chat/items';
 import { isSessionMissingError } from './chat/sessionLost';
 import { BRIEF_RULES, REVIEW_RUBRIC } from './deliveryRules';
 import { failureBlock } from './testFailures';
-import { failureWeight, generateProofs, proofBaseSha, proofsBlock, unavailableProofs } from './deliveryProofs';
+import { PROOF_INLINE_WAIT_MS, failureWeight, generateProofs, proofBaseSha, proofsBlock, unavailableProofs } from './deliveryProofs';
 import { maskSecretQuery } from './chat/secrets';
 import { capReason, presumedStop } from './chat/turnCap';
 import { ChatClosingError } from './chat/manager';
@@ -39,12 +39,12 @@ import { abortStaleMerge, checkpoint, CodeError, codeTouchedSince, commitsToMerg
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
 import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
 import { UsageStopError } from './usageStop';
-import { AUTO_MERGE_MAX_TRIES, BACKGROUND_WAIT_MS, ESCALATE_AFTER_MS, HELD_MAX_FAILS, OUTCOME_HOLD_MAX_MS, PERMISSION_STUCK_MS, PROOF_MAX_TRIES, PermanentError, REASK_AFTER_MS, REVIEW_WAIT_MS, failedRetry, isTransient, nextRetry, retryDue } from './retryPolicy';
+import { AUTO_MERGE_MAX_TRIES, BACKGROUND_WAIT_MS, ESCALATE_AFTER_MS, HELD_MAX_FAILS, OUTCOME_HOLD_MAX_MS, PERMISSION_STUCK_MS, PROOF_MAX_TRIES, PermanentError, REASK_AFTER_MS, REVIEW_WAIT_MS, failedRetry, isTransient, nextRetry, queuedRetry, retryDue } from './retryPolicy';
 import { BLOCKERS_FORMAT, CONTEST_FORMAT, REJECTIONS_MAX, REPLY_MAX, citedIds, contestItems, doubtIsAboutRejection, fitReviewText, keptContestIds, nextBlockerId, parseBlockers, parseContestAnswer, priorBlockers, type ParsedBlock } from './reviewBlockers';
 import type { CommitLeftovers, CommitLeftoversDone, DeliveryPhase, DeliveryProofs, FlowPolicy, QueueColumn, QueueDelivery, QueueReview, QueueWait, Rejection, ReviewBlocker, StaffQueue, TaskAutoMerge, TaskCommitLeft, TaskContest, TaskContestItem, TaskOwnerGate, TaskPlanAi, TaskPlanApproval, TaskProofWait } from '../shared/model';
 import { FlowPolicyInput, applyFlowInput, legacyPolicy, ownerGateOf, type FlowPolicies } from './flowPolicy';
 import { DEFAULT_TASK_LIMITS, isTaskBudgetReason, taskBudgetReason, type TaskBudgets, type TaskBudgetUsage } from './taskBudgets';
-import type { HeavyWaitFn } from './heavyQueue';
+import type { HeavyRunOpts, HeavyWaitFn } from './heavyQueue';
 import { appendRun, newRunId, readRuns, type RunOutcome, type RunTrigger, type TaskRunEvent } from './taskRuns';
 import { hashSkillFolders } from './skillLibrary';
 import { convertSkills, knownNamesOf, planSkills, type SkillSource } from './skillAccess';
@@ -164,7 +164,9 @@ const REASK_TEXT = 'Responda com APROVADO ou REPROVADO na primeira linha, exatam
 /** Pedidos de revisão que o tick faz por rodada e por projeto (ver `retryReviews` e `resumeReviews`): o resto fica para a próxima. */
 const REVIEWS_PER_TICK = 3;
 /** Quantas rodadas de provas repetidas o tick deixa em andamento ao mesmo tempo (a fila da máquina já serializa o tsc; mais que isso só espera). */
-const PROOF_RETRIES_MAX = 2;
+// Repetições de provas que rodam ao mesmo tempo, em segundo plano. Quem espera a vez na fila da máquina conta aqui (a fila é que decide a ordem): o teto
+// tem de passar de quantos cards podem estar em "aguardando provas", senão um card fica sem entrar na fila e o terminal passa na frente.
+const PROOF_RETRIES_MAX = 16;
 /** Arquivos que o pedido de revisão põe na linha de comando do diff (o resto vai só como contagem; ver `requestReview`). */
 const REVIEW_FILES_MAX = 60;
 /** Nome de arquivo que cabe entre aspas na linha de comando do revisor: nada que feche a aspa, expanda ou quebre a linha. */
@@ -424,7 +426,7 @@ export interface TaskServiceDeps {
    * passa o prazo e `queueAs` (o comando que decide a fila de validação pesada); `onWait` avisa quando a suíte espera a vez da fila (ver `HeavyWaitFn`). `signal`: o orçamento das provas da entrega
    * acabou (ver deliveryProofs.ts): a espera pela fila termina e a rodada em andamento é cortada.
    */
-  runTests?: (cwd: string, command: string, timeoutMs?: number, queueAs?: string, onWait?: HeavyWaitFn, signal?: AbortSignal) => Promise<TestRun>;
+  runTests?: (cwd: string, command: string, timeoutMs?: number, queueAs?: string, onWait?: HeavyWaitFn, signal?: AbortSignal, graceMs?: number, o?: HeavyRunOpts) => Promise<TestRun>;
   /** A última resposta de uma conversa (o resumo da entrega). */
   lastText?: (sessionId: string) => string | null;
   /** Branch em que ele vai trabalhar (a da worktree dele, ou a atual do projeto). */
@@ -6594,7 +6596,7 @@ export class TaskService {
   private async settleProofs(projectId: string, staffId: string, sessionId: string, delivered: Task, prior: TaskProofWait | undefined): Promise<Task | null> {
     const at = delivered.delivery?.at ?? null;
     this.deliveryPhase(projectId, delivered.id, staffId, 'tests');
-    const made = await this.deliveryProofs(projectId, delivered, (wait) => this.deliveryPhase(projectId, delivered.id, staffId, wait ? 'heavy-wait' : 'tests', wait?.holder, wait?.holderSince));
+    const made = await this.deliveryProofs(projectId, delivered, (wait) => this.deliveryPhase(projectId, delivered.id, staffId, wait ? 'heavy-wait' : 'tests', wait?.holder, wait?.holderSince), prior);
     const hold = made ? proofHold(made.proofs) : null;
     const tries = (prior?.tries ?? 0) + (hold && hold.kind !== 'queue' ? 1 : 0);
     const exhausted = !!hold && tries >= PROOF_MAX_TRIES;
@@ -6605,7 +6607,9 @@ export class TaskService {
       live = true;
       const proven = made ? { ...t, proofs: made.proofs, ...(made.tests && { tests: made.tests }) } : t;
       if (!hold || exhausted) return proven.proofWait ? { ...proven, proofWait: undefined } : proven;
-      const proofWait: TaskProofWait = { since: prior?.since ?? now.toISOString(), deliveryAt: at, kind: hold.kind, reason: hold.reason, tries, retry: failedRetry(prior?.retry, new Error(hold.reason), now) };
+      // Espera na fila não é falha: volta sem atraso (a repetição entra na fila de novo, com a vez de quando chegou) e não conta tentativa.
+      const retry = hold.kind === 'queue' ? queuedRetry(prior?.retry, hold.reason, now) : failedRetry(prior?.retry, new Error(hold.reason), now);
+      const proofWait: TaskProofWait = { since: prior?.since ?? now.toISOString(), deliveryAt: at, kind: hold.kind, reason: hold.reason, tries, retry };
       return prior ? { ...proven, proofWait } : noted({ ...proven, proofWait }, `aguardando provas: ${hold.reason}`);
     });
     if (!live || !written) return null;
@@ -8157,7 +8161,7 @@ export class TaskService {
    * projeto), com cada falha comparada com a base. Nunca roda a suíte inteira (ela roda na junção). `onWait`: a rodada espera a vez da fila de validação pesada (ver `HeavyWaitFn`). `tests`: a rodada dos relacionados, para
    * `Task.tests` (a tela a lê como o último teste do card). Não lança: o que quebra vira prova "indisponível" (dita no pedido de revisão, sem reprovar).
    */
-  private async deliveryProofs(projectId: string, task: Task, onWait?: HeavyWaitFn): Promise<{ proofs: DeliveryProofs; tests: TestRun | null } | null> {
+  private async deliveryProofs(projectId: string, task: Task, onWait?: HeavyWaitFn, prior?: TaskProofWait): Promise<{ proofs: DeliveryProofs; tests: TestRun | null } | null> {
     const dir = await this.deps.projectPath(projectId);
     if (!dir || !task.staffId) return null;
     try {
@@ -8165,8 +8169,12 @@ export class TaskService {
       const place = await locateTaskCode(dir, task, !!profile?.worktree).catch(() => null);
       const cwd = place?.path ?? dir;
       const base = this.deps.runTests ?? runTests;
-      const run = (c: string, cmd: string, timeoutMs: number, queueAs: string, wait?: HeavyWaitFn, signal?: AbortSignal) => base(c, cmd, timeoutMs, queueAs, wait, signal);
-      const { proofs, testRun } = await generateProofs({ projectDir: dir, cwd, changed: task.changedFiles ?? [], baseSha: await proofBaseSha(dir, place), onWait }, { run });
+      const run = (c: string, cmd: string, timeoutMs: number, queueAs: string, wait?: HeavyWaitFn, o?: HeavyRunOpts) => base(c, cmd, timeoutMs, queueAs, wait, undefined, undefined, o);
+      // A repetição (com `prior`) mantém a vez de quando a prova chegou e espera a vez sem teto (em segundo plano); a primeira, numa chamada que não pode ficar presa, tem teto.
+      const { proofs, testRun } = await generateProofs(
+        { projectDir: dir, cwd, changed: task.changedFiles ?? [], baseSha: await proofBaseSha(dir, place), onWait, arrivedAt: prior ? Date.parse(prior.since) : undefined, waitMaxMs: prior ? undefined : PROOF_INLINE_WAIT_MS },
+        { run },
+      );
       return { proofs, tests: testRun };
     } catch (err) {
       return { proofs: unavailableProofs(`erro ao gerar as provas: ${oneLine(err instanceof Error ? err.message : String(err), 200)}`), tests: null };
