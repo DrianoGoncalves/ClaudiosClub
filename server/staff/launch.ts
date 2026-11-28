@@ -111,6 +111,16 @@ export function sessionCwd(profile: StaffProfile, ctx: Pick<LaunchContext, 'proj
   return ctx.worktree?.path ?? ctx.projectPath;
 }
 
+/** Das pastas pedidas, só as que são worktree do projeto (`<projeto>/.claude/worktrees/<pasta>`): a revisão nunca ganha leitura de um caminho qualquer por um registro adulterado. */
+export function readableWorktrees(projectPath: string, dirs: readonly string[]): string[] {
+  const root = path.join(path.resolve(projectPath), '.claude', 'worktrees') + path.sep;
+  const own = (d: string) => {
+    const full = path.resolve(d);
+    return full.startsWith(root) && full.length > root.length && !path.relative(root, full).includes(path.sep);
+  };
+  return [...new Set(dirs.filter((d) => typeof d === 'string' && own(d)).map((d) => path.resolve(d)))];
+}
+
 export interface PreparedRun {
   systemPromptFile: string;
   mcpConfigPath: string | null;
@@ -142,7 +152,7 @@ export interface PreparedRun {
  * hooks do Claudio’s Club e os agents do roteiro, para a conversa no Claudio’s Club. Rodando fora
  * da pasta do projeto (worktree), a pasta das fichas entra em `--add-dir`.
  */
-export async function prepareRun(profile: StaffProfile, ctx: LaunchContext, sessionId: string, cwd: string, readOnly = false): Promise<PreparedRun> {
+export async function prepareRun(profile: StaffProfile, ctx: LaunchContext, sessionId: string, cwd: string, readOnly = false, readDirs: string[] = []): Promise<PreparedRun> {
   const away = path.resolve(cwd) !== path.resolve(ctx.projectPath);
   const dir = path.join(ctx.runDir, sessionId);
   // MCP de SSH: o mesmo do Codex (ver sshLaunchOf). O terminal não tem ssh (o hook remote-guard barra), então o acesso é só por ele.
@@ -239,7 +249,8 @@ export async function prepareRun(profile: StaffProfile, ctx: LaunchContext, sess
     mcpConfigPath,
     // Sem lista de MCPs na ficha (todos), o de FTP e o do GPT só se somam aos do projeto e do usuário.
     strictMcp: profile.mcps !== null,
-    addDirs: away ? [staffDir(ctx.projectPath)] : [],
+    // `readDirs`: a worktree do código que o revisor vai ler (só na conversa de revisão). `--add-dir` só ensina a LER a pasta: a revisão segue sem Edit, Write, MultiEdit e NotebookEdit (REVIEW_DENIED, vale em toda pasta).
+    addDirs: [...(away ? [staffDir(ctx.projectPath)] : []), ...(readOnly ? readableWorktrees(ctx.projectPath, readDirs) : [])],
     settingsFile,
     agentsFile,
     keyFiles: ctx.serverKeys ?? [],
