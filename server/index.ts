@@ -2082,6 +2082,13 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     new RegExp(`^/api/projects/${ID}/tasks/${ID}/review-limit$`),
     ({ params: [id, taskId], body, fromBrowser, caller }) => tasks.decideCap(id!, taskId!, caller, fromBrowser, body),
   ],
+  // Revisão que terminou sem veredito mesmo depois do re-pedido (`Task.reviewStall`): quem pediu o card (o usuário pelo Claudio’s Club, o gestor com o token da conversa dele) pede uma nova rodada de revisão,
+  // do mesmo revisor (corpo `{}`) ou de outro (`{ staffId }`). 403 para o responsável, o revisor e os outros; 409 sem a revisão parada.
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/tasks/${ID}/re-review$`),
+    ({ params: [id, taskId], body, fromBrowser, caller }) => tasks.reReview(id!, taskId!, caller, fromBrowser, body),
+  ],
   // Desligada nas configurações: nem procura o `codex` (nenhum processo é aberto).
   [
     'GET',

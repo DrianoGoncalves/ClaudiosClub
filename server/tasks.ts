@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { ACK_CANCELLED_DAYS, AUTO_REVIEW_ROUNDS, CHANGED_FILES_MAX, CHECKPOINTS_MAX, COMMIT_LIST_MAX, COMMIT_REDOS_MAX, FILE_OVERLAPS_MAX, TASK_STATUSES, isClosed, satisfiesDependency, type Autonomy, type BackgroundTask, type BoardCommitConfig, type BoardConfig, type BoardCardWorktreeConfig, type BoardWriterConfig, type CancelRequest,type ChatItem, type ChatSnapshot, type Engine, type EngineOverride, type FileOverlap, type FollowUp, type FollowUpCardResult, type FollowUpResult, type HeldMessage, type HumanAction, type PermissionWait, type ProjectPause, type StaffProfile, type Task,type TaskCode, type TaskCommit, type TaskCreateResult, type TaskCreateWarning, type TaskDelivery, type TaskEngineStop, type TaskCapAccepted, type TaskCapItem, type TaskCapWait, type TaskFallback, type TaskHandoff, type TaskPause, type TaskPlanWait, TaskRetry, type TaskQuestion, type TaskSession, type TaskStatus, type TaskSubtaskRef, type TaskSummary, type TestRun, type TurnCapHit, type UsageStopHit } from '../shared/model';
+import { ACK_CANCELLED_DAYS, AUTO_REVIEW_ROUNDS, CHANGED_FILES_MAX, CHECKPOINTS_MAX, COMMIT_LIST_MAX, COMMIT_REDOS_MAX, FILE_OVERLAPS_MAX, TASK_STATUSES, isClosed, satisfiesDependency, type Autonomy, type BackgroundTask, type BoardCommitConfig, type BoardConfig, type BoardCardWorktreeConfig, type BoardWriterConfig, type CancelRequest,type ChatItem, type ChatSnapshot, type Engine, type EngineOverride, type FileOverlap, type FollowUp, type FollowUpCardResult, type FollowUpResult, type HeldMessage, type HumanAction, type PermissionWait, type ProjectPause, type StaffProfile, type Task,type TaskCode, type TaskCommit, type TaskCreateResult, type TaskCreateWarning, type TaskDelivery, type TaskEngineStop, type TaskCapAccepted, type TaskCapItem, type TaskCapWait, TaskReviewStall, type TaskFallback, type TaskHandoff, type TaskPause, type TaskPlanWait, TaskRetry, type TaskQuestion, type TaskSession, type TaskStatus, type TaskSubtaskRef, type TaskSummary, type TestRun, type TurnCapHit, type UsageStopHit } from '../shared/model';
 import { kanbanProgress } from '../shared/kanbanProgress';
 import { commitMessage, commitPaths, commitTaskFiles, leftText, ownerWrote, summarize, type SharedHold, type SlotFound } from './autoCommit';
 import { autoLeft } from './commitAuto';
@@ -3061,6 +3061,8 @@ export class TaskService {
       // As provas da entrega que não rodaram (fila da máquina, tempo): o card espera em Revisão e o tick as refaz; só com elas rodadas sai o pedido de revisão (ver `settleProofs`).
       await this.safely(() => this.retryProofs(projectId, tasks, now));
       await this.safely(() => this.chaseReviews(projectId, tasks, now));
+      // A revisão que seguiu sem veredito depois do re-pedido não fica muda: aviso a quem pediu, uma vez (ver `chaseStalledReviews`); acha também o card que já estava parado.
+      await this.safely(() => this.chaseStalledReviews(projectId, tasks, now));
       await this.safely(() => this.reapplyVerdicts(projectId, tasks));
       // O aprovado que ficou parado em "revisão" (código já no principal, ou à espera da mescla automática que a política passou a mandar): só o que mudou desde a última conferência (ver `reconcileMerges`).
       // Pausado não mexe: dependente que acorda é trabalho novo, e a rodada que retoma o projeto confere.
@@ -3312,6 +3314,129 @@ export class TaskService {
         ? noted({ ...x, review: { ...x.review!, reasked: true, reaskAt: at } }, error ? `não deu para pedir o veredito de novo ao revisor: ${error}` : 'revisão sem veredito: pedido de novo ao revisor')
         : x,
     );
+  }
+
+  /**
+   * A revisão que terminou sem veredito mesmo depois do re-pedido (`stalledReview`; o re-pedido é `reask`, uma vez só) não fica muda: sem isto o card esperava em Revisão para sempre, só com o item de parada
+   * da caixa, e quem pediu a tarefa não sabia. Uma vez por revisão (`Task.reviewStall.sessionId`): marca o card, deixa a nota no histórico e avisa quem pediu (o gestor, com o jeito de pedir uma nova rodada, ver
+   * `reReview`; o usuário, quando o pedido foi dele ou o gestor saiu, pelo item da caixa que `stuckState` já dá). Acha também o card que já estava parado antes de a marca existir. O aviso que não chega
+   * refaz com backoff e, passado o prazo, vai ao usuário (como o do limite, ver `chaseCapWaits`).
+   */
+  private async chaseStalledReviews(projectId: string, tasks: Task[], now: Date): Promise<void> {
+    const at = now.getTime();
+    for (const t of tasks) {
+      const r = stalledReview(t, at);
+      if (!r) continue;
+      const rs = t.reviewStall;
+      if (rs?.sessionId !== r.sessionId) {
+        await this.markStall(projectId, t.id, r.sessionId, now).catch(() => {});
+        continue;
+      }
+      if (rs.to !== 'manager' || rs.deliveredAt) continue;
+      if (rs.notifyRetry && rs.notifyRetry.attempts > 0 && at - Date.parse(rs.notifyRetry.firstAt) >= ESCALATE_AFTER_MS) await this.escalateStall(projectId, t.id, rs.sessionId, `o aviso não chegou em ${ESCALATE_AFTER_MS / 60_000} min`).catch(() => {});
+      else if (retryDue(rs.notifyRetry, at)) await this.deliverStall(projectId, t.id).catch(() => {});
+    }
+  }
+
+  /** Marca a revisão `sessionId` como parada sem veredito e, com o gestor que pediu a tarefa avisável, leva o aviso a ele. Um por vez por card; a marca é gravada só se a revisão ainda é essa e ainda não tem a marca. */
+  private async markStall(projectId: string, taskId: string, sessionId: string, now: Date): Promise<void> {
+    const key = `stall:${projectId}:${taskId}`;
+    if (this.inFlight.has(key)) return;
+    this.inFlight.add(key);
+    try {
+      const t = await this.fresh(projectId, taskId);
+      if (!t || stalledReview(t, now.getTime())?.sessionId !== sessionId || t.reviewStall?.sessionId === sessionId) return;
+      // O gestor que pediu a tarefa (ainda na equipe, que não é o responsável e avisável) recebe; senão é do usuário, que já tem o item de parada na caixa.
+      const to: 'manager' | 'owner' = t.requestedBy && t.requestedBy !== t.staffId && this.deps.notify && (await this.deps.readProfile(projectId, t.requestedBy).catch(() => null)) ? 'manager' : 'owner';
+      const at = now.toISOString();
+      const stall: TaskReviewStall = { since: at, sessionId, to, ...(to === 'manager' && { notifyRetry: { attempts: 0, nextAt: at, firstAt: at } }) };
+      const note = to === 'manager' ? 'revisão sem veredito mesmo depois do re-pedido: quem pediu a tarefa é avisado para pedir uma nova rodada de revisão' : 'revisão sem veredito mesmo depois do re-pedido: a nova rodada de revisão (do mesmo revisor ou de outro) é decisão sua';
+      let marked = false;
+      await this.change(projectId, taskId, (x) => {
+        if (stalledReview(x, now.getTime())?.sessionId !== sessionId || x.reviewStall?.sessionId === sessionId) return x;
+        marked = true;
+        return noted({ ...x, reviewStall: stall }, note);
+      });
+      if (marked && to === 'manager') await this.deliverStall(projectId, taskId);
+    } finally {
+      this.inFlight.delete(key);
+    }
+  }
+
+  /** O que quem pediu lê quando a revisão fica sem veredito: o que houve e os dois jeitos de pedir a nova rodada (mesmo revisor ou outro). Só o curl: a rota é a mesma para os dois motores (o endereço é o do motor dele). */
+  private stallText(projectId: string, t: Task, worker: StaffProfile | null, reviewer: StaffProfile | null, manager: StaffProfile): string {
+    const api = `${(manager.engine === 'codex' ? this.deps.sandboxApiUrl : this.deps.apiUrl) ?? ''}/api/projects/${projectId}`;
+    const post = (hint: string) => `curl -s -X POST -H "x-myco: 1" -H "x-myco-token: $MYCO_TOKEN" -H "content-type: application/json" -d '${hint}' ${api}/tasks/${t.id}/re-review`;
+    const name = worker?.name ?? 'O responsável';
+    return [
+      `[MyCo] A revisão da tarefa “${titleOf(t)}” (id \`${t.id}\`) terminou sem veredito (nem APROVADO nem REPROVADO)${reviewer ? ` com ${reviewer.name} (id \`${reviewer.id}\`)` : ''}, mesmo depois de ele ser cobrado uma vez: o card está parado em Revisão e ${name} espera. A nova rodada é decisão sua, que pediu a tarefa:`,
+      `- Mesmo revisor: ${post('{}')}`,
+      `- Outro revisor (o id vem da equipe do projeto): ${post('{"staffId": "<id do revisor>"}')}`,
+      'A rodada anterior fica de lado (a resposta tardia dela não decide nada). Se não for pedida, o item continua na caixa do usuário.',
+    ].join('\n\n');
+  }
+
+  /** Leva o aviso da revisão parada (`Task.reviewStall`, `to: 'manager'`) ao gestor que pediu, na conversa em que pediu (`notify`). Chegou, grava `deliveredAt`; falhou, nova tentativa com backoff, e passado o prazo (ou sem como avisá-lo) vai ao usuário. */
+  private async deliverStall(projectId: string, taskId: string): Promise<void> {
+    const key = `stalldeliver:${projectId}:${taskId}`;
+    if (this.inFlight.has(key)) return;
+    this.inFlight.add(key);
+    try {
+      const t = await this.fresh(projectId, taskId);
+      const rs = t?.reviewStall;
+      // Marcada, a revisão fica parada até outra a trocar ou o veredito chegar (a hora do prazo já foi conferida ao marcar).
+      const live = t && liveReview(t);
+      if (!t || !rs || rs.to !== 'manager' || !rs.notifyRetry || t.status !== 'review' || live?.sessionId !== rs.sessionId || live.verdict) return;
+      const [manager, worker, reviewer] = await Promise.all([
+        t.requestedBy ? this.deps.readProfile(projectId, t.requestedBy).catch(() => null) : null,
+        t.staffId ? this.deps.readProfile(projectId, t.staffId).catch(() => null) : null,
+        t.reviewerId ? this.deps.readProfile(projectId, t.reviewerId).catch(() => null) : null,
+      ]);
+      const notify = this.deps.notify;
+      if (!manager || !notify) {
+        await this.escalateStall(projectId, taskId, rs.sessionId, manager ? 'sem como avisar quem pediu agora' : 'quem pediu não está mais no projeto');
+        return;
+      }
+      try {
+        await notify(projectId, manager.id, this.stallText(projectId, t, worker, reviewer, manager), t.requestedSession ?? null);
+        const at = new Date().toISOString();
+        await this.change(projectId, taskId, (x) => (x.reviewStall?.sessionId === rs.sessionId ? { ...x, reviewStall: { ...x.reviewStall, deliveredAt: at, notifyRetry: undefined } } : x));
+      } catch (err) {
+        const now = new Date();
+        if (now.getTime() - Date.parse(rs.notifyRetry.firstAt) >= ESCALATE_AFTER_MS) await this.escalateStall(projectId, taskId, rs.sessionId, `o aviso não chegou: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200)).catch(() => {});
+        else await this.change(projectId, taskId, (x) => (x.reviewStall?.sessionId === rs.sessionId && x.reviewStall.notifyRetry ? { ...x, reviewStall: { ...x.reviewStall, notifyRetry: failedRetry(x.reviewStall.notifyRetry, err, now) } } : x)).catch(() => {});
+      }
+    } finally {
+      this.inFlight.delete(key);
+    }
+  }
+
+  /** O aviso da revisão parada passa ao usuário (não chegou a quem pediu): `to: 'owner'` e uma nota com o motivo. O item da caixa já existe (`stuckState`). Só vale para esta revisão (`sessionId`). */
+  private async escalateStall(projectId: string, taskId: string, sessionId: string, why: string): Promise<void> {
+    const at = new Date().toISOString();
+    await this.change(projectId, taskId, (t) => {
+      const n = t.reviewStall;
+      if (!n || n.sessionId !== sessionId || n.to !== 'manager' || t.status !== 'review') return t;
+      return noted({ ...t, reviewStall: { ...n, to: 'owner', escalatedAt: at, notifyRetry: undefined } }, `revisão sem veredito: o aviso a quem pediu foi para você (${why})`);
+    });
+  }
+
+  /**
+   * Uma nova rodada para a revisão que ficou sem veredito (`stalledReview`): o mesmo revisor ou outro (`staffId`), numa conversa nova; a rodada anterior fica de lado (`liveReview`) e o card sai do estado mudo
+   * sem ninguém editá-lo à mão. Só o usuário (`fromBrowser`) ou o gestor que pediu a tarefa, com o token da conversa dele; o responsável, o revisor e os outros levam 403. Sem a revisão parada
+   * (já andou, tem veredito, ainda dentro do prazo do re-pedido, outra coluna): 409. Tarefa que não existe: null.
+   */
+  async reReview(projectId: string, taskId: string, caller: Caller | null, fromBrowser: boolean, body: unknown): Promise<Task | null> {
+    const me = fromBrowser ? null : (caller?.staffId ?? null);
+    if (!fromBrowser && (!me || caller?.projectId !== projectId)) throw new TaskForbiddenError('só o usuário (pelo Claudio’s Club) ou quem pediu a tarefa, com o token da conversa dele (x-myco-token), pede nova rodada de revisão');
+    const input = parseOr(ReReviewBody, body ?? {});
+    const first = await this.fresh(projectId, taskId);
+    if (!first) return null;
+    if (!fromBrowser && first.requestedBy !== me) throw new TaskForbiddenError('só quem pediu a tarefa (ou o usuário) pede nova rodada de revisão dela');
+    const stalled = stalledReview(first, Date.now());
+    if (!stalled) throw new TaskConflictError('a revisão não está parada sem veredito (em Revisão, já cobrada uma vez e ainda sem veredito): leia o card de novo');
+    const who = fromBrowser ? 'o usuário' : ((await this.deps.readProfile(projectId, me!).catch(() => null))?.name ?? me!);
+    return this.requestReview(projectId, taskId, input.staffId ?? first.reviewerId!, false, { assign: true, stalled: { sessionId: stalled.sessionId, note: `${who} pediu nova rodada de revisão (a anterior ficou sem veredito)` } });
   }
 
   /**
@@ -4279,8 +4404,10 @@ export class TaskService {
    * por tarefa: mudança sem commit que já estava no arquivo antes de a tarefa começar não é separada.
    * `delivery` (só o caminho automático, ver `autoReview`): `at` da entrega que motivou o pedido. Ao gravar, a tarefa tem de continuar em
    * "revisão" e nessa entrega; se mudou enquanto a conversa do revisor abria (cancelada, aprovada, nova entrega), é conflito e nada é gravado.
+   * `stalled` (só `reReview`): a nova rodada da revisão que ficou sem veredito (`sessionId` dela, e a nota do histórico). Ao gravar, é essa revisão que tem de seguir a da tarefa: se outro pedido a trocou
+   * enquanto a conversa abria, é conflito (duas rodadas não correm juntas).
    */
-  async requestReview(projectId: string, taskId: string, reviewerId: string, force = false, opts: { assign?: boolean; delivery?: { at: string | null } } = {}): Promise<Task | null> {
+  async requestReview(projectId: string, taskId: string, reviewerId: string, force = false, opts: { assign?: boolean; delivery?: { at: string | null }; stalled?: { sessionId: string; note: string } } = {}): Promise<Task | null> {
     const { dir, task, profile } = await this.context(projectId, taskId);
     if (task.status === 'cancelled') throw new TaskConflictError('a tarefa foi cancelada: reabra antes de pedir revisão');
     if (task.proofWait) throw new TaskConflictError(`a entrega está aguardando as provas (tsc e testes relacionados): ${task.proofWait.reason}. A revisão só é pedida com as provas rodadas; o Claudio’s Club as repete sozinho`);
@@ -4369,6 +4496,7 @@ export class TaskService {
         // Cancelada enquanto a conversa do revisor abria: ela não volta para "revisão" (um APROVADO depois a levaria a pronto).
         if (t.status === 'cancelled') throw new TaskConflictError('a tarefa foi cancelada: reabra antes de pedir revisão');
         if (opts.delivery && !onDelivery(t, opts.delivery.at)) throw new TaskConflictError('a tarefa mudou desde a entrega: a revisão automática não vale mais');
+        if (opts.stalled && (t.status !== 'review' || liveReview(t)?.sessionId !== opts.stalled.sessionId)) throw new TaskConflictError('a revisão mudou enquanto a nova rodada abria: leia o card de novo');
         // Delegar (pelo quadro, `assign`) uma tarefa parada no limite de revisões, a outro revisor ou de novo ao mesmo: as rodadas zeram e esta revisão é a 1ª do revisor (ver `withReviewHandoff`).
         // Conferido na vez da gravação, antes de o pedido trocar a revisão da tarefa. Fora do limite, as rodadas ficam como estão.
         const base = prevName !== null && reviewCapped(t) ? withReviewHandoff(t, prevName, reviewer.name, 1) : t;
@@ -4376,9 +4504,11 @@ export class TaskService {
         const sha = deliveredAt(t);
         const ranOn = onClaude ? { ranOn: { engine: 'claude' as const, why: 'codex-off' as const, sha } } : {};
         const note = onClaude ? `revisão pedida a ${reviewer.name} no Claude (o Codex está desligado nas configurações)${sha ? `, entrega ${sha.slice(0, 7)}` : ''}` : `revisão pedida a ${reviewer.name}`;
-        const asked = moved({ ...base, review: { staffId: reviewer.id, sessionId, at, ...ranOn }, reviewRetry: undefined, ...(opts.assign && { reviewerId: reviewer.id }) }, 'review', 'auto', note);
+        // A nova revisão começa limpa: a marca de revisão sem veredito era da anterior (`reviewStall`).
+        const asked = moved({ ...base, review: { staffId: reviewer.id, sessionId, at, ...ranOn }, reviewRetry: undefined, reviewStall: undefined, ...(opts.assign && { reviewerId: reviewer.id }) }, 'review', 'auto', note);
         // A tarefa já está em "revisão" no pedido automático (`moved` não anota quem não muda de coluna): a revisão no Claude fica dita no histórico do mesmo jeito.
-        return withSession(onClaude && base.status === 'review' ? noted(asked, note) : asked, { id: sessionId, role: 'review', staffId: reviewer.id, engine: onClaude ? 'claude' : reviewer.engine === 'codex' ? 'codex' : 'claude', at });
+        const said = opts.stalled ? noted(asked, `${opts.stalled.note}; ${note}`) : onClaude && base.status === 'review' ? noted(asked, note) : asked;
+        return withSession(said, { id: sessionId, role: 'review', staffId: reviewer.id, engine: onClaude ? 'claude' : reviewer.engine === 'codex' ? 'codex' : 'claude', at });
       });
     } catch (err) {
       // A conversa do revisor já abriu e a tarefa não a guarda: ela não fica revisando por conta de ninguém.
@@ -8928,9 +9058,8 @@ export function stuckState(t: Task, now = Date.now()): StuckState | null {
   if (rr && (rr.expired || now - Date.parse(rr.firstAt) >= REVIEW_WAIT_MS))
     return { reason: `a revisão automática não começou${rr.lastError ? `: ${rr.lastError}` : ''}`, selfHeals: false, humanAction: 'review', since: rr.firstAt };
   // O revisor foi re-pedido uma vez e segue sem veredito: respondeu de novo sem ele, ou não respondeu em REVIEW_WAIT_MS.
-  const r = liveReview(t);
-  if (t.reviewerId && r && t.reviewerId === r.staffId && r.reasked && !r.verdict && r.reaskAt && ((r.doneAt && r.doneAt > r.reaskAt) || now - Date.parse(r.reaskAt) >= REVIEW_WAIT_MS))
-    return { reason: 'a revisão automática ficou sem veredito', selfHeals: false, humanAction: 'review', since: r.reaskAt };
+  const stalled = stalledReview(t, now);
+  if (stalled) return { reason: 'a revisão automática ficou sem veredito', selfHeals: false, humanAction: 'review', since: stalled.reaskAt! };
   // O limite de revisões com a decisão esperando (`Task.capWait`): quem pediu decide (aceitar com trade-off, reabrir ou cancelar); passado o prazo, ou sem quem pediu, é do usuário e tem item na caixa (ver `ownAlerts`).
   const cw = t.capWait;
   if (cw)
@@ -9047,6 +9176,9 @@ export const CapDecisionBody = z.discriminatedUnion(
   { message: "decision: 'accept' (aceitar com trade-off), 'reopen' (reabrir com instrução nova) ou 'cancel'" },
 );
 type CapDecision = z.infer<typeof CapDecisionBody>;
+
+/** O corpo de `POST .../tasks/:id/re-review` (ver `TaskService.reReview`): `{}` para o mesmo revisor, `{ staffId }` para outro; campo desconhecido é recusado (400). */
+export const ReReviewBody = z.object({ staffId: z.string().trim().min(1, 'staffId: o id do revisor').max(40, 'staffId: no máximo 40 caracteres').optional() }).strict();
 
 /** Os 🔴 que a última reprovação deixou em aberto (o que o limite deixa por resolver): os itens do bloco do revisor, ou o texto dele num item só (`GERAL`) quando veio sem bloco válido. */
 function openItems(t: Task): TaskCapItem[] {
@@ -9637,6 +9769,16 @@ function liveReview(t: Task): TaskHandoff | undefined {
 }
 
 /**
+ * A revisão desta entrega que já foi re-pedida (`reasked`, uma vez) e segue sem veredito: o revisor respondeu de novo sem ele, ou não respondeu em REVIEW_WAIT_MS. Só com o revisor marcado na tarefa
+ * (é o veredito dele que a move). É a conta de `stuckState` e do aviso a quem pediu (`chaseStalledReviews`); a revisão devolvida é a que fica marcada em `Task.reviewStall`.
+ */
+function stalledReview(t: Task, now: number): TaskHandoff | undefined {
+  const r = liveReview(t);
+  if (t.status !== 'review' || !t.reviewerId || !r || t.reviewerId !== r.staffId || !r.reasked || r.verdict || !r.reaskAt) return undefined;
+  return (r.doneAt && r.doneAt > r.reaskAt) || now - Date.parse(r.reaskAt) >= REVIEW_WAIT_MS ? r : undefined;
+}
+
+/**
  * A conversa de revisão `sessionId` pode fechar (ver `closeReview`)? Só a da revisão que vale, com o veredito dado e sem re-pedido marcado (`reaskAt` sem
  * `reasked`: a cobrança ainda vai falar com ela). E nunca uma conversa que é de outra coisa em qualquer tarefa do projeto: o trabalho (inclui as de antes
  * da troca de motor), a em que o gestor pediu, a do deploy ou a de uma dúvida ainda aberta. Aqui a revisão é sempre conversa nova, mas quem mandar
@@ -9654,7 +9796,7 @@ const supersedeReview = (t: Task): Task => {
   // A espera pela aprovação do dono era da entrega que acabou (ver `Task.ownerGate`): a entrega nova é revisada de novo.
   // A aprovação (e a mescla automática que ela pediu, ver `Task.autoMerge`) era da entrega que acabou: entrega nova invalida as duas.
   // O limite de revisões (`Task.capWait`) e a entrega aceita nele (`Task.capAccepted`) também eram da entrega que acabou.
-  const open = t.ownerGate || t.autoMerge || t.capWait || t.capAccepted || t.proofWait ? { ...t, ownerGate: undefined, autoMerge: undefined, capWait: undefined, capAccepted: undefined, proofWait: undefined } : t;
+  const open = t.ownerGate || t.autoMerge || t.capWait || t.capAccepted || t.proofWait || t.reviewStall ? { ...t, ownerGate: undefined, autoMerge: undefined, capWait: undefined, capAccepted: undefined, proofWait: undefined, reviewStall: undefined } : t;
   return open.review && !open.review.superseded ? { ...open, review: { ...open.review, superseded: true } } : open;
 };
 
@@ -10492,7 +10634,7 @@ function moved(t: Task, status: TaskStatus, by: 'you' | 'auto', note?: string): 
   // Saiu de Aguardar: o motivo era de lá, e a parada presumida (`waitCut`) também. Saiu de revisão: o retry da revisão automática era da entrega que acabou.
   const leavesWait = t.status === 'waiting' ? { waitReason: null, engineStop: undefined, waitCut: undefined } : {};
   // A espera pelas provas (proofWait) também era da entrega que estava em revisão.
-  const leavesReview = t.status === 'review' && (t.reviewRetry || t.ownerGate || t.autoMerge || t.capWait || t.proofWait) ? { reviewRetry: undefined, ownerGate: undefined, autoMerge: undefined, capWait: undefined, proofWait: undefined } : {};
+  const leavesReview = t.status === 'review' && (t.reviewRetry || t.ownerGate || t.autoMerge || t.capWait || t.proofWait || t.reviewStall) ? { reviewRetry: undefined, ownerGate: undefined, autoMerge: undefined, capWait: undefined, proofWait: undefined, reviewStall: undefined } : {};
   // A ciência do corte era para a retomada na fila (em "a fazer"): em outra coluna já não vale.
   const leavesTodo = status !== 'todo' && t.cutAck ? { cutAck: undefined } : {};
   // A espera das subtarefas e a do segundo plano eram do "fazendo", e o "voltou de revisão por mensagem" (`reopened`) também: em outra coluna (entrega, Aguardar, cancelada) já não valem.

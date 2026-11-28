@@ -1027,6 +1027,11 @@ export interface Task {
    * (ver `TaskService.decideCap`). Vale só para a entrega `deliveryAt`; entrega nova, a decisão ou sair de "revisão" a desfazem. Só o servidor grava.
    */
   capWait?: TaskCapWait;
+  /**
+   * A revisão desta entrega terminou sem veredito mesmo depois do re-pedido (ver `TaskService.chaseStalledReviews`): o aviso a quem pediu (ou ao usuário) foi dado uma vez, e quem pediu manda uma
+   * nova rodada de revisão (`POST .../tasks/:id/re-review`, ver `TaskService.reReview`). Vale só para a revisão `sessionId`; nova revisão, entrega nova ou sair de "revisão" a desfazem. Só o servidor grava.
+   */
+  reviewStall?: TaskReviewStall;
   /** A última entrega que quem pediu aceitou como trade-off no limite de revisões (ver `TaskCapAccepted`): fica no card depois de ela seguir o caminho da aprovação. Só o servidor grava. */
   capAccepted?: TaskCapAccepted;
   /** Quantas vezes quem pediu reabriu a tarefa no limite de revisões (cada uma dá UMA rodada a mais, ver `TaskService.decideCap`). Ausente = nenhuma. Só o servidor grava. */
@@ -1396,6 +1401,22 @@ export interface TaskCapWait {
   escalatedAt?: string;
   /** Os 🔴 da última reprovação, que a entrega aceita deixa em aberto: o aviso os mostra e quem aceitar os grava. */
   items: TaskCapItem[];
+}
+
+/** A revisão que ficou sem veredito depois do re-pedido e já foi escalada (`Task.reviewStall`). */
+export interface TaskReviewStall {
+  /** Quando foi escalada (ISO). */
+  since: string;
+  /** A conversa de revisão que ficou sem veredito: a marca vale só para ela (a nova revisão tem outra e começa limpa). */
+  sessionId: string;
+  /** Quem recebe o aviso: o gestor que pediu a tarefa (`Task.requestedBy`) ou o usuário (caixa; pedido dele, sem gestor, ou aviso ao gestor que se perdeu). */
+  to: 'manager' | 'owner';
+  /** Quando o aviso chegou à conversa do gestor (ISO). Ausente com `to: 'owner'` e enquanto não chegou. */
+  deliveredAt?: string;
+  /** O aviso ao gestor ainda não chegou (conversa fechando, limite de consumo…): tentativas e a próxima (backoff); esgotado o retry (`ESCALATE_AFTER_MS` desde a primeira) vai ao usuário. */
+  notifyRetry?: RetryState;
+  /** Quando o aviso passou ao usuário (ISO), por não ter chegado ao gestor. */
+  escalatedAt?: string;
 }
 
 /** A entrega que quem pediu aceitou como trade-off no limite de revisões (`Task.capAccepted`): o que ficou em aberto, o porquê e o commit aceito. */
