@@ -64,6 +64,7 @@ const StateSchema = z.object({
   hotfixes: z.array(ID).max(RELEASE_MAX_TASKS).default([]),
   docsTaskId: ID.nullable().default(null),
   openedAt: z.string().datetime(),
+  waitNoticed: z.array(z.string().max(200)).max(RELEASE_MAX_TASKS * 2).default([]),
   prepared: z
     .object({ at: z.string(), sha: z.string().regex(/^[0-9a-f]{7,64}$/), branch: z.string().max(200), proof: PROOF.default({ typecheck: 'skipped', tests: 'skipped', related: null }) })
     .nullable()
@@ -92,12 +93,23 @@ const StoredSchema = z.object({
 });
 const PROJECT_FILE_ID = /^[A-Za-z0-9-]{1,100}$/;
 
-const OpenBody = z.object({
-  version: VERSION,
-  taskIds: z.array(ID).min(1, 'marque ao menos uma tarefa').max(RELEASE_MAX_TASKS),
-  /** Card de manual e doc: com quem fica (null = não criar). */
-  docsStaffId: z.string().regex(/^[a-z0-9-]{1,40}$/).nullable().default(null),
-});
+const OpenBody = z
+  .object({
+    /** O número, X.Y.Z. Ou `bump` (abaixo): um dos dois. */
+    version: VERSION.optional(),
+    /** Sem número: a próxima correção (`patch`) ou funcionalidade (`minor`) depois da maior versão do projeto. */
+    bump: z.enum(['patch', 'minor']).optional(),
+    /** `in-flight`: a versão pega as tarefas que estão em Fazendo e Revisão, sem `taskIds` (nada de A fazer começa). */
+    from: z.literal('in-flight').optional(),
+    taskIds: z.array(ID).max(RELEASE_MAX_TASKS).default([]),
+    /** Card de manual e doc: com quem fica (null = não criar). */
+    docsStaffId: z.string().regex(/^[a-z0-9-]{1,40}$/).nullable().default(null),
+  })
+  .superRefine((b, ctx) => {
+    if (!!b.version === !!b.bump) ctx.addIssue({ code: 'custom', message: 'diga o número: "version" (X.Y.Z) ou "bump" (patch ou minor), um deles' });
+    if (b.from && b.taskIds.length) ctx.addIssue({ code: 'custom', message: 'com "from: in-flight" não se marcam tarefas: a versão pega as que estão em andamento' });
+    if (!b.from && !b.taskIds.length) ctx.addIssue({ code: 'custom', message: 'marque ao menos uma tarefa' });
+  });
 const ScopeBody = z.object({
   add: z.array(ID).max(RELEASE_MAX_TASKS).default([]),
   remove: z.array(ID).max(RELEASE_MAX_TASKS).default([]),
@@ -131,6 +143,8 @@ export interface ReleaseDeps {
   onScopeLifted?: (projectId: string) => void;
   /** O CI de um commit (ver server/ciStatus.ts): a tag só sai com o CI do commit da mescla verde (ou sem CI). Sem ele, a regra não vale (testes antigos). */
   ci?: (projectId: string, sha: string) => Promise<CiStatus>;
+  /** Por que uma tarefa aberta está parada, para a versão mostrar e avisar (o motivo da caixa, `stuckState` em server/tasks.ts); null = não está parada. */
+  waitingOf?: (task: Task) => string | null;
   log?: (line: string) => void;
   now?: () => Date;
 }
@@ -145,6 +159,12 @@ const parse = <T>(schema: z.ZodType<T>, body: unknown): T => {
 };
 const firstLine = (err: unknown) => ((err as Error)?.message ?? String(err)).split(/\r?\n/).find((l) => l.trim())?.replace(/^(fatal|error): /, '').slice(0, 300) ?? 'falhou';
 const who = (by: ReleaseActor) => by?.name ?? 'você';
+/** Quem abre a versão: só você, pela tela. É o único ponto a mudar se um dia um funcionário puder (decisão sua, fora deste card). */
+const assertCanOpen = (fromBrowser: boolean): void => {
+  if (!fromBrowser) throw new ReleaseError(403, 'só você, pela tela do Claudio’s Club, abre a versão: a API e os funcionários não abrem (ela congela o trabalho novo de todos)');
+};
+/** Fazendo na tela (planejando e fazendo) e Revisão: o que a versão pega com `from: in-flight`. */
+const IN_FLIGHT: ReadonlySet<string> = new Set(['planning', 'doing', 'review']);
 
 export class ReleaseService {
   /** O que cada projeto já lido guarda (versão aberta e avisos). Só este serviço grava o arquivo. */
@@ -153,6 +173,8 @@ export class ReleaseService {
   private preparing = new Set<string>();
   /** A preparação em curso de cada projeto (a rotina não abre outra por cima; os testes esperam por `settled`). */
   private running = new Map<string, Promise<void>>();
+  /** O último aviso de tarefa presa em curso de cada projeto (a rotina não espera por ele; os testes esperam por `settled`). */
+  private noticing = new Map<string, Promise<void>>();
   private sweeping = false;
 
   constructor(private readonly deps: ReleaseDeps) {}
@@ -264,8 +286,15 @@ export class ReleaseService {
     if (!dir) return null;
     const mode = await this.mode(projectId);
     const st = await this.state(projectId);
-    if (!st) return { release: null, mode, tasks: [], done: 0, total: 0, ready: false, preparing: false };
-    return { release: st, mode, ...releaseProgress(await this.deps.readTasks(dir), st), preparing: this.preparing.has(projectId) };
+    if (!st) return { release: null, mode, tasks: [], done: 0, total: 0, ready: false, preparing: false, waitingOn: null };
+    return { release: st, mode, ...releaseProgress(await this.deps.readTasks(dir), st, this.waitingFn(st)), preparing: this.preparing.has(projectId) };
+  }
+
+  /** O motivo de espera de cada tarefa da versão: o do dono (`waitingOf`), menos o card de manual, que espera as outras por desenho (está em Aguardar até elas ficarem prontas). */
+  private waitingFn(st: ReleaseState): ((t: Task) => string | null) | undefined {
+    const of = this.deps.waitingOf;
+    if (!of) return undefined;
+    return (t) => (t.id === st.docsTaskId && t.status === 'waiting' ? null : of(t));
   }
 
   /**
@@ -295,35 +324,44 @@ export class ReleaseService {
     }).catch((err) => this.log(`pedido de tag de ${projectId} não recusado: ${firstLine(err)}`));
   }
 
-  /** Abre a versão: número livre (sem tag igual), tarefas pendentes do projeto, bloqueadoras abertas junto; o card de manual, se pedido. */
+  /**
+   * Abre a versão: número livre (sem tag igual), tarefas pendentes do projeto, bloqueadoras abertas junto; o card de manual, se pedido. Com `from: in-flight`, as tarefas de
+   * Fazendo e Revisão (sem `taskIds`), e o número é `version` ou `bump` (patch/minor) depois da maior versão do projeto. Quem abre: `assertCanOpen`.
+   */
   async open(projectId: string, body: unknown, fromBrowser: boolean): Promise<ReleaseView | null> {
-    if (!fromBrowser) throw new ReleaseError(403, 'só você, pelo Claudio’s Club, abre uma versão');
+    assertCanOpen(fromBrowser);
     const input = parse(OpenBody, body);
     return this.locked(projectId, async () => {
       const dir = await this.dir(projectId);
       if (await this.state(projectId)) throw new ReleaseError(409, 'já há uma versão aberta neste projeto: feche ou cancele antes');
-      const tag = `v${input.version}`;
+      const version = input.version ?? nextVersion(await this.knownVersions(dir), input.bump);
+      const tag = `v${version}`;
       const exists = await this.deps.tools.git(dir, ['rev-parse', '-q', '--verify', `refs/tags/${tag}`]).then(() => true, () => false);
       if (exists) throw new ReleaseError(409, `a tag ${tag} já existe: escolha outro número`);
       const tasks = await this.deps.readTasks(dir);
       const byId = new Map(tasks.map((t) => [t.id, t]));
-      const bad = input.taskIds.filter((id) => !isPending(byId.get(id)));
+      const picked = input.from ? tasks.filter((t) => IN_FLIGHT.has(t.status)).map((t) => t.id) : input.taskIds;
+      if (input.from && !picked.length) throw new ReleaseError(409, 'não há tarefa em Fazendo ou Revisão para entrar na versão');
+      const bad = picked.filter((id) => !isPending(byId.get(id)));
       if (bad.length) throw new ReleaseError(409, `só entram tarefas pendentes: ${bad.join(', ')} não está pendente`);
-      const ids = expandScope(tasks, input.taskIds);
+      const ids = expandScope(tasks, picked);
+      // Em andamento: a versão não puxa trabalho novo. Bloqueadora que ainda não começou é recusa, não inclusão.
+      const pulled = ids.filter((id) => !picked.includes(id));
+      if (input.from && pulled.length) throw new ReleaseError(409, `${pulled.join(', ')} bloqueia tarefa em andamento e ainda não começou: a versão não puxa trabalho novo (espere, ou marque as tarefas à mão)`);
       if (ids.length > RELEASE_MAX_TASKS) throw new ReleaseError(409, `com as dependências, a versão teria ${ids.length} tarefas (máx. ${RELEASE_MAX_TASKS})`);
       let docsTaskId: string | null = null;
       if (input.docsStaffId) {
         const titles = ids.map((id) => `- ${byId.get(id)!.title}`).join('\n');
         const card = await this.deps.createTask(projectId, {
-          title: `Manual e doc da versão ${input.version}`,
-          description: `Atualize o manual e a documentação de uso do projeto com o que a versão ${input.version} traz. Começa sozinho quando as outras tarefas da versão ficarem prontas.\n\nTarefas da versão:\n${titles}`,
+          title: `Manual e doc da versão ${version}`,
+          description: `Atualize o manual e a documentação de uso do projeto com o que a versão ${version} traz. Começa sozinho quando as outras tarefas da versão ficarem prontas.\n\nTarefas da versão:\n${titles}`,
           staffId: input.docsStaffId,
           start: false,
         });
         docsTaskId = card?.id ?? null;
       }
       const st: ReleaseState = {
-        version: input.version,
+        version,
         taskIds: docsTaskId ? [...ids, docsTaskId] : ids,
         hotfixes: [],
         docsTaskId,
@@ -332,7 +370,8 @@ export class ReleaseService {
         prepareError: null,
         published: null,
         tagRequest: null,
-        log: [this.entry('opened', null, `${ids.length} tarefas`)],
+        waitNoticed: [],
+        log: [this.entry('opened', null, `${ids.length} tarefas${input.from ? ' (em andamento)' : ''}`)],
       };
       await this.save(projectId, st);
       return this.view(projectId);
@@ -418,9 +457,9 @@ export class ReleaseService {
     return run;
   }
 
-  /** Espera a preparação em curso do projeto, se houver (para os testes). */
+  /** Espera a preparação e o aviso de tarefa presa em curso do projeto, se houver (para os testes). */
   async settled(projectId: string): Promise<void> {
-    await this.running.get(projectId);
+    await Promise.all([this.running.get(projectId), this.noticing.get(projectId)]);
   }
 
   /** Os arquivos de código mudados desde a última tag `v*` (os testes relacionados vêm deles); null = rodar a suíte inteira (sem tag, demais, ou nome fora do seguro). */
@@ -673,6 +712,15 @@ export class ReleaseService {
     return this.view(projectId);
   }
 
+  /** As versões que o projeto já tem (tags e package.json): a base do número `bump`. */
+  private async knownVersions(dir: string): Promise<string[]> {
+    const tags = await this.deps.tools.git(dir, ['for-each-ref', 'refs/tags', '--format=%(refname:short)']).catch(() => '');
+    const pkg = await fs
+      .readFile(path.join(dir, 'package.json'), 'utf8')
+      .then((t) => (JSON.parse(t.replace(/^﻿/, '')) as { version?: string }).version ?? '', () => '');
+    return [...tags.split(/\r?\n/).map((t) => t.trim()), pkg];
+  }
+
   /** As versões fechadas (tags `vX.Y.Z`, mais nova primeiro) e o número sugerido para a próxima. Um processo git por pedido; a tela só pede ao abrir. */
   async history(projectId: string): Promise<ReleaseHistory | null> {
     const dir = await this.deps.projectPath(projectId);
@@ -728,6 +776,30 @@ export class ReleaseService {
   }
 
   /**
+   * Tarefa presa na versão: a caixa avisa uma vez por tarefa e motivo (os números do motivo, como "há 15 min", não contam). A tarefa que sai do motivo sai da lista e,
+   * se travar de novo, avisa de novo. Por trás da rotina (não a espera) e na fila de escrita do projeto, como as outras gravações da versão.
+   */
+  private noticeWaiting(projectId: string, tasks: Task[]): void {
+    const run = this.locked(projectId, async () => {
+      const s = await this.load(projectId);
+      const cur = s.release;
+      if (!cur || cur.prepared || cur.prepareError) return;
+      const waits = releaseProgress(tasks, cur, this.waitingFn(cur)).tasks.filter((t) => !!t.waiting);
+      const keys = waits.map((t) => `${t.id}|${t.waiting!.replace(/\d+/g, '#')}`);
+      const was = new Set(cur.waitNoticed ?? []);
+      if (keys.length === was.size && keys.every((k) => was.has(k))) return;
+      const now = this.now().getTime();
+      const fresh = waits.flatMap((t, i) => (was.has(keys[i]!) ? [] : [t]));
+      const notices = fresh.map((t, i) => ({
+        at: new Date(now + i).toISOString(),
+        text: `versão ${cur.version} espera ${t.id} (${t.title.slice(0, 80)}): ${t.waiting!.slice(0, 300)}. Resolva o motivo ou tire a tarefa da versão.`,
+      }));
+      await this.persist(projectId, { ...s, release: { ...cur, waitNoticed: keys }, notices: [...s.notices, ...notices] });
+    }).catch((err: unknown) => this.log(`avisos da versão de ${projectId} não gravados: ${firstLine(err)}`));
+    this.noticing.set(projectId, run);
+  }
+
+  /**
    * A rotina (a cada minuto, uma por vez): em cada projeto com versão aberta e não preparada, põe o card de manual na fila quando as outras ficam prontas e prepara sozinha
    * quando todas ficam (uma vez: falhou, espera você). O arquivo de cada projeto é lido na primeira passada e depois vem da memória.
    */
@@ -742,6 +814,7 @@ export class ReleaseService {
         if (!dir) continue;
         const tasks = await this.deps.readTasks(dir).catch(() => null);
         if (!tasks) continue;
+        this.noticeWaiting(projectId, tasks);
         const docs = st.docsTaskId ? tasks.find((t) => t.id === st.docsTaskId) : undefined;
         if (docs && (docs.status === 'waiting' || docs.status === 'todo') && !docs.sessionId && !docs.queuedAt) {
           const others = releaseProgress(tasks, { taskIds: st.taskIds.filter((id) => id !== docs.id) });
