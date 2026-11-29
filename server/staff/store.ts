@@ -6,6 +6,7 @@ import { CATCH_UP_MAX_HOURS, type ConsultStamp, type McpAccess, type Recurrence,
 import { cronError } from '../../shared/cron';
 import { normalizeRecurrence, recurrenceError } from '../../shared/recurrence';
 import { PERSONALITIES } from '../../shared/personality';
+import { fichaAutonomy } from '../../shared/autonomy';
 import { listDir, tryJson } from '../adapters/claude/fsutil';
 import { writeAtomic } from '../atomicWrite';
 import { ensureMycoGitignore } from '../mycoGitignore';
@@ -90,7 +91,8 @@ const StaffInputObject = z.object({
   ),
   mission: line(4000).min(1, 'informe a missão'),
   firstTask: line(4000).default(''),
-  autonomy: z.enum(AUTONOMY).default('manual'),
+  // `plan` (ficha antiga ou pedido de outro projeto) vira `manual`: ver shared/autonomy.ts.
+  autonomy: z.enum(AUTONOMY).default('manual').transform(fichaAutonomy),
   agents: list(100),
   skills: list(100),
   mcps: z.array(line(100)).max(100).nullable().default(null),

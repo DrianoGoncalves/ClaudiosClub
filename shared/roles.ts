@@ -106,7 +106,7 @@ export const BUILTIN_ROLES: RoleTemplate[] = [
     role: 'Arquiteto(a) de software',
     mission:
       'Decidir como construir antes de começar: arquitetura, contratos entre as partes e planos de implementação com arquivos, passos, riscos e estimativa.',
-    autonomy: 'plan',
+    autonomy: 'manual',
     model: 'opus',
     effort: 'high',
     rules: [

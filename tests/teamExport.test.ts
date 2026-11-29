@@ -154,7 +154,7 @@ describe('equipe em arquivo (exportar e importar)', () => {
       mission: 'Revisar mudanças',
       rules: ['Não altere arquivos'],
       doneWhen: 'Lista de achados',
-      autonomy: 'plan',
+      autonomy: 'manual', // o arquivo traz "plan": entra como "manual" (só planeja saiu da ficha)
       agents: ['Explore'],
       // Nome antigo no arquivo: vira ref Global ao importar (a skill vem no arquivo).
       skills: ['global:revisar-a11y'],

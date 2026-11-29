@@ -31,7 +31,6 @@ export const PLAYBOOK_OPTIONS: { value: Playbook; label: string; help: string; a
 ];
 
 export const AUTONOMY_OPTIONS: { value: Autonomy; label: string; help: string }[] = [
-  { value: 'plan', label: t('staff.autonomyPlanLabel'), help: t('staff.autonomyPlanHelp') },
   { value: 'manual', label: t('staff.autonomyManualLabel'), help: t('staff.autonomyManualHelp') },
   { value: 'acceptEdits', label: t('staff.autonomyEditsLabel'), help: t('staff.autonomyEditsHelp') },
   {

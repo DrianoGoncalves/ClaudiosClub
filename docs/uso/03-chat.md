@@ -96,7 +96,7 @@ O botão **Inbox** fica no topo do quadro, com um contador. Clique para abrir a 
 
 ### Plano (cartão "Plano pronto")
 
-- **Aprovar e executar**: executa com a autonomia da ficha. Se a ficha for **Só planeja**, executa como **Edita sozinho**.
+- **Aprovar e executar**: executa com a autonomia da ficha.
 - **Pedir mudanças**: ele continua só planejando. Escreva o que mudar.
 - **Recusar plano**: não executa e tira a tarefa da fila (vai para Aguardar).
 
