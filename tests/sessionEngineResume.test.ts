@@ -101,6 +101,26 @@ describe('retomada no motor em que a sessão abriu', () => {
   });
 });
 
+describe('registro ilegível na retomada', () => {
+  // Antes: a leitura que falhava (ex.: EPERM no Windows, enquanto o Club grava) virava "sem registro" e a retomada ia no motor da ficha: `--resume` de uma sessão do Codex no Claude.
+  it('sem ler o registro, a retomada erra (não abre no motor da ficha)', async () => {
+    const broken = path.join(root, 'sessions-broken.json');
+    await fs.writeFile(broken, '{ não é json');
+    const svc = service({ sessionsFile: broken });
+    const p = (await svc.hire('proj-id', { ...base, name: 'Resume Registro Ilegivel', model: 'sonnet' }, true))!.profile;
+    await expect(svc.chatSpawn('proj-id', randomUUID(), p.id)).rejects.toThrow('registro de conversas');
+  });
+
+  it('conversa sem entrada no registro (anterior ao registro) segue a ficha, como antes', async () => {
+    const svc = service();
+    const p = (await svc.hire('proj-id', { ...base, name: 'Resume Sem Registro', model: 'sonnet' }, true))!.profile;
+    const sid = randomUUID();
+    const spawn = (await svc.chatSpawn('proj-id', sid, p.id))!;
+    expect(spawn.engine).toBeUndefined();
+    expect(optionOf(spawn.args, '--resume')).toBe(sid);
+  });
+});
+
 describe('aviso de parada do motor', () => {
   it('cita o motor da sessão que falhou (Codex ou Claude), não o da ficha', () => {
     const codex: TurnCapHit = { kind: 'engine', why: 'error', engine: 'codex', error: 'sessão não encontrada' };

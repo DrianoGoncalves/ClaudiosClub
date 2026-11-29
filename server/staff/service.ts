@@ -53,7 +53,7 @@ import { readCodexThread } from '../chat/codexProcess';
 import { buildClaudeArgs, buildClaudeConsultArgs, capAutonomy } from './ficha';
 import { mcpAccessOfInput, mergeMcpAccess } from './mcpAccess';
 import { greeting, prepareCodexRun, prepareConsultRun, prepareRun, sessionCwd, writeFicha, type LaunchContext } from './launch';
-import { attachThreadId, getRegisteredSession, recordSession, type NewRegisteredSession } from '../sessionsRegistry';
+import { attachThreadId, getRegisteredSession, recordSession, RegistryReadError, type NewRegisteredSession, type RegisteredSession } from '../sessionsRegistry';
 import { ensureWorktree, worktreeFor, type Worktree } from './worktree';
 // (`Worktree` também é o formato da worktree de card: `{ path, branch }`.)
 import { convertMcps, duplicateMcpNames, isMcpRef } from '../mcpAccessRefs';
@@ -181,6 +181,8 @@ export class StaffOpenTasksError extends StaffBusyError {
 
 const ID_TEXT = /^[A-Za-z0-9-]+$/;
 const PORTRAIT_FILE = /^[a-z0-9-]+\.(png|jpg|webp)$/;
+/** Leituras do registro de conversas antes de desistir na retomada (ver `registeredOf`). */
+const REGISTRY_READ_TRIES = 3;
 
 const CopyBody = z.object({
   fromProjectId: z.string().regex(/^[A-Za-z0-9-]+$/, 'projeto de origem inválido').max(200),
@@ -1316,7 +1318,7 @@ export class StaffService {
     const origin = profile.sessions.find((x) => x.id === (forkFrom ?? sessionId));
     // Retomada: a conversa segue no motor em que abriu (o registro de sessões), não no da ficha. A ficha pode ter trocado de motor com a sessão
     // aberta, e um `--resume` no motor novo não acha a sessão (falha sem detalhe). Sem registro, ou com o mesmo motor, vale a ficha como antes.
-    const registered = resume && !engineOverride && this.opts.sessionsFile ? await getRegisteredSession(sessionId!, this.opts.sessionsFile).catch(() => null) : null;
+    const registered = resume && !engineOverride && this.opts.sessionsFile ? await this.registeredOf(sessionId!, this.opts.sessionsFile) : null;
     const via: EngineOverride | undefined =
       engineOverride ?? (registered && registered.engine !== engineOf(profile) ? { engine: registered.engine, model: origin?.model ?? '' } : undefined);
     // A revisão vale desde a abertura e ao reabrir (a entrada da conversa guarda): a cópia de uma conversa de revisão também não edita.
@@ -1410,6 +1412,23 @@ export class StaffService {
     }
     const args = buildClaudeArgs(effective, { ...run!, sessionId: id, resume, firstPrompt: null, ...(forkFrom && { forkFrom }), ...(readOnly && { readOnly: true }) });
     return { sessionId: id, cwd, args, ...chosen };
+  }
+
+  /**
+   * A entrada da conversa no registro (ver sessionsRegistry.ts), que diz em que motor ela abriu. Arquivo que não lê (o Windows bloqueia o arquivo por instantes enquanto o Club grava)
+   * é tentado de novo com espera crescente; se continuar sem ler, erra. Sem o registro o motor não se confirma, e a ficha não é palpite: o `--resume` no motor errado morre com "sem detalhe".
+   * Conversa sem entrada (anterior ao registro): null, e vale a ficha.
+   */
+  private async registeredOf(sessionId: string, file: string): Promise<RegisteredSession | null> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await getRegisteredSession(sessionId, file);
+      } catch (err) {
+        if (!(err instanceof RegistryReadError)) throw err;
+        if (attempt >= REGISTRY_READ_TRIES) throw new StaffError('não consegui ler o registro de conversas para retomar esta conversa: tente de novo em instantes');
+        await new Promise((resolve) => setTimeout(resolve, 150 * 2 ** (attempt - 1) + Math.random() * 50));
+      }
+    }
   }
 
   /**
