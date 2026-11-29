@@ -260,6 +260,36 @@ export async function isolateFailures(dir: string, run: TestRun, delivered: stri
   return { command, ms: again.ms, files };
 }
 
+/**
+ * A repetição da mescla (ver `runMergeTests`): roda de novo, uma vez, só os arquivos que falharam, e diz se passaram TODOS. `exec` roda o comando no mesmo checkout (mesmo commit e pasta).
+ * Só com prova: a saída do vitest deu a lista (até `ISOLATED_MAX` arquivos, todos ainda no disco, sem mais falhas do que a lista conta), o comando de testes é vitest (`npm test` simples ou
+ * `vitest related`) e a repetição leu exatamente esses arquivos e terminou limpa. Qualquer outra coisa (outro executor, arquivo que nem carregou a lista, corte no tempo, repetição que
+ * falha de novo ou que nem rodou): null, e a mescla devolve o card como sempre. `ids`: as falhas da primeira rodada (`arquivo > suíte > teste`) dos arquivos repetidos.
+ */
+export async function retryFailedOnce(dir: string, run: TestRun, exec: (command: string) => Promise<TestRun>): Promise<{ run: TestRun; ids: string[] } | null> {
+  const failed = run.failedFiles;
+  if (run.ok || run.timedOut || run.aborted || run.spawnFailed || !failed?.length || failed.length > ISOLATED_MAX) return null;
+  // Mais falhas do que a lista conta (erro fora de teste, saída cortada): a repetição dos arquivos não cobre o que falhou.
+  if (!run.counts || run.counts.failed > failed.reduce((n, f) => n + f.failed, 0)) return null;
+  for (const f of failed) if (!(await isFile(path.join(dir, f.file)))) return null;
+  const files = failed.map((f) => f.file).join(' ');
+  const command = run.command === 'npm test' ? ((await plainVitest(dir, run.command)) ? `npm test -- ${files}` : null) : /^npx vitest related /.test(run.command) ? `npx vitest run ${files} --maxWorkers=2` : null;
+  // Nunca a suíte inteira (com ao menos um arquivo no comando ela não é; se for, o reconhecedor mudou).
+  if (!command || isFullSuiteCommand(command)) return null;
+  let again: TestRun;
+  try {
+    again = await exec(command);
+  } catch {
+    return null;
+  }
+  if (!again.ok || again.timedOut || again.aborted || again.spawnFailed || again.files !== failed.length) return null;
+  const names = new Set(failed.map((f) => f.file));
+  const ids = (run.failureIds ?? []).filter((id) => names.has(id.split(/\s/, 1)[0]!));
+  // Sem id lido de um arquivo (lista cortada no teto): o próprio arquivo.
+  const covered = new Set(ids.map((id) => id.split(/\s/, 1)[0]!));
+  return { run: again, ids: [...ids, ...failed.filter((f) => !covered.has(f.file)).map((f) => f.file)] };
+}
+
 const keyOf = (rel: string) => (process.platform === 'win32' ? rel.toLowerCase() : rel);
 const norm = (f: string) => f.replace(/\\/g, '/').replace(/^\.\//, '');
 const EXTS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];

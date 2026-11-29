@@ -221,6 +221,7 @@ Logo abaixo do revisor, no mesmo painel, a linha **Concluir sozinho quando o rev
 
 - **Ligada**: aprovada pelo revisor, a tarefa vai para **Finalizado** e a worktree é mesclada no projeto principal **sem o seu clique**. Sem isto, todo aprovado com worktree fica em **Revisão** com "falta mesclar".
 - **Principal com mudança sem commit**: a mescla só espera quando o projeto principal tem sujo (alterado, no índice ou arquivo novo) **num arquivo que ela altera**. O resto que estiver sujo (docs de outros cartões, edições suas) fica como está e não trava nada. Com colisão, o cartão fica em **Revisão** com "junção em espera", listando só os arquivos que colidem e o cartão aberto dono de cada um; quando você commita ou guarda, a mescla segue sozinha, sem limite de tentativas. Conflito e teste vermelho continuam devolvendo o cartão ao responsável.
+- **Teste instável**: antes de devolver por teste vermelho, a mescla repete uma vez só os arquivos que falharam. Passou na repetição: o cartão vai a **Finalizado** com a nota "teste instável: …" e o teste entra na lista de instáveis do projeto (veja **Cada card na sua cópia**). Falhou de novo, ou sem lista de arquivos na saída: devolve como antes.
 - **Aprovado antes de ligar**: ao ligar esta opção (e quando o Club inicia), os cartões que já estavam aprovados esperando "falta mesclar" entram na mescla automática, uma vez, com os testes de sempre.
 - **Desligada**: o revisor continua revisando, mas a tarefa aprovada espera a sua aprovação. Nada é concluído nem mesclado sem você.
 - **Ao ligar a revisão automática ou escolher o revisor**, a linha vem **ligada por padrão**, mas só se você ainda não tinha escolhido: uma escolha sua já gravada (inclusive desligada) nunca é sobrescrita. Se a gravação falhar, o revisor fica gravado e a linha mostra o erro e o valor real.
@@ -447,11 +448,16 @@ Opção do projeto, **ligada por padrão** (só um `false` gravado em `.myco/boa
 | Situação | O que o Club faz |
 |---|---|
 | **Conflito** com o que está no projeto | O projeto não é tocado. O conflito fica aberto na cópia do card, com os marcadores nos arquivos, e o card **volta ao funcionário** (**Fazendo**) com a lista dos arquivos. Ele resolve, commita, roda os testes e entrega de novo. |
-| **Teste vermelho** com o projeto dentro | Nada entra. O card volta ao funcionário (**Fazendo**) com a saída dos testes. |
+| **Teste vermelho** com o projeto dentro | Antes de devolver, o Club repete **uma vez** só os arquivos que falharam (veja **Teste instável na mescla**). Se falham de novo, ou a saída não traz a lista de arquivos, nada entra: o card volta ao funcionário (**Fazendo**) com a saída dos testes. |
 | **Testes passaram do tempo-limite** ou falha passageira de git | Não é falha de teste: o Club tenta de novo sozinho, com espera crescente, até um teto. |
 | **Arquivo do card com mudança sua, sem commit, no projeto** | O card **não vai a Finalizado**: fica em **Revisão** com o motivo (os arquivos) e a junção espera, sem teto, até você commitar ou guardar a mudança; ela roda sozinha depois. Mudança sua em arquivo que o card não toca não impede nada. |
 | **Sem testes** ou **sem commit de entrega** | A junção para com o motivo; repetir não resolveria. |
 
+- **Teste instável na mescla**: teste que falha sem relação com o card não devolve um card aprovado ao funcionário. Quando os testes da mescla ficam vermelhos, o Club lê da saída do vitest quais arquivos falharam e roda de novo, **uma vez só**, apenas esses arquivos, na mesma pasta e no mesmo commit, dentro da mesma vez da fila de validação pesada (nada de rajada: uma repetição por mescla, mesmo que o projeto ande no meio).
+  - **Passou na repetição**: a mescla segue e o card vai a **Finalizado**. O histórico ganha a nota "teste instável: arquivo > suíte > teste (falhou na mescla e passou na repetição)", e o Club registra o teste na lista de instáveis do projeto, para alguém consertar. O veredito não muda.
+  - **Falhou de novo**, ou a saída não trouxe a lista de arquivos (outro executor que não o vitest, arquivos demais, falha fora de teste): nada muda, é o teste vermelho de sempre, com a saída da primeira rodada.
+  - **A lista de instáveis** fica em `.myco/flaky-tests.json` do projeto (fora do git): o teste, quantas vezes aconteceu, a primeira e a última vez e o último card. Guarda os 200 mais recentes.
+  - Vale para a junção do **Aprovar entrega**, para a mescla automática e para o botão **Mesclar**: é o mesmo caminho.
 - **Card sem mudança de código** (análise, pesquisa): não há o que juntar. A aprovação o leva direto a **Finalizado** e a cópia é apagada.
 - **Junto**: a cópia e o branch são apagados (o branch só sai se já está todo no projeto). Se a pasta está em uso (no Windows, arquivo aberto), o motivo fica no card e o Club tenta apagar de novo sozinho.
 - **Cancelado**: o trabalho **fica guardado** e a cópia é apagada. O que havia na cópia, commitado e não commitado, vai para `refs/myco/cancelled/{id}`; `git branch resgate refs/myco/cancelled/{id}` o traz de volta.
