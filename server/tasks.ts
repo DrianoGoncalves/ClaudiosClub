@@ -6130,13 +6130,14 @@ export class TaskService {
       }
       let conclusive = already !== undefined;
       // (2) Aprovado antes de a conclusão por IA ser ligada: entra na mescla automática. O mesmo que `approve` olha: o código está numa worktree por mesclar (card de análise, sem mudança, não tem o que juntar).
-      if (on && !already) {
+      // Com devolução da mescla guardada, não pede de novo: a devolução espera o responsável; pedir agora a descartaria e entraria em loop (suíte de 25 min a cada volta).
+      if (on && !already && !t.held?.some((m) => m.mergeBounce)) {
         const profile = await this.deps.readProfile(projectId, t.staffId!).catch(() => null);
         const place = await locateTaskCode(dir, t, !!profile?.worktree).catch(() => null);
         if (place?.where === 'worktree' && !(await this.cardEmpty(dir, t, place))) {
           const by = (await this.deps.readProfile(projectId, r.staffId).catch(() => null))?.name ?? 'o revisor';
           const out = await this.change(projectId, t.id, (x) => {
-            if (!(approvedIdle(x) && isVerdictOf(x, verdict))) return x;
+            if (!(approvedIdle(x) && isVerdictOf(x, verdict)) || x.held?.some((m) => m.mergeBounce)) return x;
             const since = new Date().toISOString();
             return withoutStaleMergeBounce(noted({ ...x, autoMerge: { verdict, sha: deliveredAt(x), by, since } }, 'mescla automática pedida: aprovada antes de a conclusão por IA ser ligada'), since, 'devolução da mescla anterior descartada: a mescla automática foi pedida de novo');
           });

@@ -1019,9 +1019,10 @@ textarea.q-field { resize: vertical; }
 /* Revisão automática ligada: olho + quem revisa (+ rodadas), discreto como a branch. */
 .task-reviewer > svg { flex: none; }
 .task-reviewer { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: var(--fs-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Revisão automática do quadro: recolhida, com o estado no título; liga/desliga e responsável por dentro. */
-.board-review { flex: none; }
-.board-review > summary svg { vertical-align: -1px; }
+/* Ajustes do quadro: diálogo aberto pelo botão do cabeçalho; o estado da revisão vem na 1ª linha, os controles embaixo. */
+.modal.board-review { width: min(480px, 100%); }
+.board-review-status { margin: 0; }
+.board-review-status svg { vertical-align: -1px; }
 .board-review-body { display: grid; gap: 8px; padding-top: 2px; }
 .board-review-body p { margin: 0; overflow-wrap: anywhere; }
 .board-review-body label { max-width: 420px; }
