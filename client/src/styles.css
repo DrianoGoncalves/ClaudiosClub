@@ -1960,6 +1960,8 @@ a.usage:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40
   display: grid; place-items: center; font: 700 var(--fs-sm)/1 system-ui, sans-serif;
   color: var(--boost-ink); background: var(--boost-bg); box-shadow: 0 0 0 1.5px var(--panel);
 }
+/* Esforço máximo: "++" não cabe na bolinha, então vira pílula. */
+.auth-plus-max { width: auto; min-width: 11px; padding: 0 2px; border-radius: 6px; letter-spacing: -1px; }
 .auth-ok { color: var(--ink-green); }
 .auth-api { color: var(--waiting-ink); }
 .auth-off { color: var(--danger); }

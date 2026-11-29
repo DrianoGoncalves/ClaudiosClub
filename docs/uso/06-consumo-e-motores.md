@@ -9,7 +9,7 @@
 - Cores: verde abaixo de 70%, amarelo de 70% a 89%, vermelho a partir de 90%.
 - Na barra **7d**, o fundo da barra tem uma listra que mostra o ritmo: quanto da cota ainda resta por dia até reiniciar. Verde: 14% por dia ou mais (sobra). Amarelo: de 7% a menos de 14% (aperta). Vermelho: abaixo de 7% (apertado). Nas últimas 24 h o texto passa a "restam N% até reiniciar".
 - Passe o mouse para ver "reinicia em {tempo}" (ou "reiniciou") e "lido {tempo atrás}". O link abre o uso do Claude numa nova aba.
-- Sinal "+" no ícone do Claude: a **Otimizar assinatura** está ativa (ver a tabela de travas abaixo).
+- Sinal "+" no ícone do Claude: a **Otimizar assinatura** está ativa, em esforço extra alto; "++" quando está em esforço máximo (ver a tabela de travas abaixo).
 - Sem leitura, aparece uma destas mensagens:
   - "consumo: instale o myco-tap": rode `npm run mod:install`.
   - "consumo: abra uma sessão nova no app": abra uma sessão nova no app e mande uma mensagem.
@@ -21,7 +21,7 @@
 | --- | --- |
 | **Trava de consumo: 5 horas** e **Trava de consumo: 7 dias** | Passando da porcentagem definida, o Club pergunta antes de conversar ou abrir sessão. Vazio = sem trava. Cada ficha pode ter a sua. |
 | **Continuar sozinho quando o limite de uso voltar** | Se o limite acabar no meio de uma conversa, ela manda "continue" assim que o limite voltar. |
-| **Otimizar assinatura** | Nas 72 h antes do reset da cota de 7 dias, se no seu ritmo ia sobrar cota (30% faltando 3 dias, caindo até 10% no último dia), as conversas vão para o Opus em esforço máximo e os agents pensam mais, até a folga acabar. Espera se o limite de 5 h passar de 50%. As respostas ficam mais lentas. |
+| **Otimizar assinatura** | Até o reset da cota de 7 dias, se a sobra passa de 14,2% da cota por dia (o que resta, dividido pelos dias que faltam), as conversas sobem para o esforço extra alto; passando de 28,4% por dia, para o máximo. O modelo não muda, e os agents pensam mais. Volta sozinho quando a folga acaba. Espera se o limite de 5 h passar de 50%. As respostas ficam mais lentas. |
 | **Orçamento por projeto** | Porcentagem da cota de 7 dias que cada projeto pode usar. Passando dela, o Club pergunta antes de conversar nesse projeto. Vazio = sem orçamento. |
 
 ## Motor por ficha
