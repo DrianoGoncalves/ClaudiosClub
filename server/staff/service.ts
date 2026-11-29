@@ -1757,28 +1757,6 @@ export class StaffService {
   }
 
   /**
-   * A sandbox do Codex (quem chama, pelo token) pode falar com este alvo? Só com a própria conversa e com as de quem reporta a ele (`reportsTo`
-   * inclui quem chama). Com conversa e funcionário juntos, os dois têm que ser da mesma pessoa. Conversa sem ficha nunca chama nem é alvo.
-   */
-  async mayReach(
-    projectId: string,
-    caller: { staffId: string | null; sessionId: string },
-    target: { sessionId: string | null; staffId: string | null },
-  ): Promise<boolean> {
-    const project = await this.project(projectId);
-    if (!project || !caller.staffId) return false;
-    if (target.sessionId === caller.sessionId) return !target.staffId || target.staffId === caller.staffId;
-    const everyone = await listProjectStaff(project.path, project.id);
-    const mine = (s: StaffProfile) => s.reportsTo.includes(caller.staffId!);
-    if (target.sessionId) {
-      const owner = everyone.find((s) => s.sessions.some((x) => x.id === target.sessionId));
-      return !!owner && mine(owner) && (!target.staffId || target.staffId === owner.id);
-    }
-    const person = target.staffId ? everyone.find((s) => s.id === target.staffId) : undefined;
-    return !!person && mine(person);
-  }
-
-  /**
    * Pode `managerId` passar trabalho para `staffId`? Só para quem reporta a ele (a API não deixa um
    * funcionário mandar tarefa para quem não é da equipe dele).
    */
