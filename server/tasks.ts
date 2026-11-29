@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { ACK_CANCELLED_DAYS, AUTO_REVIEW_ROUNDS, CHANGED_FILES_MAX, CHECKPOINTS_MAX, COMMIT_LIST_MAX, COMMIT_REDOS_MAX, FILE_OVERLAPS_MAX, TASK_STATUSES, isClosed, satisfiesDependency, type Autonomy, type BackgroundTask, type BoardCommitConfig, type BoardConfig, type BoardCardWorktreeConfig, type BoardWriterConfig, type CancelRequest,type ChatItem, type ChatSnapshot, type Engine, type EngineOverride, type FileOverlap, type FollowUp, type FollowUpCardResult, type FollowUpResult, type HeldMessage, type HumanAction, type PermissionWait, type ProjectPause, type StaffProfile, type Task,type TaskCode, type TaskCommit, type TaskCreateResult, type TaskCreateWarning, type TaskDelivery, type TaskEngineStop, type TaskCapAccepted, type TaskCapItem, type TaskCapWait, type TaskFallback, type TaskHandoff, type TaskPause, type TaskPlanWait, TaskRetry, type TaskQuestion, type TaskSession, type TaskStatus, type TaskSubtaskRef, type TaskSummary, type TestRun, type TurnCapHit, type UsageStopHit } from '../shared/model';
 import { kanbanProgress } from '../shared/kanbanProgress';
 import { commitMessage, commitPaths, commitTaskFiles, leftText, ownerWrote, summarize, type SharedHold, type SlotFound } from './autoCommit';
-import { autoLeft } from './commitAuto';
+import { autoLeft, deferredReady } from './commitAuto';
 import { keyOfLeft, leftKey, leftoversPreview, planLeftovers, redoOpen, withCommitLeft } from './commitLeft';
 import { BoardCardWorktreeInput, BoardCommitInput, BoardConfigInput, BoardWriterInput, DEFAULT_BOARD_CONFIG, readBoardCardWorktree, readBoardCommit, readBoardConfig, readBoardWriter, writeBoardCardWorktree, writeBoardCommit, writeBoardConfig, writeBoardWriter } from './boardConfig';
 import { allocateCardPort, cardWorktreeAvailable, cardWorktreeFor, ensureCardWorktree, removeCardWorktree, type CardWorktree, type FreeBytes } from './cardWorktree';
@@ -24,6 +24,7 @@ import { isSessionMissingError } from './chat/sessionLost';
 import { BRIEF_RULES, REVIEW_RUBRIC } from './deliveryRules';
 import { failureBlock } from './testFailures';
 import { failureWeight, generateProofs, proofBaseSha, proofsBlock, unavailableProofs } from './deliveryProofs';
+import { reviewerApproves, reviewStageOf } from './reviewStage';
 import { maskSecretQuery } from './chat/secrets';
 import { capReason, presumedStop } from './chat/turnCap';
 import { ChatClosingError } from './chat/manager';
@@ -35,7 +36,7 @@ import { StateBusyError } from './atomicWrite';
 import { backupTasks, BoardCorruptError, type BoardFile, boardFilePath, boardReadOk, hasBackups, isBoardCorrupt, knownCorruptVersion, recoverTasks } from './boardGuard';
 import { writeAtomic } from './staff/store';
 import { cancelWith, limitWith, tarefaMcpOn, tarefaToolName } from './staff/tarefaText';
-import { abortStaleMerge, checkpoint, CodeError, codeTouchedSince, commitsToMerge, detectTest, formatLimit, headOf, integratedSha, locateCode, mergeCode, mergeCollision, readCode, runTests, unresolvedFiles, type CodePlace, type MergeResult } from './taskCode';
+import { abortStaleMerge, checkpoint, CodeError, codeTouchedSince, commitsToMerge, detectTest, formatLimit, headOf, integratedSha, locateCode, mergeCode, mergeCollision, readCode, runTests, unresolvedFiles, type CodePlace, type MainRed, type MergeResult } from './taskCode';
 import { recordFlaky } from './flakyTests';
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
 import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
@@ -5177,7 +5178,7 @@ export class TaskService {
   /** Um commit acabou no principal: a junção de card que esperava ficar limpo (`autoMerge.wait.why === 'main-dirty'`) tenta já, sem esperar o tick. Registro, não trava. */
   private async mergeAfterClean(projectId: string): Promise<void> {
     const dir = await this.deps.projectPath(projectId);
-    if (dir && (await readTasks(dir)).some((t) => t.status === 'review' && t.autoMerge?.wait?.why === 'main-dirty' && !t.autoMerge.stopped)) this.mergeSoon(projectId);
+    if (dir && (await readTasks(dir)).some((t) => t.status === 'review' && (t.autoMerge?.wait?.why === 'main-dirty' || t.autoMerge?.wait?.why === 'main-red') && !t.autoMerge.stopped)) this.mergeSoon(projectId);
   }
 
   /** Os commits automáticos que ainda estão rodando; resolve quando não há mais nenhum (os testes e o desligamento esperam por isto). */
@@ -5223,7 +5224,8 @@ export class TaskService {
   /** O tick: sobras que o automático já pode levar e ninguém tentou (reinício, card que ficou pronto com o Club fora do ar). Só olha o quadro; o git só entra quando há o que tentar. */
   private async retryLeftovers(projectId: string, tasks: Task[]): Promise<void> {
     const ctx = this.autoCtx(projectId);
-    if (tasks.some((t) => autoLeft(t, tasks, ctx).length)) this.leftoversSoon(projectId);
+    const now = Date.now();
+    if (tasks.some((t) => autoLeft(t, tasks, ctx).length || deferredReady(t, tasks, ctx, now))) this.leftoversSoon(projectId);
   }
 
   /**
@@ -5236,8 +5238,20 @@ export class TaskService {
     const all = await readTasks(dir);
     const ctx = this.autoCtx(projectId);
     const jobs: Array<Promise<unknown>> = [];
+    const now = Date.now();
     for (const t of all) {
       const key = `${projectId}:${t.id}`;
+      // O commit ADIADO (nenhum arquivo foi commitado): a tarefa inteira de novo, pelo mesmo `commitDone` do primeiro (confere o git e os cards de agora; se algo ainda segura, adia outra vez).
+      if (!this.leftoversQueued.has(key) && deferredReady(t, all, ctx, now)) {
+        this.leftoversQueued.add(key);
+        jobs.push(
+          this.inProjectQueue(dir, () => this.commitDone(projectId, dir, t.id))
+            .then((after) => after?.())
+            .catch(() => {})
+            .finally(() => this.leftoversQueued.delete(key)),
+        );
+        continue;
+      }
       if (this.leftoversQueued.has(key) || !autoLeft(t, all, ctx).length) continue;
       this.leftoversQueued.add(key);
       jobs.push(
@@ -5290,7 +5304,8 @@ export class TaskService {
     const task = all.find((t) => t.id === taskId);
     if (!task || task.status !== 'done' || task.merged) return;
     const doneAt = doneAtOf(task);
-    if (task.commit?.for === doneAt) return;
+    // Só o adiado (nada commitado, `TaskCommit.deferred`) volta aqui; o resto da mesma entrega nunca é commitado duas vezes.
+    if (task.commit?.for === doneAt && !task.commit.deferred) return;
     const profile = task.staffId ? await this.deps.readProfile(projectId, task.staffId) : null;
     if ((await locateTaskCode(dir, task, !!profile?.worktree).catch(() => null))?.where === 'worktree') return;
     // O que outra tarefa não encerrada também alterou fica de fora enquanto ela ainda pode ter mudança pendente no arquivo (ver `sharedBlockers`): o diff da revisão dela (`git diff HEAD`)
@@ -5305,8 +5320,10 @@ export class TaskService {
     // Com a vaga de escrita, o que a tarefa mudou por shell ou script e `changedFiles` não vê vem da foto de quando ela a ocupou (ver `slotFound`).
     const slot = await this.slotFound(dir, task, profile);
     const out = await commitTaskFiles({ dir, taskId, title: task.title, files: task.changedFiles, shared, ownerWrites: await readOwnerWrites(dir), slot });
-    const commit: TaskCommit = { ...out, for: doneAt, at: new Date().toISOString() };
-    const line = commitNote(commit);
+    // O adiado que segue adiado pelos mesmos arquivos e motivos não repete a linha do histórico nem reabre o aviso que o dono já ignorou (só a hora da conferência anda).
+    const again = !!task.commit?.deferred && !!out.deferred && leftKey(task.commit) === leftKey({ for: doneAt, left: out.left });
+    const commit: TaskCommit = { ...out, for: doneAt, at: new Date().toISOString(), ...(again && task.commit?.ack && { ack: true as const }) };
+    const line = again ? null : commitNote(commit);
     await this.change(projectId, taskId, (t) => (line ? noted({ ...t, commit }, line) : { ...t, commit }));
     return () => this.tellCommitBlocked(projectId, task, all, commit);
   }
@@ -5329,10 +5346,12 @@ export class TaskService {
     };
     const rest = commit.left.length - shared.length;
     const text = [
-      `[MyCo] A tarefa “${titleOf(task)}” (id ${task.id}) ficou pronta, mas o commit automático ${commit.status === 'partial' ? `só levou parte dos arquivos (${commit.sha})` : 'NÃO foi feito'}. Ficaram de fora, porque outra tarefa ainda pode ter mudança pendente neles:`,
+      `[MyCo] A tarefa “${titleOf(task)}” (id ${task.id}) ficou pronta, mas o commit automático ${commit.deferred ? 'foi ADIADO (nada foi commitado: um commit sem esses arquivos levaria código pela metade)' : commit.status === 'partial' ? `só levou parte dos arquivos (${commit.sha})` : 'NÃO foi feito'}. ${commit.deferred ? 'Seguram o commit' : 'Ficaram de fora'}, porque outra tarefa ainda pode ter mudança pendente neles:`,
       shared.map((l) => `- \`${untrustedLine(l.path, 200)}\`: também alterado por ${(l.by ?? '').split(', ').filter(Boolean).map(who).join(', ')}`).join('\n'),
       rest > 0 ? `Há ${rest === 1 ? 'mais 1 arquivo' : `mais ${rest} arquivos`} de fora por outros motivos: a nota do cartão tem a lista.` : '',
-      'Esses arquivos seguem sem commit. Quando essas tarefas ficarem prontas, o Claudio’s Club tenta commitá-los sozinho (um commit complementar); se uma delas for cancelada ou o commit não sair, o aviso fica para o usuário na caixa e só ele decide.',
+      commit.deferred
+        ? 'Quando essas tarefas ficarem prontas, o Claudio’s Club tenta de novo e commita a tarefa inteira; se uma delas for cancelada ou o commit não sair, o aviso fica para o usuário na caixa e só ele decide.'
+        : 'Esses arquivos seguem sem commit. Quando essas tarefas ficarem prontas, o Claudio’s Club tenta commitá-los sozinho (um commit complementar); se uma delas for cancelada ou o commit não sair, o aviso fica para o usuário na caixa e só ele decide.',
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -5363,6 +5382,19 @@ export class TaskService {
     return ok && found;
   }
 
+  /**
+   * A listagem com `Task.reviewStage` (as etapas da Revisão, ver server/reviewStage.ts): só para card em revisão ou pronto, sem ler nada além da política de fluxo (uma vez, e só com card em revisão).
+   * Os objetos lidos não são alterados (o quadro guardado é compartilhado): quem ganha o campo é uma cópia. Erro ao ler a política: a lista sai como veio.
+   */
+  async withReviewStage(projectId: string, list: Task[] | null): Promise<Task[] | null> {
+    if (!list || !list.some((t) => t.status === 'review' || t.status === 'done')) return list;
+    const mergeAuto = list.some((t) => t.status === 'review') ? await this.autoMergeOn(projectId).catch(() => false) : false;
+    return list.map((t) => {
+      const stage = reviewStageOf(t, liveReview(t), mergeAuto);
+      return stage ? { ...t, reviewStage: stage } : t;
+    });
+  }
+
   /** A listagem de tarefas com `Task.commitLeft` (o estado do aviso de commit parcial, ver server/commitLeft.ts). Projeto desconhecido ou erro ao calcular: a lista sai como veio. */
   async commitLeftOf(projectId: string, list: Task[] | null): Promise<Task[] | null> {
     if (!list) return list;
@@ -5384,7 +5416,8 @@ export class TaskService {
     if (!task) return null;
     const preview = await leftoversPreview(dir, task, await planLeftovers(dir, task, all));
     // O commit é de outra entrega (a tarefa voltou para o trabalho) ou a tarefa nem está pronta: o botão não vale.
-    return task.status === 'done' && !task.merged && task.commit?.for === doneAtOf(task) ? preview : { ...preview, canRedo: false, digest: '' };
+    // O commit adiado não tem commit original: o botão levaria só as sobras, e o Club commita a tarefa inteira quando elas liberarem.
+    return task.status === 'done' && !task.merged && task.commit?.for === doneAtOf(task) && !task.commit.deferred ? preview : { ...preview, canRedo: false, digest: '' };
   }
 
   /**
@@ -5425,6 +5458,7 @@ export class TaskService {
     if (!task) return refuse('a tarefa não existe mais');
     const c = task.commit;
     if (task.status !== 'done' || task.merged || !c || c.for !== doneAtOf(task)) return refuse('o commit desta tarefa não é da entrega atual: nada a refazer');
+    if (c.deferred) return refuse('o commit desta tarefa foi adiado (nada foi commitado): o Claudio’s Club commita a tarefa inteira quando os arquivos de fora liberarem, e um commit só das sobras levaria o código sem o resto');
     if (!c.alert || !c.left.length || c.status === 'failed') return refuse('este aviso não tem arquivos de fora para commitar');
     // O automático só leva o que o quadro libera agora, e a tarefa que o dono ignorou, ou que o automático já tentou para estas sobras, não é dele.
     const eligible = auto ? autoLeft(task, all, this.autoCtx(projectId)) : [];
@@ -6252,6 +6286,9 @@ export class TaskService {
       const base = (await locateCode(dir, null, false).catch(() => null))?.branch ?? 'o principal';
       return async () => (await this.finishMerge(projectId, taskId, { sha: already, base, branch: place.branch ?? '', tests: null }, valid))?.status === 'done';
     }
+    // Esperando o principal ficar verde (os testes que falharam também falham sem o card): enquanto o principal é o mesmo commit em que isso foi visto, repetir só gastaria a suíte de novo. Quando ele anda
+    // (alguém commitou a correção), a mescla roda sozinha, e o que passar entra.
+    if (am.wait?.why === 'main-red' && am.red && (await headOf(dir).catch(() => null))?.startsWith(am.red.sha)) return;
     // Os commits do meio do caminho (os que a mescla traz além dos do próprio card) têm de ser de cards já aprovados ou integrados.
     // Worktree de card: o branch só tem commits do card (nasce do HEAD de partida dele), então não há card do meio do caminho para esperar.
     const inRange = place.card ? new Set<string>() : new Set(await commitsToMerge(dir, sha).catch(() => [] as string[]));
@@ -6267,7 +6304,7 @@ export class TaskService {
     const blocked = await mergeCollision(dir, place, sha).then(() => null, (err: unknown) => ({ err }));
     if (blocked) return () => this.mergeFailed(projectId, task, am, blocked.err);
     // A espera pelo principal limpo (`waitDirty`) fica gravada durante a tentativa: o motivo e o `since` não somem a cada varredura, e a nota sai uma vez só.
-    const marked = await this.change(projectId, taskId, (t) => (valid(t) ? { ...t, autoMerge: { ...t.autoMerge!, merging: new Date().toISOString(), wait: t.autoMerge!.wait?.why === 'main-dirty' ? t.autoMerge!.wait : undefined } } : t));
+    const marked = await this.change(projectId, taskId, (t) => (valid(t) ? { ...t, autoMerge: { ...t.autoMerge!, merging: new Date().toISOString(), wait: t.autoMerge!.wait?.why === 'main-dirty' || t.autoMerge!.wait?.why === 'main-red' ? t.autoMerge!.wait : undefined } } : t));
     if (!marked?.autoMerge?.merging) return;
     // Os testes são obrigatórios e a mescla automática nunca os pula (sem `skipTests`): sem testes ou com teste vermelho, não entra.
     const result = await mergeCode(dir, place, task.title, { upTo: sha }).then(
@@ -6298,6 +6335,8 @@ export class TaskService {
       }
       return this.bounceMerge(projectId, task, am, `conflito com o principal em ${err.files.map((f) => untrustedLine(f, 200)).join(', ')}`, `a mescla automática falhou com conflito no principal, nos arquivos: ${files}. Nada foi mesclado. Traga o branch principal para a sua worktree (git merge), resolva os conflitos, rode os testes e entregue de novo.`, tests);
     }
+    // Os testes que falharam falham também no principal sem o card: a falha não é dele. Não devolve, não gasta rodada, e a mescla retoma quando o principal mudar (ver `waitMainRed`).
+    if (err instanceof CodeError && err.code === 'main-red' && err.red) return this.waitMainRed(projectId, task, am, err.red, tests);
     if (err instanceof CodeError && err.code === 'tests-failed') {
       const out = tests?.output.trim() ? `\n\n${untrustedBlock(tests.output)}\n\n` : ' ';
       return this.bounceMerge(projectId, task, am, 'os testes ficaram vermelhos com a mescla', `a mescla automática falhou: os testes ficaram vermelhos com o seu código sobre o principal de agora. Nada foi mesclado. A saída:${out}Corrija (traga o branch principal para a sua worktree, se preciso), rode os testes e entregue de novo.`, tests);
@@ -6333,6 +6372,40 @@ export class TaskService {
       if (!stillAsked(t, am) || (t.autoMerge!.wait?.why === why && t.autoMerge!.wait.detail === detail)) return t;
       return noted({ ...t, autoMerge: { ...t.autoMerge!, merging: undefined, wait: { why, detail, since: t.autoMerge!.wait?.since ?? new Date().toISOString() } } }, `mescla automática em espera: ${detail}`);
     });
+  }
+
+  /**
+   * A mescla espera o principal ficar verde: os testes que falharam com ela falham também no commit do principal sem o card (`CodeError` `main-red`). O card NÃO volta ao responsável (a falha não é dele),
+   * `reviewRounds` não sobe e o veredito do revisor segue valendo; fica em "revisão", na etapa mescla, com `autoMerge.wait` (sem `retry`, sem teto: a mescla roda de novo quando o commit do principal
+   * muda, ver `autoMergeOne`). A nota sai uma vez por conjunto (principal + testes); quem pediu a tarefa recebe o aviso com os testes e o último commit que os tocou, uma vez por conjunto, e o dono o vê
+   * na caixa (`stuckState`). O aviso só conta como dado depois de chegar (`red.notified`).
+   */
+  private async waitMainRed(projectId: string, task: Task, am: TaskAutoMerge, red: MainRed, tests: TestRun | null): Promise<void> {
+    const key = createHash('sha256').update(`${red.sha}\n${red.files.map((f) => `${f.file}|${f.commit ?? ''}`).sort().join('\n')}`).digest('hex').slice(0, 32);
+    const list = red.files.slice(0, 6).map((f) => `\`${untrustedLine(f.file, 200)}\`${f.commit ? ` (último commit: ${untrustedLine(f.commit, 160)})` : ''}`).join(', ') + (red.files.length > 6 ? ` e mais ${red.files.length - 6}` : '');
+    const detail = oneLine(`o principal (${red.sha}) já está vermelho nestes testes, que falham também sem o card: ${list}. O card não volta ao responsável; a mescla retoma sozinha quando o principal mudar`, 700);
+    await this.change(projectId, task.id, (t) => {
+      if (!stillAsked(t, am)) return t;
+      const cur = t.autoMerge!;
+      const same = cur.red?.key === key;
+      if (same && cur.wait?.why === 'main-red' && !cur.merging && !cur.retry) return t;
+      const next: Task = {
+        ...(tests ? { ...t, tests } : t),
+        autoMerge: { ...cur, merging: undefined, retry: undefined, wait: { why: 'main-red', detail, since: cur.wait?.why === 'main-red' ? cur.wait.since : new Date().toISOString() }, red: { sha: red.sha, key, files: red.files, ...(same && cur.red?.notified && { notified: cur.red.notified }) } },
+      };
+      return same ? next : noted(next, `mescla em espera: ${detail}`);
+    });
+    const fresh = ((await this.list(projectId)) ?? []).find((t) => t.id === task.id);
+    if (!fresh || !stillAsked(fresh, am) || fresh.autoMerge?.red?.key !== key || fresh.autoMerge.red.notified === key) return;
+    if (task.requestedBy && this.deps.notify) {
+      const text = `[MyCo] Tarefa “${titleOf(task)}” (id ${task.id}): aprovada pelo revisor, mas o principal está vermelho e a mescla espera. Os testes ${list} falham também sem o card (principal em ${red.sha}); a falha não é dele, então ele NÃO voltou ao responsável nem gastou rodada de revisão. A mescla retoma sozinha quando o principal mudar (alguém commitar a correção). Quem corrige: o dono do último commit que tocou esses testes.`;
+      try {
+        await this.deps.notify(projectId, task.requestedBy, text, task.requestedSession ?? null);
+      } catch {
+        return; // não chegou: a chave não é gravada, e a próxima volta tenta de novo
+      }
+    }
+    await this.change(projectId, task.id, (t) => (t.autoMerge?.red?.key === key ? { ...t, autoMerge: { ...t.autoMerge, red: { ...t.autoMerge.red, notified: key } } } : t)).catch(() => {});
   }
 
   /** A junção do card espera o principal ficar limpo nos arquivos dele: o motivo no card (a nota sai uma vez por motivo), sem `retry` (a varredura confere a cada tick) e sem teto. */
@@ -6391,9 +6464,10 @@ export class TaskService {
     await this.sendBack(projectId, task, {
       op: `mescla ${task.id}`,
       current: (t) => stillAsked(t, am),
-      strip: (t) => ({ ...(tests ? { ...t, tests } : t), autoMerge: undefined }),
+      // A aprovação do revisor era desta entrega, e a mescla (etapa seguinte da Revisão) falhou com ela: o card não está mais aprovado, nem devolvido para "fazendo" nem com o ajuste guardado em "revisão".
+      strip: (t) => overruledByMerge({ ...(tests ? { ...t, tests } : t), autoMerge: undefined }),
       instruction,
-      note: `mescla automática falhou: ${why}; devolvida ao responsável`,
+      note: `mescla automática falhou: ${why}; ${liveReview(task)?.verdict === 'approved' ? `a aprovação do revisor (${untrustedLine(am.by, 80)}) foi superada por esta entrega; ` : ''}devolvida ao responsável`,
       failNote: 'ajuste da mescla automática não foi enviado',
       mergeBounce: true,
     });
@@ -8926,6 +9000,9 @@ export function stuckState(t: Task, now = Date.now()): StuckState | null {
   if (t.status !== 'review') return null;
   // Esperando as provas da entrega (`Task.proofWait`): o Club as repete sozinho e o pedido de revisão sai quando rodarem; não é "ninguém revisou" (abaixo) e não há o que o dono fazer.
   if (t.proofWait) return { reason: `aguardando as provas da entrega (tsc e testes relacionados): ${t.proofWait.reason}`, selfHeals: true, humanAction: null, since: t.proofWait.since };
+  // A mescla espera o principal ficar verde (os testes que falharam com ela falham também sem o card): a espera some sozinha, e o aviso fica na caixa como o da espera do limite (ver `waitMainRed`).
+  const red = mainRedWait(t);
+  if (red) return { reason: `aprovada pelo revisor, mas a mescla espera o principal ficar verde: ${red.detail}`, selfHeals: true, humanAction: null, since: red.since };
   // Aprovada, e a mescla automática parou (sem testes, sem commit de entrega, principal sujo além do teto…): só o dono mescla pelo card (ver `TaskService.mergeSoon`).
   const stopped = stoppedMerge(t);
   if (stopped) return { reason: `aprovada, mas a mescla automática parou: ${stopped.detail}`, selfHeals: false, humanAction: 'decide', since: stopped.at };
@@ -9000,7 +9077,7 @@ export function ownAlerts(tasks: Task[], now = Date.now()): OwnAlert[] {
     // Espera a aprovação do dono (política de fluxo): só ele destrava, então tem item próprio.
     else if (state.humanAction === 'decide' && (ownerGateOf(task) || stoppedMerge(task))) out.push({ task, state: { ...state, humanAction: 'decide' } });
     // A dúvida "a caminho do gestor" também tem humanAction null: só a espera do limite entra (é a mesma razão que `stuckState` deu).
-    else if (state.humanAction === null && fallbackWait(task, now)?.reason === state.reason) out.push({ task, state: { ...state, humanAction: null } });
+    else if (state.humanAction === null && (fallbackWait(task, now)?.reason === state.reason || (mainRedWait(task) && state.reason.startsWith('aprovada pelo revisor, mas a mescla espera')))) out.push({ task, state: { ...state, humanAction: null } });
   }
   return out;
 }
@@ -9657,6 +9734,12 @@ function reviewClosable(t: Task, sessionId: string, all: Task[]): boolean {
   return !all.some((x) => x.sessionId === sessionId || x.requestedSession === sessionId || x.deploy?.sessionId === sessionId || asking(x) || x.sessions?.some((s) => s.id === sessionId && s.role !== 'review'));
 }
 
+/** A etapa da mescla falhou por culpa desta entrega: o veredito aprovado do revisor fica gravado (é dado da etapa dele), marcado como superado (`TaskHandoff.overruled`); o card deixa de contar como aprovado. */
+const overruledByMerge = (t: Task): Task => {
+  const r = liveReview(t);
+  return r?.verdict === 'approved' && !r.overruled ? { ...t, review: { ...t.review!, overruled: { by: 'merge', at: new Date().toISOString(), deliveryAt: t.delivery?.at ?? null } } } : t;
+};
+
 /** Entrega nova (o turno terminou, ou a conversa parou): o pedido de revisão que havia é da rodada anterior e deixa de valer (ver `liveReview`). */
 const supersedeReview = (t: Task): Task => {
   // A espera pela aprovação do dono era da entrega que acabou (ver `Task.ownerGate`): a entrega nova é revisada de novo.
@@ -9945,6 +10028,7 @@ function stoppedWorkingAt(t: Task): number | null {
 /** A linha do histórico para o resultado do commit automático; null quando nada aconteceu que valha uma linha (sem lista de arquivos, nada a commitar). */
 function commitNote(c: TaskCommit): string | null {
   const n = `${c.files.length} ${c.files.length === 1 ? 'arquivo' : 'arquivos'}`;
+  if (c.deferred) return c.note;
   if (c.status === 'committed') return `commit local ${c.sha}: ${n}${c.note ? ` (${c.note})` : ''}`;
   if (c.status === 'partial') return `commit parcial ${c.sha}: ${n}; de fora: ${leftText(c.left, 5)}${c.note ? ` (${c.note})` : ''}`;
   if (c.status === 'failed') return `commit automático falhou: ${c.note}`;
@@ -10140,7 +10224,7 @@ const verdictHolds = (t: Task, am: TaskAutoMerge): boolean => (am.byOwner ? am.s
 const mergeDue = (am: TaskAutoMerge, at: number): boolean => am.wait?.why === 'open-card' || !am.retry || retryDue(am.retry, at);
 
 /** O card do meio do caminho (o commit dele entra com a mescla de outro) é de uma entrega já aprovada ou integrada? Pronto, mesclado ou em revisão com o veredito aprovado desta entrega. */
-const approvedOrIntegrated = (t: Task): boolean => t.status === 'done' || !!t.merged || (t.status === 'review' && liveReview(t)?.verdict === 'approved');
+const approvedOrIntegrated = (t: Task): boolean => t.status === 'done' || !!t.merged || (t.status === 'review' && reviewerApproves(liveReview(t)));
 
 /**
  * O card `o` impede mesclar até `end`? Os commits dele que a mescla traria (`inRange`: tudo o que `HEAD..end` tem; o `checkpoint` sozinho perde a entrega reprovada que seguiu no branch, ver
@@ -10164,7 +10248,10 @@ const LEGACY_DIRTY_STOP = /^desisti depois de \d+ tentativas: o projeto principa
 const MERGE_RECONCILE_PER_TICK = 4;
 
 /** Aprovado e parado em "revisão": veredito vigente aprovado e aplicado, sem mescla pedida nem feita, sem esperar o dono (`ownerGate`) nem a decisão do limite de revisões (`capWait`). Só o que está gravado: sem git. */
-const approvedIdle = (x: Task): boolean => x.status === 'review' && !x.autoMerge && !x.merged && !x.ownerGate && !x.capWait && !!x.staffId && liveReview(x)?.verdict === 'approved' && decided(x);
+const approvedIdle = (x: Task): boolean => x.status === 'review' && !x.autoMerge && !x.merged && !x.ownerGate && !x.capWait && !!x.staffId && reviewerApproves(liveReview(x)) && decided(x);
+
+/** A mescla do card espera o principal ficar verde (`autoMerge.wait.why === 'main-red'`): os testes que falharam já falham sem o card. */
+const mainRedWait = (t: Task) => (t.status === 'review' && t.autoMerge && !t.autoMerge.stopped && t.autoMerge.wait?.why === 'main-red' ? t.autoMerge.wait : undefined);
 
 /** A mescla automática parada nesta entrega (só o que o dono destrava): ver `stuckState`. */
 const stoppedMerge = (t: Task) => (t.status === 'review' && t.autoMerge?.stopped && t.autoMerge.verdict.deliveryAt === (t.delivery?.at ?? null) ? t.autoMerge.stopped : undefined);

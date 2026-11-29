@@ -7,8 +7,9 @@ import { cleanEnv } from './auth';
 import { HEAVY_HELD_ENV, withHeavyLock, type HeavyWaitFn } from './heavyQueue';
 import { recordSuite } from './proofBaseline';
 import { forgetRun, killRunTree, recordRun } from './testRuns';
-import { worktreeFor } from './staff/worktree';
-import { ISOLATED_TIMEOUT_MS, retryFailedOnce, TestScan } from './testFailures';
+import { runGit, worktreeFor } from './staff/worktree';
+import { ADD_TIMEOUT_MS, withBase } from './baseCheckout';
+import { failingOnBase, ISOLATED_TIMEOUT_MS, rerunPlan, retryFailedOnce, TestScan } from './testFailures';
 
 // O código de uma tarefa: onde está (worktree do funcionário ou o próprio projeto), o que mudou,
 // os testes e a mescla. A pasta `.myco/` (fichas, imagens) fica fora de tudo: não é código.
@@ -23,13 +24,21 @@ export class CodeError extends Error {
      * commit desta worktree até onde mesclar (recusa, nunca o branch inteiro). `main-dirty`: o checkout principal tem mudança sem commit num arquivo que a mescla altera (os arquivos em `files`), ou uma mescla
      * em andamento (do dono): passa sozinho quando ele commita, guarda ou conclui. `conflict`: conflito (os arquivos em `files`; a mescla foi desfeita).
      * `tests-failed`: os testes ficaram vermelhos com a mescla (a saída em `tests`; a mescla foi desfeita).
+     * `main-red`: os testes que falharam com a mescla falham também no principal sem o card (os arquivos em `files`, e `red` com o último commit que tocou cada um): a falha não é do card.
      */
-    readonly code: 'no-tests' | 'tests-timeout' | 'no-delivery' | 'main-dirty' | 'conflict' | 'tests-failed' | null = null,
+    readonly code: 'no-tests' | 'tests-timeout' | 'no-delivery' | 'main-dirty' | 'conflict' | 'tests-failed' | 'main-red' | null = null,
     readonly tests: TestRun | null = null,
     readonly files: string[] = [],
+    readonly red: MainRed | null = null,
   ) {
     super(message);
   }
+}
+
+/** O principal vermelho (ver `CodeError` `main-red`): o commit em que ele foi conferido e, por arquivo de teste, o último commit que o tocou (`<sha curto> <assunto>`). */
+export interface MainRed {
+  sha: string;
+  files: Array<{ file: string; commit: string | null }>;
 }
 
 const NOT_MYCO = [':(exclude).myco', ':(exclude).myco/**'];
@@ -182,12 +191,14 @@ export async function mergeCode(
   let flaky: string[] = [];
   if (test) {
     // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
-    const ran = await runMergeTests(projectPath, test, { timeoutMs: opts.testTimeoutMs, exec: opts.exec });
+    const headBefore = (await git(projectPath, ['rev-parse', '--verify', 'HEAD']).catch(() => '')).trim();
+    const ran = await runMergeTests(projectPath, test, { timeoutMs: opts.testTimeoutMs, exec: opts.exec, ...(headBefore && { base: { projectDir: projectPath, sha: headBefore } }) });
     tests = ran.run;
     flaky = ran.flaky;
     if (!tests.ok) {
       await git(projectPath, ['merge', '--abort']).catch(() => {});
       if (tests.timedOut) throw new CodeError(`os testes passaram do tempo-limite de ${formatLimit(tests.limitMs ?? TEST_TIMEOUT_MS)} com a mescla: nada foi mesclado (não é falha de teste: confira se a máquina está cheia e tente de novo)`, 'tests-timeout', tests);
+      if (ran.mainRed) throw new CodeError(`os testes que falharam também falham no principal sem o card (${ran.mainRed.join(', ')}): a falha não é do card, nada foi mesclado`, 'main-red', tests, ran.mainRed, await mainRedOf(projectPath, headBefore, ran.mainRed));
       throw new CodeError('os testes falharam com a mescla: nada foi mesclado', 'tests-failed', tests);
     }
   }
@@ -410,12 +421,13 @@ async function mergeCard(
       // O que o ff leva ao principal, já com ele dentro do card: os testes ligados a isso (ver `scopedTestCommand`); a suíte inteira fica no CI do PR.
       const brought = (await git(place.path, ['diff', '--name-only', '-z', mainHead, 'HEAD']).catch(() => '')).split('\0').filter(Boolean);
       // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
-      const ran = await runMergeTests(place.path, (await scopedTestCommand(place.path, brought)) ?? test, { timeoutMs: opts.testTimeoutMs, exec: opts.exec, retry: !retried });
+      const ran = await runMergeTests(place.path, (await scopedTestCommand(place.path, brought)) ?? test, { timeoutMs: opts.testTimeoutMs, exec: opts.exec, retry: !retried, base: { projectDir: projectPath, sha: mainHead } });
       tests = ran.run;
       retried ||= ran.retried;
       for (const id of ran.flaky) flaky.add(id);
       if (!tests.ok) {
         if (tests.timedOut) throw new CodeError(`os testes passaram do tempo-limite de ${formatLimit(tests.limitMs ?? TEST_TIMEOUT_MS)} no worktree do card: nada foi mesclado (não é falha de teste: confira se a máquina está cheia e tente de novo)`, 'tests-timeout', tests);
+        if (ran.mainRed) throw new CodeError(`os testes que falharam também falham no principal sem o card (${ran.mainRed.join(', ')}): a falha não é do card, nada foi mesclado`, 'main-red', tests, ran.mainRed, await mainRedOf(projectPath, mainHead, ran.mainRed));
         throw new CodeError('os testes falharam no worktree do card com o principal dentro: nada foi mesclado', 'tests-failed', tests);
       }
     }
@@ -627,8 +639,8 @@ export interface MergeResult {
 export async function runMergeTests(
   dir: string,
   command: string,
-  o: { timeoutMs?: number; exec?: TestExec; retry?: boolean } = {},
-): Promise<{ run: TestRun; flaky: string[]; retried: boolean }> {
+  o: { timeoutMs?: number; exec?: TestExec; retry?: boolean; base?: { projectDir: string; sha: string } } = {},
+): Promise<{ run: TestRun; flaky: string[]; retried: boolean; mainRed?: string[] }> {
   const timeoutMs = o.timeoutMs ?? TEST_TIMEOUT_MS;
   const exec = o.exec ?? ((d, c, t, held) => spawnTests(d, c, t, held));
   return withHeavyLock(
@@ -643,10 +655,32 @@ export async function runMergeTests(
               retried = true;
               return exec(dir, cmd, ISOLATED_TIMEOUT_MS, held);
             }).catch(() => null);
-      return again ? { run: { ...again.run, flaky: again.ids }, flaky: again.ids, retried } : { run: first, flaky: [], retried };
+      if (again) return { run: { ...again.run, flaky: again.ids }, flaky: again.ids, retried };
+      // Vermelha mesmo na repetição: a falha é do card ou já existe no principal? Só os arquivos que falharam, no commit do principal sem o card, ainda dentro da mesma vez da fila.
+      let mainRed: string[] | undefined;
+      if (!first.ok && o.base) {
+        const plan = await rerunPlan(dir, first).catch(() => null);
+        if (plan) {
+          const base = o.base;
+          mainRed = await withBase(base.projectDir, base.sha, runGit, ADD_TIMEOUT_MS, (baseDir) => exec(baseDir, plan.command, ISOLATED_TIMEOUT_MS, held))
+            .then((baseRun) => failingOnBase(first, plan.files, baseRun) ?? undefined)
+            .catch(() => undefined); // base indisponível não prova nada: a falha segue sendo do card
+        }
+      }
+      return { run: first, flaky: [], retried, ...(mainRed && { mainRed }) };
     },
-    { label: `testes de ${path.basename(dir)}`, leaseMs: timeoutMs + ISOLATED_TIMEOUT_MS + LEASE_MARGIN_MS },
+    { label: `testes de ${path.basename(dir)}`, leaseMs: timeoutMs + 2 * ISOLATED_TIMEOUT_MS + ADD_TIMEOUT_MS + LEASE_MARGIN_MS },
   );
+}
+
+/** O `main-red` com o último commit que tocou cada arquivo de teste no principal (`sha`). Nunca lança: sem git, o arquivo sai sem commit. */
+async function mainRedOf(projectPath: string, sha: string, files: string[]): Promise<MainRed> {
+  const out: MainRed['files'] = [];
+  for (const file of files) {
+    const line = (await git(projectPath, ['log', '-1', '--format=%h %s', sha, '--', file]).catch(() => '')).trim();
+    out.push({ file, commit: line ? line.slice(0, 200) : null });
+  }
+  return { sha: sha.slice(0, 12), files: out };
 }
 
 /**

@@ -261,12 +261,10 @@ export async function isolateFailures(dir: string, run: TestRun, delivered: stri
 }
 
 /**
- * A repetição da mescla (ver `runMergeTests`): roda de novo, uma vez, só os arquivos que falharam, e diz se passaram TODOS. `exec` roda o comando no mesmo checkout (mesmo commit e pasta).
- * Só com prova: a saída do vitest deu a lista (até `ISOLATED_MAX` arquivos, todos ainda no disco, sem mais falhas do que a lista conta), o comando de testes é vitest (`npm test` simples ou
- * `vitest related`) e a repetição leu exatamente esses arquivos e terminou limpa. Qualquer outra coisa (outro executor, arquivo que nem carregou a lista, corte no tempo, repetição que
- * falha de novo ou que nem rodou): null, e a mescla devolve o card como sempre. `ids`: as falhas da primeira rodada (`arquivo > suíte > teste`) dos arquivos repetidos.
+ * O comando que roda de novo só os arquivos que falharam em `run` (a repetição e a conferência com o principal da mescla, ver `runMergeTests`), ou null sem prova de que dá: a saída do vitest deu a
+ * lista (até `ISOLATED_MAX` arquivos, todos ainda no disco, sem mais falhas do que a lista conta) e o comando de testes é vitest (`npm test` simples ou `vitest related`).
  */
-export async function retryFailedOnce(dir: string, run: TestRun, exec: (command: string) => Promise<TestRun>): Promise<{ run: TestRun; ids: string[] } | null> {
+export async function rerunPlan(dir: string, run: TestRun): Promise<{ command: string; files: string[] } | null> {
   const failed = run.failedFiles;
   if (run.ok || run.timedOut || run.aborted || run.spawnFailed || !failed?.length || failed.length > ISOLATED_MAX) return null;
   // Mais falhas do que a lista conta (erro fora de teste, saída cortada): a repetição dos arquivos não cobre o que falhou.
@@ -275,10 +273,41 @@ export async function retryFailedOnce(dir: string, run: TestRun, exec: (command:
   const files = failed.map((f) => f.file).join(' ');
   const command = run.command === 'npm test' ? ((await plainVitest(dir, run.command)) ? `npm test -- ${files}` : null) : /^npx vitest related /.test(run.command) ? `npx vitest run ${files} --maxWorkers=2` : null;
   // Nunca a suíte inteira (com ao menos um arquivo no comando ela não é; se for, o reconhecedor mudou).
-  if (!command || isFullSuiteCommand(command)) return null;
+  return command && !isFullSuiteCommand(command) ? { command, files: failed.map((f) => f.file) } : null;
+}
+
+/**
+ * As falhas de `run` (a rodada do card) já existem no principal sem o card? `baseRun` é a rodada só dos `files` num checkout do principal. Só com prova: a rodada da base leu exatamente esses arquivos,
+ * terminou vermelha e cada arquivo (e cada teste que a primeira rodada listou) falha lá também. Qualquer dúvida (arquivo que não existe na base, rodada cortada, teste que só falha com o card): null,
+ * e a falha é do card. Devolve os arquivos que falham na base.
+ */
+export function failingOnBase(run: TestRun, files: string[], baseRun: TestRun): string[] | null {
+  if (baseRun.ok || baseRun.timedOut || baseRun.aborted || baseRun.spawnFailed || baseRun.files !== files.length) return null;
+  const red = new Set((baseRun.failedFiles ?? []).map((f) => f.file));
+  if (!files.every((f) => red.has(f))) return null;
+  const baseIds = baseRun.failureIds;
+  // Sem a lista de testes de um dos lados (ou cortada no teto) vale o arquivo; com as duas, cada teste que falhou com o card tem de falhar também na base.
+  if (run.failureIds && baseIds && baseIds.length < IDS_MAX && run.failureIds.length < IDS_MAX) {
+    const names = new Set(files);
+    const there = new Set(baseIds);
+    if (run.failureIds.some((id) => names.has(id.split(/\s/, 1)[0]!) && !there.has(id))) return null;
+  }
+  return [...files];
+}
+
+/**
+ * A repetição da mescla (ver `runMergeTests`): roda de novo, uma vez, só os arquivos que falharam, e diz se passaram TODOS. `exec` roda o comando no mesmo checkout (mesmo commit e pasta).
+ * Só com prova: a saída do vitest deu a lista (até `ISOLATED_MAX` arquivos, todos ainda no disco, sem mais falhas do que a lista conta), o comando de testes é vitest (`npm test` simples ou
+ * `vitest related`) e a repetição leu exatamente esses arquivos e terminou limpa. Qualquer outra coisa (outro executor, arquivo que nem carregou a lista, corte no tempo, repetição que
+ * falha de novo ou que nem rodou): null, e a mescla devolve o card como sempre. `ids`: as falhas da primeira rodada (`arquivo > suíte > teste`) dos arquivos repetidos.
+ */
+export async function retryFailedOnce(dir: string, run: TestRun, exec: (command: string) => Promise<TestRun>): Promise<{ run: TestRun; ids: string[] } | null> {
+  const plan = await rerunPlan(dir, run);
+  if (!plan) return null;
+  const failed = run.failedFiles!;
   let again: TestRun;
   try {
-    again = await exec(command);
+    again = await exec(plan.command);
   } catch {
     return null;
   }

@@ -829,6 +829,11 @@ export interface TaskCommit {
    * Sai quando o `left` muda (outro commit, o botão). Só o servidor grava.
    */
   auto?: { key: string; at: string; note?: string };
+  /**
+   * O commit foi ADIADO (`status: 'none'`, `sha: null`): algum arquivo da tarefa ficaria de fora (`left` diz qual e por quê), e um commit sem eles levaria teste sem o código de que depende. O Club
+   * tenta a tarefa inteira de novo quando o motivo some (o card que segurava o arquivo termina) e, nos motivos que dependem de você, de tempos em tempos; sem commit parcial. Some quando o commit sai.
+   */
+  deferred?: true;
 }
 
 /** Quantos commits complementares uma tarefa guarda em `TaskCommit.redos`. */
@@ -1245,6 +1250,11 @@ export interface Task {
    */
   commitLeft?: CommitLeft;
   /**
+   * Só na listagem (derivado, não gravado): a etapa da Revisão em que o card está e o resultado de cada uma (provas, revisor, mescla), e se ele está aprovado de verdade (ver `ReviewStages`).
+   * Presente em card que tem ou teve revisão; ausente nos demais.
+   */
+  reviewStage?: ReviewStages;
+  /**
    * Só na listagem (derivado, não gravado): a dúvida da tarefa está escalada a você (`question.status === 'escalated'`) e isso decide se
    * ela prende o funcionário. Ausente = dúvida com o gestor, respondida ou sem dúvida (a fila não muda).
    */
@@ -1335,6 +1345,23 @@ export interface TaskNoCode {
   escalatedAt?: string;
 }
 
+/** Como uma etapa da Revisão está: `pass` verde; `fail` falhou (a entrega volta ou vai voltar ao responsável); `waiting` espera algo que se resolve sozinho; `pending` ainda não chegou ou está rodando; `overruled` o revisor aprovou e uma etapa seguinte falhou; `na` não se aplica. */
+export type ReviewStageResult = 'pass' | 'fail' | 'waiting' | 'pending' | 'overruled' | 'na';
+
+/**
+ * A Revisão tem três etapas, nesta ordem: as provas do Club (tsc e testes relacionados), o revisor e a mescla automática (testes sobre o principal). O card só está APROVADO (`approved`) com todas
+ * verdes; antes disso está em revisão, na etapa `stage`. Projeto sem mescla automática: `merge` é `na` e aprovado = provas + revisor. `mergeWait`: com `merge: 'waiting'`, o motivo da espera
+ * (`main-red`: o principal já está vermelho nesses testes e o card não tem culpa).
+ */
+export interface ReviewStages {
+  stage: 'proofs' | 'reviewer' | 'merge' | 'done';
+  proofs: ReviewStageResult;
+  reviewer: ReviewStageResult;
+  merge: ReviewStageResult;
+  approved: boolean;
+  mergeWait?: 'open-card' | 'main-dirty' | 'retry' | 'main-red' | 'stopped';
+}
+
 /** A mescla automática de uma entrega aprovada (`Task.autoMerge`). */
 export interface TaskAutoMerge {
   /** A revisão (conversa) e a entrega (`delivery.at`) que o revisor aprovou. */
@@ -1347,8 +1374,13 @@ export interface TaskAutoMerge {
   /** Desde quando a mescla toca o checkout principal (gravado ANTES de mexer): se o processo cair no meio, o reinício vê o marcador sem execução viva e desfaz o que ficou pela metade. */
   merging?: string;
   /** Esperando para tentar de novo: o motivo, e quando; `retry` só conta as falhas que se repetem (testes cortados no tempo, falha de git), com teto. Principal sujo num arquivo da mescla e card aberto no caminho esperam sem `retry` e sem teto. */
-  wait?: { why: 'open-card' | 'main-dirty' | 'retry'; detail: string; since: string };
+  wait?: { why: 'open-card' | 'main-dirty' | 'retry' | 'main-red'; detail: string; since: string };
   retry?: RetryState;
+  /**
+   * Com `wait.why === 'main-red'`: os testes que falharam com a mescla também falham no principal sem o card (a falha não é dele, e ele não volta ao responsável nem gasta rodada). `sha`: o commit do principal
+   * conferido; `files`: os arquivos de teste e o último commit que tocou cada um; `key`: o conjunto (muda se o principal ou os testes mudam); `notified`: a chave do último aviso (quem pediu e o dono).
+   */
+  red?: { sha: string; key: string; files: Array<{ file: string; commit: string | null }>; notified?: string };
   /** A mescla automática parou e só o dono segue (mescla pelo card): o motivo e quando. */
   stopped?: { detail: string; at: string };
   /**
@@ -1942,6 +1974,11 @@ export interface TaskHandoff {
   reasked?: boolean;
   /** A tarefa foi entregue de novo depois deste pedido: é de uma rodada anterior e não decide mais nada (fica só no histórico). */
   superseded?: boolean;
+  /**
+   * O veredito `approved` foi SUPERADO por uma etapa seguinte da Revisão que falhou com esta entrega (a mescla automática com teste vermelho que é do card): o revisor aprovou (o veredito segue gravado,
+   * é dado da etapa do revisor), mas o card não está aprovado. Diferente de `superseded`: a revisão desta entrega continua sendo esta (não se pede outra), só deixa de valer como aprovação.
+   */
+  overruled?: { by: 'merge'; at: string; deliveryAt: string | null };
   /**
    * O motor em que a conversa de revisão rodou, quando não foi o da ficha do revisor: o revisor do Codex com o Codex desligado nas configurações revisa no Claude (só leitura), no mesmo
    * commit da entrega (`sha`). Ausente = o motor da ficha.
