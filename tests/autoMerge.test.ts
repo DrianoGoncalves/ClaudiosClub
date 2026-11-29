@@ -99,6 +99,7 @@ async function proj(name: string, opts: { policy?: Policy; tests?: boolean } = {
       readProfile: async (_p, id) => people[id] ?? null,
       send: async () => `s-${++n}`,
       sendTo: async (_p, session, staffId, text) => {
+        if (sendRefused) throw new Error('conversa fechada (teste)');
         sent.push({ staffId, session, text });
         return session;
       },
@@ -657,6 +658,8 @@ describe('mescla automática na aprovação', () => {
   });
 });
 
+/** Com `true`, o envio à conversa falha: o ajuste guardado (a devolução da mescla) fica guardado, como com o responsável ocupado. */
+let sendRefused = false;
 /** Dois cards aprovados com a política que pede o clique (nenhum tem `autoMerge`): o estado de antes de a conclusão por IA ser ligada. */
 async function approvedBefore(name: string) {
   const p = await proj(name, { policy: 'unchosen' });
@@ -861,6 +864,28 @@ describe('aprovados parados: o tick os leva adiante (t-8f2a96)', () => {
     expect(probe.calls).toBe(calls + 2);
     expect(notes(await p.get(a.id))).toContain('mescla automática pedida: aprovada antes de a conclusão por IA ser ligada');
     expect(p.merges()).toBe(2);
+  });
+
+  it('card aprovado com devolução da mescla guardada (held mergeBounce): o tick não pede a mescla de novo, a devolução segue guardada (sem loop)', async () => {
+    const { p, a, b } = await approvedBefore('devolucao-guardada');
+    const bounce = { id: 'mb1', at: new Date().toISOString(), text: 'testes vermelhos', reason: 'aguardando o responsável', mergeBounce: true };
+    await p.patch(a.id, { held: [bounce] });
+    const calls = probe.calls;
+
+    await turnOnBehindTheBack(p);
+    sendRefused = true; // o responsável não recebe a devolução: ela segue guardada
+    try {
+      await tick(p);
+      await tick(p);
+    } finally {
+      sendRefused = false;
+    }
+
+    const card = await p.get(a.id);
+    expect(card).toMatchObject({ status: 'review', held: [expect.objectContaining({ id: 'mb1', mergeBounce: true })] });
+    expect(card.autoMerge).toBeUndefined();
+    expect((await p.get(b.id)).status).toBe('done'); // o outro aprovado, sem devolução, segue a mescla normal
+    expect(probe.calls).toBe(calls + 1); // só a suíte de B: a de A não roda
   });
 
   it('esperando o dono (ownerGate) ou a decisão do limite (capWait): continua esperando, mesmo com o código já no principal', async () => {

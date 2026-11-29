@@ -5,7 +5,8 @@ import { pollVisible } from '../usePoll';
 import { Markdown } from '../chat/markdown';
 import { formatAgo, formatShare } from '../format';
 import { t, locale } from '../i18n';
-import { BranchIcon, ClockIcon, UserIcon } from '../icons';
+import { BranchIcon, ClockIcon, SlidersIcon, UserIcon } from '../icons';
+import { boardEscapeAction } from './boardEscape';
 import { PrimaryReturnBadge, PrimaryReturnLine, TaskFallbackBadge } from '../staff/FallbackBadge';
 import { AutoBadge, AutoInfo } from './AutoCard';
 import { BoardReview, useBoardCommit, useBoardReview, useBoardWriter, useFlowCompletion } from './BoardReview';
@@ -210,6 +211,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   /** A versão com escopo (ver ReleaseDialog): a faixa lê de 15 em 15 s; a página abre por cima do quadro. */
   const [release, setRelease] = useRelease(projectId);
   const [releaseOpen, setReleaseOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const queues = useQueues(projectId, initialQueues);
   // O relógio do quadro: sem ele, com a leitura estável, "há 3 min" e as contagens dos selos congelavam enquanto nada mudasse. Só força o
   // redesenho: a hora é lida a cada render (depois de uma ação, "agora" é agora mesmo, não a hora do último tique).
@@ -232,11 +234,15 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   }, [load]);
 
   useEffect(() => {
-    // Com o diálogo de cancelar/apagar (ou a página da versão) aberto, o Esc é dele (fecha só o diálogo).
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && !closing && !releaseOpen && (selected ? setSelected(null) : onClose());
+    // Com o diálogo de cancelar/apagar, a página da versão ou os ajustes abertos, o Esc é dele (fecha só o diálogo).
+    const onKey = (e: KeyboardEvent) => {
+      const action = boardEscapeAction(e.key, { closing: !!closing, releaseOpen, settingsOpen, selected: !!selected });
+      if (action === 'back') setSelected(null);
+      else if (action === 'close') onClose();
+    };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [onClose, selected, closing, releaseOpen]);
+  }, [onClose, selected, closing, releaseOpen, settingsOpen]);
 
   // O erro de uma tarefa não segue para a próxima.
   useEffect(() => setError(null), [selected]);
@@ -566,6 +572,11 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
                 <ClockIcon /> {t('schedules.open')}
               </button>
             )}
+            {boardReview.config && !boardReview.missing && (
+              <button className="btn-secondary btn-icon" onClick={() => setSettingsOpen(true)} title={t('tasks.boardSettings')} aria-label={t('tasks.boardSettings')}>
+                <SlidersIcon />
+              </button>
+            )}
             <button
               className="btn-primary"
               onClick={() => {
@@ -595,7 +606,9 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
             onClose={() => setDup(null)}
           />
         )}
-        <BoardReview review={boardReview} commit={boardCommit} writer={boardWriter} flow={flowCompletion} staff={byHierarchy(staff)} />
+        {settingsOpen && (
+          <BoardReview review={boardReview} commit={boardCommit} writer={boardWriter} flow={flowCompletion} staff={byHierarchy(staff)} onClose={() => setSettingsOpen(false)} />
+        )}
         {adding && (
           <TaskForm
             staff={byHierarchy(staff)}

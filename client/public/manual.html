@@ -1163,7 +1163,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
 
   <article class="blk" id="ficha">
     <h3>A ficha</h3>
-    <p>Abra o funcionário e, no painel dele, clique em <b class="ui">⋯</b> (<b>Mais opções</b>). As abas são <b class="ui">Ficha</b> (quem é) e <b class="ui">Projeto</b> (o que usa e como trabalha no projeto).</p>
+    <p>Abra o funcionário e, no painel dele, clique em <b class="ui">⋯</b> (<b>Mais opções</b>). As abas são <b class="ui">Ficha</b> (quem é) e <b class="ui">Projeto</b> (o que usa e como trabalha no projeto). A aba <b class="ui">Desempenho</b> traz o bloco <b class="ui">Delegação</b>: quantas vezes as conversas dele chamaram subagents (por tipo), fizeram buscas, leituras e edições, tiraram screenshots e quantos tokens de saída gastaram, com o total, a média por conversa e a lista por tarefa. Passe o mouse num ícone para ver o nome da medida. Enquanto o Club ainda lê as conversas, os números podem crescer; no Codex os screenshots aparecem como <b>—</b> (não contados).</p>
     <div class="split">
       <div>
         <h4>Aba Ficha</h4>
@@ -2217,6 +2217,8 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li>Card <b>reprovado</b> que volta do funcionário <b>sem nenhuma edição</b> não é rodada nova: fica em <b>Fazendo</b> e quem espera é o <b>revisor</b>, não o funcionário.</li>
       <li>No cartão, o selo <b class="ui">Contestando</b> leva uma <b>ampulheta</b>; com o mouse ou o foco do teclado sobre o cartão, o rótulo vira o texto do estado (a reprovação contestada e quem confere).</li>
       <li>No detalhe, o bloco <b class="ui">Contestação da revisão</b> mostra o mesmo texto e, por item, o que o funcionário respondeu (e <b>mantido</b> ou <b>retirado</b>, quando o revisor já decidiu).</li>
+      <li><b>O revisor decide</b>: o revisor que reprovou recebe os itens da reprovação dele e a resposta do funcionário a cada um (sem refazer a revisão) e diz, item a item, <b>mantido</b> ou <b>retirado</b>. Retirou todos os 🔴: a aprovação segue. Manteve algum: o ajuste volta ao funcionário (se ele estiver ocupado, fica guardado e o card segue em <b>Revisão</b>). Item sem resposta não é retirado: o revisor é perguntado uma vez de novo.</li>
+      <li><b>Não conta no limite</b>: a contestação não é rodada de revisão nova, então não entra nas <b>3</b> revisões automáticas.</li>
       <li><b>Segundo impasse</b> (o revisor mantém o item e o funcionário contesta de novo sem editar, ou o revisor não decide): o card vai para <b>Aguardar</b> com o selo <b class="ui">Impasse</b>, e o texto diz <b>quem decide</b>: quem pediu o card. Com você, o selo fica amarelo.</li>
     </ul>
   </article>
@@ -2269,7 +2271,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
 
   <article class="blk" id="commit-automatico">
     <h3>Commit automático: os avisos na caixa</h3>
-    <p>Com o <b class="ui">Commit automático</b> ligado (no quadro, em <b class="ui">Revisão automática do quadro</b>), quando uma tarefa vai para <b class="ui">Finalizado</b> o Club faz <b>um commit local</b> com os arquivos que ela alterou, nunca push. Quando o commit sai <b>parcial</b> (arquivo de fora) ou <b>falha</b>, o cartão mostra o resultado e a caixa traz um aviso em um de três estados. O estado é recalculado a cada leitura, olhando os cards abertos e o <code>git status</code> de agora. A tarefa fica pronta do mesmo jeito: falha de commit nunca trava nada.</p>
+    <p>Com o <b class="ui">Commit automático</b> ligado (no cabeçalho do quadro, em <b class="ui">Ajustes do quadro</b>), quando uma tarefa vai para <b class="ui">Finalizado</b> o Club faz <b>um commit local</b> com os arquivos que ela alterou, nunca push. Quando o commit sai <b>parcial</b> (arquivo de fora) ou <b>falha</b>, o cartão mostra o resultado e a caixa traz um aviso em um de três estados. O estado é recalculado a cada leitura, olhando os cards abertos e o <code>git status</code> de agora. A tarefa fica pronta do mesmo jeito: falha de commit nunca trava nada.</p>
     <div class="tw"><table class="tbl stack">
       <thead><tr><th>Estado</th><th>Quando</th><th>O que fazer</th></tr></thead>
       <tbody>
