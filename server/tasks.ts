@@ -539,6 +539,11 @@ export interface TaskServiceDeps {
   closeIfIdle?: (sessionId: string) => Promise<boolean>;
   /** Foto da conversa, para o handoff (o histórico do motor antigo). */
   snapshot?: (projectId: string, sessionId: string) => Promise<ChatSnapshot>;
+  /**
+   * Só para os testes da máquina das sobras (commit complementar, aviso, botão), que seguem valendo para registros gravados antes do commit adiado: com `true` o commit automático volta a fazer o
+   * commit PARCIAL (o que pode, deixando o resto em `left`). Em produção nunca é ligado: o commit automático nunca é parcial (ver `TaskCommit.deferred`).
+   */
+  partialCommits?: boolean;
   /** Endereço da API para quem roda fora da sandbox (http://127.0.0.1:<porta>): com ele, a dúvida da tarefa vai ao gestor. */
   apiUrl?: string;
   /** Endereço da sandbox que o Codex alcança (http://127.0.0.2:<porta>): a dúvida do Codex vai por ele. */
@@ -5319,7 +5324,7 @@ export class TaskService {
     }
     // Com a vaga de escrita, o que a tarefa mudou por shell ou script e `changedFiles` não vê vem da foto de quando ela a ocupou (ver `slotFound`).
     const slot = await this.slotFound(dir, task, profile);
-    const out = await commitTaskFiles({ dir, taskId, title: task.title, files: task.changedFiles, shared, ownerWrites: await readOwnerWrites(dir), slot });
+    const out = await commitTaskFiles({ dir, taskId, title: task.title, files: task.changedFiles, shared, ownerWrites: await readOwnerWrites(dir), slot, ...(this.deps.partialCommits && { partial: true }) });
     // O adiado que segue adiado pelos mesmos arquivos e motivos não repete a linha do histórico nem reabre o aviso que o dono já ignorou (só a hora da conferência anda).
     const again = !!task.commit?.deferred && !!out.deferred && leftKey(task.commit) === leftKey({ for: doneAt, left: out.left });
     const commit: TaskCommit = { ...out, for: doneAt, at: new Date().toISOString(), ...(again && task.commit?.ack && { ack: true as const }) };
@@ -6467,7 +6472,7 @@ export class TaskService {
       // A aprovação do revisor era desta entrega, e a mescla (etapa seguinte da Revisão) falhou com ela: o card não está mais aprovado, nem devolvido para "fazendo" nem com o ajuste guardado em "revisão".
       strip: (t) => overruledByMerge({ ...(tests ? { ...t, tests } : t), autoMerge: undefined }),
       instruction,
-      note: `mescla automática falhou: ${why}; ${liveReview(task)?.verdict === 'approved' ? `a aprovação do revisor (${untrustedLine(am.by, 80)}) foi superada por esta entrega; ` : ''}devolvida ao responsável`,
+      note: `mescla automática falhou: ${why}; devolvida ao responsável${liveReview(task)?.verdict === 'approved' ? ` (a aprovação do revisor, ${untrustedLine(am.by, 80)}, foi superada por esta entrega)` : ''}`,
       failNote: 'ajuste da mescla automática não foi enviado',
       mergeBounce: true,
     });

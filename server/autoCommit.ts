@@ -101,6 +101,8 @@ export interface CommitRequest {
   ownerWrites: Record<string, OwnerWrite>;
   /** Só quando a tarefa ocupou a vaga de escrita e tem foto (ver `SlotFound`); ausente = o comportamento de sempre, só `files`. */
   slot?: SlotFound;
+  /** Só nos testes da máquina das sobras (ver `TaskServiceDeps.partialCommits`): commita o que pode e deixa o resto em `left`, em vez de adiar a tarefa inteira. */
+  partial?: boolean;
 }
 
 /** A nota de uma foto da vaga que não valeu, e se ela precisa de você: o que ficou por fora não dá para contar, e acima do limite ao menos se sabe que há. */
@@ -190,8 +192,8 @@ export async function commitTaskFiles(req: CommitRequest): Promise<CommitResult>
       else take.push(entry.path);
     }
     // Nunca commit parcial: um commit sem os arquivos de fora levaria, por exemplo, o teste sem o código de que ele depende. A tarefa inteira espera (`TaskCommit.deferred`) e é tentada de novo quando o motivo sai.
-    if (left.length) return { ...none(deferNote(left, take.length), true, left), deferred: true };
-    if (!take.length) return none('os arquivos da tarefa não têm mudança no git (já commitados ou desfeitos)', false, left);
+    if (left.length && !req.partial) return { ...none(deferNote(left, take.length), true, left), deferred: true };
+    if (!take.length) return none(left.length ? 'nenhum arquivo da tarefa podia entrar no commit: nada foi commitado' : 'os arquivos da tarefa não têm mudança no git (já commitados ou desfeitos)', left.length > 0, left);
     const made = await commitPaths(req.dir, repo.head, take, commitMessage(req.title, req.taskId));
     if (!made) return none('os arquivos da tarefa já estão no HEAD: nada a commitar', left.length > 0, left);
     const outside = take.filter((p) => fromPhoto.has(pathKey(p))).length;

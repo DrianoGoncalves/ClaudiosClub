@@ -58,6 +58,7 @@ async function club(dirName: string, opts: { engines?: Record<string, Engine>; w
   const h = { n: 0, texts: {} as Record<string, string>, delivered: [] as Array<{ sessionId: string; text: string }> };
   const service = () =>
     new TaskService({
+      partialCommits: true, // o commit parcial de antes do commit adiado: estes testes cobrem a máquina das sobras (ver `TaskServiceDeps.partialCommits`)
       projectPath: async (id) => (id === 'p' ? dir : null),
       projectIds: async () => ['p'],
       readProfile: async (_p, id) => people[id] ?? null,
