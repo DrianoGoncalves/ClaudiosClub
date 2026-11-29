@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, promises as fs } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { renameWithRetry } from './atomicWrite';
+import { mycoHomeOf } from './mycoHome';
 
 // Cofre de segredos do Claudio’s Club (senhas de FTP), fora de qualquer projeto: ~/.myco/secrets/.
 // Windows: cada segredo é cifrado com o DPAPI do usuário (CurrentUser) pelo powershell.exe, e o valor
@@ -22,7 +22,7 @@ export interface VaultOptions {
 
 export class VaultError extends Error {}
 
-export const DEFAULT_SECRETS_DIR = path.join(process.env.MYCO_HOME ?? path.join(os.homedir(), '.myco'), 'secrets');
+export const DEFAULT_SECRETS_DIR = path.join(mycoHomeOf(), 'secrets');
 
 const MAX_SECRET = 4096;
 /** Entropia extra do DPAPI: um blob deste cofre não abre com uma chamada genérica sem ela. */

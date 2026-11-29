@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import type http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
+import { mycoHomeOf } from './mycoHome';
 import { ROOT } from './root';
 
 // A página de início (scripts/start.html) também é a tela de "parado": o service worker (client/public/sw.js)
@@ -10,7 +10,7 @@ import { ROOT } from './root';
 // parado nada mais carrega. O checklist (scripts/status.js, do `npm run doctor`) vai à parte, em /status.js, e o
 // fim do log (~/.myco/logs/server.log), em /log.js.
 
-const LOG_FILE = path.join(process.env.MYCO_HOME ?? path.join(os.homedir(), '.myco'), 'logs', 'server.log');
+const LOG_FILE = path.join(mycoHomeOf(), 'logs', 'server.log');
 
 export interface LogEntry {
   /** AAAA-MM-DD HH:MM:SS; vazio nas linhas sem carimbo (saída do servidor ou do build). */
