@@ -95,6 +95,8 @@ describe('sessionLost: a sessão ainda existe no motor?', () => {
 interface Opts {
   /** O motor da ficha (o principal). */
   engine?: Engine;
+  /** O motor em que a conversa de trabalho abriu (a entrada da sessão); diferente da ficha = a ficha trocou de motor com ela aberta. */
+  workEngine?: Engine;
   /** Conversas que o motor perdeu (mutável). */
   lost?: Set<string>;
   working?: boolean;
@@ -135,7 +137,7 @@ async function club(name: string, tasks: Array<Partial<Task> & { id: string }>, 
     createdAt: at,
     updatedAt: at,
     history: [{ at, status: 'doing', by: 'auto', note: 'começou' }],
-    sessions: [{ id: 'sess-1', role: 'work', staffId: 'ana-1', engine: primary, at }],
+    sessions: [{ id: 'sess-1', role: 'work', staffId: 'ana-1', engine: opts.workEngine ?? primary, at }],
     delivery: DELIVERY,
     checkpoint: { sha: 'abc1234def5678', at: DELIVERY.at },
     rejections: [REJECTION],
@@ -358,6 +360,51 @@ describe('conversa de trabalho perdida: os outros pontos de retomada', () => {
     const d = await club('reinicio-existe', [{ id: 't' }]);
     expect(await d.svc.resumeOnPrimary('p', 'sess-1', 'O servidor reiniciou: retome.')).toBe(false);
     expect(d.sent).toHaveLength(0);
+  });
+});
+
+describe('a ficha trocou de motor com a conversa de trabalho aberta: a tarefa abre conversa nova no motor atual', () => {
+  for (const [from, to] of [['codex', 'claude'], ['claude', 'codex']] as const) {
+    it(`conversa do ${LABEL[from]} com a ficha no ${LABEL[to]}: o ajuste vai numa conversa nova no ${LABEL[to]}; a antiga não recebe nada e para; o histórico registra a troca e o motivo`, async () => {
+      const c = await club(`troca-${from}-${to}`, [{ id: 't', held: [held('mude o nome do arquivo')] }], { engine: to, workEngine: from });
+      await c.svc.kickStaff('p', 'ana-1');
+      expect(c.sent).toHaveLength(1);
+      expect(c.sentTo).toHaveLength(0);
+      const t = await c.task();
+      expect(t.sessionId).toBe('sess-novo-1');
+      expect(t.sessions).toContainEqual(expect.objectContaining({ id: 'sess-novo-1', role: 'work', staffId: 'ana-1', engine: to }));
+      expect(t.history.map((h) => h.note)).toContain(`a ficha trocou de motor (${LABEL[from]} → ${LABEL[to]}): a sessão sess-1 não foi retomada; aberta sess-novo-1, com o contexto do card`);
+      expect(c.stopped).toEqual(['sess-1']);
+    });
+  }
+
+  it('conversa do motor da ficha: segue nela como sempre (nenhuma conversa nova, nenhuma nota de troca)', async () => {
+    const c = await club('mesmo-motor', [{ id: 't', held: [held('x')] }], { engine: 'claude' });
+    await c.svc.kickStaff('p', 'ana-1');
+    expect(c.sent).toHaveLength(0);
+    expect(c.sentTo).toHaveLength(1);
+    expect((await c.task()).history.map((h) => h.note).join('|')).not.toContain('ficha trocou de motor');
+  });
+
+  it('conversa num turno: a troca espera o turno acabar (segue a conversa dela)', async () => {
+    const c = await club('troca-turno', [{ id: 't', held: [held('x')] }], { engine: 'claude', workEngine: 'codex', working: true });
+    await c.svc.kickStaff('p', 'ana-1');
+    expect(c.sent).toHaveLength(0);
+    expect(c.sentTo).toHaveLength(1);
+  });
+
+  it('o aviso do turno com erro não manda retomar numa conversa de outro motor: manda devolver a tarefa para "A fazer"', async () => {
+    const ana = { id: 'ana-1', name: 'Ana', engine: 'claude' } as unknown as StaffProfile;
+    const stop = { since: iso(NOW), why: 'error', engine: 'codex', error: 'sem detalhe' };
+    type Writer = { engineStopText(p: string, t: Task, s: unknown, worker: StaffProfile | null, manager: StaffProfile): string };
+    const troca = await club('aviso-troca', [{ id: 't' }], { engine: 'claude', workEngine: 'codex' });
+    const text = (troca.svc as unknown as Writer).engineStopText('p', await troca.task(), stop, ana, ana);
+    expect(text).toContain('mova a tarefa para “A fazer” no quadro: abre conversa nova no Claude');
+    expect(text).not.toContain('chat/send');
+    const mesmo = await club('aviso-mesmo', [{ id: 't' }], { engine: 'codex', workEngine: 'codex' });
+    const same = (mesmo.svc as unknown as Writer).engineStopText('p', await mesmo.task(), { ...stop, engine: 'codex' }, { ...ana, engine: 'codex' } as StaffProfile, ana);
+    expect(same).toContain('chat/send');
+    expect(same).not.toContain('mova a tarefa');
   });
 });
 
