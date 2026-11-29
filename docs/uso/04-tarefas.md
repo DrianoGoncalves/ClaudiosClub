@@ -204,7 +204,7 @@ Quando a revisão automática para (o item **parada** em **Inbox**), o mesmo ped
 
 ### Revisor padrão do quadro
 
-Cada projeto tem, no topo do quadro de tarefas, **Revisão automática do quadro** (recolhida; o título já diz se está ligada e quem revisa). Dentro: o botão **Ligada/Desligada** e **Responsável pela revisão**, um funcionário do projeto. Ao ligar, vale o último responsável gravado (ou o primeiro da lista, se ele saiu do projeto). A escolha fica no próprio projeto e vale para as tarefas que chegarem em **Revisão** depois.
+Cada projeto tem, no cabeçalho do quadro de tarefas, o botão de ajustes (ícone de controles, **Ajustes do quadro**) que abre um diálogo (Esc ou × fecha). A primeira linha do diálogo diz se a **Revisão automática do quadro** está ligada e quem revisa. Nele: o botão **Ligada/Desligada** e **Responsável pela revisão**, um funcionário do projeto. Ao ligar, vale o último responsável gravado (ou o primeiro da lista, se ele saiu do projeto). A escolha fica no próprio projeto e vale para as tarefas que chegarem em **Revisão** depois.
 
 Quem revisa cada tarefa em **Revisão**:
 
@@ -409,7 +409,7 @@ No topo das colunas **Fazendo** e **Revisão**, o quadro mostra uma bolinha por 
 - **Sem bolinha**: funcionário livre e projeto pausado (a faixa azul de cima já avisa).
 ### Commit automático
 
-No topo do quadro, dentro de **Revisão automática do quadro**, o botão **Commit automático** (desligado por padrão, por projeto, só pela tela). Ligado, quando uma tarefa vai para **Finalizado** o Club faz **um commit local** com os arquivos que ela alterou. **Nunca faz push.** A mensagem é sempre `<título da tarefa> (<id>)`, sem IA, e os hooks do repositório rodam como num commit seu.
+No cabeçalho do quadro, em **Ajustes do quadro**, o botão **Commit automático** (desligado por padrão, por projeto, só pela tela). Ligado, quando uma tarefa vai para **Finalizado** o Club faz **um commit local** com os arquivos que ela alterou. **Nunca faz push.** A mensagem é sempre `<título da tarefa> (<id>)`, sem IA, e os hooks do repositório rodam como num commit seu.
 
 - **O que entra**: os arquivos que a tarefa alterou (a lista **Arquivos alterados** do cartão) e que ainda têm mudança no git. Arquivo novo, apagado e renomeado entram; o nome vale como está (espaço, `[ ]` e `*` incluídos).
 - **O que fica de fora** (e o cartão diz por quê):
