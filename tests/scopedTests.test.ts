@@ -36,12 +36,40 @@ describe('scopedTestCommand', () => {
     }
   });
 
-  it('sem arquivo de código que exista aqui (só docs/CSS, só remoções, caminho de outro pacote): a suíte inteira, em vez de passar sem rodar nada', async () => {
+  it('código na lista, mas nenhum existe aqui (só remoções, caminho de outro pacote): a suíte inteira, em vez de passar sem rodar nada', async () => {
     const dir = await project(vitestPkg, code);
-    expect(await scopedTestCommand(dir, ['README.md', 'client/src/styles.css'])).toBe('npm test');
     expect(await scopedTestCommand(dir, ['server/removido.ts'])).toBe('npm test');
     expect(await scopedTestCommand(dir, ['packages/outro/src/x.ts'])).toBe('npm test');
     expect(await scopedTestCommand(dir, ['README.md', 'server/a.ts'])).toBe('npx vitest related README.md server/a.ts --run --passWithNoTests --maxWorkers=2');
+  });
+
+  it('só docs/CSS sem teste que cite o arquivo: vitest related com --passWithNoTests, nunca a suíte inteira', async () => {
+    const dir = await project(vitestPkg, code);
+    expect(await scopedTestCommand(dir, ['README.md', 'client/src/styles.css'])).toBe('npx vitest related README.md client/src/styles.css --run --passWithNoTests --maxWorkers=2');
+  });
+
+  it('só docs/CSS citados por teste de tests/: vitest run desses testes (recursivo, só *.test.ts)', async () => {
+    const dir = await project(vitestPkg, {
+      ...code,
+      'tests/tela.test.ts': "const css = readFile('client/src/styles.css');\n",
+      'tests/sub/manual.test.ts': "expect(html).toContain('manual.html');\n",
+      'tests/sem-citacao.test.ts': 'nada aqui\n',
+      'tests/sub/manual.txt': 'manual.html\n',
+    });
+    expect(await scopedTestCommand(dir, ['client/src/styles.css'])).toBe('npx vitest run tests/tela.test.ts --passWithNoTests --maxWorkers=2');
+    expect(await scopedTestCommand(dir, ['client/public/manual.html', 'client/src/styles.css'])).toBe(
+      'npx vitest run tests/sub/manual.test.ts tests/tela.test.ts --passWithNoTests --maxWorkers=2',
+    );
+  });
+
+  it('teste citado com nome que não vai na linha de comando: a suíte inteira', async () => {
+    const dir = await project(vitestPkg, { ...code, 'tests/meu teste.test.ts': "'styles.css'\n" });
+    expect(await scopedTestCommand(dir, ['client/src/styles.css'])).toBe('npm test');
+  });
+
+  it('só docs/CSS com configuração junto: a suíte inteira', async () => {
+    const dir = await project(vitestPkg, { ...code, 'tests/tela.test.ts': "'styles.css'\n" });
+    expect(await scopedTestCommand(dir, ['client/src/styles.css', 'tsconfig.json'])).toBe('npm test');
   });
 
   it('sem lista (ou vazia): a suíte do projeto', async () => {
