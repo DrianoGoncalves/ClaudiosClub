@@ -672,6 +672,14 @@ describe('infra: servidores por SSH', () => {
     expect(none.some((r) => /example|sample|template/.test(r))).toBe(false);
     expect(prod).toEqual(expect.arrayContaining(['Read(**/.env.*)', 'Edit(**/.env.*)']));
   });
+
+  it('"Sem travas" com servidor: o .env.example fica livre; .env de verdade e backups seguem negados', () => {
+    const free = secretDenyRules(profile({ servers: ['prod'], autonomy: 'bypassPermissions' }));
+    expect(free).not.toContain('Read(**/.env.*)');
+    expect(free).not.toContain('Edit(**/.env.*)');
+    expect(free.some((r) => /example|sample|template|dist/.test(r))).toBe(false);
+    expect(free).toEqual(expect.arrayContaining(['Read(**/.env)', 'Read(**/.env.production)', 'Read(**/.env.bak*)', 'Edit(**/.env.*.bak*)', 'Read(**/.env.*.backup*)']));
+  });
 });
 
 describe('linha de parada do consumo', () => {
