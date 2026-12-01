@@ -6717,13 +6717,16 @@ export class TaskService {
 
   /**
    * O tick repete as provas das entregas em "aguardando provas" (`Task.proofWait`) cuja próxima tentativa venceu, em segundo plano (levam minutos na fila da máquina), no máximo `PROOF_RETRIES_MAX` ao
-   * mesmo tempo e na chave da entrega (`review:`), como a recuperação de revisão perdida. Com as provas rodadas, o desfecho é o de sempre (`settleProofs`) e a revisão é pedida.
+   * mesmo tempo e na chave da entrega (`review:`), como a recuperação de revisão perdida. Vencidas, as mais antigas vão primeiro (`retry.nextAt`, depois `since`): a da ponta do quadro não fica sem vaga.
+   * Com as provas rodadas, o desfecho é o de sempre (`settleProofs`) e a revisão é pedida.
    */
   private async retryProofs(projectId: string, tasks: Task[], now: Date): Promise<void> {
     if (this.deps.closing?.()) return;
-    for (const t of tasks) {
-      const w = t.proofWait;
-      if (!w || !t.staffId || !onDelivery(t, w.deliveryAt) || !retryDue(w.retry, now.getTime())) continue;
+    const due = tasks
+      .filter((t) => !!t.proofWait && !!t.staffId && onDelivery(t, t.proofWait.deliveryAt) && retryDue(t.proofWait.retry, now.getTime()))
+      .sort((a, b) => Date.parse(a.proofWait!.retry.nextAt) - Date.parse(b.proofWait!.retry.nextAt) || Date.parse(a.proofWait!.since) - Date.parse(b.proofWait!.since));
+    for (const t of due) {
+      const w = t.proofWait!;
       if (this.proofRuns.size >= PROOF_RETRIES_MAX) break;
       const key = `review:${projectId}:${t.id}`;
       if (this.inFlight.has(key)) continue;
