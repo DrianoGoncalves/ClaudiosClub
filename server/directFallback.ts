@@ -9,12 +9,18 @@ import { UsageStopError } from './usageStop';
 // orçamento) barra. Se a ficha tem secundário e a janela é o motivo, a mensagem vai para uma conversa NOVA no secundário, com um
 // handoff da antiga (que fica como está). É a troca de tarefa (taskFallback.ts) sem a tarefa. Aqui só a decisão e o envio; a rota
 // (server/index.ts) chama e devolve.
+// Mesma troca, outro motivo: a conversa abriu no Codex, o Codex está desligado (ou não pode abrir) e a ficha é do Claude. Sem
+// limite nenhum: `switchOffEngine`. Só esse sentido (Codex → Claude); não há o equivalente "Claude indisponível" no código.
 
-/** Para a tela abrir a conversa nova: de qual veio (null se não havia conversa) e o motor/modelo dela. */
+/**
+ * Para a tela abrir a conversa nova: de qual veio (null se não havia conversa) e o motor/modelo dela. `reason` só na troca por motor
+ * indisponível ('engine-off'); sem ele, a troca é por limite de uso (o aviso da tela segue esse motivo).
+ */
 export interface DirectFallbackInfo {
   movedFrom: string | null;
   engine: Engine;
   model: string;
+  reason?: 'engine-off';
 }
 
 export interface DirectSent {
@@ -51,6 +57,12 @@ export interface DirectFallbackDeps {
   git(projectId: string, staffId: string): Promise<GitSnapshot | null>;
   /** Tira o "continue" agendado da conversa antiga (motivo 'fallback', como na tarefa). Só depois que a conversa nova abriu. */
   cancelContinue(sessionId: string): Promise<void>;
+  /** O motor em que a conversa abriu (o registro de sessões); null se não está registrada. */
+  registeredEngine(sessionId: string): Promise<Engine | null>;
+  /** Por que o Codex não abre agora (ver `StaffService.codexBlocked`), ou null se abre. */
+  codexBlocked(): Promise<string | null>;
+  /** Conversa de tarefa fica com a tarefa (ver `restoreFallbacks`, em server/tasks.ts). */
+  isTaskConversation(sessionId: string): Promise<boolean>;
   /** Manda a mensagem (sessionId null = conversa nova, com o motor `override`); devolve a sessão. */
   send(
     projectId: string,
@@ -63,6 +75,17 @@ export interface DirectFallbackDeps {
     override?: EngineOverride,
   ): Promise<string>;
   log(line: string): void;
+}
+
+/** O envio do dono que pode trocar de motor por motor indisponível (ver `switchOffEngine`). */
+export interface SwitchOffInput {
+  projectId: string;
+  sessionId: string;
+  staffId: string;
+  text: string;
+  priority?: SendPriority;
+  images: string[];
+  files: ChatAttachment[];
 }
 
 /** Quantas trocas guardar para o envio repetido (a tela ainda não trocou de conversa). Passou disso, sai a mais antiga. */
@@ -158,6 +181,58 @@ export class DirectFallback {
       await this.deps.cancelContinue(sessionId).catch((err) => this.deps.log(`${sessionId}: continue não cancelado (${(err as Error).message})`));
     }
     this.deps.log(`${sessionId ?? 'conversa nova'}: ${decision.reason}; a mensagem seguiu em ${created}`);
+    return sent;
+  }
+
+  /**
+   * O envio do dono pela tela numa conversa direta que abriu no Codex, com o Codex agora desligado (ou que não pode abrir), e a ficha
+   * no Claude: a mensagem segue numa conversa NOVA no Claude, com o handoff da antiga (que fica como está). Devolve null se não é o
+   * caso (o envio segue como sempre) ou se a conversa nova não abre: aí a conversa antiga dá o próprio erro, que diz o que fazer.
+   */
+  async switchOffEngine(input: SwitchOffInput): Promise<DirectSent | null> {
+    const { projectId, sessionId, staffId } = input;
+    if ((await this.deps.registeredEngine(sessionId)) !== 'codex') return null;
+    if (await this.deps.isTaskConversation(sessionId)) return null;
+    return this.locked(`${projectId}:${staffId}`, () => this.decideOff(input));
+  }
+
+  private async decideOff(i: SwitchOffInput): Promise<DirectSent | null> {
+    const { projectId, sessionId, staffId } = i;
+    const profile = await this.deps.readProfile(projectId, staffId);
+    // Só a ficha no Claude troca. Com a ficha no Codex, a conversa segue e dá o erro dela.
+    if (!profile || (profile.engine ?? 'claude') !== 'claude') return null;
+    const blocked = await this.deps.codexBlocked();
+    if (!blocked) return null;
+    // Segundo envio seguido, ainda na conversa antiga: vai para a nova, sem abrir outra.
+    const again = this.moved.get(sessionId);
+    if (again) {
+      const sent = await this.deps.send(projectId, again.sessionId, staffId, i.text, i.priority, i.images, i.files);
+      return { sessionId: sent, fallback: again.fallback };
+    }
+    const model = profile.model ?? profile.lastModel ?? '';
+    const snap = await this.deps.snapshot(projectId, sessionId).catch(() => null);
+    const old = snap ? oldConversationExtract(snap, { skipRequest: false }) : undefined;
+    const text = buildChatHandoff({
+      reason: 'a conversa anterior rodava no Codex, que não pode abrir agora; a ficha agora usa o Claude',
+      to: { engine: 'claude', model: model || 'padrão' },
+      old: old ? { userMessages: old.userMessages, lastAssistantText: old.lastAssistantText } : undefined,
+      git: await this.deps.git(projectId, staffId).catch(() => null),
+      memoryPath: path.posix.join('.myco', 'staff', `${profile.id}.memory.md`),
+      message: i.text,
+    });
+    let created: string;
+    try {
+      created = await this.deps.send(projectId, null, staffId, text, i.priority, i.images, i.files);
+    } catch (err) {
+      // Nada foi enviado à antiga: ela dá o próprio erro (o do Codex, que diz o que fazer).
+      this.deps.log(`${sessionId}: conversa nova no Claude não abriu (${(err as Error).message}); envio segue como antes`);
+      return null;
+    }
+    const sent: DirectSent = { sessionId: created, fallback: { movedFrom: sessionId, engine: 'claude', model, reason: 'engine-off' } };
+    this.remember(sessionId, sent);
+    // Como na troca por limite: o "continue" da antiga sai só agora, com a nova no ar.
+    await this.deps.cancelContinue(sessionId).catch((err) => this.deps.log(`${sessionId}: continue não cancelado (${(err as Error).message})`));
+    this.deps.log(`${sessionId}: Codex não abre (${blocked}); a mensagem seguiu em ${created}`);
     return sent;
   }
 

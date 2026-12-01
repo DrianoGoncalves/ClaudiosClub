@@ -1330,7 +1330,8 @@ export class StaffService {
     // Antes de qualquer coisa que grave (worktree, ssh_config, ficha .md): uma ficha do Codex mexida por fora (motor ou autonomia
     // diferentes dos que o Claudio’s Club gravou) não abre, nem como Claude. Ver seal.ts.
     await this.guardSeal(project, profile);
-    if (codex) await this.assertCodexUsable();
+    // Conversa do Codex numa ficha do Claude (abriu no Codex, a ficha trocou): a mensagem diz que é ESTA conversa e o que fazer.
+    if (codex) await this.assertCodexUsable(engineOf(profile) !== 'codex');
     // Card com worktree própria (`place`): a conversa nova abre nela, e a worktree da ficha nem é criada para esta conversa.
     const inCard = !!place && !sessionId && !forkFrom && !readOnly;
     const ctx = await this.context(project, runProfile, !inCard);
@@ -1580,14 +1581,29 @@ export class StaffService {
     if (!seal && profile.engine === 'codex') await this.seal(project, profile);
   }
 
-  /** O Codex serve para abrir uma conversa agora? Ligado nas configurações, na versão mínima e instalado. Lança StaffError com o que fazer. */
-  private async assertCodexUsable(): Promise<void> {
+  /**
+   * O Codex serve para abrir uma conversa agora? Ligado nas configurações, na versão mínima e instalado. Lança StaffError com o que fazer.
+   * `daConversa`: a conversa é do Codex e a ficha já não (abriu nele; a ficha trocou para o Claude). A mensagem fala desta conversa.
+   */
+  private async assertCodexUsable(daConversa = false): Promise<void> {
     const on = await (this.opts.codexEnabled ?? (async () => (await readConfig()).codexReview))();
     if (!on) {
-      throw new StaffError('O Codex está desligado nas configurações: ligue "Usar o Codex (GPT)" para abrir conversas de quem roda no Codex (ou troque o motor da ficha para o Claude).');
+      throw new StaffError(
+        daConversa
+          ? 'Esta conversa abriu no Codex, que está desligado nas configurações. A ficha agora usa o Claude: abra uma conversa nova (ela sai no Claude) ou ligue "Usar o Codex (GPT)".'
+          : 'O Codex está desligado nas configurações: ligue "Usar o Codex (GPT)" para abrir conversas de quem roda no Codex (ou troque o motor da ficha para o Claude).',
+      );
     }
     const env = await this.opts.codexEnv?.();
     if (env?.error) throw new StaffError(env.error);
+  }
+
+  /** Por que o Codex não abre agora (o que `assertCodexUsable` recusa), ou null se abre. Para o envio direto trocar a conversa (ver directFallback.ts). */
+  async codexBlocked(): Promise<string | null> {
+    return this.assertCodexUsable().then(
+      () => null,
+      (err: unknown) => (err as Error).message,
+    );
   }
 
   /**
