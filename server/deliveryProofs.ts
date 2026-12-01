@@ -328,13 +328,15 @@ export function unavailableProofs(reason: string, at = new Date().toISOString(),
  * Gera as provas da entrega. Nunca lança: o que quebra vira prova "indisponível". Devolve também a rodada dos testes relacionados (`Task.tests`: a tela e o resto do quadro a leem como o último teste do card).
  */
 export async function generateProofs(input: ProofInput, deps: ProofDeps): Promise<{ proofs: DeliveryProofs; testRun: TestRun | null }> {
-  const budgetMs = deps.budgetMs ?? PROOFS_BUDGET_MS;
   const git = deps.git ?? runGit;
   const cfg = await readProofConfig(input.projectDir);
   if (!cfg.ok) return { proofs: unavailableProofs(cfg.reason), testRun: null };
   const config = cfg.config;
   const changed = normalizeChanged(input.cwd, input.changed);
   const scale = config.timeoutSec ? config.timeoutSec * 1000 : null;
+  // `timeoutSec` acima do corte padrão dos testes alarga o orçamento na mesma medida: sem isso, o orçamento fixo cortava antes a rodada que o
+  // projeto pediu mais longa (card que mexe em arquivo central, com centenas de relacionados, nunca terminava).
+  const budgetMs = deps.budgetMs ?? (scale && scale > TESTS_TIMEOUT_MS ? PROOFS_BUDGET_MS + scale : PROOFS_BUDGET_MS);
   const tscMs = scale ?? TYPECHECK_TIMEOUT_MS;
   const testsMs = scale ?? TESTS_TIMEOUT_MS;
   const baseMs = scale ?? BASE_TIMEOUT_MS;
