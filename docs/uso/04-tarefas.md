@@ -204,7 +204,7 @@ Quando a revisão automática para (o item **parada** em **Inbox**), o mesmo ped
 
 ### Revisor padrão do quadro
 
-Cada projeto tem, no topo do quadro de tarefas, **Revisão automática do quadro** (recolhida; o título já diz se está ligada e quem revisa). Dentro: o botão **Ligada/Desligada** e **Responsável pela revisão**, um funcionário do projeto. Ao ligar, vale o último responsável gravado (ou o primeiro da lista, se ele saiu do projeto). A escolha fica no próprio projeto e vale para as tarefas que chegarem em **Revisão** depois.
+Cada projeto tem, no cabeçalho do quadro de tarefas, o botão de ajustes (ícone de controles, **Ajustes do quadro**) que abre um diálogo (Esc ou × fecha). A primeira linha do diálogo diz se a **Revisão automática do quadro** está ligada e quem revisa. Nele: o botão **Ligada/Desligada** e **Responsável pela revisão**, um funcionário do projeto. Ao ligar, vale o último responsável gravado (ou o primeiro da lista, se ele saiu do projeto). A escolha fica no próprio projeto e vale para as tarefas que chegarem em **Revisão** depois.
 
 Quem revisa cada tarefa em **Revisão**:
 
@@ -284,6 +284,8 @@ Quando um card **reprovado** volta do funcionário **sem nenhuma edição** (ele
 
 - **No cartão**: selo com uma **ampulheta** e **Contestando**. Com o mouse (ou o foco do teclado) sobre o cartão, o rótulo vira o texto do estado: a reprovação contestada e quem confere.
 - **No detalhe**: o bloco **Contestação da revisão** mostra o mesmo texto e, por item, o que o funcionário respondeu (e **mantido** ou **retirado**, quando o revisor já decidiu).
+- **O revisor decide**: o revisor que reprovou recebe os itens da reprovação dele e a resposta do funcionário a cada um (sem refazer a revisão) e diz, item a item, **mantido** ou **retirado**. Retirou todos os 🔴: a aprovação segue. Manteve algum: o ajuste volta ao funcionário (se ele estiver ocupado, fica guardado e o card segue em **Revisão**). Item sem resposta não é retirado: o revisor é perguntado uma vez de novo.
+- **Não conta no limite**: a contestação não é rodada de revisão nova, então não entra nas **3** revisões automáticas.
 - **Segundo impasse** (o revisor mantém o item e o funcionário contesta de novo sem editar, ou o revisor não decide): o card vai para **Aguardar** com o selo **Impasse**, e o texto diz **quem decide**: quem pediu o card. Com você, o selo fica amarelo.
 - Para perguntar ou pedir uma análise, converse com o funcionário em vez de criar um card.
 
@@ -410,7 +412,7 @@ No topo das colunas **Fazendo** e **Revisão**, o quadro mostra uma bolinha por 
 - **Sem bolinha**: funcionário livre e projeto pausado (a faixa azul de cima já avisa).
 ### Commit automático
 
-No topo do quadro, dentro de **Revisão automática do quadro**, o botão **Commit automático** (desligado por padrão, por projeto, só pela tela). Ligado, quando uma tarefa vai para **Finalizado** o Club faz **um commit local** com os arquivos que ela alterou. **Nunca faz push.** A mensagem é sempre `<título da tarefa> (<id>)`, sem IA, e os hooks do repositório rodam como num commit seu.
+No cabeçalho do quadro, em **Ajustes do quadro**, o botão **Commit automático** (desligado por padrão, por projeto, só pela tela). Ligado, quando uma tarefa vai para **Finalizado** o Club faz **um commit local** com os arquivos que ela alterou. **Nunca faz push.** A mensagem é sempre `<título da tarefa> (<id>)`, sem IA, e os hooks do repositório rodam como num commit seu.
 
 - **O que entra**: os arquivos que a tarefa alterou (a lista **Arquivos alterados** do cartão) e que ainda têm mudança no git. Arquivo novo, apagado e renomeado entram; o nome vale como está (espaço, `[ ]` e `*` incluídos).
 - **O que fica de fora** (e o cartão diz por quê):

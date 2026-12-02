@@ -435,14 +435,14 @@ describe('testes escopados na junção do card', () => {
     expect(await suites(p.dir)).toEqual([]);
   });
 
-  it('o card só mexe em texto (nada para o `related` achar): a suíte inteira, e ela vira o baseline', async () => {
-    const p = await proj('inteira', { vitest: true });
+  it('o card só mexe em texto (sem código e sem teste citando o arquivo): o `related` escopado, nunca a suíte inteira, e nada de baseline da suíte', async () => {
+    const p = await proj('texto', { vitest: true });
     const a = await p.start('ana-1', 'A');
     const ra = await p.deliver(a, { 'app.txt': body({ 1: 'do A' }) });
 
     expect((await p.approveByOwner(ra.id))?.status).toBe('done');
-    expect((await p.get(ra.id)).tests).toMatchObject({ ok: true, command: 'npm test' });
-    expect(await suites(p.dir)).toHaveLength(1);
+    expect((await p.get(ra.id)).tests).toMatchObject({ ok: true, command: 'npx vitest related app.txt --run --passWithNoTests --maxWorkers=2' });
+    expect(await suites(p.dir)).toEqual([]);
   });
 });
 
