@@ -142,9 +142,11 @@ import { ResourceGate } from './resourceGate';
 import { ShowcaseBusyError, ShowcaseRefusedError, ShowcaseRunner, spawnClaudeProcess } from './showcaseRunner';
 import { pathKey, worktreeParent } from './adapters/claude/paths';
 import { codexSession, rolloutStat, rolloutUpdatedAt } from './adapters/codex/rollout';
-import { readSessionRegistry, REGISTRY_FILE } from './sessionsRegistry';
+import { getRegisteredSession, readSessionRegistry, REGISTRY_FILE } from './sessionsRegistry';
 import { TitleService } from './titles/generator';
 import { codexUsageOf } from './adapters/codex/usage';
+import { codexCallsOf } from './adapters/codex/calls';
+import { projectStaffUsage, staffUsageOf, type StaffUsageInput } from './staffUsage';
 import type { TranscriptCost } from './adapters/claude/costs';
 import { claudeFilesBy, taskCostOf, taskCostRanking, type CostSources } from './taskCost';
 import { TtlCache } from './ttlCache';
@@ -594,6 +596,30 @@ async function taskCostSources(files: TranscriptCost[]): Promise<CostSources> {
   const registry = await readSessionRegistry().catch((): Map<string, { threadId?: string }> => new Map());
   return { claudeFiles: claudeFilesBy(files), registry, codexUsage: (threadId) => codexUsageOf(threadId) };
 }
+/**
+ * Entradas do uso por funcionário (ver server/staffUsage.ts): as fontes do custo por tarefa, a equipe e o quadro do projeto,
+ * e as chamadas do Codex. Projeto fora do quadro: null.
+ */
+async function staffUsageInput(projectId: string): Promise<StaffUsageInput | null> {
+  const dir = await projectPathOf(projectId);
+  if (!dir) return null;
+  const [{ files, scanning }, staff, tasks, registry] = await Promise.all([
+    adapter.getAllSessionCostFiles(),
+    listProjectStaff(dir, projectId),
+    readTasks(dir),
+    readSessionRegistry().catch(() => null),
+  ]);
+  return {
+    projectId,
+    staff,
+    tasks,
+    transcripts: files,
+    scanning,
+    registry: registry ?? new Map(),
+    codexUsage: (threadId) => codexUsageOf(threadId),
+    codexCalls: (threadId) => codexCallsOf(threadId),
+  };
+}
 /** Codex CLI só como segunda opinião na revisão de tarefas (o motor dos funcionários é o Claude). */
 const codex = new CodexAdapter();
 const codexUsage = new CodexUsageReader({ check: (fresh) => codex.check(fresh) });
@@ -863,6 +889,10 @@ const directFallback = new DirectFallback({
     await autoContinue.cancel(sessionId, 'fallback');
     await turnRetries.cancel(sessionId, 'fallback');
   },
+  registeredEngine: async (sessionId) => (await getRegisteredSession(sessionId, REGISTRY_FILE).catch(() => null))?.engine ?? null,
+  codexBlocked: () => staff.codexBlocked(),
+  isTaskConversation: (sessionId) => tasks.isTaskConversation(sessionId),
+  checkUsage: (projectId, staffId) => staff.checkUsage(projectId, { staffId, engine: 'claude' }),
   send: (projectId, sessionId, staffId, text, priority, images, files, override) =>
     chats.send(projectId, sessionId, staffId, platformTaskText(text), priority, images, files, false, undefined, override),
   log: (line) => console.log(`[chat] ${line}`),
@@ -1367,6 +1397,24 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     },
   ],
   ['GET', new RegExp(`^/api/projects/${ID}/staff/${ID}/versions$`), ({ params: [id, staffId] }) => staff.versions(id!, staffId!)],
+  // Uso por funcionário (server/staffUsage.ts): tokens e chamadas das conversas (Claude e Codex; o que o Codex não traz vem como ausente). Só leitura,
+  // com a regra das rotas de staff: o token só alcança o próprio projeto (outro projeto leva 403) e a sandbox do Codex não lê (apiPolicy.ts). Sem texto de conversa.
+  [
+    'GET',
+    new RegExp(`^/api/projects/${ID}/staff/usage$`),
+    async ({ params: [id] }) => {
+      const input = await staffUsageInput(id!);
+      return input ? projectStaffUsage(input) : null;
+    },
+  ],
+  [
+    'GET',
+    new RegExp(`^/api/projects/${ID}/staff/${ID}/usage$`),
+    async ({ params: [id, staffId] }) => {
+      const input = await staffUsageInput(id!);
+      return input ? staffUsageOf(input, staffId!) : null;
+    },
+  ],
   // Registro de acesso aos servidores: os comandos ssh/scp/vps das conversas do funcionário.
   [
     'GET',
@@ -1487,6 +1535,13 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
         if (!ownerMaySwitch({ fromBrowser, force: b.force, staffId: b.staffId, onFallback: !!onFallback, taskConversation })) throw barred;
         const priority = b.priority ?? (await readConfig()).sendWhileBusy;
         return directFallback.switchOnLimit({ projectId: pid!, sessionId: b.sessionId, staffId: b.staffId!, text: b.text, priority, images: b.images, files: b.files, barred });
+      }
+      // Conversa que abriu no Codex, com o Codex desligado, e a ficha no Claude: o dono pela tela segue numa conversa nova no Claude
+      // (ver directFallback.ts). Sem troca, o envio segue e a conversa dá o erro dela.
+      if (fromBrowser && b.sessionId && b.staffId) {
+        const priority = b.priority ?? (await readConfig()).sendWhileBusy;
+        const moved = await directFallback.switchOffEngine({ projectId: pid!, sessionId: b.sessionId, staffId: b.staffId, text: b.text, priority, images: b.images, files: b.files, force: b.force });
+        if (moved) return moved;
       }
       // De outro funcionário, quem manda é o dono do token (nunca o corpo): o carimbo vai junto, também se a mensagem ficar guardada.
       const origin = fromBrowser ? undefined : await staffOrigin(originDeps, pid!, caller, b.staffId);
