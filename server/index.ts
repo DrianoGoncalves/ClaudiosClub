@@ -141,7 +141,7 @@ import { ResourceGate } from './resourceGate';
 import { ShowcaseBusyError, ShowcaseRefusedError, ShowcaseRunner, spawnClaudeProcess } from './showcaseRunner';
 import { pathKey, worktreeParent } from './adapters/claude/paths';
 import { codexSession, rolloutStat, rolloutUpdatedAt } from './adapters/codex/rollout';
-import { readSessionRegistry, REGISTRY_FILE } from './sessionsRegistry';
+import { getRegisteredSession, readSessionRegistry, REGISTRY_FILE } from './sessionsRegistry';
 import { TitleService } from './titles/generator';
 import { codexUsageOf } from './adapters/codex/usage';
 import { codexCallsOf } from './adapters/codex/calls';
@@ -888,6 +888,10 @@ const directFallback = new DirectFallback({
     await autoContinue.cancel(sessionId, 'fallback');
     await turnRetries.cancel(sessionId, 'fallback');
   },
+  registeredEngine: async (sessionId) => (await getRegisteredSession(sessionId, REGISTRY_FILE).catch(() => null))?.engine ?? null,
+  codexBlocked: () => staff.codexBlocked(),
+  isTaskConversation: (sessionId) => tasks.isTaskConversation(sessionId),
+  checkUsage: (projectId, staffId) => staff.checkUsage(projectId, { staffId, engine: 'claude' }),
   send: (projectId, sessionId, staffId, text, priority, images, files, override) =>
     chats.send(projectId, sessionId, staffId, platformTaskText(text), priority, images, files, false, undefined, override),
   log: (line) => console.log(`[chat] ${line}`),
@@ -1530,6 +1534,13 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
         if (!ownerMaySwitch({ fromBrowser, force: b.force, staffId: b.staffId, onFallback: !!onFallback, taskConversation })) throw barred;
         const priority = b.priority ?? (await readConfig()).sendWhileBusy;
         return directFallback.switchOnLimit({ projectId: pid!, sessionId: b.sessionId, staffId: b.staffId!, text: b.text, priority, images: b.images, files: b.files, barred });
+      }
+      // Conversa que abriu no Codex, com o Codex desligado, e a ficha no Claude: o dono pela tela segue numa conversa nova no Claude
+      // (ver directFallback.ts). Sem troca, o envio segue e a conversa dá o erro dela.
+      if (fromBrowser && b.sessionId && b.staffId) {
+        const priority = b.priority ?? (await readConfig()).sendWhileBusy;
+        const moved = await directFallback.switchOffEngine({ projectId: pid!, sessionId: b.sessionId, staffId: b.staffId, text: b.text, priority, images: b.images, files: b.files, force: b.force });
+        if (moved) return moved;
       }
       // De outro funcionário, quem manda é o dono do token (nunca o corpo): o carimbo vai junto, também se a mensagem ficar guardada.
       const origin = fromBrowser ? undefined : await staffOrigin(originDeps, pid!, caller, b.staffId);
