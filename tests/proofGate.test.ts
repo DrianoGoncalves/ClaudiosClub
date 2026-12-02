@@ -239,7 +239,7 @@ describe('1. prova indisponível por causa passageira: "aguardando provas"', () 
       await c.svc.onTurnDone(session);
       ids.push(t.id);
     }
-    const [x, y, z] = ids; // z: a mais antiga, por último no quadro
+    const [x, y, z] = ids as [string, string, string]; // z: a mais antiga, por último no quadro
     expect((await c.svc.list('p'))!.at(-1)!.id).toBe(z);
     const setNextAt = async (id: string, nextAt: string) => {
       const w = (await c.get(id)).proofWait!;
