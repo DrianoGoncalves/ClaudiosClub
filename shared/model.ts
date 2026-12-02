@@ -1137,6 +1137,11 @@ export interface Task {
    */
   contest?: TaskContest;
   /**
+   * O card está em Aguardar por impasse de revisão (o segundo impasse no mesmo item, ou a contestação que o revisor não decidiu): quem pediu a tarefa decide, pela rota `POST .../tasks/:id/impasse`
+   * (ferramenta `tarefa_decidir_impasse` do MCP `myco-tarefa`) ou o dono pelo quadro. Some quando o card sai de Aguardar. Só o servidor grava.
+   */
+  impasse?: TaskImpasse;
+  /**
    * O card foi para Aguardar porque a conversa "parou no meio" de uma ação com efeito fora do projeto (`TurnCapHit` `restart`, ou `retry` com `why: 'cut'`): uma parada PRESUMIDA, lida do
    * transcript. Se o turno da conversa terminar normal depois (a parada era falsa, ou ela seguiu por mensagem), o card sai de Aguardar e o fim do turno decide como em "fazendo": a entrega
    * é gravada e ele vai para revisão. Some quando o card sai de Aguardar. Só o servidor grava.
@@ -1754,6 +1759,18 @@ export interface TaskContest {
   retry?: RetryState;
   /** O re-pedido ("uma linha por item, MANTIDO ou RETIRADO") já foi feito, uma vez só. */
   reasked?: true;
+}
+
+/** O impasse de revisão que levou o card a Aguardar (`Task.impasse`): de qual reprovação, quem era o revisor e os dois lados de cada item. */
+export interface TaskImpasse {
+  at: string;
+  /** `Rejection.round` da reprovação contestada. */
+  round: number;
+  /** `repeated`: o responsável contestou de novo, sem editar, o item que o revisor já manteve. `undecided`: o revisor não decidiu a contestação (não respondeu, ou a conversa não abriu). */
+  why: 'repeated' | 'undecided';
+  reviewer: { staffId: string; name: string };
+  /** Os itens em disputa, com o que cada lado disse (texto de funcionário, a tela o mostra como texto puro). */
+  items: TaskContestItem[];
 }
 
 export interface TaskDelivery {
