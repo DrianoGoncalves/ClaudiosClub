@@ -3929,6 +3929,23 @@ export class TaskService {
       if (held.some((m) => m.attempts) && await this.checkTaskBudget(projectId, adjust.id, 'retries')) return;
       // A resposta a uma pergunta por opções vai para a pergunta pendente da conversa; sem ela (a conversa reabriu), o texto vai como mensagem, como os outros.
       const answered = held.filter((m) => m.ask && this.deps.hasAsk?.(sid, m.ask.requestId) && this.deps.answerAsk?.(sid, m.ask.requestId, m.ask.answers, m.ask.by));
+      // A decisão do plano do cartão ExitPlanMode (ver `HeldMessage.plan`) responde o cartão UMA vez: a marca `sentAt` grava antes da resposta, e a que já tem a marca com o cartão fora da conversa (o servidor
+      // caiu depois de responder) não volta como texto. Sem a marca e sem cartão (o processo caiu antes), o texto segue como mensagem, como a resposta à pergunta.
+      for (const m of held) {
+        const p = m.plan;
+        if (!p) continue;
+        if (p.sentAt &&!this.deps.hasPlanCard?.(sid, p.requestId)) {
+          answered.push(m);
+          continue;
+        }
+        if (!this.deps.hasPlanCard?.(sid, p.requestId)) continue;
+        const marked = new Date().toISOString();
+        await this.change(projectId, adjust.id, (t) => ({ ...t, held: (t.held ?? []).map((x) => (x.id === m.id && x.plan ? { ...x, plan: { ...x.plan, sentAt: marked } } : x)) }));
+        const decision = { allow: p.allow, ...(p.executeAs && { executeAs: p.executeAs }), ...(p.message && { message: p.message }) };
+        if (this.deps.answerPlan?.(sid, p.requestId, decision)) answered.push(m);
+        // O cartão saiu entre a conferência e a resposta: a marca não vale, e o texto vai como mensagem.
+        else await this.change(projectId, adjust.id, (t) => ({ ...t, held: (t.held ?? []).map((x) => (x.id === m.id && x.plan ? { ...x, plan: { ...x.plan, sentAt: undefined } } : x)) }));
+      }
       const rest = held.filter((m) => !answered.includes(m));
       const text = rest.map((m) => m.text).filter(Boolean).join('\n\n');
       const origin = rest.map((m) => m.origin).filter(Boolean).join('\n\n');
@@ -3966,6 +3983,8 @@ export class TaskService {
           // funcionário ocupado e a retomada de queda, que olha "fazendo", não pega). Sai da fila: a conversa já tem a mensagem.
           // Card que esperava a decisão do plano (já sem prender o funcionário, ver `parked`): a mensagem o põe a trabalhar de novo, como a mensagem direta na conversa (ver `onSent`); sem isto ele seguiria "planejando" e a fila o veria parado.
           if (!t.autoCreated && waitsPlanIdle(t)) return moved(next, 'doing', 'auto', 'ajuste guardado enviado: o plano deixou de esperar a decisão');
+          // O plano recusado volta a "planejando" (e não a "fazendo"): o plano ajustado chega de novo pelo cartão (`onPlan`), que só vale em "planejando".
+          if (!t.autoCreated && t.status === 'todo' && held.some((m) => m.plan && !m.plan.allow)) return moved({ ...next, queuedAt: null, queuedForce: false, resourceWait: null, startRetry: undefined, unqueued: undefined }, 'planning', 'auto', 'recusa do plano enviada: o card volta a planejar, na mesma conversa');
           if (t.autoCreated || (t.status !== 'todo' && t.status !== 'waiting')) return noted(next, 'ajuste guardado enviado');
           return moved({ ...next, queuedAt: null, queuedForce: false, resourceWait: null, startRetry: undefined, unqueued: undefined }, 'doing', 'auto', 'ajuste guardado enviado: a conversa voltou a trabalhar, a tarefa volta para fazendo');
         });
@@ -4484,7 +4503,7 @@ export class TaskService {
   /**
    * O cartão de plano (ExitPlanMode) ficou pendente na conversa de trabalho de um card pedido por gestor (ficha `plan`, Claude, card em "planejando"): o plano é decisão de quem pediu, não do dono. O
    * card ganha `planWait { to: 'manager', card }` com o plano, o gestor recebe o aviso como no plano entregue no fim do turno (`deliverPlanWait`: o tick refaz; perdido em 30 min, vai ao dono, que decide pelo
-   * cartão da conversa) e o cartão deixa de ser item da caixa do dono (ver `planToManager`). O card segue ocupando o funcionário (o processo vive esperando o cartão, ver `parked`). `decidePlan` responde o
+   * cartão da conversa) e o cartão deixa de ser item da caixa do dono (ver `planToManager`). O card não prende o funcionário enquanto espera (`parked`: a fila dele anda, e a decisão com ele em outro card espera a vez, ver `decidePlanCard`). `decidePlan` responde o
    * cartão; decidir pelo cartão da conversa (`onPlanApproved`, `onPlanRejected`, `onPlanDenied`) encerra a espera. Card do dono, sem gestor na equipe, em outra fase ou de conversa Codex (que não tem o
    * cartão): nada muda, e o item 'plan' da caixa é o de sempre. True se o plano foi ao gestor.
    */
@@ -7747,10 +7766,7 @@ export class TaskService {
     const workerName = (await this.deps.readProfile(projectId, first.staffId).catch(() => null))?.name ?? 'o responsável';
     // Quem decide de novo, para o responsável: a IA (portão 'ai') ou quem pediu.
     const again = first.planWait!.ai ? 'o plano é decidido de novo' : 'quem pediu decide de novo';
-    const textOf = (title: string): string =>
-      approve
-        ? [`[Tarefa "${title}"]`, `O plano foi aprovado por ${who}. Implemente-o agora, neste mesmo card: não peça outra aprovação. Os arquivos, os testes e a entrega seguem como sempre.`, input.note && `Observação de quem aprovou: ${input.note}`].filter(Boolean).join('\n\n')
-        : [`[Tarefa "${title}"]`, `O plano foi recusado por ${who}. Motivo: ${input.reason}`, `Ajuste o plano e termine o turno com ele, ainda sem editar arquivos: ${again}.`].join('\n\n');
+    const textOf = (title: string): string => planMessage(title, approve, who, input, again);
     // Aprovado, o card vai implementar: é aqui que ele precisa da vaga de escrita (o plano, não). Ocupada, ele volta à fila com o motivo e a aprovação guardada, e implementa quando a vaga ficar livre (ver `takeSlot`).
     const slot = approve ? await this.slotView(projectId, first) : null;
     // Com a vaga livre, a foto do que já está sujo vale desde antes de o card voltar a editar (ver `captureSlot`); a mensagem de aprovação só sai depois.
@@ -7805,8 +7821,9 @@ export class TaskService {
    * A decisão do plano que veio pelo cartão ExitPlanMode da conversa (`planWait.card`, ver `onPlan`), com o cartão ainda pendente: quem decide o responde, e o processo vivo segue na mesma conversa. `approve`:
    * aprova e passa a executar com a autonomia de execução da ficha (o fim do modo plano cai em "pede tudo", como o "Aprovar e executar" da tela); o card vai a "fazendo" com o plano gravado, e a observação
    * (`note`) vai depois, como mensagem. `reject`: nega o cartão com o motivo, sem recusar de vez (o funcionário ajusta e apresenta de novo, e o gestor decide outra vez); a espera acaba e o card segue em
-   * "planejando". A resposta ao cartão e o estado do card saem na vez do funcionário; quem decidiu antes (o cartão da conversa, ou o outro caminho) faz desta chamada um 409. O card segue ocupando o funcionário
-   * (o processo está esperando), então não há fila nem vaga de escrita aqui: a aprovação pelo cartão da ficha `plan` não passa pelo portão da vaga, como a feita pela tela.
+   * "planejando". A resposta ao cartão e o estado do card saem na vez do funcionário; quem decidiu antes (o cartão da conversa, ou o outro caminho) faz desta chamada um 409. O card não prende o funcionário
+   * enquanto espera (ver `parked`): com outro card ocupando-o na hora da decisão (ou a vaga de escrita, na aprovação) o cartão NÃO é respondido, para o processo parado nele não trabalhar junto. A resposta vira ajuste
+   * guardado (`HeldMessage.plan`) e o card volta à fila ("a fazer"), com o plano gravado se aprovado; `takeNextFrom` responde o cartão na vez dele, uma vez só.
    */
   private async decidePlanCard(projectId: string, first: Task, approve: boolean, input: { reason?: string; note?: string }, who: string): Promise<Task | null> {
     const staffId = first.staffId!;
@@ -7823,11 +7840,34 @@ export class TaskService {
         // Na vez dele, de novo: decidido pelo cartão da conversa (ou por outro caminho), cancelado ou com o cartão já fora da conversa enquanto esperava.
         const now = await this.fresh(projectId, first.id);
         if (!now || !waitsPlan(now) || now.planWait!.since !== since || now.planWait!.card !== card || !this.deps.hasPlanCard?.(sessionId, card)) throw stale();
-        // O ponto sem volta: daqui a decisão chega ao cartão, e o prazo que passar já não a desfaz (ver `lockedWithDeadline`).
-        gate.commit();
         const answer = approve
           ? { allow: true, executeAs: executeAutonomyOf(profile?.autonomy ?? 'plan') }
           : { allow: false, message: `O plano foi recusado por ${who}. Motivo: ${input.reason}\n\nAjuste o plano e apresente-o de novo: ${again}. Ainda sem editar arquivos.` };
+        // Enquanto o plano esperava, a fila dele andou (ver `parked`): responder o cartão reanima o processo parado nele, e com outro card ocupando o funcionário (ou a vaga de escrita) seriam dois
+        // trabalhando. A resposta fica guardada no card (`HeldMessage.plan`), que volta à fila e a envia na vez dele (ver `takeNextFrom`), no mesmo cartão e na mesma conversa.
+        const all = (await this.list(projectId)) ?? [];
+        const busy = occupant(all, staffId, first.id);
+        const slot = approve ? await this.slotView(projectId, now) : null;
+        const starting = this.slotStarting.get(projectId);
+        const holder = slot && (writeHolder(all, slot.ownCopy, slot.committing, first.id) ?? (starting && starting !== first.id ? all.find((x) => x.id === starting) : undefined));
+        if (busy || holder) {
+          const why = holder ? slotReason(holder) : `espera ${profile?.name ?? 'o responsável'} terminar “${busy!.title}”`;
+          return this.changeGated(gate, projectId, first.id, (t) => {
+            if (!waitsPlan(t) || t.planWait!.since !== since || t.planWait!.card !== card) throw stale();
+            const at = new Date().toISOString();
+            const heldOf = (text: string, plan?: HeldMessage['plan']): HeldMessage => ({ id: randomBytes(4).toString('hex'), at, text, reason: why, auto: true, ...(plan && { plan }) });
+            // O texto é o que vale se o cartão já não estiver pendente na vez dele (o servidor reiniciou); a observação de quem aprovou é uma mensagem à parte, que vai depois da resposta ao cartão.
+            const held = [
+              heldOf(planMessage(t.title, approve, who, { reason: input.reason }, again), { requestId: card, allow: answer.allow, ...(answer.executeAs && { executeAs: answer.executeAs }), ...(answer.message && { message: answer.message }) }),
+              ...(approve && input.note ? [heldOf([`[Tarefa "${t.title}"]`, `Observação de ${who} ao aprovar o plano: ${input.note}`].join('\n\n'))] : []),
+            ];
+            const base = { ...(approve ? { ...t, plan: t.planWait!.text, planApproved: approvalOf(t.planWait!.text, who) } : t), planWait: undefined, queuedAt: at, queuedForce: false, unqueued: undefined, held: [...(t.held ?? []), ...held] };
+            const note = `plano ${approve ? 'aprovado' : 'recusado'} por ${who}${approve ? '' : `: ${untrustedLine(input.reason, 200)}`}; ${why}: o card espera na fila e ${approve ? 'implementa' : 'ajusta o plano'} na vez dele`;
+            return moved(holder ? { ...base, resourceWait: { reason: why, since: at, holder: holder.id } } : base, 'todo', 'auto', note);
+          });
+        }
+        // O ponto sem volta: daqui a decisão chega ao cartão, e o prazo que passar já não a desfaz (ver `lockedWithDeadline`).
+        gate.commit();
         if (!this.deps.answerPlan?.(sessionId, card, answer)) throw stale();
         return this.change(projectId, first.id, (t) => {
           // A resposta ao cartão já pode ter movido o card (`onPlanApproved`): só o que ainda espera esta decisão muda.
@@ -7840,6 +7880,11 @@ export class TaskService {
       { op: `plano ${first.id}`, refused: 'a decisão do plano NÃO foi gravada', deadlineMs: this.lockDeadline() },
     );
     if (!out) return null;
+    // Na fila esperando a vez dele: a resposta ao cartão e a observação já estão guardadas no card (`held`), e a fila as envia (ver `takeNextFrom`).
+    if (out.status === 'todo') {
+      void this.kick(projectId, staffId);
+      return (await this.fresh(projectId, first.id)) ?? out;
+    }
     // A observação de quem aprovou não cabe na resposta do cartão: vai como mensagem à conversa (guardada, se ele estiver em outro card).
     if (approve && input.note && out.sessionId) await this.giveWorker(projectId, out, out.sessionId, [`[Tarefa "${out.title}"]`, `Observação de ${who} ao aprovar o plano: ${input.note}`].join('\n\n'), 'a observação da aprovação do plano');
     return (await this.fresh(projectId, first.id)) ?? out;
@@ -9311,10 +9356,10 @@ export function releasesStaff(t: Task): boolean {
 /**
  * Parada sem prender o funcionário: espera a sua resposta (`releasesStaff`), guarda a resposta da dúvida que chegou com ele em outra tarefa
  * (`HeldMessage.doubt`; sem isso a própria pausada viraria a ocupante), espera as subtarefas que ela delegou (`waitsOnSubtasks`), terminou sem editar código e espera quem pediu
- * decidir (`markedNoCode`) ou entregou o plano e espera quem pediu aprová-lo (`waitsPlanIdle`: o turno acabou, a conversa está parada; aprovado, o card volta na vez dele, ver `decidePlan`).
- * O ajuste comum não conta: a conversa dela pode estar com o turno rodando. O cartão de plano da ficha `plan` (ExitPlanMode, `planWait.card`) NÃO é parada: o processo está vivo esperando o cartão.
+ * decidir (`markedNoCode`) ou entregou o plano e espera quem pediu aprová-lo (`waitsPlan`, com o plano do fim do turno ou com o cartão ExitPlanMode pendente: o card não faz nada até a decisão; aprovado,
+ * o card volta na vez dele, ver `decidePlan` e `decidePlanCard`). O ajuste comum não conta: a conversa dela pode estar com o turno rodando.
  */
-const parked = (t: Task, all: Task[]): boolean => releasesStaff(t) || !!t.held?.some((m) => m.doubt) || waitsOnSubtasks(t, all) || markedNoCode(t) || waitsPlanIdle(t);
+const parked = (t: Task, all: Task[]): boolean => releasesStaff(t) || !!t.held?.some((m) => m.doubt) || waitsOnSubtasks(t, all) || markedNoCode(t) || waitsPlan(t);
 
 /** O fim de turno de `t` o deixou marcado "sem código" (ver `holdNoCode`)? Só vale em "fazendo": em outra coluna a marca já saiu (`moved`). */
 const markedNoCode = (t: Task): boolean => !!t.noCode && t.status === 'doing';
@@ -9337,7 +9382,13 @@ interface PlanDecider {
 /** A decisão pela IA que ainda não abriu a conversa: a versão do plano (hash) e a primeira tentativa, já vencida (o chamador abre na hora). */
 const planAiOf = (d: PlanDecider, text: string, at: string): TaskPlanAi => ({ by: d.by, staffId: d.id, hash: planHash(text), since: at, retry: { attempts: 0, nextAt: at, firstAt: at } });
 
-/** O plano que espera decisão é o fim de turno (sem cartão ExitPlanMode pendente: ver `TaskPlanWait.card`)? A conversa está parada, então não prende o funcionário (`parked`). */
+/** A mensagem ao responsável com a decisão do plano (quem pediu, ou a IA, aprovou ou recusou); `again`: quem decide o plano ajustado. */
+const planMessage = (title: string, approve: boolean, who: string, input: { reason?: string; note?: string }, again: string): string =>
+  approve
+    ? [`[Tarefa "${title}"]`, `O plano foi aprovado por ${who}. Implemente-o agora, neste mesmo card: não peça outra aprovação. Os arquivos, os testes e a entrega seguem como sempre.`, input.note && `Observação de quem aprovou: ${input.note}`].filter(Boolean).join('\n\n')
+    : [`[Tarefa "${title}"]`, `O plano foi recusado por ${who}. Motivo: ${input.reason}`, `Ajuste o plano e termine o turno com ele, ainda sem editar arquivos: ${again}.`].join('\n\n');
+
+/** O plano que espera decisão é o fim de turno (sem cartão ExitPlanMode pendente: ver `TaskPlanWait.card`)? A conversa está parada: uma mensagem nela já a põe a trabalhar de novo (ver `onSent`). */
 const waitsPlanIdle = (t: Task): boolean => waitsPlan(t) && !t.planWait!.card;
 
 /** O cartão de plano (ExitPlanMode) da conversa é decisão do gestor que pediu o card: não é item nem selo da caixa do dono, nem permissão que espera o dono (ver `TaskService.onPlan`). */
@@ -9345,8 +9396,10 @@ export const planToManager = (t: Task): boolean => waitsPlan(t) && !!t.planWait!
 
 /** Sem acento nem maiúscula, para casar as frases do pedido de plano. */
 const flat = (text: string): string => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+/** "Espere/aguarde aprovação" só pede o plano com o contexto dele ("aprovação do plano", "aprovação antes de editar"); solta, casa com qualquer card ("aguarde aprovação do cliente") e o poria em modo plano. */
+const PLAN_APPROVAL_WAIT = [/\b(?:espere|aguarde) (?:a )?aprovacao d[oe]s? plano\b/, /\b(?:espere|aguarde) (?:a )?aprovacao\b[^.\n]{0,40}\bantes d[eo]s? (?:editar|implementar|codar|alterar|mexer|escrever)\b/];
 /** As frases com que quem pede o card manda planejar antes de editar ("PLANO PRIMEIRO", "comece pelo plano", "espere aprovação antes de editar"). */
-const PLAN_ASKED = [/\bplano primeiro\b/, /\bplan(?:o)?[- ]first\b/, /\bcomece (?:pelo|por um|com o|com um) plano\b/, /\bplaneje (?:primeiro|antes)\b/, /\b(?:espere|aguarde) (?:a )?aprovacao\b/];
+const PLAN_ASKED = [/\bplano primeiro\b/, /\bplan(?:o)?[- ]first\b/, /\bcomece (?:pelo|por um|com o|com um) plano\b/, /\bplaneje (?:primeiro|antes)\b/, ...PLAN_APPROVAL_WAIT];
 /** E as que dispensam o plano ("planeje e implemente direto, sem parar para aprovação de plano"): vencem as de cima. */
 const PLAN_WAIVED = [/\bimplemente direto\b/, /\bsem (?:parar|esperar|aguardar|precisar d[eo]s?)\b[^.\n]{0,40}\b(?:plano|aprovacao)\b/, /\bsem (?:o )?plano\b/, /\bnao (?:precisa|espere|aguarde)\b[^.\n]{0,40}\b(?:plano|aprovacao)\b/];
 
