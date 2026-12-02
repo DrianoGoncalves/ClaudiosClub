@@ -61,6 +61,11 @@ export interface DirectFallbackDeps {
   registeredEngine(sessionId: string): Promise<Engine | null>;
   /** Por que o Codex não abre agora (ver `StaffService.codexBlocked`), ou null se abre. */
   codexBlocked(): Promise<string | null>;
+  /**
+   * A trava de consumo do Claude, que a conversa nova roda (ver StaffService.checkUsage). Lança UsageStopError quando passou.
+   * A rota só confere o motor do override: a conversa trocada para o Codex, com o Claude barrado, passa por aqui.
+   */
+  checkUsage(projectId: string, staffId: string): Promise<void>;
   /** Conversa de tarefa fica com a tarefa (ver `restoreFallbacks`, em server/tasks.ts). */
   isTaskConversation(sessionId: string): Promise<boolean>;
   /** Manda a mensagem (sessionId null = conversa nova, com o motor `override`); devolve a sessão. */
@@ -86,6 +91,8 @@ export interface SwitchOffInput {
   priority?: SendPriority;
   images: string[];
   files: ChatAttachment[];
+  /** O dono passou da trava nesta mensagem (`force` na tela): a trava do Claude não é conferida de novo, como na rota. */
+  force?: boolean;
 }
 
 /** Quantas trocas guardar para o envio repetido (a tela ainda não trocou de conversa). Passou disso, sai a mais antiga. */
@@ -188,6 +195,7 @@ export class DirectFallback {
    * O envio do dono pela tela numa conversa direta que abriu no Codex, com o Codex agora desligado (ou que não pode abrir), e a ficha
    * no Claude: a mensagem segue numa conversa NOVA no Claude, com o handoff da antiga (que fica como está). Devolve null se não é o
    * caso (o envio segue como sempre) ou se a conversa nova não abre: aí a conversa antiga dá o próprio erro, que diz o que fazer.
+   * Lança UsageStopError se a trava do Claude barrar a conversa nova (o dono vê o aviso e pode seguir com `force`).
    */
   async switchOffEngine(input: SwitchOffInput): Promise<DirectSent | null> {
     const { projectId, sessionId, staffId } = input;
@@ -203,6 +211,8 @@ export class DirectFallback {
     if (!profile || (profile.engine ?? 'claude') !== 'claude') return null;
     const blocked = await this.deps.codexBlocked();
     if (!blocked) return null;
+    // A conversa nova roda no Claude: a trava dele vale antes de qualquer envio (o 1º e o repetido). A rota só conferiu o motor do override.
+    if (!i.force) await this.deps.checkUsage(projectId, staffId);
     // Segundo envio seguido, ainda na conversa antiga: vai para a nova, sem abrir outra.
     const again = this.moved.get(sessionId);
     if (again) {

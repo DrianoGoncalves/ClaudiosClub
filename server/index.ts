@@ -891,6 +891,7 @@ const directFallback = new DirectFallback({
   registeredEngine: async (sessionId) => (await getRegisteredSession(sessionId, REGISTRY_FILE).catch(() => null))?.engine ?? null,
   codexBlocked: () => staff.codexBlocked(),
   isTaskConversation: (sessionId) => tasks.isTaskConversation(sessionId),
+  checkUsage: (projectId, staffId) => staff.checkUsage(projectId, { staffId, engine: 'claude' }),
   send: (projectId, sessionId, staffId, text, priority, images, files, override) =>
     chats.send(projectId, sessionId, staffId, platformTaskText(text), priority, images, files, false, undefined, override),
   log: (line) => console.log(`[chat] ${line}`),
@@ -1538,7 +1539,7 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       // (ver directFallback.ts). Sem troca, o envio segue e a conversa dá o erro dela.
       if (fromBrowser && b.sessionId && b.staffId) {
         const priority = b.priority ?? (await readConfig()).sendWhileBusy;
-        const moved = await directFallback.switchOffEngine({ projectId: pid!, sessionId: b.sessionId, staffId: b.staffId, text: b.text, priority, images: b.images, files: b.files });
+        const moved = await directFallback.switchOffEngine({ projectId: pid!, sessionId: b.sessionId, staffId: b.staffId, text: b.text, priority, images: b.images, files: b.files, force: b.force });
         if (moved) return moved;
       }
       // De outro funcionário, quem manda é o dono do token (nunca o corpo): o carimbo vai junto, também se a mensagem ficar guardada.
