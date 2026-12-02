@@ -480,7 +480,7 @@ const SAFE_TEST_ARG = /^[\w@./-]+$/;
 export const RELATED_MAX_CHARS = 6_000;
 
 /**
- * O comando de testes da entrega e da mescla. Com vitest e a lista dos arquivos mudados, só os testes ligados a eles (`vitest related`), com no máximo 2 processos de teste:
+ * O comando de testes da entrega e da mescla. Com vitest e a lista dos arquivos mudados, só os testes ligados a eles (`vitest related`; se a lista não tem código, os testes de `tests/` que citam os arquivos), com no máximo 2 processos de teste:
  * a suíte inteira levava de 10 a 30 min nesta máquina (HDD, 4 núcleos, 8 GB) e roda em 3 min no CI do PR, que segue com ela (assim como o botão "rodar testes" do cartão).
  * Sem vitest, sem lista, com nome estranho ou lista grande demais: o comando de testes do projeto, como antes. `MYCO_FULL_TESTS=1` força a suíte inteira (SPEC "Desempenho" 9).
  */
@@ -494,13 +494,45 @@ export async function scopedTestCommand(dir: string, files: readonly string[] | 
   if (!rel.every((f) => SAFE_TEST_ARG.test(f) && !f.startsWith('-') && !f.split('/').includes('..'))) return full;
   // Mudança na configuração (dependências, tsconfig, config do vitest/vite, .env) mexe em todos os testes: a suíte inteira.
   if (rel.some((f) => TEST_CONFIG_FILE.test(f))) return full;
-  // O `related` só acha teste pelo grafo de imports do código: sem nenhum arquivo de código que exista aqui (só docs/CSS, só remoções, caminho de outro pacote do
-  // monorepo), ele passaria sem rodar nada. Aí, a suíte inteira.
+  // O `related` só acha teste pelo grafo de imports do código. Com código na lista, mas nenhum existente (só remoções, caminho de outro pacote do monorepo), ele
+  // passaria sem rodar nada: a suíte inteira. Sem código nenhum na lista (só docs/CSS/html), o que liga aos arquivos é um teste de `tests/` que cita o nome deles
+  // (ex.: o CSS que o teste da tela lê): roda esses. Nenhum citando: o `related` (passa sem rodar nada), e não a suíte.
   const code = rel.filter((f) => CODE_FILE.test(f));
-  const present = await Promise.all(code.map((f) => fs.access(path.join(dir, f)).then(() => true, () => false)));
-  if (!present.some(Boolean)) return full;
-  const command = `npx vitest related ${rel.join(' ')} --run --passWithNoTests --maxWorkers=2`;
+  let command: string;
+  if (code.length) {
+    const present = await Promise.all(code.map((f) => fs.access(path.join(dir, f)).then(() => true, () => false)));
+    if (!present.some(Boolean)) return full;
+    command = `npx vitest related ${rel.join(' ')} --run --passWithNoTests --maxWorkers=2`;
+  } else {
+    const cited = await testsCiting(dir, rel);
+    if (!cited) return full;
+    command = cited.length
+      ? `npx vitest run ${cited.join(' ')} --passWithNoTests --maxWorkers=2`
+      : `npx vitest related ${rel.join(' ')} --run --passWithNoTests --maxWorkers=2`;
+  }
   return command.length > RELATED_MAX_CHARS ? full : command;
+}
+
+/**
+ * Os testes de `tests/` (o `include` do vitest.config: `*.test.ts`) que citam o nome-base de algum arquivo de `rel`. Leitura que falha é ignorada. Devolve null se algum
+ * deles tem nome que não vai na linha de comando: aí a suíte inteira, em vez de deixar um teste de fora em silêncio.
+ */
+async function testsCiting(dir: string, rel: readonly string[]): Promise<string[] | null> {
+  const names = [...new Set(rel.map((f) => path.posix.basename(f)))];
+  const found: string[] = [];
+  const walk = async (sub: string): Promise<void> => {
+    const entries = await fs.readdir(path.join(dir, sub), { withFileTypes: true }).catch(() => []);
+    for (const e of entries) {
+      const rp = `${sub}/${e.name}`;
+      if (e.isDirectory()) await walk(rp);
+      else if (e.name.endsWith('.test.ts')) {
+        const text = await fs.readFile(path.join(dir, rp), 'utf8').catch(() => null);
+        if (text !== null && names.some((n) => text.includes(n))) found.push(rp);
+      }
+    }
+  };
+  await walk('tests');
+  return found.every((f) => SAFE_TEST_ARG.test(f)) ? found.sort() : null;
 }
 
 const TEST_CONFIG_FILE = /(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|tsconfig[^/]*\.json|(vite|vitest)\.config\.[cm]?[jt]s|\.env[^/]*)$/;

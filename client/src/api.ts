@@ -882,7 +882,7 @@ export const api = {
     },
   ) =>
     /** `held`: guardada até ele terminar outra tarefa (o motivo). */
-    post<{ sessionId: string; held?: string; fallback?: { movedFrom: string | null; engine: Engine; model: string } }>(`/api/projects/${projectId}/chat/send`, body),
+    post<{ sessionId: string; held?: string; fallback?: { movedFrom: string | null; engine: Engine; model: string; reason?: 'engine-off' } }>(`/api/projects/${projectId}/chat/send`, body),
   chatCompact: (projectId: string, sessionId: string, staffId: string | null, force = false) =>
     post<{ ok: boolean }>(`/api/projects/${projectId}/chat/${sessionId}/compact`, { staffId, force }),
   chatAdopt: (sessionId: string) => post<{ ok: boolean }>(`/api/chat/${sessionId}/adopt`),

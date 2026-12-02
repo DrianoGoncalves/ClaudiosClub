@@ -239,7 +239,8 @@ const REMOTE_TOOLS = ['ssh', 'ssh.exe', 'scp', 'scp.exe', 'sftp', 'sftp.exe', 'r
  * Bloqueios que vão para `--disallowedTools`: o Claude Code recusa a ferramenta antes de rodar.
  * Para todos: chaves SSH, a pasta `.vps` (conexões e ssh_config, que só o Claudio’s Club edita), os .env
  * de verdade (não o .env.example) e *.pem/*.key. Para todos, com ou sem servidor: os programas de acesso remoto,
- * no Bash e no PowerShell. Com servidor: qualquer .env.* e os arquivos das chaves das conexões dele.
+ * no Bash e no PowerShell. Com servidor: qualquer .env.* (em "Sem travas", só as cópias e backups: o .env.example fica livre)
+ * e os arquivos das chaves das conexões dele.
  * É uma barreira a mais, não a única: quem tem terminal ainda consegue ler um arquivo por outro
  * comando; por isso a chave deve ter senha (ssh-agent) ou um usuário sem root no servidor.
  * O cofre de senhas (~/.myco/secrets, onde também fica a chave do pareamento do navegador, pairing.key) fica
@@ -357,8 +358,13 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
   const envFiles = ['.env', '.env.local', '.env.*.local', '.env.development', '.env.dev', '.env.staging', '.env.production', '.env.prod'];
   const local = [...envFiles.flatMap((f) => [`Read(**/${f})`, `Edit(**/${f})`]), 'Read(**/*.pem)', 'Read(**/*.key)'];
   if (!p.servers.length) return [...always, ...local, ...remote, ...keys];
-  // Com servidor, qualquer .env.* (backup, cópia do de produção), mesmo o .env.example.
-  const secrets = ['Read(**/.env.*)', 'Edit(**/.env.*)'];
+  // Com servidor, qualquer .env.* (backup, cópia do de produção), mesmo o .env.example. Em "Sem travas" o modelo
+  // (.env.example e derivados) fica livre para criar as variáveis sem abrir o .env real: no lugar do .env.* vão as cópias e backups.
+  const envCopies = ['.env.bak*', '.env.backup*', '.env.old*', '.env.orig*', '.env.save*', '.env.copy*', '.env.*.bak*', '.env.*.backup*', '.env.*.old*', '.env.*.orig*'];
+  const secrets =
+    p.autonomy === 'bypassPermissions'
+      ? envCopies.flatMap((f) => [`Read(**/${f})`, `Edit(**/${f})`])
+      : ['Read(**/.env.*)', 'Edit(**/.env.*)'];
   return [...always, ...local, ...secrets, ...keys, ...remote];
 }
 
