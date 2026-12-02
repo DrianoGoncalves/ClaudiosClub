@@ -136,6 +136,8 @@ export default defineMessages({
     'toolbar.optimizeDesc':
       'Aproveita a cota que ia sobrar. Nas últimas 72 h antes de a cota de 7 dias renovar, se no seu ritmo ia sobrar cota (30% faltando 3 dias, caindo até 10% no último dia), as conversas passam para o Opus em esforço máximo e os agents pensam mais, até a folga acabar. Espera se o limite de 5 h passar de 50%. As respostas ficam mais lentas.',
     'toolbar.optimizeKeywords': 'folga cota sobra opus esforço máximo boost consumo otimizado',
+    'toolbar.betaBadge': 'Beta',
+    'toolbar.optimizeBetaHint': 'Beta: a regra de otimizar a assinatura ainda está sendo balanceada e pode mudar.',
     'toolbar.autoContinueTitle': 'Continuar sozinho quando o limite de uso voltar',
     'toolbar.autoContinueDesc':
       'Se o limite da assinatura acabar no meio de uma conversa, ela retoma sozinha: manda “continue” assim que o limite voltar.',
@@ -512,6 +514,8 @@ export default defineMessages({
     'toolbar.optimizeDesc':
       'Makes use of quota that would go unused. In the last 72 h before the 7-day quota resets, if at your pace quota would be left over (30% with 3 days to go, falling to 10% in the last day), chats move to Opus at maximum effort and agents think harder until the slack runs out. It waits while the 5 h limit is above 50%. Answers get slower.',
     'toolbar.optimizeKeywords': 'slack quota leftover opus maximum effort boost optimized usage',
+    'toolbar.betaBadge': 'Beta',
+    'toolbar.optimizeBetaHint': 'Beta: the rule for optimizing the subscription is still being tuned and may change.',
     'toolbar.autoContinueTitle': 'Continue on its own when the usage limit is back',
     'toolbar.autoContinueDesc':
       'If the subscription limit runs out in the middle of a chat, it resumes on its own: it sends “continue” as soon as the limit is back.',
@@ -883,6 +887,8 @@ export default defineMessages({
     'toolbar.optimizeDesc':
       'Aprovecha la cuota que iba a sobrar. En las últimas 72 h antes del reinicio de la cuota de 7 días, si a tu ritmo sobraría cuota (30% faltando 3 días, bajando hasta 10% en el último día), las conversaciones pasan a Opus con esfuerzo máximo y los agents piensan más, hasta que se acabe la holgura. Espera si el límite de 5 h supera el 50%. Las respuestas son más lentas.',
     'toolbar.optimizeKeywords': 'holgura cuota sobra opus esfuerzo máximo boost consumo optimizado',
+    'toolbar.betaBadge': 'Beta',
+    'toolbar.optimizeBetaHint': 'Beta: la regla para optimizar la suscripción aún se está ajustando y puede cambiar.',
     'toolbar.autoContinueTitle': 'Continuar solo cuando vuelva el límite de uso',
     'toolbar.autoContinueDesc':
       'Si el límite de la suscripción se acaba en medio de una conversación, esta se retoma sola: manda “continue” en cuanto el límite vuelva.',

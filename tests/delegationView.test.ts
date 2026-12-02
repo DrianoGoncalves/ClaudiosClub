@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { StaffUsage, UsageCalls, UsageTotals } from '../shared/staffUsage';
+import type { StaffUsage, UsageCalls, UsageOrigin, UsageTotals } from '../shared/staffUsage';
 import { formatTokens } from '../client/src/costReview';
 import { DelegationView } from '../client/src/staff/DelegationBlock';
 import { agentKinds, countsOf, perSession } from '../client/src/staff/delegation';
@@ -12,13 +12,18 @@ const calls: UsageCalls = {
   screenshots: 4,
 };
 
+const onlyMain = <T>(v: T | null): UsageOrigin<T> => ({ main: v, subagents: null });
+
 const totals = (over: Partial<UsageTotals> = {}): UsageTotals => ({
   sessions: 4,
   withData: 2,
   tokens: { input: 10, cacheRead: 20, cacheWrite: 5, output: 12_000 },
   calls,
+  tokensBy: onlyMain({ input: 10, cacheRead: 20, cacheWrite: 5, output: 12_000 }),
+  callsBy: onlyMain(calls),
   average: { output: 6000, cacheRead: 10, toolCalls: 13.5, agentCalls: 3, screenshots: 2 },
   missing: [],
+  missingCodes: [],
   ...over,
 });
 
@@ -31,8 +36,24 @@ const usage = (over: Partial<StaffUsage> = {}): StaffUsage => ({
   total: totals(),
   sessions: [],
   tasks: [
-    { taskId: 't-1', title: 'Tela A', sessions: 1, tokens: { input: 1, cacheRead: 1, cacheWrite: 1, output: 500 }, calls: { tools: { Read: 2 }, agents: { 'revisor|opus': 1 }, screenshots: 0 } },
-    { taskId: 't-2', title: 'Tela <b>B</b>', sessions: 2, tokens: null, calls: { tools: { Edit: 7 }, agents: { 'pesquisador|haiku': 4 }, screenshots: null } },
+    {
+      taskId: 't-1',
+      title: 'Tela A',
+      sessions: 1,
+      tokens: { input: 1, cacheRead: 1, cacheWrite: 1, output: 500 },
+      calls: { tools: { Read: 2 }, agents: { 'revisor|opus': 1 }, screenshots: 0 },
+      tokensBy: onlyMain({ input: 1, cacheRead: 1, cacheWrite: 1, output: 500 }),
+      callsBy: onlyMain({ tools: { Read: 2 }, agents: { 'revisor|opus': 1 }, screenshots: 0 }),
+    },
+    {
+      taskId: 't-2',
+      title: 'Tela <b>B</b>',
+      sessions: 2,
+      tokens: null,
+      calls: { tools: { Edit: 7 }, agents: { 'pesquisador|haiku': 4 }, screenshots: null },
+      tokensBy: { main: null, subagents: null },
+      callsBy: onlyMain({ tools: { Edit: 7 }, agents: { 'pesquisador|haiku': 4 }, screenshots: null }),
+    },
   ],
   ...over,
 });
