@@ -7991,7 +7991,7 @@ export class TaskService {
     // A conversa é de outro motor do que o card roda agora (a ficha trocou com ela aberta): mensagem nela não serve. O aviso manda devolver a tarefa para "A fazer", que abre conversa nova no motor atual.
     const runs = t.fallback?.engine ?? (worker ? primaryEngine(worker) : s.engine);
     const moved = s.engine !== runs;
-    const back = `mova a tarefa para “A fazer” no quadro: abre conversa nova no ${ENGINE_LABEL[runs]}, com o contexto do card`;
+    const back = `peça ao dono para mover a tarefa para “A fazer” no quadro: abre conversa nova no ${ENGINE_LABEL[runs]}, com o contexto do card`;
     return [
       `[MyCo] O turno de ${name} na tarefa “${titleOf(t)}” (id \`${t.id}\`) terminou em erro do ${engine}: “${untrustedLine(s.error, 200)}”. Não há entrega: a tarefa NÃO foi para revisão. Está em Aguardar, com o motivo, e a fila dele andou.`,
       s.why === 'auth'

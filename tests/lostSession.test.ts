@@ -399,12 +399,12 @@ describe('a ficha trocou de motor com a conversa de trabalho aberta: a tarefa ab
     type Writer = { engineStopText(p: string, t: Task, s: unknown, worker: StaffProfile | null, manager: StaffProfile): string };
     const troca = await club('aviso-troca', [{ id: 't' }], { engine: 'claude', workEngine: 'codex' });
     const text = (troca.svc as unknown as Writer).engineStopText('p', await troca.task(), stop, ana, ana);
-    expect(text).toContain('mova a tarefa para “A fazer” no quadro: abre conversa nova no Claude');
+    expect(text).toContain('peça ao dono para mover a tarefa para “A fazer” no quadro: abre conversa nova no Claude');
     expect(text).not.toContain('chat/send');
     const mesmo = await club('aviso-mesmo', [{ id: 't' }], { engine: 'codex', workEngine: 'codex' });
     const same = (mesmo.svc as unknown as Writer).engineStopText('p', await mesmo.task(), { ...stop, engine: 'codex' }, { ...ana, engine: 'codex' } as StaffProfile, ana);
     expect(same).toContain('chat/send');
-    expect(same).not.toContain('mova a tarefa');
+    expect(same).not.toContain('peça ao dono para mover');
   });
 });
 
