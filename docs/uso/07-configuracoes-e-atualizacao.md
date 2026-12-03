@@ -48,7 +48,7 @@ Se você não acha **Usar o Codex (GPT)**, mude **Nível de uso** para **Avança
    - **Entrar no Codex**, se está sem login. O login abre no navegador. A tela espera até 3 minutos ("aguardando login…").
 3. Conectado, o ícone mostra "Codex conectado" com a versão.
 4. Com o Codex ligado, o GPT é usado em três casos: funcionário que roda no motor Codex, pergunta ao GPT e segunda opinião nas tarefas. A segunda opinião envia o diff para a OpenAI.
-5. Com o Codex desligado, as conversas de quem roda no Codex não abrem.
+5. Com o Codex desligado, as conversas de quem roda no Codex não abrem. Numa conversa direta de ficha que já é do Claude, a mensagem segue numa conversa nova no Claude (ver 06).
 
 ## Claude
 

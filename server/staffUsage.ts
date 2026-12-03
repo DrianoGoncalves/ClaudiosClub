@@ -1,5 +1,15 @@
 import type { Engine, StaffProfile, Task, TaskTokens } from '../shared/model';
-import type { ProjectStaffUsage, StaffUsage, TaskUsageRow, UsageAverage, UsageCalls, UsageSession, UsageTotals } from '../shared/staffUsage';
+import type {
+  ProjectStaffUsage,
+  StaffUsage,
+  TaskUsageRow,
+  UsageAverage,
+  UsageCalls,
+  UsageMissingCode,
+  UsageOrigin,
+  UsageSession,
+  UsageTotals,
+} from '../shared/staffUsage';
 import type { CallCounts, FileCost, TranscriptCost } from './adapters/claude/costs';
 import type { CodexCalls } from './adapters/codex/calls';
 import type { CodexTokenUsage } from './adapters/codex/usage';
@@ -7,8 +17,9 @@ import type { RegisteredSession } from './sessionsRegistry';
 import { claudeCost, claudeFilesBy, codexTokens, uniqueSessions } from './taskCost';
 
 // Uso por funcionário (ver shared/staffUsage.ts). Cada conversa vem de um dos dois motores:
-// - Claude: transcripts principal e de subagents (CostIndex), tokens e chamadas somados.
-// - Codex: rollouts do thread (registro do Club), tokens e chamadas; screenshots e a conversa dos subagents ficam como ausentes.
+// - Claude: transcripts principal e de subagents (CostIndex). O total soma os dois; `tokensBy`/`callsBy` separam (o subagent tem `agentType`).
+// - Codex: rollout do thread principal (registro do Club), que é a origem `main`; a conversa dos subagents não é lida: `subagents` fica null
+//   e a ausência vai em `missingCodes`. Screenshots também ficam ausentes.
 // Dono de cada conversa: a ficha que a tem (`StaffProfile.sessions`); sem ficha, o `staffId` da tarefa. A tarefa é a
 // que lista a conversa em `Task.sessions`. Nada aqui lê texto de conversa: só contagens e rótulos curtos.
 
@@ -27,11 +38,23 @@ export interface StaffUsageInput {
   now?: Date;
 }
 
-const NO_TRANSCRIPT = 'sem transcript conhecido (conversa apagada ou ainda não lida)';
-const NO_ROLLOUT = 'sem rollout legível: tokens e chamadas indisponíveis';
-const NO_THREAD = 'thread do Codex não registrado: tokens e chamadas indisponíveis';
-const CODEX_NO_SHOTS = 'screenshots não contados no Codex';
-const CODEX_NO_SUBAGENTS = 'subagents do Codex: só a chamada spawn_agent; a conversa do subagent não entra';
+/** Texto de cada ausência (o que a tela mostra hoje). O código estável vai junto, em `missingCodes`. */
+const MISSING_TEXT: Record<UsageMissingCode, string> = {
+  no_transcript: 'sem transcript conhecido (conversa apagada ou ainda não lida)',
+  no_rollout: 'sem rollout legível: tokens e chamadas indisponíveis',
+  no_thread: 'thread do Codex não registrado: tokens e chamadas indisponíveis',
+  codex_no_screenshots: 'screenshots não contados no Codex',
+  codex_no_subagents: 'subagents do Codex: só a chamada spawn_agent; a conversa do subagent não entra',
+};
+
+const withMissing = (codes: UsageMissingCode[]) => ({ missingCodes: codes, missing: codes.map((c) => MISSING_TEXT[c]) });
+
+const noData = (): Pick<UsageSession, 'tokens' | 'calls' | 'tokensBy' | 'callsBy'> => ({
+  tokens: null,
+  calls: null,
+  tokensBy: { main: null, subagents: null },
+  callsBy: { main: null, subagents: null },
+});
 
 interface Owner {
   sessionId: string;
@@ -82,25 +105,41 @@ function callsOfFiles(files: FileCost[]): UsageCalls {
   return out;
 }
 
+/** Claude: principal e subagents separados pelo `agentType` (só o subagent o tem). Sem subagent, a origem é zero, não null: o principal existe. */
+function claudeOrigins(files: FileCost[]): Pick<UsageSession, 'tokensBy' | 'callsBy'> {
+  const main = files.filter((f) => !f.agentType);
+  const subs = files.filter((f) => f.agentType);
+  return {
+    tokensBy: { main: main.length ? claudeCost(main).tokens : null, subagents: claudeCost(subs).tokens ?? zeroTokens() },
+    callsBy: { main: main.length ? callsOfFiles(main) : null, subagents: callsOfFiles(subs) },
+  };
+}
+
 async function nodeOf(input: StaffUsageInput, o: Owner, claudeFiles: (id: string) => FileCost[]): Promise<UsageSession> {
   const engine: Engine = input.registry.get(o.sessionId)?.engine ?? o.engine ?? 'claude';
   const base = { sessionId: o.sessionId, engine, staffId: o.staffId, taskId: o.taskId, role: o.role };
   if (engine === 'claude') {
     const files = claudeFiles(o.sessionId);
-    if (files.length === 0) return { ...base, tokens: null, calls: null, missing: [NO_TRANSCRIPT] };
-    return { ...base, tokens: claudeCost(files).tokens, calls: callsOfFiles(files), missing: [] };
+    if (files.length === 0) return { ...base, ...noData(), ...withMissing(['no_transcript']) };
+    return { ...base, tokens: claudeCost(files).tokens, calls: callsOfFiles(files), ...claudeOrigins(files), ...withMissing([]) };
   }
   const threadId = input.registry.get(o.sessionId)?.threadId;
-  if (!threadId) return { ...base, tokens: null, calls: null, missing: [NO_THREAD, CODEX_NO_SHOTS, CODEX_NO_SUBAGENTS] };
+  if (!threadId) return { ...base, ...noData(), ...withMissing(['no_thread', 'codex_no_screenshots', 'codex_no_subagents']) };
   const [usage, calls] = await Promise.all([
     input.codexUsage(threadId).catch((): null => null),
     input.codexCalls(threadId).catch((): null => null),
   ]);
+  // O rollout do thread é a conversa principal; os subagents são outros threads, que não são lidos (ausência explícita).
+  const tokens = usage ? codexTokens(usage) : null;
+  const callsMain = calls ? { tools: calls.tools, agents: calls.agents, screenshots: null } : null;
+  const codes: UsageMissingCode[] = usage || calls ? [] : ['no_rollout'];
   return {
     ...base,
-    tokens: usage ? codexTokens(usage) : null,
-    calls: calls ? { tools: calls.tools, agents: calls.agents, screenshots: null } : null,
-    missing: [...(usage || calls ? [] : [NO_ROLLOUT]), CODEX_NO_SHOTS, CODEX_NO_SUBAGENTS],
+    tokens,
+    calls: callsMain,
+    tokensBy: { main: tokens, subagents: null },
+    callsBy: { main: callsMain, subagents: null },
+    ...withMissing([...codes, 'codex_no_screenshots', 'codex_no_subagents']),
   };
 }
 
@@ -114,9 +153,11 @@ async function nodesOf(input: StaffUsageInput, keep: (o: Owner) => boolean = () 
   return out.sort((a, b) => (a.taskId ?? '￿').localeCompare(b.taskId ?? '￿') || a.sessionId.localeCompare(b.sessionId));
 }
 
+const zeroTokens = (): TaskTokens => ({ input: 0, cacheRead: 0, cacheWrite: 0, output: 0 });
+
 function sumTokens(list: TaskTokens[]): TaskTokens | null {
   if (list.length === 0) return null;
-  const t: TaskTokens = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+  const t = zeroTokens();
   for (const x of list) {
     t.input += x.input;
     t.cacheRead += x.cacheRead;
@@ -154,6 +195,18 @@ function averageOf(tokens: TaskTokens[], calls: UsageCalls[]): UsageAverage | nu
   };
 }
 
+/** Soma cada origem por separado (principal com principal, subagents com subagents); sem dado numa origem, null. */
+function originSum<T>(list: UsageOrigin<T>[], sum: (xs: T[]) => T | null): UsageOrigin<T> {
+  const of = (k: keyof UsageOrigin<T>) =>
+    sum(
+      list.flatMap((o) => {
+        const v = o[k];
+        return v ? [v] : [];
+      }),
+    );
+  return { main: of('main'), subagents: of('subagents') };
+}
+
 function totalsOf(nodes: UsageSession[]): UsageTotals {
   const tokens = nodes.flatMap((n) => (n.tokens ? [n.tokens] : []));
   const calls = nodes.flatMap((n) => (n.calls ? [n.calls] : []));
@@ -163,8 +216,11 @@ function totalsOf(nodes: UsageSession[]): UsageTotals {
     withData,
     tokens: sumTokens(tokens),
     calls: sumCalls(calls),
+    tokensBy: originSum(nodes.map((n) => n.tokensBy), sumTokens),
+    callsBy: originSum(nodes.map((n) => n.callsBy), sumCalls),
     average: withData > 0 ? averageOf(tokens, calls) : null,
     missing: [...new Set(nodes.flatMap((n) => n.missing))],
+    missingCodes: [...new Set(nodes.flatMap((n) => n.missingCodes))],
   };
 }
 
@@ -182,7 +238,15 @@ function taskRowsOf(tasks: Task[], nodes: UsageSession[]): TaskUsageRow[] {
     const list = byTask.get(t.id);
     if (!list) continue;
     const tot = totalsOf(list);
-    rows.push({ taskId: t.id, title: t.title, sessions: list.length, tokens: tot.tokens, calls: tot.calls });
+    rows.push({
+      taskId: t.id,
+      title: t.title,
+      sessions: list.length,
+      tokens: tot.tokens,
+      calls: tot.calls,
+      tokensBy: tot.tokensBy,
+      callsBy: tot.callsBy,
+    });
   }
   return rows;
 }
