@@ -101,6 +101,7 @@ import { openProjectTerminalRoute } from './openProjectTerminal';
 import { actingStaff, requesterSessionOf, SANDBOX_HOST, SessionTokens, type Caller } from './callers';
 import { isUnverifiedOrigin, staffOrigin, type OriginDeps } from './chat/origin';
 import { RequesterAskLimiter } from './chat/requesterAsk';
+import { mayUseSession, ReplyLedger, SESSION_REFUSAL, SESSION_ROUTES, type SessionRoute } from './chat/reach';
 import { gate, refusalLine } from './gate';
 import { sessionAllowed, sessionInProject, type SessionScopeDeps } from './sessionScope';
 import { EXTENSION_DIR, EXTENSION_ID } from './extension/identity';
@@ -141,7 +142,7 @@ import { ResourceGate } from './resourceGate';
 import { ShowcaseBusyError, ShowcaseRefusedError, ShowcaseRunner, spawnClaudeProcess } from './showcaseRunner';
 import { pathKey, worktreeParent } from './adapters/claude/paths';
 import { codexSession, rolloutStat, rolloutUpdatedAt } from './adapters/codex/rollout';
-import { readSessionRegistry, REGISTRY_FILE } from './sessionsRegistry';
+import { getRegisteredSession, readSessionRegistry, REGISTRY_FILE } from './sessionsRegistry';
 import { TitleService } from './titles/generator';
 import { codexUsageOf } from './adapters/codex/usage';
 import { codexCallsOf } from './adapters/codex/calls';
@@ -278,6 +279,8 @@ const SANDBOX_URL = `http://${SANDBOX_HOST}:${PORT}`;
 /** O servidor ficou de pé em 127.0.0.2? `up` falso: o Codex roda sem rede (a conversa avisa). */
 const sandboxListener: { up: boolean; error: string | null } = { up: false, error: null };
 const requesterAskLimiter = new RequesterAskLimiter();
+/** Quem mandou a cada conversa com o carimbo: a conversa que recebeu pode responder a ele (ver server/chat/reach.ts). */
+const replyLedger = new ReplyLedger();
 /** Mensagens de funcionários por conversa de destino (em memória): o freio contra laço, ver sendRate.ts. */
 const staffSendRate = new StaffSendRate();
 /** Token de cada conversa (Claude e Codex): `MYCO_TOKEN` no ambiente; quem chama a API é o dono dele. */
@@ -888,6 +891,10 @@ const directFallback = new DirectFallback({
     await autoContinue.cancel(sessionId, 'fallback');
     await turnRetries.cancel(sessionId, 'fallback');
   },
+  registeredEngine: async (sessionId) => (await getRegisteredSession(sessionId, REGISTRY_FILE).catch(() => null))?.engine ?? null,
+  codexBlocked: () => staff.codexBlocked(),
+  isTaskConversation: (sessionId) => tasks.isTaskConversation(sessionId),
+  checkUsage: (projectId, staffId) => staff.checkUsage(projectId, { staffId, engine: 'claude' }),
   send: (projectId, sessionId, staffId, text, priority, images, files, override) =>
     chats.send(projectId, sessionId, staffId, platformTaskText(text), priority, images, files, false, undefined, override),
   log: (line) => console.log(`[chat] ${line}`),
@@ -1152,11 +1159,29 @@ function actorOf(caller: Caller | null, declared: string | undefined): string | 
   return who.staffId;
 }
 
-/** A sandbox do Codex só fala com a própria conversa e com as de quem reporta a ela. */
-async function checkReach(caller: Caller | null, projectId: string, target: { sessionId: string | null; staffId: string | null }): Promise<void> {
-  if (caller?.sandbox && !(await staff.mayReach(projectId, caller, target))) {
-    throw new Forbidden('a sandbox do Codex só fala com a própria conversa e com as de quem reporta a você');
-  }
+/**
+ * Quem chama com token (a sandbox do Codex ou o funcionário pela API) só age na conversa dele e nas que a relação dá (server/chat/reach.ts). Sem
+ * token (a tela), não confere aqui: ela já manda o projeto certo.
+ */
+async function checkReach(
+  caller: Caller | null,
+  projectId: string,
+  target: { sessionId: string | null; staffId: string | null },
+  route: SessionRoute,
+): Promise<void> {
+  if (!caller) return;
+  const ok = await mayUseSession(route, caller, target, projectId, replyLedger, {
+    staff: async () => {
+      const dir = await projectPathOf(projectId);
+      if (!dir) return [];
+      return (await listProjectStaff(dir, projectId)).map((s) => ({ id: s.id, reportsTo: s.reportsTo, sessions: s.sessions.map((x) => x.id) }));
+    },
+    tasks: async () => {
+      const dir = await projectPathOf(projectId);
+      return dir ? readTasks(dir) : [];
+    },
+  });
+  if (!ok) throw new Forbidden(SESSION_REFUSAL[SESSION_ROUTES[route]]);
 }
 
 /**
@@ -1481,6 +1506,7 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     new RegExp(`^/api/projects/${ID}/chat/${ID}$`),
     async ({ params: [pid, sid], url, caller }) => {
       await assertSessionOf(caller, 'GET', url, pid!, sid!);
+      await checkReach(caller, pid!, { sessionId: sid!, staffId: null }, 'chat/get');
       return { ...(await chats.snapshot(pid!, sid!)), held: await tasks.heldItems(sid!) };
     },
   ],
@@ -1506,7 +1532,7 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
         if (limit === 'attachments') throw new BadRequest('a dúvida para quem pediu a tarefa aceita só texto');
         if (limit === 'rate-limited') throw new RateLimited('aguarde um minuto antes de perguntar de novo a quem pediu a tarefa');
       } else {
-        await checkReach(caller, pid!, target);
+        await checkReach(caller, pid!, target, 'chat/send');
       }
       // Freio contra laço entre funcionários (ver sendRate.ts): o dono zera a janela da conversa; funcionário com token conta (429 na 21ª).
       const rateKey = sendTargetKey(pid!, b.sessionId, b.staffId);
@@ -1531,10 +1557,22 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
         const priority = b.priority ?? (await readConfig()).sendWhileBusy;
         return directFallback.switchOnLimit({ projectId: pid!, sessionId: b.sessionId, staffId: b.staffId!, text: b.text, priority, images: b.images, files: b.files, barred });
       }
+      // Conversa que abriu no Codex, com o Codex desligado, e a ficha no Claude: o dono pela tela segue numa conversa nova no Claude
+      // (ver directFallback.ts). Sem troca, o envio segue e a conversa dá o erro dela.
+      if (fromBrowser && b.sessionId && b.staffId) {
+        const priority = b.priority ?? (await readConfig()).sendWhileBusy;
+        const moved = await directFallback.switchOffEngine({ projectId: pid!, sessionId: b.sessionId, staffId: b.staffId, text: b.text, priority, images: b.images, files: b.files, force: b.force });
+        if (moved) return moved;
+      }
       // De outro funcionário, quem manda é o dono do token (nunca o corpo): o carimbo vai junto, também se a mensagem ficar guardada.
       const origin = fromBrowser ? undefined : await staffOrigin(originDeps, pid!, caller, b.staffId);
       // Dúvida ao gestor sem ficha de quem manda: não segue, porque o carimbo não teria quem mandou.
       if (requesterAsk && origin && isUnverifiedOrigin(origin)) throw new Forbidden('a dúvida ao gestor exige a ficha de quem pergunta');
+      // Quem recebe com o carimbo verificado pode responder a quem mandou, qualquer que seja a relação (ver server/chat/reach.ts). Grava depois da entrega.
+      const received = (recipient: string): string => {
+        if (caller?.staffId && origin && !isUnverifiedOrigin(origin)) replyLedger.remember(pid!, recipient, caller.sessionId, caller.staffId);
+        return recipient;
+      };
       // Usage/profile reads above await; recheck immediately before sending so a task closed meanwhile loses this route.
       if (requesterAsk && !(await tasks.mayAskRequester(pid!, caller, target))) {
         throw new Forbidden('a tarefa que autorizava a dúvida já não está ativa');
@@ -1547,7 +1585,7 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
         // Você (navegador) respondendo a uma pergunta dele: guardada, ela sai da caixa na hora (a de outro funcionário não responde por você).
         // Fora do navegador a mensagem é de outro funcionário (`auto`): com o projeto pausado ela espera ser retomado; a sua, do navegador, nunca espera por isso.
         const held = await tasks.hold(b.sessionId, { text: b.text, images: b.images, origin, ...(fromBrowser ? { byOwner: true as const } : { auto: true as const }) });
-        if (held) return { sessionId: b.sessionId, held };
+        if (held) return { sessionId: received(b.sessionId), held };
       }
       const priority = requesterAsk ? 'next' : b.priority ?? (await readConfig()).sendWhileBusy;
       try {
@@ -1556,7 +1594,7 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
         const sessionId = fromBrowser
           ? await chats.sendFromUser(pid!, b.sessionId, b.staffId, b.text, priority, b.images, b.files)
           : await chats.send(pid!, b.sessionId, b.staffId, b.text, priority, b.images, b.files, true, origin);
-        return { sessionId };
+        return { sessionId: received(sessionId) };
       } catch (err) {
         releaseAsk?.();
         throw err;
@@ -1580,7 +1618,7 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     new RegExp(`^/api/projects/${ID}/chat/${ID}/wake$`),
     async ({ params: [pid, sid], body, caller }) => {
       const b = parse(WakeBody, body);
-      await checkReach(caller, pid!, { sessionId: sid!, staffId: null });
+      await checkReach(caller, pid!, { sessionId: sid!, staffId: null }, 'chat/wake');
       const done = await chats.scheduleWake(pid!, sid!, b).catch((err) => {
         throw err instanceof WakeStreakError ? new BadRequest(err.message) : err;
       });
@@ -1592,7 +1630,7 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     'POST',
     new RegExp(`^/api/projects/${ID}/chat/${ID}/wake/cancel$`),
     async ({ params: [pid, sid], caller }) => {
-      await checkReach(caller, pid!, { sessionId: sid!, staffId: null });
+      await checkReach(caller, pid!, { sessionId: sid!, staffId: null }, 'chat/wake');
       const done = await chats.cancelWake(pid!, sid!, 'staff');
       return done === null ? null : { ok: done };
     },
@@ -1650,6 +1688,7 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     new RegExp(`^/api/projects/${ID}/chat/${ID}/changes$`),
     async ({ params: [pid, sid], url, caller }) => {
       await assertSessionOf(caller, 'GET', url, pid!, sid!);
+      await checkReach(caller, pid!, { sessionId: sid!, staffId: null }, 'chat/changes');
       const { dir, place } = await chatPlace(pid!, url.searchParams.get('staffId'));
       if (place.where === 'worktree') return { ...(await readCode(dir, place)), scope: 'worktree', touched: [] };
       const touched = await touchedFiles(await findTranscript(defaultTranscripts, pid!, sid!), place.path);
@@ -1720,6 +1759,7 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     new RegExp(`^/api/projects/${ID}/chat/${ID}/mcp$`),
     async ({ params: [pid, sid], url, caller }) => {
       await assertSessionOf(caller, 'GET', url, pid!, sid!);
+      await checkReach(caller, pid!, { sessionId: sid!, staffId: null }, 'chat/mcp');
       return chats.mcp(pid!, sid!, url.searchParams.get('staffId'));
     },
   ],
