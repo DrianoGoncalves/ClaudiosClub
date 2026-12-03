@@ -49,6 +49,7 @@ import { appendRun, newRunId, readRuns, type RunOutcome, type RunTrigger, type T
 import { hashSkillFolders } from './skillLibrary';
 import { convertSkills, knownNamesOf, planSkills, type SkillSource } from './skillAccess';
 import { StageTimer } from './stageTimer';
+import { ReviewerDrop, claudeForCodexReviewer, doubtClock } from './reviewerDrop';
 
 // Tarefas por projeto: `<projeto>/.myco/tasks.json`, ao lado das fichas. Cada tarefa vai para um
 // funcionário; ao começar, abre uma conversa nova com a descrição. Ela anda sozinha:
@@ -762,6 +763,35 @@ export class TaskService {
 
   constructor(private readonly deps: TaskServiceDeps) {}
 
+  /** Revisor do Codex que caiu: a dúvida e a revisão passam ao mesmo revisor no Claude (ver server/reviewerDrop.ts). */
+  private readonly drop = new ReviewerDrop({
+    fresh: (projectId, taskId) => this.fresh(projectId, taskId),
+    change: (projectId, taskId, fn) => this.change(projectId, taskId, fn),
+    profile: (projectId, staffId) => this.deps.readProfile(projectId, staffId).catch(() => null),
+    noted,
+    liveReview,
+    turnCap: (sessionId) => this.deps.turnCap?.(sessionId) ?? null,
+    settleRetry: async (sessionId) => void (await this.deps.settleRetry?.(sessionId)),
+    // A antiga deixa de ser da tarefa antes de parar (o que chegar dela não mexe na tarefa), como na troca da conversa perdida (`replaceLost`).
+    retire: async (sessionId) => {
+      this.retired.add(sessionId);
+      this.bySession.delete(sessionId);
+      await this.silenceSession(sessionId, 'A conversa foi passada ao Claude: não responda por aqui.');
+    },
+    sendQuestion: async (projectId, taskId, qid) => void (await this.sendDoubt(projectId, taskId, qid)),
+    reopenReview: async (projectId, task, review, override, fromSession) => {
+      try {
+        await this.requestReview(projectId, task.id, review.staffId, false, { delivery: { at: task.delivery?.at ?? null }, drop: { override, fromSession } });
+      } catch (err) {
+        if (err instanceof TaskConflictError) return 'stale';
+        throw err;
+      }
+      this.retired.add(fromSession);
+      await this.silenceSession(fromSession, 'A revisão foi passada ao Claude: não responda por aqui.');
+      return 'opened';
+    },
+  });
+
   /** A conta é conferida antes do próximo trabalho e o desfecho é recuperável se o quadro falhar depois de gravá-la. */
   private async checkTaskBudget(projectId: string, taskId: string, usage?: TaskBudgetUsage, liveMs?: (epoch: number) => number): Promise<string | undefined> {
     const budgets = this.deps.budgets;
@@ -951,6 +981,16 @@ export class TaskService {
           const override = reviewer && claudeForCodexReviewer(reviewer);
           if (override) {
             this.deps.setOverride?.(t.review.sessionId, override);
+            n++;
+          }
+        }
+        // O mesmo para a dúvida ao revisor passada ao Claude (`question.ranOn`) e ainda sem resposta: a conversa dela é do Claude.
+        const q = t.question;
+        if (q?.ranOn && q.managerSession && q.status !== 'answered' && !isClosed(t)) {
+          const reviewer = q.reviewerId ? await this.deps.readProfile(projectId, q.reviewerId).catch(() => null) : null;
+          const override = reviewer && claudeForCodexReviewer(reviewer);
+          if (override) {
+            this.deps.setOverride?.(q.managerSession, override);
             n++;
           }
         }
@@ -3020,7 +3060,14 @@ export class TaskService {
     // O veredito do revisor no Codex: quem chama `onTurnDone` é o `TurnWatcher`, que só lê o status das sessões do Claude (~/.claude/sessions), então o fim
     // de turno do Codex (`turn.completed` → `onIdle('turn')`) é o único aviso que existe. No Claude o vigia já avisa: ler aqui também leria o mesmo
     // turno duas vezes. Falha daqui não segura o resto (a fila do revisor); o `chaseReviews` refaz o que faltar.
-    if (reason === 'turn' && engine === 'codex') {
+    // Antes dele: dúvida ou revisão do revisor do Codex cuja conversa caiu e a retomada se esgotou passa ao mesmo revisor no Claude (o tick refaz o que faltar, ver `ReviewerDrop.sweep`), e o turno
+    // que caiu não vira "revisão respondida".
+    let dropped = false;
+    if (engine === 'codex') {
+      const where = await this.where(sessionId);
+      if (where) await this.safely(async () => void (dropped = await this.drop.onEnded(where, sessionId)));
+    }
+    if (reason === 'turn' && engine === 'codex' && !dropped) {
       await this.safely(() => this.onReviewTurn(sessionId));
       await this.safely(() => this.onPlanTurn(sessionId));
       await this.safely(() => this.onContestTurn(sessionId));
@@ -3043,6 +3090,7 @@ export class TaskService {
       // deixa passar (o seu ajuste guardado). A retomada das órfãs e o prazo do segundo plano ficam para quando ele for retomado, e a rodada que o retoma pega tudo na ordem de
       // sempre. Sem a leitura da pausa (arquivo ilegível), vale como pausado.
       const paused = await this.paused(projectId).catch(() => true);
+      await this.safely(() => this.drop.sweep(projectId, tasks, now));
       await this.safely(() => this.escalateDoubts(projectId, tasks, now));
       await this.safely(() => this.retryDoubts(projectId, tasks, now));
       await this.safely(() => this.retryCancelRequests(projectId, tasks, now));
@@ -3101,7 +3149,7 @@ export class TaskService {
   private async escalateDoubts(projectId: string, tasks: Task[], now: Date): Promise<void> {
     for (const t of tasks) {
       const q = t.question;
-      if (isClosed(t) || q?.status !== 'open' || now.getTime() - Date.parse(q.askedAt) <= ESCALATE_AFTER_MS) continue;
+      if (isClosed(t) || q?.status !== 'open' || now.getTime() - Date.parse(doubtClock(q)) <= ESCALATE_AFTER_MS) continue;
       await this.change(projectId, t.id, (x) =>
         x.question?.status === 'open' && x.question.id === q.id
           ? noted({ ...x, question: { ...x.question, status: 'escalated', escalatedAt: now.toISOString() } }, 'dúvida sem resposta do gestor no prazo: vai para você')
@@ -4277,17 +4325,18 @@ export class TaskService {
    * O diff do pedido é só dos arquivos da tarefa (`changedFiles`), com a marca dos que outra tarefa aberta também alterou: no projeto
    * compartilhado o `git diff HEAD` inteiro traria hunks alheios. Sem `changedFiles`, o diff é o inteiro e o pedido avisa. Não há baseline
    * por tarefa: mudança sem commit que já estava no arquivo antes de a tarefa começar não é separada.
+   * `drop` (só `ReviewerDrop`): a revisão do Codex que caiu (`fromSession`) passa ao mesmo revisor no Claude (`override`), na MESMA entrega: só vale se ela ainda é a revisão atual e sem veredito, e o pedido não conta rodada.
    * `delivery` (só o caminho automático, ver `autoReview`): `at` da entrega que motivou o pedido. Ao gravar, a tarefa tem de continuar em
    * "revisão" e nessa entrega; se mudou enquanto a conversa do revisor abria (cancelada, aprovada, nova entrega), é conflito e nada é gravado.
    */
-  async requestReview(projectId: string, taskId: string, reviewerId: string, force = false, opts: { assign?: boolean; delivery?: { at: string | null } } = {}): Promise<Task | null> {
+  async requestReview(projectId: string, taskId: string, reviewerId: string, force = false, opts: { assign?: boolean; delivery?: { at: string | null }; drop?: { override: EngineOverride; fromSession: string } } = {}): Promise<Task | null> {
     const { dir, task, profile } = await this.context(projectId, taskId);
     if (task.status === 'cancelled') throw new TaskConflictError('a tarefa foi cancelada: reabra antes de pedir revisão');
     if (task.proofWait) throw new TaskConflictError(`a entrega está aguardando as provas (tsc e testes relacionados): ${task.proofWait.reason}. A revisão só é pedida com as provas rodadas; o Claudio’s Club as repete sozinho`);
     if (reviewerId === task.staffId) throw new TaskError('a revisão precisa ser de outro funcionário');
     const reviewer = await this.staffOrThrow(projectId, reviewerId);
     // Revisor que roda no Codex, com o Codex desligado nas configurações: a revisão abre com ele (a mesma pessoa) no Claude, só leitura (`reviewOnly` abaixo), nesta mesma entrega.
-    const onClaude = await this.codexOffOverride(reviewer);
+    const onClaude = opts.drop?.override ?? (await this.codexOffOverride(reviewer));
     const place = await locateTaskCode(dir, task, !!profile?.worktree).catch(() => null);
     // O projeto é de todos: o que está sem commit mistura as tarefas abertas, então o diff é só dos arquivos desta (`changedFiles`, ver `noteTaskEdit`).
     // Sem a lista (edição só por shell não é detectada), segue o diff inteiro, dito no pedido.
@@ -4369,13 +4418,15 @@ export class TaskService {
         // Cancelada enquanto a conversa do revisor abria: ela não volta para "revisão" (um APROVADO depois a levaria a pronto).
         if (t.status === 'cancelled') throw new TaskConflictError('a tarefa foi cancelada: reabra antes de pedir revisão');
         if (opts.delivery && !onDelivery(t, opts.delivery.at)) throw new TaskConflictError('a tarefa mudou desde a entrega: a revisão automática não vale mais');
+        if (opts.drop && (liveReview(t)?.sessionId !== opts.drop.fromSession || liveReview(t)?.verdict)) throw new TaskConflictError('a revisão que caiu já não é a da tarefa: nada a passar ao Claude');
         // Delegar (pelo quadro, `assign`) uma tarefa parada no limite de revisões, a outro revisor ou de novo ao mesmo: as rodadas zeram e esta revisão é a 1ª do revisor (ver `withReviewHandoff`).
         // Conferido na vez da gravação, antes de o pedido trocar a revisão da tarefa. Fora do limite, as rodadas ficam como estão.
         const base = prevName !== null && reviewCapped(t) ? withReviewHandoff(t, prevName, reviewer.name, 1) : t;
         // O motor usado fica no card (a sessão e `review.ranOn`, com o commit da entrega) e no histórico: a revisão no Claude é de quem é do Codex, e não pode passar por revisão do Codex.
         const sha = deliveredAt(t);
-        const ranOn = onClaude ? { ranOn: { engine: 'claude' as const, why: 'codex-off' as const, sha } } : {};
-        const note = onClaude ? `revisão pedida a ${reviewer.name} no Claude (o Codex está desligado nas configurações)${sha ? `, entrega ${sha.slice(0, 7)}` : ''}` : `revisão pedida a ${reviewer.name}`;
+        const ranOn = onClaude ? { ranOn: { engine: 'claude' as const, why: opts.drop ? ('codex-dropped' as const) : ('codex-off' as const), sha, ...(opts.drop && { fromSession: opts.drop.fromSession, at }) } } : {};
+        const why = opts.drop ? 'a conversa dele no Codex caiu e a retomada se esgotou' : 'o Codex está desligado nas configurações';
+        const note = onClaude ? `revisão pedida a ${reviewer.name} no Claude (${why})${sha ? `, entrega ${sha.slice(0, 7)}` : ''}` : `revisão pedida a ${reviewer.name}`;
         const asked = moved({ ...base, review: { staffId: reviewer.id, sessionId, at, ...ranOn }, reviewRetry: undefined, ...(opts.assign && { reviewerId: reviewer.id }) }, 'review', 'auto', note);
         // A tarefa já está em "revisão" no pedido automático (`moved` não anota quem não muda de coluna): a revisão no Claude fica dita no histórico do mesmo jeito.
         return withSession(onClaude && base.status === 'review' ? noted(asked, note) : asked, { id: sessionId, role: 'review', staffId: reviewer.id, engine: onClaude ? 'claude' : reviewer.engine === 'codex' ? 'codex' : 'claude', at });
@@ -4749,10 +4800,13 @@ export class TaskService {
     return this.sendDoubt(projectId, t.id, q.id);
   }
 
-  /** O gestor responde pelo endereço do motor da ficha dele: o Codex roda na sandbox, que não alcança 127.0.0.1. */
-  private async doubtRoute(projectId: string, manager: string): Promise<{ engine: Engine; apiUrl: string | undefined; known: boolean }> {
+  /**
+   * O gestor responde pelo endereço do motor em que a conversa dele roda: o da ficha, ou o de `override` (dúvida ao revisor do Codex passada ao Claude, ver `ranOn`). O Codex roda na sandbox,
+   * que não alcança 127.0.0.1; o Claude usa o endereço normal.
+   */
+  private async doubtRoute(projectId: string, manager: string, override?: EngineOverride | null): Promise<{ engine: Engine; apiUrl: string | undefined; known: boolean }> {
     const profile = await this.deps.readProfile(projectId, manager);
-    const engine: Engine = profile?.engine ?? 'claude';
+    const engine: Engine = override?.engine ?? profile?.engine ?? 'claude';
     return { engine, apiUrl: engine === 'codex' ? this.deps.sandboxApiUrl : this.deps.apiUrl, known: !!profile };
   }
 
@@ -4772,18 +4826,22 @@ export class TaskService {
       if (!t || !manager || isClosed(t) || !q || q.id !== qid || q.status === 'answered' || q.managerSession) return false;
       if (q.pending?.attempts && await this.checkTaskBudget(projectId, taskId, 'retries')) return false;
       try {
-        const { engine, apiUrl, known } = await this.doubtRoute(projectId, manager);
+        // Dúvida ao revisor do Codex passada ao Claude (`ranOn`): o mesmo revisor, no Claude e só leitura. Ficha que já não é do Codex (mudou depois): o motor da ficha.
+        const reviewer = q.ranOn ? await this.deps.readProfile(projectId, manager).catch(() => null) : null;
+        const override = (reviewer && claudeForCodexReviewer(reviewer)) || undefined;
+        const { engine, apiUrl, known } = await this.doubtRoute(projectId, manager, override);
         if (!known) throw new PermanentError(q.to === 'reviewer' ? 'o revisor não está mais na equipe' : 'o gestor não está mais na equipe');
         if (!apiUrl) throw new PermanentError('sem endereço da API o gestor não tem como responder');
         const who = (t.staffId ? await this.deps.readProfile(projectId, t.staffId) : null)?.name ?? 'O funcionário';
         // A dúvida ao revisor abre a conversa dele só para responder (sem edição de arquivo, como a da revisão) e leva os 🔴 da reprovação.
         const toReviewer = q.to === 'reviewer';
-        const managerSession = await this.sendTaskConversation(projectId, taskId, manager, toReviewer ? reviewerDoubtText(apiUrl, projectId, t, who, q) : doubtText(apiUrl, projectId, t, who, q), false, undefined, toReviewer ? true : undefined);
+        const managerSession = await this.sendTaskConversation(projectId, taskId, manager, toReviewer ? reviewerDoubtText(apiUrl, projectId, t, who, q) : doubtText(apiUrl, projectId, t, who, q), false, override, toReviewer ? true : undefined);
         this.bySession.set(managerSession, { projectId, taskId, role: 'question' });
         await this.change(projectId, taskId, (x) =>
           x.question?.id === qid && !x.question.managerSession
             ? withSession(
-                { ...x, questionCount: (x.questionCount ?? 0) + 1, question: { ...x.question, managerSession, pending: undefined } },
+                // A contagem sobe uma vez por dúvida: a troca para o Claude (`ranOn`) reenvia a mesma dúvida e não gasta outra das MAX_QUESTIONS.
+                { ...x, questionCount: (x.questionCount ?? 0) + (x.question.ranOn ? 0 : 1), question: { ...x.question, managerSession, pending: undefined } },
                 { id: managerSession, role: 'question', staffId: manager, engine, at: new Date().toISOString() },
               )
             : x,
@@ -9019,13 +9077,6 @@ function withReask(t: Task): Task {
   const r = t.review;
   if (t.status !== 'review' || !r || !t.reviewerId || t.reviewerId !== r.staffId || r.reasked) return t;
   return { ...t, review: { ...r, reaskAt: new Date(Date.now() + REASK_AFTER_MS).toISOString() } };
-}
-
-/** O Claude no lugar do Codex para o revisor de ficha do Codex (ver `codexOffOverride`): o secundário Claude da ficha, se ela tem um, senão o padrão do Claude (`model` vazio, que não vai à linha de comando). Null se a ficha não é do Codex. */
-function claudeForCodexReviewer(reviewer: StaffProfile): EngineOverride | null {
-  if (reviewer.engine !== 'codex') return null;
-  const sec = reviewer.fallback?.engine === 'claude' ? reviewer.fallback : null;
-  return { engine: 'claude', model: sec?.model ?? '', ...(sec?.effort && { effort: sec.effort }) };
 }
 
 /** A linha do histórico quando o limite de revisões automáticas acaba (ver `autoReview`); `n` é o limite de quando foi escrita. A decisão vai a quem pediu (`Task.capWait`). */

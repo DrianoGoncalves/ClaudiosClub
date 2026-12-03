@@ -1684,6 +1684,23 @@ export interface TaskQuestion {
    */
   to?: 'reviewer';
   reviewerId?: string;
+  /**
+   * Só na dúvida ao revisor do Codex cuja conversa caiu com a retomada esgotada: a dúvida foi passada ao MESMO revisor no Claude, uma vez (`why: 'codex-dropped'`, ver server/reviewerDrop.ts).
+   * Enquanto `managerSession` está vazio, o envio ao Claude ainda não chegou (o tick refaz, ver `pending`); a conversa antiga (`fromSession`) já não vale. Só o servidor grava.
+   */
+  ranOn?: ReviewerRanOn;
+}
+
+/**
+ * O motor em que a conversa do revisor roda quando não é o da ficha dele: o revisor do Codex abre no Claude, só leitura, no mesmo commit da entrega (`sha`). `codex-off`: o Codex está desligado
+ * nas configurações; `codex-dropped`: a conversa dele no Codex caiu e a retomada se esgotou (`fromSession` é a que caiu, `at` a hora da troca). A troca é uma só por dúvida ou revisão.
+ */
+export interface ReviewerRanOn {
+  engine: Engine;
+  why: 'codex-off' | 'codex-dropped';
+  sha: string | null;
+  fromSession?: string;
+  at?: string;
 }
 
 /** Um 🔴 da reprovação, de uma linha do bloco `[BLOQUEADORES]` do revisor (ver server/reviewBlockers.ts). `id` (R1, R2…) é o mesmo de uma rodada à outra enquanto o item segue aberto. */
@@ -1946,7 +1963,12 @@ export interface TaskHandoff {
    * O motor em que a conversa de revisão rodou, quando não foi o da ficha do revisor: o revisor do Codex com o Codex desligado nas configurações revisa no Claude (só leitura), no mesmo
    * commit da entrega (`sha`). Ausente = o motor da ficha.
    */
-  ranOn?: { engine: Engine; why: 'codex-off'; sha: string | null };
+  ranOn?: ReviewerRanOn;
+  /**
+   * A troca desta revisão para o Claude (conversa do Codex que caiu, ver `ReviewerRanOn`) tentou e não abriu: o tick tenta de novo com backoff até `ESCALATE_AFTER_MS` desde a primeira falha
+   * (`retry.firstAt`). Some quando a revisão do Claude abre (o pedido troca este registro por outro).
+   */
+  drop?: { fromSession: string; retry: RetryState };
 }
 
 /** Uma conversa que foi da tarefa: o trabalho, a revisão ou a dúvida ao gestor. `staffId` é quem conversa nela. */
