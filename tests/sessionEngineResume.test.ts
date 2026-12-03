@@ -103,11 +103,24 @@ describe('retomada no motor em que a sessão abriu', () => {
 
 describe('registro ilegível na retomada', () => {
   // Antes: a leitura que falhava (ex.: EPERM no Windows, enquanto o Club grava) virava "sem registro" e a retomada ia no motor da ficha: `--resume` de uma sessão do Codex no Claude.
-  it('sem ler o registro, a retomada erra (não abre no motor da ficha)', async () => {
+  it('registro com conteúdo inválido: a retomada segue a ficha, como antes do registro, e avisa no log', async () => {
     const broken = path.join(root, 'sessions-broken.json');
     await fs.writeFile(broken, '{ não é json');
-    const svc = service({ sessionsFile: broken });
-    const p = (await svc.hire('proj-id', { ...base, name: 'Resume Registro Ilegivel', model: 'sonnet' }, true))!.profile;
+    const logs: string[] = [];
+    const svc = service({ sessionsFile: broken, log: (line: string) => logs.push(line) });
+    const p = (await svc.hire('proj-id', { ...base, name: 'Resume Registro Invalido', model: 'sonnet' }, true))!.profile;
+    const sid = randomUUID();
+    const spawn = (await svc.chatSpawn('proj-id', sid, p.id))!;
+    expect(spawn.engine).toBeUndefined();
+    expect(optionOf(spawn.args, '--resume')).toBe(sid);
+    expect(logs.some((l) => l.includes('conteúdo inválido'))).toBe(true);
+  });
+
+  it('registro bloqueado (aqui, um diretório no lugar do arquivo): a retomada erra e não troca de motor', async () => {
+    const blocked = path.join(root, 'sessions-dir');
+    await fs.mkdir(blocked, { recursive: true });
+    const svc = service({ sessionsFile: blocked });
+    const p = (await svc.hire('proj-id', { ...base, name: 'Resume Registro Bloqueado', model: 'sonnet' }, true))!.profile;
     await expect(svc.chatSpawn('proj-id', randomUUID(), p.id)).rejects.toThrow('registro de conversas');
   });
 

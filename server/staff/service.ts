@@ -1415,9 +1415,9 @@ export class StaffService {
   }
 
   /**
-   * A entrada da conversa no registro (ver sessionsRegistry.ts), que diz em que motor ela abriu. Arquivo que não lê (o Windows bloqueia o arquivo por instantes enquanto o Club grava)
-   * é tentado de novo com espera crescente; se continuar sem ler, erra. Sem o registro o motor não se confirma, e a ficha não é palpite: o `--resume` no motor errado morre com "sem detalhe".
-   * Conversa sem entrada (anterior ao registro): null, e vale a ficha.
+   * A entrada da conversa no registro (ver sessionsRegistry.ts), que diz em que motor ela abriu. Arquivo bloqueado (o Windows prende o arquivo por instantes enquanto o Club grava) é tentado
+   * de novo com espera crescente; se continuar bloqueado, erra, sem trocar de motor. Conteúdo inválido (JSON, formato) não passa sozinho: segue a ficha, como antes do registro, com aviso no log.
+   * A tarefa não depende disto (ver `lostEngine` em tasks.ts). Conversa sem entrada (anterior ao registro): null, e vale a ficha.
    */
   private async registeredOf(sessionId: string, file: string): Promise<RegisteredSession | null> {
     for (let attempt = 1; ; attempt++) {
@@ -1425,7 +1425,12 @@ export class StaffService {
         return await getRegisteredSession(sessionId, file);
       } catch (err) {
         if (!(err instanceof RegistryReadError)) throw err;
-        if (attempt >= REGISTRY_READ_TRIES) throw new StaffError('não consegui ler o registro de conversas para retomar esta conversa: tente de novo em instantes');
+        if (!err.transient) {
+          const warn = this.opts.log ?? ((line: string) => console.warn(`[staff] ${line}`));
+          warn(`retomada de ${sessionId}: o registro de conversas tem conteúdo inválido (${err.message}); segue o motor da ficha`);
+          return null;
+        }
+        if (attempt >= REGISTRY_READ_TRIES) throw new StaffError('não consegui ler o registro de conversas (arquivo bloqueado) para retomar esta conversa: tente de novo em instantes');
         await new Promise((resolve) => setTimeout(resolve, 150 * 2 ** (attempt - 1) + Math.random() * 50));
       }
     }
