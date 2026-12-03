@@ -48,6 +48,32 @@ Pedir autorização informando bonus e onus antes de instalar alguma dependencia
 Quando uma doc conflitar com pedido, deve questionar o usuario e registrar a decisão.
 
 
+## Automação
+
+<!--
+O que a equipe faz sozinha e o que sempre espera o dono.
+O que não estiver em "Pode sozinho" nem for claramente parte dele: pergunte antes.
+-->
+
+Pode sozinho (desde que o pedido esteja claro; pedido vago → perguntas de contexto antes de começar, nunca supor):
+- criar, ordenar e passar tarefas entre funcionários; planejar e aprovar plano de tarefa que ele mesmo pediu
+- editar código e docs do repositório, rodar tsc, testes e build local
+- revisar, reprovar, devolver ajustes, aprovar e juntar o card na branch de trabalho quando provas, revisor e mescla estão verdes
+- commit local, push e PR em branch que não é `main`/`master`
+- registrar follow-up (quem decide se vira card segue a regra do follow-up)
+- gravar em "Lições da revisão" a regra que saiu de um 🔴, como o pedido de revisão orienta (única exceção à trava do guia abaixo)
+
+Nunca sozinho (pede ao dono, com bônus e ônus, e espera):
+- mesclar na `main`, publicar versão (tag, release) e qualquer deploy
+- `push --force`, reescrever histórico, apagar branch remota
+- instalar, trocar ou remover dependência
+- apagar dados, o quadro, conversas ou a memória de outro funcionário
+- ler, mover ou gravar segredos (`.env*`, chaves, `undefined/secrets/`)
+- gasto pago, publicidade ou serviço externo novo
+- mudar este guia (`SPEC.md`) fora de "Lições da revisão": propõe, o dono decide
+- reiniciar ou atualizar o Claudio's Club
+
+
 ## Glossário
 
 <!--
@@ -66,13 +92,16 @@ Ex.: 2026-11-06: SQLite, porque o cliente não tem servidor de banco.
 - 2026-11-25: projeto sigiloso usa funcionário exclusivo, mas isso é só recomendação e nada bloqueia. Trazer um funcionário existente avisa que a memória pessoal vai junto. A responsabilidade de reaproveitar o funcionário depois é do usuário.
 - 2026-11-25: estilo de comunicação trata do jeito de escrever no chat, e roteiro trata do jeito de trabalhar. "Ponytail" (código mínimo, inspirado em github.com/DietrichGebert/ponytail, MIT) é roteiro, com texto próprio e não o plugin original, porque assim vale igual no Claude e no Codex e não depende de terceiro. Atalho com limite conhecido leva o marcador `ponytail:` no comentário.
 - 2026-11-26: plataforma é desktop-first, com i18n em pt-br prioritário. O layout é pensado para desktop; o celular segue utilizável (responsivo), e a prova a 360 px só é exigida quando o critério de pronto pedir.
-- 
+- 2026-12-03: o fluxo roda sem intervenção do dono no que a seção "Automação" diz "Pode sozinho"; o que ela lista em "Nunca sozinho", ou não deixa claro, espera o dono. O histórico do card não é vetorizado: cada etapa deve gravar um resumo estruturado (decisão, motivo, itens reprovados) e o detalhe fica disponível sob demanda (a implementar: t-12e11e, t-4ce360, t-61ced7), porque o histórico de um card é pequeno e ordenado, e busca por semelhança perderia a ordem e exigiria modelo de embedding (dependência e carga na máquina).
+- 2026-12-03: prioridade entre projetos por peso (alta, média, baixa), que divide as vagas de conversa, a fila de testes e a cota dos motores; projeto baixo que espera demais sobe de nível (envelhecimento) e o dono pode marcar um card como urgente, que passa à frente. Nada interrompe um turno em andamento, e o esforço segue o peso do card, não o do projeto. Ainda não implementado (hoje só há prioridade por mensagem): o card entra depois que a parada de card com motivo e a integração visível do código fecharem.
 
 ## Dúvidas em aberto
 
 <!--
 O que ainda não foi decidido. Quando resolver, passe para Decisões.
 -->
+
+- 2026-12-03: ideias para depois, ainda sem card: permissão por funcionário (arquivos, comandos, MCP, servidores) com revisão forte em autenticação, banco e deploy, e cuidado com prompt injection de página ou issue; limite de carga da máquina inteira (testes, builds, conversas); matriz de paridade Claude × Codex com troca automática no limite de uso; backup e restauração do quadro pela tela; reprovação repetida vira proposta de lição para o dono aprovar; projeto novo em minutos (modelo de equipe, assistente do guia, Linux).
 
 ## Lições da revisão
 
