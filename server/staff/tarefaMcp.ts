@@ -8,14 +8,15 @@ import { ROOT } from '../root';
 // MCP de tarefa do Claudio’s Club: um servidor stdio (JSON-RPC por linha) que a conversa do Claude sobe para cancelar uma tarefa sem passar pelo terminal. O curl
 // para `.../tasks/<id>/cancel` é negado como "destrutivo" pelo classificador do modo auto (e vira pedido de permissão nos outros modos), e o card que todos
 // concordam em cancelar ficava preso. Este MCP é só OUTRO CAMINHO para as MESMAS rotas HTTP (`cancel`, `cancel-request`, `cancel-request/refuse` e `review-limit`,
-// a decisão de quem pediu quando a tarefa bate o limite de revisões automáticas, que também pode cancelar), com o
+// a decisão de quem pediu quando a tarefa bate o limite de revisões automáticas, que também pode cancelar; e `reviewer-forward`, o encaminhamento de quem pediu quando o revisor não responde: devolver,
+// pedir a outro ou passar ao usuário), com o
 // `MYCO_TOKEN` da própria conversa: quem decide é o servidor (token, quem pediu, responsável atual, pedido pending, coluna), e o erro dele (403, 409…) volta
 // como está. O MCP não escolhe quem é: o token sai do ambiente que o Club deu à conversa, nunca do modelo nem da linha de comando.
 //
 // Sem o SDK oficial de propósito (ver ftpMcp.ts): o protocolo usado é pequeno: initialize, ping, tools/list e tools/call.
 
 export { TAREFA_MCP_NAME };
-export const TAREFA_TOOLS = ['tarefa_cancelar', 'tarefa_pedir_cancelamento', 'tarefa_recusar_cancelamento', 'tarefa_decidir_limite'] as const;
+export const TAREFA_TOOLS = ['tarefa_cancelar', 'tarefa_pedir_cancelamento', 'tarefa_recusar_cancelamento', 'tarefa_decidir_limite', 'tarefa_encaminhar_revisor'] as const;
 export type TarefaTool = (typeof TAREFA_TOOLS)[number];
 
 const VERSION = '1.0.0';
@@ -41,6 +42,7 @@ const ROUTE: Record<TarefaTool, { path: string; what: string }> = {
   tarefa_pedir_cancelamento: { path: 'cancel-request', what: 'do pedido de cancelamento' },
   tarefa_recusar_cancelamento: { path: 'cancel-request/refuse', what: 'da recusa' },
   tarefa_decidir_limite: { path: 'review-limit', what: 'da decisão' },
+  tarefa_encaminhar_revisor: { path: 'reviewer-forward', what: 'do encaminhamento' },
 };
 
 /** As decisões do limite de revisões (`decisao`), o valor que a rota espera e o campo do texto que ela exige em cada uma. */
@@ -51,6 +53,11 @@ const LIMIT_DECISIONS = {
 } as const;
 type LimitDecision = keyof typeof LIMIT_DECISIONS;
 const isLimitDecision = (v: unknown): v is LimitDecision => typeof v === 'string' && Object.hasOwn(LIMIT_DECISIONS, v);
+
+/** As ações do encaminhamento do revisor sem resposta (`acao`) e o `action` que a rota espera: devolver ao mesmo revisor, pedir a `outro` (com `revisor`) ou `escalar` ao usuário (`motivo` opcional). */
+const FORWARD_ACTIONS = { devolver: 'again', outro: 'other', escalar: 'escalate' } as const;
+type ForwardAction = keyof typeof FORWARD_ACTIONS;
+const isForwardAction = (v: unknown): v is ForwardAction => typeof v === 'string' && Object.hasOwn(FORWARD_ACTIONS, v);
 
 export interface TarefaMcpOptions {
   /** Endereço do Claudio’s Club (http://127.0.0.1:<porta>): vem da linha de comando montada pelo Club. Só loopback: o token nunca sai da máquina. */
@@ -80,13 +87,14 @@ function apiBase(api: string): string {
 }
 
 /** O que a resposta de sucesso diz da tarefa, numa linha (nunca a tarefa inteira). */
-function summaryOf(tool: TarefaTool, id: string, body: unknown, decision?: LimitDecision): string {
+function summaryOf(tool: TarefaTool, id: string, body: unknown, decision?: LimitDecision, forward?: ForwardAction): string {
   const raw = body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
   const t = (raw.task && typeof raw.task === 'object' ? raw.task : raw) as { status?: unknown; cancelRequest?: { status?: unknown } };
   const status = typeof t.status === 'string' ? t.status : '?';
   const cr = typeof t.cancelRequest?.status === 'string' ? t.cancelRequest.status : null;
   const limit = { aceitar: 'limite de revisões: aceita com trade-off', reabrir: 'limite de revisões: reaberta com a sua instrução', cancelar: 'limite de revisões: cancelada' }[decision ?? 'cancelar'];
-  const head = { tarefa_cancelar: 'cancelada', tarefa_pedir_cancelamento: 'pedido de cancelamento enviado', tarefa_recusar_cancelamento: 'recusa gravada', tarefa_decidir_limite: limit }[tool];
+  const forwarded = { devolver: 'revisor sem resposta: devolvido ao mesmo revisor', outro: 'revisor sem resposta: passado a outro revisor', escalar: 'revisor sem resposta: passado ao usuário' }[forward ?? 'escalar'];
+  const head = { tarefa_cancelar: 'cancelada', tarefa_pedir_cancelamento: 'pedido de cancelamento enviado', tarefa_recusar_cancelamento: 'recusa gravada', tarefa_decidir_limite: limit, tarefa_encaminhar_revisor: forwarded }[tool];
   return `${head}: ${id} (status ${status}${cr ? `; pedido de cancelamento ${cr}` : ''})`;
 }
 
@@ -111,8 +119,15 @@ export function createTarefaMcp(opts: TarefaMcpOptions) {
     if (!SAFE_ID.test(id) || id.length > 40) throw new TarefaError('informe o id da tarefa (`tarefa`, o id que o aviso mostra, como t-1a2b3c)');
     // O limite de revisões leva a decisão e o texto que ela pede (`LIMIT_DECISIONS`); as outras três levam só o motivo.
     let decision: LimitDecision | undefined;
+    let forward: ForwardAction | undefined;
     let payload: Record<string, string>;
-    if (tool === 'tarefa_decidir_limite') {
+    if (tool === 'tarefa_encaminhar_revisor') {
+      if (!isForwardAction(args.acao)) throw new TarefaError('informe a ação (`acao`: devolver, outro ou escalar)');
+      forward = args.acao;
+      payload = { action: FORWARD_ACTIONS[forward] };
+      if (forward === 'outro') payload.reviewerId = textOf(args.revisor, 'revisor', 'o id do outro revisor');
+      else if (forward === 'escalar' && args.motivo !== undefined && args.motivo !== '') payload.reason = textOf(args.motivo, 'motivo', 'o motivo');
+    } else if (tool === 'tarefa_decidir_limite') {
       if (!isLimitDecision(args.decisao)) throw new TarefaError('informe a decisão (`decisao`: aceitar, reabrir ou cancelar)');
       decision = args.decisao;
       const d = LIMIT_DECISIONS[decision];
@@ -147,7 +162,7 @@ export function createTarefaMcp(opts: TarefaMcpOptions) {
       } catch {
         // resposta que não é JSON: só o status vale
       }
-      if (res.ok) return summaryOf(tool, id, body, decision);
+      if (res.ok) return summaryOf(tool, id, body, decision, forward);
       if (res.status === 503 && attempt < BUSY_RETRIES) {
         await new Promise((r) => setTimeout(r, busyWait));
         continue;
@@ -188,7 +203,7 @@ export function createTarefaMcp(opts: TarefaMcpOptions) {
           protocolVersion: typeof asked === 'string' && PROTOCOLS.includes(asked) ? asked : PROTOCOLS[0],
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: TAREFA_MCP_NAME, version: VERSION },
-          instructions: 'Cancela a tarefa que é sua (ou que você pediu e nunca começou), pede o cancelamento de uma que você pediu e já começou, recusa um pedido de cancelamento, ou decide a tarefa que você pediu e bateu o limite de revisões automáticas. O Claudio’s Club confere quem você é; o erro dele volta como está.',
+          instructions: 'Cancela a tarefa que é sua (ou que você pediu e nunca começou), pede o cancelamento de uma que você pediu e já começou, recusa um pedido de cancelamento, decide a tarefa que você pediu e bateu o limite de revisões automáticas, ou encaminha o revisor que não respondeu à dúvida ou à revisão (devolve a ele, pede a outro ou passa ao usuário). O Claudio’s Club confere quem você é; o erro dele volta como está.',
         });
       }
       case 'ping':
@@ -253,6 +268,22 @@ export const TOOLS = [
       required: ['tarefa', 'decisao', 'texto'],
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'tarefa_encaminhar_revisor',
+    description:
+      'Encaminha o revisor que NÃO RESPONDEU (o aviso "revisor sem resposta" da tarefa que VOCÊ PEDIU a trouxe): a dúvida do funcionário sobre um 🔴, ou a revisão sem veredito. Você só encaminha: NÃO responde a dúvida, não aprova nem tira o 🔴 no lugar do revisor (a reprovação vale até um veredito válido). `acao`: "devolver" = o mesmo revisor recebe de novo numa conversa nova (o prazo recomeça); "outro" = pede a outro revisor, com o id dele em `revisor` (não pode ser o responsável); "escalar" = passa ao usuário (`motivo` opcional). Só vale com o aviso esperando encaminhamento (409 sem ele) e só para quem pediu a tarefa (403 nos outros). É a mesma rota que o curl `POST .../tasks/<id>/reviewer-forward`.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tarefa: { type: 'string', description: 'O id da tarefa (como t-1a2b3c), o que o aviso mostra.' },
+        acao: { type: 'string', enum: Object.keys(FORWARD_ACTIONS), description: 'devolver (ao mesmo revisor), outro (a outro revisor, com `revisor`) ou escalar (ao usuário).' },
+        revisor: { type: 'string', description: 'Só em outro: o id do outro revisor.' },
+        motivo: { type: 'string', description: 'Só em escalar, opcional: o motivo, em uma frase.' },
+      },
+      required: ['tarefa', 'acao'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
 ];
 

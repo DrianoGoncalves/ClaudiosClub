@@ -34,7 +34,7 @@ import { CapabilityError } from './engineCapability';
 import { StateBusyError } from './atomicWrite';
 import { backupTasks, BoardCorruptError, type BoardFile, boardFilePath, boardReadOk, hasBackups, isBoardCorrupt, knownCorruptVersion, recoverTasks } from './boardGuard';
 import { writeAtomic } from './staff/store';
-import { cancelWith, limitWith, tarefaMcpOn, tarefaToolName } from './staff/tarefaText';
+import { cancelWith, forwardWith, limitWith, tarefaMcpOn, tarefaToolName } from './staff/tarefaText';
 import { abortStaleMerge, checkpoint, CodeError, codeTouchedSince, commitsToMerge, detectTest, formatLimit, headOf, integratedSha, locateCode, mergeCode, mergeCollision, readCode, runTests, unresolvedFiles, type CodePlace } from './taskCode';
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
 import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
@@ -50,6 +50,7 @@ import { hashSkillFolders } from './skillLibrary';
 import { convertSkills, knownNamesOf, planSkills, type SkillSource } from './skillAccess';
 import { StageTimer } from './stageTimer';
 import { ReviewerDrop, claudeForCodexReviewer, doubtClock } from './reviewerDrop';
+import { ReviewerWaits, liveReviewerWait, reviewerWaitText } from './reviewerWait';
 
 // Tarefas por projeto: `<projeto>/.myco/tasks.json`, ao lado das fichas. Cada tarefa vai para um
 // funcionário; ao começar, abre uma conversa nova com a descrição. Ela anda sozinha:
@@ -790,6 +791,41 @@ export class TaskService {
       await this.silenceSession(fromSession, 'A revisão foi passada ao Claude: não responda por aqui.');
       return 'opened';
     },
+  });
+
+  /** Revisor sem resposta no prazo: quem pediu a tarefa encaminha antes de o usuário ser chamado (ver server/reviewerWait.ts). */
+  private readonly waits = new ReviewerWaits({
+    fresh: (projectId, taskId) => this.fresh(projectId, taskId),
+    change: (projectId, taskId, fn) => this.change(projectId, taskId, fn),
+    profile: (projectId, staffId) => this.deps.readProfile(projectId, staffId).catch(() => null),
+    noted,
+    liveReview,
+    canNotify: () => !!this.deps.notify,
+    notify: async (projectId, staffId, text, sessionId) => void (await this.deps.notify!(projectId, staffId, text, sessionId)),
+    text: (projectId, t, w, who) => {
+      const api = `${(who.manager.engine === 'codex' ? this.deps.sandboxApiUrl : this.deps.apiUrl) ?? ''}/api/projects/${projectId}`;
+      return reviewerWaitText({ api, use: tarefaMcpOn(who.manager), title: titleOf(t), fmt: { line: untrustedLine, marked: untrustedMarked }, withTool: forwardWith }, t, w, who);
+    },
+    retire: async (sessionId) => {
+      this.retired.add(sessionId);
+      this.bySession.delete(sessionId);
+      await this.silenceSession(sessionId, 'A conversa foi substituída por quem pediu a tarefa: não responda por aqui.');
+    },
+    sendQuestion: async (projectId, taskId, qid) => void (await this.sendDoubt(projectId, taskId, qid)),
+    askReview: async (projectId, task, review, reviewerId, again) => {
+      // O mesmo revisor de novo, e a revisão que não respondeu já era a do Claude (ver `ReviewerRanOn`): a nova também (a do Codex já provou que não anda).
+      const reviewer = again && review.ranOn ? await this.deps.readProfile(projectId, reviewerId).catch(() => null) : null;
+      const override = reviewer && claudeForCodexReviewer(reviewer);
+      try {
+        await this.requestReview(projectId, task.id, reviewerId, false, { delivery: { at: task.delivery?.at ?? null }, ...(again ? override && { drop: { override, fromSession: review.sessionId } } : { assign: true }) });
+      } catch (err) {
+        if (err instanceof TaskConflictError) return 'stale';
+        throw err;
+      }
+      return 'opened';
+    },
+    freeQueue: (projectId, t) => this.freeQueue(projectId, t),
+    errors: { forbidden: (m) => new TaskForbiddenError(m), conflict: (m) => new TaskConflictError(m), invalid: (m) => new TaskError(m) },
   });
 
   /** A conta é conferida antes do próximo trabalho e o desfecho é recuperável se o quadro falhar depois de gravá-la. */
@@ -3100,6 +3136,7 @@ export class TaskService {
       await this.safely(() => this.retryPlanWait(projectId, tasks, now));
       await this.safely(() => this.chasePlanDecisions(projectId, tasks, now));
       await this.safely(() => this.chaseCapWaits(projectId, tasks, now));
+      await this.safely(() => this.waits.chase(projectId, tasks, now));
       await this.safely(() => this.chaseContests(projectId, tasks, now));
       await this.safely(() => this.retryEngineStops(projectId, tasks, now));
       await this.safely(() => this.warnPermissions(projectId, tasks, now));
@@ -3150,6 +3187,8 @@ export class TaskService {
     for (const t of tasks) {
       const q = t.question;
       if (isClosed(t) || q?.status !== 'open' || now.getTime() - Date.parse(doubtClock(q)) <= ESCALATE_AFTER_MS) continue;
+      // Dúvida ao revisor: quem pediu a tarefa encaminha antes do usuário (devolver ao revisor, pedir a outro ou passar adiante), sem responder por ele. Sem quem pediu, ou quem pediu é o responsável ou o revisor: o usuário, como sempre.
+      if (q.to === 'reviewer' && (await this.waits.openDoubt(projectId, t, `sem resposta do revisor em ${ESCALATE_AFTER_MS / 60_000} min${q.ranOn ? ' (a conversa dele no Claude também não respondeu)' : ''}`))) continue;
       await this.change(projectId, t.id, (x) =>
         x.question?.status === 'open' && x.question.id === q.id
           ? noted({ ...x, question: { ...x.question, status: 'escalated', escalatedAt: now.toISOString() } }, 'dúvida sem resposta do gestor no prazo: vai para você')
@@ -4840,8 +4879,8 @@ export class TaskService {
         await this.change(projectId, taskId, (x) =>
           x.question?.id === qid && !x.question.managerSession
             ? withSession(
-                // A contagem sobe uma vez por dúvida: a troca para o Claude (`ranOn`) reenvia a mesma dúvida e não gasta outra das MAX_QUESTIONS.
-                { ...x, questionCount: (x.questionCount ?? 0) + (x.question.ranOn ? 0 : 1), question: { ...x.question, managerSession, pending: undefined } },
+                // A contagem sobe uma vez por dúvida: a troca para o Claude (`ranOn`) e a devolução de quem pediu (`resentAt`) reenviam a mesma dúvida e não gastam outra das MAX_QUESTIONS.
+                { ...x, questionCount: (x.questionCount ?? 0) + (x.question.ranOn || x.question.resentAt ? 0 : 1), question: { ...x.question, managerSession, pending: undefined } },
                 { id: managerSession, role: 'question', staffId: manager, engine, at: new Date().toISOString() },
               )
             : x,
@@ -7466,6 +7505,11 @@ export class TaskService {
     }
   }
 
+  /** O encaminhamento de quem pediu quando o revisor não respondeu (devolver, pedir a outro ou passar ao usuário); ver `ReviewerWaits.forward` e `Task.reviewerWait`. */
+  forwardReviewer(projectId: string, taskId: string, caller: Caller | null, fromBrowser: boolean, body: unknown): Promise<Task | null> {
+    return this.waits.forward(projectId, taskId, caller, fromBrowser, body);
+  }
+
   /**
    * A decisão de quem pediu sobre o limite de revisões automáticas (`Task.capWait`, ver `autoReview`): `accept` (aceitar o que sobrou como trade-off: o card grava os 🔴 em aberto, a justificativa e o commit
    * da entrega, e SEGUE O CAMINHO DE `approve`, com os testes, a mescla e a política de conclusão do projeto), `reopen` (volta ao responsável com a instrução nova, com UMA rodada de revisão a mais, contada em
@@ -8960,6 +9004,9 @@ export function stuckState(t: Task, now = Date.now()): StuckState | null {
     if (q.status === 'escalated') return { reason: 'dúvida escalada: espera a sua resposta', selfHeals: false, humanAction: 'answer', since: q.escalatedAt ?? q.askedAt };
     // Ainda não chegou ao gestor, mas o retry está em andamento (passados ESCALATE_AFTER_MS ela vira escalada).
     if (q.pending && !q.managerSession) return { reason: 'dúvida a caminho do gestor (nova tentativa em andamento)', selfHeals: true, humanAction: null, since: q.pending.firstAt };
+    // O revisor não respondeu e quem pediu a tarefa encaminha (`Task.reviewerWait`); sem item na caixa do usuário enquanto é dele (ver `ownAlerts`).
+    const rw = liveReviewerWait(t, undefined);
+    if (rw?.to === 'manager') return { reason: 'dúvida ao revisor sem resposta: espera quem pediu encaminhar (devolver ao revisor, pedir a outro ou passar ao usuário)', selfHeals: false, humanAction: 'decide', since: rw.since };
   }
   // A conversa espera você responder uma permissão há PERMISSION_STUCK_MS: parada, mas só você a destrava e o cartão tem o item próprio na caixa ('permission'),
   // por isso sem `humanAction` (não gera item de parada nem de dúvida). Dentro do prazo, não é parada. O aviso ao gestor sai em `warnPermissions`.
@@ -8989,8 +9036,11 @@ export function stuckState(t: Task, now = Date.now()): StuckState | null {
   const rr = t.reviewRetry;
   if (rr && (rr.expired || now - Date.parse(rr.firstAt) >= REVIEW_WAIT_MS))
     return { reason: `a revisão automática não começou${rr.lastError ? `: ${rr.lastError}` : ''}`, selfHeals: false, humanAction: 'review', since: rr.firstAt };
-  // O revisor foi re-pedido uma vez e segue sem veredito: respondeu de novo sem ele, ou não respondeu em REVIEW_WAIT_MS.
   const r = liveReview(t);
+  // O revisor não deu o veredito e quem pediu a tarefa encaminha (`Task.reviewerWait`): sem item na caixa do usuário enquanto é dele; depois de escalada, vale o aviso de sempre (abaixo).
+  const rw = liveReviewerWait(t, r);
+  if (rw?.to === 'manager') return { reason: 'revisor sem veredito: espera quem pediu encaminhar (devolver ao revisor, pedir a outro ou passar ao usuário)', selfHeals: false, humanAction: 'decide', since: rw.since };
+  // O revisor foi re-pedido uma vez e segue sem veredito: respondeu de novo sem ele, ou não respondeu em REVIEW_WAIT_MS.
   if (t.reviewerId && r && t.reviewerId === r.staffId && r.reasked && !r.verdict && r.reaskAt && ((r.doneAt && r.doneAt > r.reaskAt) || now - Date.parse(r.reaskAt) >= REVIEW_WAIT_MS))
     return { reason: 'a revisão automática ficou sem veredito', selfHeals: false, humanAction: 'review', since: r.reaskAt };
   // O limite de revisões com a decisão esperando (`Task.capWait`): quem pediu decide (aceitar com trade-off, reabrir ou cancelar); passado o prazo, ou sem quem pediu, é do usuário e tem item na caixa (ver `ownAlerts`).
@@ -9631,7 +9681,9 @@ function closeQuestion(t: Task, requestId: string, by: 'manager' | 'user', summa
   if (!q || q.id !== requestId || q.status === 'answered') return null;
   const answer = summary.trim().slice(0, ANSWER_MAX);
   const quem = by === 'manager' ? (q.to === 'reviewer' ? 'pelo revisor' : 'pelo gestor') : 'por você';
-  return noted({ ...t, question: { ...q, status: 'answered', answeredBy: by, answeredAt: new Date().toISOString(), answer, pending: undefined } }, `dúvida respondida ${quem}`);
+  // A espera de quem pediu pelo revisor (`reviewerWait`) acabou com a resposta (a tardia do revisor também).
+  const reviewerWait = t.reviewerWait?.kind === 'doubt' ? undefined : t.reviewerWait;
+  return noted({ ...t, reviewerWait, question: { ...q, status: 'answered', answeredBy: by, answeredAt: new Date().toISOString(), answer, pending: undefined } }, `dúvida respondida ${quem}`);
 }
 
 /** As respostas por opção, uma pergunta por linha. */

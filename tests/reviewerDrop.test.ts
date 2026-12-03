@@ -329,6 +329,10 @@ describe('dúvida ao revisor do Codex cuja conversa caiu: passa ao mesmo revisor
     expect(t.question!.pending!.attempts).toBeGreaterThan(1);
     expect(t.history.filter((h) => h.note?.startsWith('dúvida ao revisor passada'))).toHaveLength(1); // uma troca só
 
+    // Passado o prazo, vai a quem pediu a tarefa (que só encaminha, ver reviewerWait.test.ts), com o motivo; só depois ao usuário.
+    await b.svc.tick(later(ESCALATE_AFTER_MS / MIN + 5));
+    expect((await b.get(id)).question!.status).toBe('open');
+    expect((await b.get(id)).reviewerWait).toMatchObject({ kind: 'doubt', to: 'manager', why: expect.stringContaining('a conversa dele no Claude também não respondeu') });
     await b.svc.tick(later(ESCALATE_AFTER_MS / MIN + 5));
     expect((await b.get(id)).question!.status).toBe('escalated');
   });

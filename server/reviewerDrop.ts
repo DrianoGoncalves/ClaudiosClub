@@ -15,8 +15,8 @@ export function claudeForCodexReviewer(reviewer: StaffProfile): EngineOverride |
 /** A conversa caiu e a retomada automática se esgotou (ver `ChatManager.planRetry`)? Só este caso troca de motor: ação cortada pela metade (`cut`) e interrupção manual não. */
 export const retryExhausted = (cap: TurnCapHit | null | undefined): boolean => cap?.kind === 'retry' && cap.why === 'exhausted';
 
-/** Desde quando a dúvida ao revisor espera resposta: a troca para o Claude recomeça o prazo (a conversa nova não herda o tempo gasto na que caiu). */
-export const doubtClock = (q: TaskQuestion): string => (q.ranOn?.at && q.ranOn.at > q.askedAt ? q.ranOn.at : q.askedAt);
+/** Desde quando a dúvida ao revisor espera resposta: a troca para o Claude e a devolução por quem pediu recomeçam o prazo (a conversa nova não herda o tempo gasto na anterior). */
+export const doubtClock = (q: TaskQuestion): string => [q.askedAt, q.ranOn?.at, q.resentAt].reduce<string>((a, b) => (b && b > a ? b : a), q.askedAt);
 
 /** A dúvida ao revisor, aberta e ainda na conversa `session` do Codex (sem troca feita): a que pode passar ao Claude. */
 export const droppableQuestion = (t: Task, session: string): TaskQuestion | null => {
