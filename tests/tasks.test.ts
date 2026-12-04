@@ -371,7 +371,7 @@ describe('tarefa pedida por um gestor', () => {
       lastText: () => 'Pronto.',
       // Giovana está no turno em que chamou a API: é para essa conversa que a entrega volta.
       requesterSession: (_p, staffId) => (staffId === 'gio-1' ? 's-gio-pediu' : null),
-      runTests: async (cwd, command) => (ran.push(`${cwd}|${command}`), { command, ok: false, output: 'FAIL botao.test.ts', ms: 4200, at: '2026-10-28T12:00:00Z' }),
+      runTests: async (cwd, command) => (ran.push(`${cwd}|${command}`), { command, ok: true, output: '', exitCode: 0, ms: 4200, at: '2026-10-28T12:00:00Z' }),
     });
     const t = (await svc.create('p', { title: 'Botão', description: '', staffId: 'lu-1', reviewerId: null }, 'gio-1'))!;
     expect(t.requestedSession).toBe('s-gio-pediu');
@@ -386,10 +386,8 @@ describe('tarefa pedida por um gestor', () => {
     await svc.onTurnDone('s-lu2');
     const related = 'npx vitest related src/botao.ts --run --passWithNoTests --maxWorkers=2';
     expect(ran).toEqual([`${dir}|${related}`]);
-    // A saída não é a do vitest (sem falha lida): a prova fica indisponível e diz por quê, em vez de inventar falha.
-    expect(notified).toEqual([{ sessionId: 's-gio-pediu', text: expect.stringContaining('Testes relacionados aos arquivos alterados: INDISPONÍVEL') }]);
-    expect(notified[0]!.text).toContain('sem nenhuma falha de teste lida na saída');
-    expect((await svc.list('p'))![0]!.tests).toMatchObject({ ok: false, command: related });
+    expect(notified).toEqual([{ sessionId: 's-gio-pediu', text: expect.stringContaining(`Testes relacionados aos arquivos alterados (\`${related}\`, código de saída 0`) }]);
+    expect((await svc.list('p'))![0]!.tests).toMatchObject({ ok: true, command: related });
   });
 
   it('pedida pela API com o token do gestor: a entrega volta para a conversa do token, não para a do turno', async () => {
