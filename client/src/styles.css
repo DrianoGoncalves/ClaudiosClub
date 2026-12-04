@@ -380,6 +380,9 @@ details.collapse > summary.has-sum { padding: 6px 0; }
 .msg-time { display: block; margin-top: 3px; font-size: var(--fs-xs); line-height: 1; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .msg-user .msg-time { color: inherit; opacity: 0.75; }
 .msg-user .msg-time, .msg-staff .msg-time { text-align: end; }
+/* Balão de outro funcionário: o nome de quem enviou vem antes do horário; nome longo quebra em vez de estourar o balão. */
+.msg-staff .msg-time { white-space: normal; line-height: 1.3; overflow-wrap: anywhere; }
+.msg-sender { font-weight: 600; }
 /* Markdown (GFM) das respostas: compacto, títulos pouco maiores que o texto, tabela e código com rolagem própria. */
 .md { min-width: 0; }
 .md > :first-child { margin-top: 0; }

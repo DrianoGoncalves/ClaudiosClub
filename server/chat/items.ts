@@ -122,6 +122,18 @@ export function hasStaffNotice(blocks: Array<Record<string, unknown>>): boolean 
   return blocks.some((b) => b.type === 'text' && typeof b.text === 'string' && b.text.trimStart().startsWith(STAFF_NOTICE));
 }
 
+/** O nome de quem mandou, lido do carimbo (`Quem mandou: Nome (cargo, id x), …`); undefined na marca genérica. */
+export function staffSenderName(notice: string | undefined): string | undefined {
+  const name = notice?.match(/Quem mandou: (.{1,200}?) \(.{0,300}?, id [^)\s]+\), (?:da tarefa|na conversa) /)?.[1]?.trim();
+  return name || undefined;
+}
+
+/** O carimbo de outro funcionário entre os blocos do transcript (para ler o nome de quem mandou). */
+export function staffNoticeText(blocks: Array<Record<string, unknown>>): string | undefined {
+  const b = blocks.find((x) => x.type === 'text' && typeof x.text === 'string' && x.text.trimStart().startsWith(STAFF_NOTICE));
+  return b ? (b.text as string) : undefined;
+}
+
 /**
  * Texto que o Claude Code injeta como se fosse do usuário (lembretes do sistema, saída de
  * comandos locais, avisos). Não é o que a pessoa digitou: fica fora da conversa.

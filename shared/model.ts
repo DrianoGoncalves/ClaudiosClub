@@ -2657,6 +2657,8 @@ export type ChatItem =
       heldDiscardable?: boolean;
       /** Quem mandou foi outro funcionário (pela API), não você. */
       fromStaff?: boolean;
+      /** Nome de quem mandou (só em `fromStaff`, lido do carimbo do servidor); ausente quando a origem não foi verificada. */
+      fromStaffName?: string;
     }
   | { kind: 'assistant'; id: string; text: string; at: string | null }
   | {

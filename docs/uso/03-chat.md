@@ -178,6 +178,13 @@ Quando a conversa de um funcionário cai por um erro passageiro, ela segue sozin
 - O seletor **Conversa** lista as conversas agrupadas por dia. As **ativas** (com o processo aberto) levam **· ativa** no fim; as demais aparecem em cinza (onde o navegador permite; no celular a cor não muda, vale o texto). Mandar mensagem numa conversa que não está ativa a reabre: confira antes de escolher.
 - Título da conversa (no seletor, em **Inbox** e na busca **Ctrl+K**): vale o que você escreveu com o lápis **Renomear conversa**; se não escreveu, o título gerado por IA a partir do assunto; enquanto ele não vem, o começo do assunto (a tarefa ou a sua 1ª mensagem). A conversa que o Club abre para o revisor conferir uma tarefa se chama **Revisão - título da tarefa**: o mesmo nome da coluna **Revisão** do quadro de tarefas, no idioma da tela (*Review - …* em inglês, *Revisión - …* em espanhol), sem IA, mesmo com os títulos por IA desligados; o título que você escreveu no lápis vale mais que ele, e se você mudar de assunto nela, o título passa a seguir o assunto novo. Título longo é cortado com reticências. O título gerado só existe em conversa do Club com assunto livre: a de tarefa, a de assunto vago, a aberta fora do Club e a que a geração falhou ficam com o começo do assunto. Para voltar ao automático, abra **Renomear conversa**, deixe o campo vazio e salve: volta ao título gerado, ou ao assunto se não houver. Para não ter título gerado por IA, desmarque **Títulos de conversa por IA** nas Configurações (grupo **Conversa**; no Simples, **Dar título às conversas com IA**, em **Conversas**): o Club para de chamar o modelo (que gasta um pouco da cota da assinatura) e a lista mostra o começo do assunto; os títulos que você escreveu seguem valendo. Vem ligada.
 
+## Mensagem de outro funcionário
+
+- Quando outro funcionário escreve na conversa (delegação, pergunta, resposta), o balão fica à direita, em tom diferente do azul das suas mensagens. Embaixo dele aparece o **nome de quem enviou**, seguido do horário (`Nome · 14:32`). Passar o mouse no nome mostra "Enviado por Nome".
+- O nome vem do carimbo que o Club grava junto da mensagem, pela ficha de quem mandou. Se o Club não conseguiu confirmar quem mandou (mensagem sem token válido, ou de outro projeto), o balão mostra só o horário.
+- Mensagens antigas, de antes deste recurso, também mostram o nome: ele é lido do histórico da conversa.
+- Os balões das suas mensagens e os do funcionário da conversa continuam só com o horário.
+
 ## Voltar até aqui
 
 - Em cada mensagem sua, **↶ voltar até aqui** devolve os arquivos ao que eram antes dela. Mostra a lista e pede confirmação.

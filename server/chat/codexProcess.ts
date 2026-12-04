@@ -13,7 +13,7 @@ import { codexDeclinedTool, codexRolloutDenial, sandboxDenied } from './denied';
 import { contextUsed, isModelUnavailable, isToolCall, itemFromCodex, parseCodexFailure, type CodexItem, type CodexPhase } from './codexEvents';
 import { isPasswordPolicyFailure } from '../codexPasswordPolicy';
 import { isSandboxFailure } from '../engineCapability';
-import { hasCheckpoint, stripCheckpoint } from './items';
+import { hasCheckpoint, staffSenderName, stripCheckpoint } from './items';
 import { ChatProcess, type ChatProcessOptions } from './process';
 import { CodexSubagentWatch, firstLineOf } from './codexSubagents';
 import { killTree } from './registry';
@@ -237,6 +237,8 @@ export class CodexProcess extends ChatProcess {
       ...(queued && { queued }),
       ...(images.length && { images: images.length }),
       ...(files.length && { files: files.map((f) => f.name) }),
+      ...(fromStaff && { fromStaff }),
+      ...(fromStaff && staffSenderName(notice) && { fromStaffName: staffSenderName(notice) }),
     });
     const job: Job = { prompt, itemId: id };
     this.waitingReply = true;

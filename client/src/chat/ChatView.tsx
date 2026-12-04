@@ -885,7 +885,7 @@ function AssistantMessage({ id, text, at, fallback }: { id: string; text: string
 
 type Answer = (id: string, allow: boolean, opts?: PermissionOpts) => Promise<void>;
 
-function Item({
+export function Item({
   item,
   fallback,
   onAnswer,
@@ -957,7 +957,7 @@ function Item({
           {item.queued && <span className="msg-queued">{QUEUED_TEXT[item.queued]}</span>}
           {item.held && <span className="msg-queued">{t('chat.heldByMyco', { why: item.held })}</span>}
           <HeldDiscardButton item={item} busy={!!discarding} onDiscard={onDiscardHeld} />
-          <MsgTime at={item.at} />
+          <MsgTime at={item.at} sender={kind === 'msg-staff' ? item.fromStaffName : undefined} />
         </div>
       );
     }
