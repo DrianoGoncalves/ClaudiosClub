@@ -165,9 +165,7 @@ const REASK_TEXT = 'Responda com APROVADO ou REPROVADO na primeira linha, exatam
 /** Pedidos de revisão que o tick faz por rodada e por projeto (ver `retryReviews` e `resumeReviews`): o resto fica para a próxima. */
 const REVIEWS_PER_TICK = 3;
 /** Quantas rodadas de provas repetidas o tick deixa em andamento ao mesmo tempo (a fila da máquina já serializa o tsc; mais que isso só espera). */
-// Repetições de provas que rodam ao mesmo tempo, em segundo plano. Quem espera a vez na fila da máquina conta aqui (a fila é que decide a ordem): o teto
-// tem de passar de quantos cards podem estar em "aguardando provas", senão um card fica sem entrar na fila e o terminal passa na frente.
-const PROOF_RETRIES_MAX = 16;
+const PROOF_RETRIES_MAX = 2;
 /** Arquivos que o pedido de revisão põe na linha de comando do diff (o resto vai só como contagem; ver `requestReview`). */
 const REVIEW_FILES_MAX = 60;
 /** Nome de arquivo que cabe entre aspas na linha de comando do revisor: nada que feche a aspa, expanda ou quebre a linha. */
