@@ -18,6 +18,13 @@ Unifica as memórias de AI Dev e integra com Codex e Claude signatures. Permite 
 <!--
 O que o projeto faz. Uma função principal por linha.
 -->
+Organiza equipes de IAs (funcionario) como se fosse uma empresa
+Permite memória compartilhada entre motores de LLM e reutilização por funcionário
+Organiza tasks em filas de dev por funcionário
+CI/CD automatizado
+Otimização de consumo de tokens
+Possibilita projetos diversos, em várias frentes, moldando fichas dos funcionários
+linux & windows platform
 
 ## Fora do escopo
 
@@ -25,6 +32,9 @@ O que o projeto faz. Uma função principal por linha.
 O que o projeto não faz, mesmo que alguém peça.
 Evita trabalho que contraria a visão.
 -->
+Não é serviço hospedado nem multiusuário: roda na máquina do dono, só em 127.0.0.1
+Não substitui o Claude Code nem o Codex: orquestra os dois
+Não sugere gasto pago nem publicidade
 
 ## Princípios e regras inegociáveis
 
@@ -32,12 +42,44 @@ Evita trabalho que contraria a visão.
 Regras que não se quebram por conveniência.
 Ex.: dados sensíveis só no servidor; dependência nova só com aprovação.
 -->
+Dados sensíveis apenas em .env com gitignore garantido
+Não usar dependencias pagas sem permissão explicita.
+Pedir autorização informando bonus e onus antes de instalar alguma dependencia nova
+Quando uma doc conflitar com pedido, deve questionar o usuario e registrar a decisão.
+
+
+## Automação
+
+<!--
+O que a equipe faz sozinha e o que sempre espera o dono.
+O que não estiver em "Pode sozinho" nem for claramente parte dele: pergunte antes.
+-->
+
+Pode sozinho (desde que o pedido esteja claro; pedido vago → perguntas de contexto antes de começar, nunca supor):
+- criar, ordenar e passar tarefas entre funcionários; planejar e aprovar plano de tarefa que ele mesmo pediu
+- editar código e docs do repositório, rodar tsc, testes e build local
+- revisar, reprovar, devolver ajustes, aprovar e juntar o card na branch de trabalho quando provas, revisor e mescla estão verdes
+- commit local, push e PR em branch que não é `main`/`master`
+- registrar follow-up (quem decide se vira card segue a regra do follow-up)
+- gravar em "Lições da revisão" a regra que saiu de um 🔴, como o pedido de revisão orienta (única exceção à trava do guia abaixo)
+
+Nunca sozinho (pede ao dono, com bônus e ônus, e espera):
+- mesclar na `main`, publicar versão (tag, release) e qualquer deploy
+- `push --force`, reescrever histórico, apagar branch remota
+- instalar, trocar ou remover dependência
+- apagar dados, o quadro, conversas ou a memória de outro funcionário
+- ler, mover ou gravar segredos (`.env*`, chaves, `undefined/secrets/`)
+- gasto pago, publicidade ou serviço externo novo
+- mudar este guia (`SPEC.md`) fora de "Lições da revisão": propõe, o dono decide
+- reiniciar ou atualizar o Claudio's Club
+
 
 ## Glossário
 
 <!--
 Termos do projeto e o que significam, para todos falarem a mesma língua.
 -->
+Funcionário - Agentes com memória persistente que exerce um cargo dentro de um projeto, não confundir com agente básicos (executor, revisador etc) ou skills.
 
 ## Decisões
 
@@ -48,13 +90,18 @@ Ex.: 2026-11-06: SQLite, porque o cliente não tem servidor de banco.
 
 - 2026-11-25: cada funcionário tem duas memórias: a do projeto (só daquele projeto) e a pessoal (a mesma em todos os projetos dele). As duas são editáveis pelo próprio funcionário durante a conversa e pelo usuário na ficha. A pessoal existe para levar o que ele aprendeu de um projeto para outro. Não há memória compartilhada entre funcionários diferentes.
 - 2026-11-25: projeto sigiloso usa funcionário exclusivo, mas isso é só recomendação e nada bloqueia. Trazer um funcionário existente avisa que a memória pessoal vai junto. A responsabilidade de reaproveitar o funcionário depois é do usuário.
-- 2026-11-25: estilo de comunicação trata do jeito de escrever, e roteiro trata do jeito de trabalhar. "Ponytail" (código mínimo, inspirado em github.com/DietrichGebert/ponytail, MIT) é roteiro, com texto próprio e não o plugin original, porque assim vale igual no Claude e no Codex e não depende de terceiro. Atalho com limite conhecido leva o marcador `ponytail:` no comentário.
+- 2026-11-25: estilo de comunicação trata do jeito de escrever no chat, e roteiro trata do jeito de trabalhar. "Ponytail" (código mínimo, inspirado em github.com/DietrichGebert/ponytail, MIT) é roteiro, com texto próprio e não o plugin original, porque assim vale igual no Claude e no Codex e não depende de terceiro. Atalho com limite conhecido leva o marcador `ponytail:` no comentário.
+- 2026-11-26: plataforma é desktop-first, com i18n em pt-br prioritário. O layout é pensado para desktop; o celular segue utilizável (responsivo), e a prova a 360 px só é exigida quando o critério de pronto pedir.
+- 2026-12-03: o fluxo roda sem intervenção do dono no que a seção "Automação" diz "Pode sozinho"; o que ela lista em "Nunca sozinho", ou não deixa claro, espera o dono. O histórico do card não é vetorizado: cada etapa deve gravar um resumo estruturado (decisão, motivo, itens reprovados) e o detalhe fica disponível sob demanda (a implementar: t-12e11e, t-4ce360, t-61ced7), porque o histórico de um card é pequeno e ordenado, e busca por semelhança perderia a ordem e exigiria modelo de embedding (dependência e carga na máquina).
+- 2026-12-03: prioridade entre projetos por peso (alta, média, baixa), que divide as vagas de conversa, a fila de testes e a cota dos motores; projeto baixo que espera demais sobe de nível (envelhecimento) e o dono pode marcar um card como urgente, que passa à frente. Nada interrompe um turno em andamento, e o esforço segue o peso do card, não o do projeto. Ainda não implementado (hoje só há prioridade por mensagem): o card entra depois que a parada de card com motivo e a integração visível do código fecharem.
 
 ## Dúvidas em aberto
 
 <!--
 O que ainda não foi decidido. Quando resolver, passe para Decisões.
 -->
+
+- 2026-12-03: ideias para depois, ainda sem card: permissão por funcionário (arquivos, comandos, MCP, servidores) com revisão forte em autenticação, banco e deploy, e cuidado com prompt injection de página ou issue; limite de carga da máquina inteira (testes, builds, conversas); matriz de paridade Claude × Codex com troca automática no limite de uso; backup e restauração do quadro pela tela; reprovação repetida vira proposta de lição para o dono aprovar; projeto novo em minutos (modelo de equipe, assistente do guia, Linux).
 
 ## Lições da revisão
 
@@ -65,14 +112,25 @@ Ex.: 2026-11-06: toda rota que grava confere o cabeçalho x-myco.
 -->
 
 - 2026-11-20: `.myco/` está no `.gitignore`, então o revisor que lê pelo diff não vê os prints: na entrega liste o caminho absoluto de cada print com a hora de gravação e, na rodada de ajuste, regrave-os depois da última edição do CSS.
-- 2026-11-20: no celular, ação de decisão do dono (rodapé fixo, Aprovar, Responder) nunca some com o foco em campo ou o teclado aberto; o corpo é que encolhe e rola.
-- 2026-11-20: "com o teclado aberto" se prova no navegador nos dois modelos (layout que encolhe: viewport baixo; teclado que só cobre: `visualViewport` reduzido), não só com regra de CSS; no segundo o rodapé precisa seguir `visualViewport` (`client/src/tasks/useKeyboardInset.ts`).
+- 2026-11-20: quando a tela tiver versão celular, nela a ação de decisão do dono (rodapé fixo, Aprovar, Responder) nunca some com o foco em campo ou o teclado aberto; o corpo é que encolhe e rola. "Com o teclado aberto" se prova no navegador nos dois modelos (layout que encolhe: viewport baixo; teclado que só cobre: `visualViewport` reduzido), não só com regra de CSS; no segundo o rodapé precisa seguir `visualViewport` (`client/src/tasks/useKeyboardInset.ts`).
 - 2026-11-20 (ampliada 2026-11-21): toda entrega que edita código traz a saída de `npx tsc --noEmit` e a contagem dos testes do tema, mesmo quando o pedido veio pela conversa e não por card; print de tela só vale se for posterior ao último mtime de `client/src/styles.css` (arquivo compartilhado, outras tarefas regravam).
-- 2026-11-20: teste que simula "parada resolvida" (`stuckState`, caixa, selos derivados) parte de um estado resolvido de verdade (revisão aberta, veredito, resposta dada), não de tirar só o campo que causou a parada: `stuckState` ganha regras novas e o fixture fica vermelho (conferir o teste do tema no `tasks.ts` sujo de hoje, não só o do dia).
-- 2026-11-21: a revisão lê o diff da pasta principal do projeto; entrega feita só em outra branch/worktree/PR não aparece nele e reprova. A mudança também tem que estar na pasta principal (sem commit), além do PR, se houver.
-- 2026-11-21: critério "o botão X faz Y" se prova acionando o handler (onClick/onSubmit) e conferindo a chamada que sai (rota e corpo), não só o HTML renderizado; sem jsdom, use o despachante de hooks mínimo de `tests/followUpDecideFlow.test.ts`.
-- 2026-11-21: botões de ação fora do `ActionBar` (formulário, balão, caixa) seguem a mesma ordem: secundárias primeiro, a primária por último no DOM; no celular ela ocupa a largura inteira, embaixo (confira em cada estado: fechado e aberto).
+- 2026-11-20 (ampliada em 2026-11-26): teste que simula "parada resolvida" (`stuckState`, caixa, selos derivados) parte de um estado resolvido de verdade (revisão aberta, veredito, resposta dada), não de tirar só o campo que causou a parada. Trava de retomada preserva Cancelar e Pronto quando autorizados. Teste as duas decisões com o card já parado.
+- 2026-11-25 (substitui a de 21/11): card com cópia (worktree do card ou do funcionário) edita TUDO nela, `docs/uso/` e `client/public/manual.html` inclusive, e nunca aplica à mão na pasta principal: a revisão lê a cópia (`codeAt`) e o Club junta na aprovação; documentação aplicada na principal suja o checkout e trava a mescla automática. Só quem trabalha SEM cópia (opção desligada, sem git, card automático, card já começado no principal) edita a principal, e aí o diff dela é o que a revisão lê.
+- 2026-11-21: critério "o botão X faz Y" se prova acionando o handler (onClick/onSubmit) e conferindo a chamada que sai (rota e corpo), não só o HTML renderizado; sem jsdom, use o despachante de hooks mínimo de `tests/followUpDecideFlow.test.ts`. Botões de ação fora do `ActionBar` seguem a mesma ordem (secundárias primeiro, a primária por último no DOM; na versão celular a primária ocupa a largura, embaixo), conferida em cada estado (fechado e aberto).
+- 2026-11-28: diálogo novo aberto sobre tela que já escuta Esc no `document` (quadro, detalhe) entra no guarda desse listener e nas dependências do efeito; senão um Esc fecha os dois. Regra pura em `client/src/tasks/boardEscape.ts`, testada com o diálogo aberto.
 - 2026-11-21: regra de token de CSS (fonte, cor, espaçamento) cobre também o shorthand (`font: 700 9px`); varra e teste todas as formas, não só a declaração isolada (`font-size:`).
+- 2026-11-24: passo do `tick` que decide pelo quadro e só depois lê o git/rede (ex.: `autoLeft` → `redoDone` em modo `auto`) tem de gravar a tentativa em TODA saída que chega à leitura cara e não faz nada (sem mudança, já no HEAD, erro); recusa "comum" que não grava deixa o candidato verdadeiro e o tick repete a leitura a cada volta. O teste conta as chamadas da leitura (`vi.mock` com `vi.fn(original)`) em ticks seguidos.
+- 2026-11-24: todo caminho que leva um card a "pronto" (coluna pelo dono ou API, aprovação do revisor, mescla automática) tem de passar pela junção do código quando ele está numa worktree, e a junção que não pode rodar deixa o card fora de "pronto" COM o motivo e tenta de novo sozinha (`approveCardByOwner`/`mergeOne` em `server/tasks.ts`); entregar só o caminho que dá 409 reabre o caso de 23/11 (card Finalizado com commit fora do principal). Entrega de função com critério de aceite numerado leva um teste com git real por item, no mesmo commit.
+- 2026-11-24: texto novo em `server/deliveryRules.ts` (rubrica, `REQUIRED_PROOFS_LINE`) entra na ficha do gestor, inclusive a do Codex, que não pode ter `pesquisador|executor|revisor` (`tests/codexEngine.test.ts:1052`): diga "quem executou" ou "o funcionário"; ao mexer em texto de ficha rode `tests/codexEngine.test.ts` junto com `tests/deliveryRules.test.ts` (que agora guarda as palavras nos dois textos).
+- 2026-11-25: na entrega, a prova (a linha do `tsc`, os arquivos de teste com a contagem de cada um) vai na própria linha do critério, nunca "ver item N abaixo": quem revisa vê só o começo do texto e o resto sai cortado, e critério sem prova visível reprova. Teste que falhou por tempo esgotado sob carga entra na entrega com o motivo e a rodada isolada que passou.
+- 2026-11-25: critério de print "A e B lado a lado ou em sequência" pede UMA imagem com os dois, não um arquivo por coluna; no quadro a 360 px as colunas rolam na horizontal, então no harness de print empilhe as colunas por CSS (diga na entrega que o empilhamento é só do print).
+- 2026-11-23: ao mudar o que toda conversa recebe por padrão (mcp.json, `--allowedTools`, ficha), rode TODOS os testes que leem `mcp.json`/`chatSpawn`/`prepareRun` (`grep` em `tests/`), não só os que citam a função alterada: o `codexConsultor.test.ts` esperava "sem MCP = null" e ficou velho.
+- 2026-12-02: todo caminho que abre conversa em outro motor (troca automática, envio que muda de motor) confere a trava de consumo do motor de destino, não só a do override da conversa: a rota checa só o motor do override, então o que cai fora dele (Claude barrado numa conversa trocada para o Codex) passa pela conferência própria do caminho (`checkUsage` em `server/directFallback.ts`).
+
+- 2026-11-26: rodada de testes (`runTests`) só é julgada pelo resumo do vitest quando o resumo é o fim do comando: uma chamada só do vitest, por LISTA DE PERMISSÃO (`vitest`/`npx vitest`/`.bin/vitest`, ou `npm test` cujo script é só `vitest …`; pnpm, yarn, make, `node script` e o resto ficam de fora), sem `&&`/`||`/`;`/`|` nem `pre`/`post`, e nenhuma saída depois da linha `Duration` (fora os avisos de fechamento do próprio vitest); encadeado, `posttest` ou segunda rodada ficam como antes (`singleVitestRun`, `TestScan.greenSummary`). Atalho que aprova pelo que já foi impresso precisa de teste com a etapa seguinte viva e em silêncio.
+
+- 2026-11-25: classificar mensagem por origem (quem enviou), nunca só pelo texto: o que decide o balão (usuário × plataforma) é uma marca posta pelo servidor (`[MyCo]`, `platformTaskText` em `server/chat/items.ts`), e o mesmo texto digitado pelo usuário tem que seguir como dele (teste com os dois casos).
+- 2026-11-27: no Windows, PID não identifica processo: o `ParentProcessId` aponta para o PID do pai mesmo depois que ele morre, e esse PID pode ser reutilizado. Antes de matar um processo achado pela lista (filho, neto, raiz registrada), conferir a data de criação: o filho nasceu depois do pai, e a raiz é a mesma (data igual). Sem a data, não mata.
 
 - 2026-11-25: classificar mensagem por origem (quem enviou), nunca só pelo texto: o que decide o balão (usuário × plataforma) é uma marca posta pelo servidor (`[MyCo]`, `platformTaskText` em `server/chat/items.ts`), e o mesmo texto digitado pelo usuário tem que seguir como dele (teste com os dois casos).
 - 2026-11-27: trava de dono (posse de projeto, `server/projectOwner.ts`) nunca deixa "quem chegar primeiro" registrar o que ainda não tem dono: o ambiente de teste roda o mesmo código e chega antes; só a casa padrão (`~/.myco`) registra, e a prova cobre a ordem teste → principal, não só principal → teste.
@@ -101,6 +159,7 @@ nessas áreas confere a regra antes de entregar; mudar uma delas pede medição 
 
 - Achar a pasta de um projeto e a lista de projetos do quadro no caminho das tarefas usa `adapter.projectPath` / `adapter.boardProjectIds` (só a descoberta e um `access`).
 - `adapter.listProjects()` (que faz `stat` de todo transcript do `~/.claude/projects`, mais de mil arquivos) não entra em caminho chamado por tarefa, por cartão ou por polling.
+- Rota de polling que precisa da lista de projetos (caixa, aviso de commit, turnos, `/api/git`, agendamentos) usa `projectsLite()` (`adapter.listProjectsLite`: id, pasta, nome, existe, worktree; só a descoberta e um `access` por pasta). O `listProjects` completo fica no `/api/board`, no `/api/projects` e no que o dono pede. Em 25/11/2026 a caixa (a cada 5 s) refazia o resumo quase a cada leitura (~1.350 `stat`), e com o disco ocupado até o `/api/live` (2 ms de trabalho) levava 4,5 s. Trava: `tests/projectsCache.test.ts`.
 - O `/api/board` lê o começo e o fim de cada transcript **uma vez por versão do arquivo** (`transcriptFacts` em `server/adapters/claude/sessions.ts`, com a mesma janela de 3 s da regra 1). O que muda sem mexer no transcript (ao vivo, `custom-title.json`, subagents) é lido a cada montagem e não entra no guardado.
 
 *Por quê:* o `stat` em rajada ocupava o pool de I/O do Node, e a leitura e a gravação do quadro ficavam esperando atrás dele. Em 23/11/2026 o `/api/board` era a rota mais lenta (até 5,7 min com o HDD 100% ocupado): cada montagem relia 2 × 64 KB de ~600 transcripts.

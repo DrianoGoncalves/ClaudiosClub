@@ -5,7 +5,8 @@ import { pollVisible } from '../usePoll';
 import { Markdown } from '../chat/markdown';
 import { formatAgo, formatShare } from '../format';
 import { t, locale } from '../i18n';
-import { BranchIcon, ClockIcon, UserIcon } from '../icons';
+import { BranchIcon, ClockIcon, SlidersIcon, UserIcon } from '../icons';
+import { boardEscapeAction } from './boardEscape';
 import { PrimaryReturnBadge, PrimaryReturnLine, TaskFallbackBadge } from '../staff/FallbackBadge';
 import { AutoBadge, AutoInfo } from './AutoCard';
 import { BoardReview, useBoardCommit, useBoardReview, useBoardWriter, useFlowCompletion } from './BoardReview';
@@ -16,6 +17,7 @@ import { byHierarchy } from './reviewPick';
 import { fellToOwner, reviewPlan } from './reviewRule';
 import { OwnerBadge, ReviewWho } from './ReviewWho';
 import { ReviewerChip } from './ReviewerChip';
+import { ReviewIcon } from '../icons';
 import { ownerAsks, footerPlan, type AskCard } from './detailActions';
 import { NeedsYouStrip, TaskDetailFooter } from './TaskDetailParts';
 import { GrowTextarea } from './GrowTextarea';
@@ -25,6 +27,8 @@ import { DoubtBadge, DoubtBlock } from './TaskDoubt';
 import { PauseNote, pauseText } from './TaskPause';
 import { PausedBanner, PauseButton, useProjectPause } from './ProjectPauseBar';
 import { ReleaseBanner, ReleaseDialog, useRelease } from './ReleaseDialog';
+import { Portrait, portraitUrl } from '../board/nodes';
+import { CiBadge } from './CiBadge';
 import { isVersionPause } from './pauseState';
 import { QueueDots, useQueues } from './QueueStrip';
 import { queueDots } from './queueState';
@@ -43,6 +47,10 @@ import { followUpsOf } from './followUp';
 import { chatFollowUpIds, conversationItemFor, verdictShown } from './followUpNotice';
 import { giveBackBody, giveBackHeldNote, noCodeOf } from './noCode';
 import { NoCodeBadge, NoCodeBlock } from './TaskNoCode';
+import { TaskPlanBlock } from './TaskPlanBlock';
+import { planWaitOf } from './planDecision';
+import { ContestBadge, ContestBlock } from './TaskContest';
+import { contestOf } from './contest';
 import { TaskCloseDialog } from './TaskCloseDialog';
 import { TaskCostBlock } from './TaskCostBlock';
 import { SectionSummary } from './SectionSummary';
@@ -203,6 +211,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   /** A versão com escopo (ver ReleaseDialog): a faixa lê de 15 em 15 s; a página abre por cima do quadro. */
   const [release, setRelease] = useRelease(projectId);
   const [releaseOpen, setReleaseOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const queues = useQueues(projectId, initialQueues);
   // O relógio do quadro: sem ele, com a leitura estável, "há 3 min" e as contagens dos selos congelavam enquanto nada mudasse. Só força o
   // redesenho: a hora é lida a cada render (depois de uma ação, "agora" é agora mesmo, não a hora do último tique).
@@ -225,11 +234,15 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   }, [load]);
 
   useEffect(() => {
-    // Com o diálogo de cancelar/apagar (ou a página da versão) aberto, o Esc é dele (fecha só o diálogo).
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && !closing && !releaseOpen && (selected ? setSelected(null) : onClose());
+    // Com o diálogo de cancelar/apagar, a página da versão ou os ajustes abertos, o Esc é dele (fecha só o diálogo).
+    const onKey = (e: KeyboardEvent) => {
+      const action = boardEscapeAction(e.key, { closing: !!closing, releaseOpen, settingsOpen, selected: !!selected });
+      if (action === 'back') setSelected(null);
+      else if (action === 'close') onClose();
+    };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [onClose, selected, closing, releaseOpen]);
+  }, [onClose, selected, closing, releaseOpen, settingsOpen]);
 
   // O erro de uma tarefa não segue para a próxima.
   useEffect(() => setError(null), [selected]);
@@ -356,6 +369,11 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
     const p = reviewPlan(t, boardReview.config);
     return p.kind === 'staff' ? p.id : null;
   };
+  /** O retrato do responsável do cartão (foto ou iniciais) em Fazendo e Revisão; sem responsável ou nas outras colunas, null (fica o ícone). */
+  const ownerFace = (task: Task) => {
+    const s = task.status === 'doing' || task.status === 'review' ? staff.find((x) => x.id === task.staffId) : undefined;
+    return s ? <Portrait id={s.id} label={s.name} src={s.portrait ? portraitUrl(projectId, s) : null} size={22} variant="portrait" /> : null;
+  };
   const closingTask = closing ? (tasks?.find((t) => t.id === closing.id) ?? null) : null;
 
   /**
@@ -434,7 +452,8 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
         <SubtaskBadges task={task} nameOf={nameOf} />
         <span className="task-meta muted small">
           <span className="task-owner" title={t('tasks.ownerHint')}>
-            <UserIcon /> {nameOf(task.staffId) ?? t('tasks.noOwner')}
+            {/* Quem executa (Fazendo) e quem fez e aguarda conferência (Revisão): o retrato do responsável no lugar do ícone; nas outras colunas, o ícone. */}
+            {ownerFace(task) ?? <UserIcon />} {nameOf(task.staffId) ?? t('tasks.noOwner')}
           </span>
           {task.requestedBy && ` · ${t('tasks.requestedBy', { name: nameOf(task.requestedBy) ?? task.requestedBy })}`}
           {costOf(task) && ` · ${costOf(task)}`} · {formatAgo(now - Date.parse(task.updatedAt))}
@@ -452,6 +471,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
         )}
         {cardReviewer(task) && (
           <span className="task-reviewer small" title={t('tasks.autoReviewHint', { name: nameOf(cardReviewer(task)) ?? cardReviewer(task)! })}>
+            <ReviewIcon />
             <span className="task-reviewer-name">{nameOf(cardReviewer(task)) ?? cardReviewer(task)}</span>
             {!!task.reviewRounds && ` · ${t('tasks.reviewRounds', { n: task.reviewRounds, max: AUTO_REVIEW_ROUNDS })}`}
           </span>
@@ -478,6 +498,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
         {/* Selos de situação (plano, sem código, veredito, revisor, follow-up, commit): no fim do cartão, depois de quem revisa. */}
         <StatusBadge task={task} hasDeploy={hasDeploy} planWaiting={awaitingPlan(task)} />
         <NoCodeBadge task={task} />
+        <ContestBadge task={task} nameOf={nameOf} />
         <VerdictBadge task={task} nameOf={nameOf} />
         {task.status === 'review' && <OwnerBadge plan={reviewPlan(task, boardReview.config)} />}
         <FollowUpBadge task={task} />
@@ -551,6 +572,11 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
                 <ClockIcon /> {t('schedules.open')}
               </button>
             )}
+            {boardReview.config && !boardReview.missing && (
+              <button className="btn-secondary btn-icon" onClick={() => setSettingsOpen(true)} title={t('tasks.boardSettings')} aria-label={t('tasks.boardSettings')}>
+                <SlidersIcon />
+              </button>
+            )}
             <button
               className="btn-primary"
               onClick={() => {
@@ -580,7 +606,9 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
             onClose={() => setDup(null)}
           />
         )}
-        <BoardReview review={boardReview} commit={boardCommit} writer={boardWriter} flow={flowCompletion} staff={byHierarchy(staff)} />
+        {settingsOpen && (
+          <BoardReview review={boardReview} commit={boardCommit} writer={boardWriter} flow={flowCompletion} staff={byHierarchy(staff)} onClose={() => setSettingsOpen(false)} />
+        )}
         {adding && (
           <TaskForm
             staff={byHierarchy(staff)}
@@ -1147,7 +1175,7 @@ function TaskDetail({
         ? t('tasks.startBusyHint', { who: who?.name ?? '', title: busyWith.title })
         : t('tasks.startHint', { who: who?.name ?? '' });
   /** O cartão de um pedido: o `data-card` é o alvo do atalho da faixa e do rodapé. */
-  const slot = (card: AskCard | 'cancelreq', body: ReactNode) => (
+  const slot = (card: AskCard | 'cancelreq' | 'contest', body: ReactNode) => (
     <div className="task-card-slot" data-card={card} tabIndex={-1}>
       {body}
     </div>
@@ -1214,7 +1242,9 @@ function TaskDetail({
             'followup',
             <FollowUpBlock task={task} tasks={tasks} team={staff} nameOf={nameOf} now={now} projectId={projectId} chatIds={chatFollowUps} onOpenChat={onOpenChat} onOpenTask={onOpenTask} onChanged={onChanged} />,
           )}
+        {planWaitOf(task) && slot('plan', <TaskPlanBlock projectId={projectId} task={task} nameOf={nameOf} onChanged={onChanged} />)}
         {noCodeOf(task) && slot('nocode', <NoCodeBlock task={task} nameOf={nameOf} note={giveBackNote} />)}
+        {contestOf(task) && slot('contest', <ContestBlock task={task} nameOf={nameOf} />)}
         {task.cancelRequest && slot('cancelreq', <CancelRequestBlock request={task.cancelRequest} staffName={who?.name ?? null} nameOf={nameOf} now={now} open={!isClosed(task)} />)}
         {/* Explica por que o card está parado em Fazendo e leva à subtarefa (ou ao card de origem); no celular o detalhe cobre o quadro. */}
         <SubtaskBlock task={task} tasks={tasks} labels={LABEL} staffName={who?.name ?? null} onOpen={onOpenTask} />
@@ -1330,6 +1360,8 @@ function TaskDetail({
               </>
             )}
           </p>
+          {/* O CI do PR do cartão: lido só com o detalhe aberto (e de minuto em minuto enquanto roda), nunca no quadro todo. */}
+          {task.pr && /^https:\/\/github\.com\/.+\/pull\/\d+/.test(task.pr) && <CiBadge k={`task:${projectId}:${task.id}:${task.pr}`} load={() => api.taskCi(projectId, task.id)} />}
         </section>
         {task.fallback && (
           <p className="small">

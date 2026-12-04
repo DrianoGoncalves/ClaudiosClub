@@ -80,8 +80,11 @@ import type {
   UserScope,
 } from '../../shared/model';
 import type { FlowGates, FlowPolicy } from '../../shared/model';
+import type { StaffUsage } from '../../shared/staffUsage';
 import type { RoleEntry, RoleTemplate } from '../../shared/roles';
-import type { ReleaseHistory, ReleaseView } from '../../shared/release';
+import type { ReleaseHistory, ReleaseMode, ReleaseView } from '../../shared/release';
+import type { CiStatus, PrCi } from '../../shared/ci';
+import type { DeployEnv, DeployInfo, DeployRecord } from '../../shared/deploy';
 import { locale, t } from './i18n';
 import { askUsageStop } from './chat/usageNotice';
 import type { GuideAction } from './detail/guideActions';
@@ -885,7 +888,7 @@ export const api = {
     },
   ) =>
     /** `held`: guardada até ele terminar outra tarefa (o motivo). */
-    post<{ sessionId: string; held?: string; fallback?: { movedFrom: string | null; engine: Engine; model: string } }>(`/api/projects/${projectId}/chat/send`, body),
+    post<{ sessionId: string; held?: string; fallback?: { movedFrom: string | null; engine: Engine; model: string; reason?: 'engine-off' } }>(`/api/projects/${projectId}/chat/send`, body),
   chatCompact: (projectId: string, sessionId: string, staffId: string | null, force = false) =>
     post<{ ok: boolean }>(`/api/projects/${projectId}/chat/${sessionId}/compact`, { staffId, force }),
   chatAdopt: (sessionId: string) => post<{ ok: boolean }>(`/api/chat/${sessionId}/adopt`),
@@ -922,12 +925,21 @@ export const api = {
   /** As versões fechadas (tags) e o número sugerido. Roda git no servidor: só ao abrir a aba. */
   releaseHistory: (projectId: string) => get<ReleaseHistory>(`/api/projects/${projectId}/releases`),
   openRelease: (projectId: string, body: { version: string; taskIds: string[]; docsStaffId: string | null }) => post<ReleaseView>(`/api/projects/${projectId}/release`, body),
-  changeReleaseScope: (projectId: string, body: { add?: string[]; remove?: string[] }) => post<ReleaseView>(`/api/projects/${projectId}/release/scope`, body),
+  changeReleaseScope: (projectId: string, body: { add?: string[]; remove?: string[]; hotfix?: string[] }) => post<ReleaseView>(`/api/projects/${projectId}/release/scope`, body),
+  /** Quem publica no projeto: o portão `publish` da política de fluxo (só você, o funcionário abre o PR e a tag espera você, ou ele publica tudo). `manual` = desligar já. */
+  setPublishGate: (projectId: string, publish: ReleaseMode) => post<FlowPolicy | null>(`/api/projects/${projectId}/flow-policy`, { publish }),
+  /** Descarta a versão preparada e não publicada (commit novo que volta o número; a versão volta a ficar aberta). */
+  discardRelease: (projectId: string) => post<ReleaseView>(`/api/projects/${projectId}/release/discard`),
+  declineReleaseTag: (projectId: string) => post<ReleaseView>(`/api/projects/${projectId}/release/tag/decline`),
   prepareRelease: (projectId: string, skipTests = false) => post<ReleaseView>(`/api/projects/${projectId}/release/prepare`, { skipTests }),
   /** Push do commit da versão e o PR (ação externa: a tela confirma antes). */
   publishRelease: (projectId: string) => post<ReleaseView>(`/api/projects/${projectId}/release/publish`),
-  /** A tag da versão no commit da mescla do PR (atualiza as instalações: a tela confirma antes). */
-  tagRelease: (projectId: string) => post<ReleaseView>(`/api/projects/${projectId}/release/tag`),
+  /** A tag da versão no commit da mescla do PR (atualiza as instalações: a tela confirma antes). `force`: com o status do CI indisponível (CI vermelho ou rodando nunca passa). */
+  tagRelease: (projectId: string, force = false) => post<ReleaseView>(`/api/projects/${projectId}/release/tag`, { force }),
+  /** Status do CI do GitHub (sob demanda; o servidor guarda e consulta no máximo 1x/min por commit enquanto roda). */
+  releaseCi: (projectId: string) => get<PrCi>(`/api/projects/${projectId}/release/ci`),
+  commitCi: (projectId: string, sha: string) => get<CiStatus>(`/api/projects/${projectId}/ci/commit/${sha}`),
+  taskCi: (projectId: string, taskId: string) => get<PrCi | null>(`/api/projects/${projectId}/tasks/${taskId}/ci`),
   cancelRelease: (projectId: string) => post<ReleaseView>(`/api/projects/${projectId}/release/cancel`),
   /** O estado da fila de cada funcionário com card aberto ou entrega em processamento (só leitura). */
   projectQueues: (projectId: string) => get<StaffQueue[]>(`/api/projects/${projectId}/queues`, true),
@@ -942,6 +954,13 @@ export const api = {
     post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/review`, { staffId, force }),
   taskDeploy: (projectId: string, taskId: string, staffId: string, force = false) =>
     post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/deploy`, { staffId, force }),
+  /** Deploy como código do cartão (o workflow do projeto com o commit mesclado). Produção pede `confirm` (o seu ok na tela). */
+  taskDeployWorkflow: (projectId: string, taskId: string, environment: DeployEnv, confirm: boolean) =>
+    post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/deploy`, { environment, confirm }),
+  /** O estado do deploy como código (do projeto, ou do cartão); com deploy rodando, o servidor atualiza do GitHub (no máximo 1x a cada 30 s). */
+  deployInfo: (projectId: string, taskId?: string) => get<DeployInfo | null>(taskId ? `/api/projects/${projectId}/tasks/${taskId}/deploys` : `/api/projects/${projectId}/deploys`),
+  /** Deploy de uma versão (tag) ou rollback para a anterior. */
+  dispatchDeploy: (projectId: string, body: { environment: DeployEnv; tag?: string; rollback?: boolean; confirm: boolean }) => post<DeployRecord>(`/api/projects/${projectId}/deploys`, body),
   // Estáveis (ver `readJson`): o polling do quadro, da fila e das conversas não redesenha nada quando a lista não mudou.
   tasks: (projectId: string) => get<Task[] | null>(`/api/projects/${projectId}/tasks`, true),
   /** Revisão automática do quadro do projeto (`.myco/board.json`). Servidor sem a rota = 404. */
@@ -972,6 +991,8 @@ export const api = {
   taskRuns: (projectId: string, taskId: string) => get<TaskRunEvent[] | null>(`/api/projects/${projectId}/tasks/${taskId}/runs`),
   /** Custo da tarefa: todas as conversas dela, por papel (fazer, revisar, dúvida), com as voltas de retrabalho. */
   taskCost: (projectId: string, taskId: string) => get<TaskCost>(`/api/projects/${projectId}/tasks/${taskId}/cost`),
+  /** Uso do funcionário (tokens e chamadas por conversa e por tarefa). `null`: o projeto não está no quadro. */
+  staffUsage: (projectId: string, staffId: string) => get<StaffUsage | null>(`/api/projects/${projectId}/staff/${staffId}/usage`),
   /** Custo por tarefa concluída nos últimos `days` dias (null = desde sempre), por executor e por gestor. */
   taskCosts: (days: number | null) => get<TaskCostRanking>(days === null ? '/api/task-costs' : `/api/task-costs?days=${days}`),
   /** Equipe em arquivo: as fichas de `ids` (sem ids = todas as ativas) e as skills da biblioteca que usam. O JSON vira download. */
@@ -995,6 +1016,9 @@ export const api = {
   /** Cancelar: fecha sem entrega. `dependents`: o que fazer com quem espera (sem entrada, segue esperando e aparece na caixa). */
   cancelTask: (projectId: string, taskId: string, body: { reason?: string; dependents?: DepMap } = {}) =>
     post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/cancel`, body),
+  /** Decidir o plano que o card entregou (`Task.planWait`): aprovar (com nota opcional) ou recusar (com o motivo). 403 para quem não pediu o card; 409 se o plano já foi decidido. */
+  decidePlan: (projectId: string, taskId: string, body: { decision: 'approve'; note?: string } | { decision: 'reject'; reason: string }) =>
+    post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/plan`, body),
   /** Reabrir a cancelada: volta para "a fazer", fora da fila. */
   reopenTask: (projectId: string, taskId: string) => post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/reopen`),
   /** O que fazer com `taskId` (a que espera) agora que `blockerId` foi cancelada: liberar, cancelar junto ou continuar esperando. */

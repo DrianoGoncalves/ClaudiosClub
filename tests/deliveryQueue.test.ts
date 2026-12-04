@@ -45,7 +45,12 @@ type Live = { busy: boolean; background: Array<{ id: string; kind: 'shell'; labe
 async function club(dirName: string, opts: { repo?: boolean; engine?: Engine } = {}) {
   const dir = path.join(root, dirName);
   await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'vitest run' } }));
+  await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { test: 'vitest run' } }));
+  // Fora de repositório, o arquivo que o card "alterou": as provas da entrega (testes relacionados) rodam sobre os arquivos alterados (ver `begin`). Num repositório ele sujaria o git do card "sem código".
+  if (!opts.repo) {
+    await fs.mkdir(path.join(dir, 'src'), { recursive: true });
+    await fs.writeFile(path.join(dir, 'src', 'feature.ts'), 'export const feature = 1;\n');
+  }
   if (opts.repo) {
     git(dir, 'init', '-q', '-b', 'main');
     git(dir, 'config', 'user.email', 't@t');
@@ -132,6 +137,7 @@ async function club(dirName: string, opts: { repo?: boolean; engine?: Engine } =
   const begin = async (title: string) => {
     const t = (await svc.create('p', { title, description: 'Faça.', staffId: 'ana-1', reviewerId: 'rui-1' }, 'gio-1', 'gio-s'))!;
     await svc.start('p', t.id);
+    if (!opts.repo) await edit(t.id, (x) => (x.changedFiles = ['src/feature.ts']));
     return { id: t.id, work: (await get(t.id)).sessionId! };
   };
   const held = (text = 'Corrija o item R1.') => ({ id: 'h1', at: new Date().toISOString(), text, reason: 'espera Ana terminar a conversa em que está' });
@@ -227,8 +233,9 @@ describe('a entrega não segura a fila do funcionário', () => {
     const delivering = b.svc.onTurnDone(first.work);
     await vi.waitFor(() => expect(b.h.testCalls).toHaveLength(1));
 
-    // Outra entrega do mesmo card (a hora dela muda) enquanto a suíte da primeira roda.
-    await b.edit(first.id, (t) => (t.delivery = { ...t.delivery, at: '2030-01-01T00:00:00.000Z' }));
+    // Outra entrega do mesmo card (a hora dela muda) enquanto a suíte da primeira roda. Pela vez de gravação do projeto (`change`), não direto no arquivo: o `kick` da entrega
+    // roda solto e grava o quadro; com a máquina carregada, a gravação dele (lida antes desta) passava por cima da hora nova, e os testes velhos eram gravados.
+    await (b.svc as any).change('p', first.id, (t: Record<string, any>) => ({ ...t, delivery: { ...t.delivery, at: '2030-01-01T00:00:00.000Z' } }));
     b.h.testsGate.resolve(passed('npm test'));
     await delivering;
 
@@ -237,16 +244,18 @@ describe('a entrega não segura a fila do funcionário', () => {
     expect(b.reviews()).toEqual([]);
   });
 
-  it('a suíte que cai ou o aviso que não chega não impedem a revisão', async () => {
+  it('a suíte que cai segura o card em "aguardando provas" (sem revisão nem aviso); o aviso que não chega não impede a revisão', async () => {
+    // Desde 9a1856d (t-ad6eef): o comando que não rodou é prova indisponível passageira (`transient: 'error'`): o card fica em Revisão com `proofWait`, e o tick refaz as provas (ver proofGate.test.ts).
     const quebrada = await club('suite-cai');
     quebrada.h.testsFail = true;
     const a = await quebrada.begin('Primeira');
     quebrada.setLive(a.work, false);
     await quebrada.svc.onTurnDone(a.work);
-    expect(await quebrada.get(a.id)).toMatchObject({ status: 'review', review: { staffId: 'rui-1' } });
+    expect(await quebrada.get(a.id)).toMatchObject({ status: 'review', proofWait: { kind: 'error', tries: 1 } });
+    expect((await quebrada.get(a.id)).review).toBeUndefined();
     expect((await quebrada.get(a.id)).tests).toBeUndefined();
-    expect(quebrada.h.notified).toHaveLength(1);
-    expect(quebrada.reviews()).toHaveLength(1);
+    expect(quebrada.h.notified).toHaveLength(0);
+    expect(quebrada.reviews()).toHaveLength(0);
 
     const semAviso = await club('aviso-cai');
     semAviso.h.notifyFails = true;

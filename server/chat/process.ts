@@ -134,6 +134,8 @@ export interface ChatProcessOptions {
    * manager decide retomar sozinho, e ele precisa registrar a espera de forma síncrona antes de a conversa ser dada como parada.
    */
   onTurnEnd?: (end: TurnEnd) => void;
+  /** Medição acumulada da tarefa, usando o relógio ativo do turno. */
+  onTurnTime?: (elapsed: () => number) => (ms: number) => void;
   /** O processo saiu (`error` com o motivo, se saiu com erro). */
   onExit?: (pid: number | null, error: string | null) => void;
   /** O escopo do systemd por conversa (padrão: o desta instância, e só no spawn padrão; os testes passam o deles junto de `spawnImpl`). */
@@ -177,6 +179,8 @@ export interface ChatProcessOptions {
   clock?: () => number;
   /** Pergunta só de escolhas (AskUserQuestion) esperando resposta: no formato da dúvida da tarefa (ver TaskQuestion). Texto e número não vão. */
   onAsk?: (requestId: string, questions: NonNullable<TaskQuestion['questions']>) => void;
+  /** Plano pronto (ExitPlanMode) esperando aprovação: o texto inteiro do plano, para o card da tarefa levá-lo a quem pediu (ver `TaskService.onPlan`). */
+  onPlan?: (requestId: string, plan: string) => void;
   /** `MYCO_TOKEN` da conversa (ver server/callers.ts): vai no ambiente, ao lado do `MYCO_SESSION_ID`, para as chamadas à API do Claudio’s Club. */
   mycoToken?: string;
   /**
@@ -665,6 +669,7 @@ export class ChatProcess {
     if (this.budget.active) return;
     this.turnKey = randomUUID().slice(0, 8);
     this.budget.begin(this.clock());
+    this.finishTurnTime = this.opts.onTurnTime?.(() => this.budget.elapsedMs(this.clock()));
     const caps = this.opts.turnCaps?.();
     if (caps) void caps.then((c) => { this.budget.setCaps(c); this.checkTurnCap(); }, () => {});
     this.capTimer = setInterval(() => this.checkTurnCap(), 15_000);
@@ -673,10 +678,14 @@ export class ChatProcess {
 
   /** O turno acabou (ou o processo saiu): para de contar e de conferir. */
   protected endTurnBudget(): void {
+    this.finishTurnTime?.(this.budget.elapsedMs(this.clock()));
+    this.finishTurnTime = undefined;
     this.budget.end();
     if (this.capTimer) clearInterval(this.capTimer);
     this.capTimer = null;
   }
+
+  private finishTurnTime?: (ms: number) => void;
 
   /**
    * Estourou o teto: avisa o manager (que guarda o motivo antes da interrupção), põe o aviso no chat e interrompe como o
@@ -1080,6 +1089,8 @@ export class ChatProcess {
         if (questions?.every((q) => q.kind === 'choice')) {
           this.opts.onAsk?.(requestId, questions.map((q) => ({ question: q.question, options: q.options.map((o) => o.label), ...(q.multiSelect && { multiSelect: true }) })));
         }
+        // O plano da tarefa de um gestor vai a ele (a conversa segue esperando o cartão; quem decide responde por `ChatManager.answer`).
+        if (typeof plan === 'string') this.opts.onPlan?.(requestId, plan);
         return;
       }
       case 'rate_limit_event': {

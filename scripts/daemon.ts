@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { diagnoseExit, journalOomEvidence, memorySample, readSession, saveLastExit, writeSession } from '../server/exitReason';
 import { currentScope, inClubScope, scopeCommand, splitScopeMarker } from '../server/scopeCommand';
-import { DAEMON_BUNDLE, FTP_MCP_BUNDLE, GIT_MCP_BUNDLE, GPT_MCP_BUNDLE, GPT_MCP_CORE_BUNDLE, MEMORIA_MCP_BUNDLE, NAVEGADOR_MCP_BUNDLE, SERVER_BUNDLE, SSH_MCP_BUNDLE, bundle, bundleStale } from './bundle';
+import { DAEMON_BUNDLE, FTP_MCP_BUNDLE, GIT_MCP_BUNDLE, GPT_MCP_BUNDLE, GPT_MCP_CORE_BUNDLE, MEMORIA_MCP_BUNDLE, NAVEGADOR_MCP_BUNDLE, SERVER_BUNDLE, SSH_MCP_BUNDLE, TAREFA_MCP_BUNDLE, bundle, bundleStale } from './bundle';
 import {
   LAST_EXIT_FILE,
   LOG_FILE,
@@ -90,6 +90,12 @@ async function serverArgs(): Promise<string[]> {
   if (bundleStale(MEMORIA_MCP_BUNDLE)) {
     await bundle('server/memoria-mcp.ts', MEMORIA_MCP_BUNDLE).catch((err: unknown) =>
       log(`o pacote do MCP da memória falhou; ele roda pelo tsx: ${err instanceof Error ? err.message : String(err)}`),
+    );
+  }
+  // O MCP de tarefa (`myco-tarefa`, cancelar pelo Claude): o mesmo.
+  if (bundleStale(TAREFA_MCP_BUNDLE)) {
+    await bundle('server/tarefa-mcp.ts', TAREFA_MCP_BUNDLE).catch((err: unknown) =>
+      log(`o pacote do MCP de tarefa falhou; ele roda pelo tsx: ${err instanceof Error ? err.message : String(err)}`),
     );
   }
   // O MCP de git (`myco-git`, o Claude e o Codex): o mesmo, mas só pelo pacote (sem ele o MCP não entra; nunca pelo tsx).

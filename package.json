@@ -1,6 +1,6 @@
 {
   "name": "claudios-club",
-  "version": "1.6.3",
+  "version": "1.6.4",
   "private": true,
   "description": "Quadro branco para orquestrar agentes do Claude Code entre projetos",
   "license": "GPL-3.0-or-later",
@@ -17,6 +17,7 @@
     "typecheck": "tsc --noEmit",
     "mod:install": "tsx scripts/install-mod.ts",
     "mod:uninstall": "tsx scripts/install-mod.ts --uninstall",
+    "mcp:rollback": "tsx scripts/mcp-rollback.ts",
     "setup": "npm install --no-audit --no-fund && tsx scripts/daily.ts setup",
     "daily": "tsx scripts/daily.ts run",
     "daily:start": "tsx scripts/daily.ts start",

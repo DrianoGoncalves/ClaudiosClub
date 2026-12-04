@@ -30,4 +30,5 @@ No Windows, PowerShell 5.1 (sem `&&`/`||`; encadeie com `;`). No Linux/macOS, o 
 - `shared/`: tipos e regras usados por server e client.
 - `tests/`: testes vitest.
 - `docs/uso/`: manual do usuário; `docs/`: deploy, formatos, design system.
+- Mapa da arquitetura (onde fica cada parte): `docs/arquitetura.md`.
 - `scripts/`: daily, doctor, bundle, hooks.

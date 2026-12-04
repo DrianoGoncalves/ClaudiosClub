@@ -354,7 +354,7 @@ describe('tarefa pedida por um gestor', () => {
   it('a entrega volta para a conversa em que o gestor pediu, já com os testes rodados pelo Claudio’s Club', async () => {
     const dir = path.join(root, 'gestor-testes');
     await fs.mkdir(dir, { recursive: true });
-    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'vitest run' } }));
+    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { test: 'vitest run' } }));
     const notified: Array<{ text: string; sessionId: string | null | undefined }> = [];
     const ran: string[] = [];
     const people: Record<string, StaffProfile> = {
@@ -371,15 +371,23 @@ describe('tarefa pedida por um gestor', () => {
       lastText: () => 'Pronto.',
       // Giovana está no turno em que chamou a API: é para essa conversa que a entrega volta.
       requesterSession: (_p, staffId) => (staffId === 'gio-1' ? 's-gio-pediu' : null),
-      runTests: async (cwd, command) => (ran.push(`${cwd}|${command}`), { command, ok: false, output: 'FAIL botao.test.ts', ms: 4200, at: '2026-10-28T12:00:00Z' }),
+      runTests: async (cwd, command) => (ran.push(`${cwd}|${command}`), { command, ok: true, output: '', exitCode: 0, ms: 4200, at: '2026-10-28T12:00:00Z' }),
     });
     const t = (await svc.create('p', { title: 'Botão', description: '', staffId: 'lu-1', reviewerId: null }, 'gio-1'))!;
     expect(t.requestedSession).toBe('s-gio-pediu');
     await svc.start('p', t.id);
+    // O arquivo que ela alterou: as provas da entrega rodam os testes relacionados a ele (não a suíte inteira).
+    await fs.mkdir(path.join(dir, 'src'), { recursive: true });
+    await fs.writeFile(path.join(dir, 'src', 'botao.ts'), 'export {};\n');
+    const file = path.join(dir, '.myco', 'tasks.json');
+    const all = JSON.parse(await fs.readFile(file, 'utf8')) as Array<Record<string, unknown>>;
+    all.find((x) => x.id === t.id)!.changedFiles = ['src/botao.ts'];
+    await fs.writeFile(file, JSON.stringify(all));
     await svc.onTurnDone('s-lu2');
-    expect(ran).toEqual([`${dir}|npm test`]);
-    expect(notified).toEqual([{ sessionId: 's-gio-pediu', text: expect.stringContaining('FALHARAM. Fim da saída:\nFAIL botao.test.ts') }]);
-    expect((await svc.list('p'))![0]!.tests).toMatchObject({ ok: false, command: 'npm test' });
+    const related = 'npx vitest related src/botao.ts --run --passWithNoTests --maxWorkers=2';
+    expect(ran).toEqual([`${dir}|${related}`]);
+    expect(notified).toEqual([{ sessionId: 's-gio-pediu', text: expect.stringContaining(`Testes relacionados aos arquivos alterados (\`${related}\`, código de saída 0`) }]);
+    expect((await svc.list('p'))![0]!.tests).toMatchObject({ ok: true, command: related });
   });
 
   it('pedida pela API com o token do gestor: a entrega volta para a conversa do token, não para a do turno', async () => {
@@ -802,7 +810,7 @@ describe('conversa da tarefa que morreu no meio do turno', () => {
   it('morreu de novo, pedida por um gestor: ele é avisado da interrupção e a revisão automática abre, sem testes (t-2a8ee8)', async () => {
     const dir = path.join(root, 'orfa-gestor');
     await fs.mkdir(dir, { recursive: true });
-    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'vitest run' } }));
+    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { test: 'vitest run' } }));
     const sent: Array<{ staffId: string; text: string }> = [];
     const notified: Array<{ staffId: string; text: string }> = [];
     const ran: string[] = [];
@@ -1110,8 +1118,10 @@ describe('revisão automática', () => {
     expect(delivered).toHaveLength(AUTO_REVIEW_ROUNDS);
     expect(end).toMatchObject({ status: 'review', reviewRounds: AUTO_REVIEW_ROUNDS });
     expect(end.history.at(-1)?.note).toBe(
-      `limite de ${AUTO_REVIEW_ROUNDS} revisões automáticas; o que sobrou fica com você: aceitar como trade-off (anotar em "Decisões" no SPEC.md) ou pedir ajuste`,
+      `limite de ${AUTO_REVIEW_ROUNDS} revisões automáticas; o que sobrou vai a quem pediu decidir: aceitar com trade-off, reabrir com instrução nova ou cancelar`,
     );
+    // Card do dono (sem `requestedBy`): a decisão é do usuário, e a tarefa segue em revisão com o pedido gravado (ver `Task.capWait`).
+    expect(end.capWait).toMatchObject({ to: 'owner', deliveryAt: end.delivery?.at ?? null, items: [{ id: 'GERAL' }] });
   });
 
   it('o pedido de revisão diz o que vale: com SPEC.md, manda ler o guia; a severidade só reprova com 🔴', async () => {
@@ -1622,7 +1632,7 @@ describe('gestor como revisor (tarefa que ele passou)', () => {
   async function selfFlow(dirName: string, opts: { failReview?: boolean } = {}) {
     const dir = path.join(root, dirName);
     await fs.mkdir(dir, { recursive: true });
-    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'vitest run' } }));
+    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { test: 'vitest run' } }));
     const sent: Array<{ staffId: string; text: string; session: string }> = [];
     const notified: Array<{ staffId: string; text: string; sessionId: string | null | undefined }> = [];
     const texts = new Map<string, string>();
@@ -1668,10 +1678,18 @@ describe('gestor como revisor (tarefa que ele passou)', () => {
     const t = await make('Botão');
     expect(t).toMatchObject({ requestedBy: 'gio-1', reviewerId: 'gio-1' });
     await svc.start('p', t.id); // s-1 (Luana)
+    // O arquivo que ela alterou: as provas da entrega rodam os testes relacionados a ele.
+    const dir = path.join(root, 'self-entrega');
+    await fs.mkdir(path.join(dir, 'src'), { recursive: true });
+    await fs.writeFile(path.join(dir, 'src', 'botao.ts'), 'export {};\n');
+    const file = path.join(dir, '.myco', 'tasks.json');
+    const all = JSON.parse(await fs.readFile(file, 'utf8')) as Array<Record<string, unknown>>;
+    all.find((x) => x.id === t.id)!.changedFiles = ['src/botao.ts'];
+    await fs.writeFile(file, JSON.stringify(all));
     await svc.onTurnDone('s-1');
     expect(notified).toEqual([]);
     expect(sent.at(-1)).toMatchObject({ staffId: 'gio-1', session: 's-2' });
-    expect(sent.at(-1)!.text).toContain('passaram em 2 s. Não rode de novo.');
+    expect(sent.at(-1)!.text).toContain('(`npx vitest related src/botao.ts --run --passWithNoTests --maxWorkers=2`, código de saída 0, 2 s)');
     expect(await current()).toMatchObject({ status: 'review', tests: { ok: true }, review: { staffId: 'gio-1', sessionId: 's-2' } });
   });
 
@@ -1700,7 +1718,7 @@ describe('gestor como revisor (tarefa que ele passou)', () => {
     expect(notified).toEqual([]);
   });
 
-  it('no limite de revisões, o que sobrou fica com ele: avisa a conversa em que pediu', async () => {
+  it('no limite de revisões, o que sobrou é decisão dele (quem pediu): o pedido de decisão vai à conversa em que pediu, com os três caminhos', async () => {
     const { svc, notified, texts, make } = await selfFlow('self-limite');
     const t = await make('Relatório');
     await svc.start('p', t.id); // s-1
@@ -1710,9 +1728,9 @@ describe('gestor como revisor (tarefa que ele passou)', () => {
       await svc.onTurnDone(s); // reprovou: volta para fazendo
       await svc.onTurnDone('s-1'); // ajustou e terminou: a rodada 3 (s-4) é a última
     }
-    expect(notified).toEqual([
-      { staffId: 'gio-1', sessionId: 's-gio', text: expect.stringContaining(`(id ${t.id}): o limite de ${AUTO_REVIEW_ROUNDS} revisões automáticas foi atingido; o que sobrou fica com você.`) },
-    ]);
+    expect(notified).toEqual([{ staffId: 'gio-1', sessionId: 's-gio', text: expect.stringContaining(`(id \`${t.id}\`) usou as ${AUTO_REVIEW_ROUNDS} revisões automáticas`) }]);
+    expect(notified[0]!.text).toContain(`/tasks/${t.id}/review-limit`);
+    for (const decision of ['accept', 'reopen', 'cancel']) expect(notified[0]!.text).toContain(`"decision": "${decision}"`);
   });
 
   /** Entrega a tarefa em `work` (conversa da Luana) e aprova na revisão dele (`review`). */
@@ -1764,7 +1782,7 @@ describe('gestor como revisor (tarefa que ele passou)', () => {
         await f.svc.onTurnDone('s-3');
       }
       expect(f.notified).toHaveLength(1);
-      expect(f.notified[0]!.text).toContain(`o limite de ${AUTO_REVIEW_ROUNDS} revisões automáticas foi atingido`);
+      expect(f.notified[0]!.text).toContain(`usou as ${AUTO_REVIEW_ROUNDS} revisões automáticas`);
       expect(f.notified[0]!.text).not.toContain('Aprovadas antes');
       expect(await byId(f, a.id)).toMatchObject({ outcomeHeld: true });
     });
@@ -2571,7 +2589,7 @@ describe('dependências: aviso ao gestor de quem espera e caixa "blocked"', () =
     await svc.onTurnDone('s-4'); // a 3ª revisão respondeu sem aprovar: volta para fazendo
     await svc.onTurnDone('s-1'); // ajustou de novo: no limite, a tarefa fica com você
     expect(await byTitle('Parecer')).toMatchObject({ status: 'review', reviewRounds: AUTO_REVIEW_ROUNDS, review: { verdict: 'rejected' } });
-    expect(stuckDependencies(await readTasks(dir)).map((s) => [s.blocker.title, s.reason])).toEqual([['Parecer', 'limite de revisões automáticas atingido']]);
+    expect(stuckDependencies(await readTasks(dir)).map((s) => [s.blocker.title, s.reason])).toEqual([['Parecer', 'limite de revisões automáticas atingido: espera você decidir (aceitar com trade-off, reabrir com instrução nova ou cancelar)']]);
   });
 
   it('caso 2: teto de ferramentas no meio do turno → Aguardar, e o gestor de quem espera é avisado', async () => {

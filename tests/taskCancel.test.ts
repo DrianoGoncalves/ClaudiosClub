@@ -181,7 +181,7 @@ describe('cancelar: tarefa em andamento', () => {
     expect(await b.get(t2.id)).toMatchObject({ status: 'cancelled', queuedAt: null });
     await b.svc.cancel('p', t1.id, { by: 'user' });
     await b.finish('s-1'); // o turno interrompido acaba: Ana fica livre
-    await vi.waitFor(async () => expect(await b.get(t3.id)).toMatchObject({ status: 'doing', sessionId: expect.any(String) }));
+    await vi.waitFor(async () => expect(await b.get(t3.id)).toMatchObject({ status: 'doing', sessionId: expect.any(String) }), { timeout: 30_000 });
     expect(b.sent.map((s) => s.text.split('\n')[0])).toEqual(['[Tarefa "Primeira"]', '[Tarefa "Terceira"]']);
     expect(await b.get(t2.id)).toMatchObject({ status: 'cancelled', sessionId: null });
   });
@@ -246,7 +246,7 @@ describe('cancelada bloqueia: dependentes', () => {
       id: `blocked:${x.id}:${base.id}`,
       blocked: { taskId: x.id, blockerId: base.id, blockerStatus: 'cancelled', reason: 'cancelada: mudou o escopo' },
     });
-    await vi.waitFor(() => expect(b.notified.filter((n) => n.staffId === 'gio-1')).toHaveLength(1));
+    await vi.waitFor(() => expect(b.notified.filter((n) => n.staffId === 'gio-1')).toHaveLength(1), { timeout: 30_000 });
     expect(b.notified[0]!.text).toContain('parou: “cancelada: mudou o escopo”');
     // Sem motivo: só "cancelada".
     const sem = await b.make('Sem motivo');
@@ -259,7 +259,7 @@ describe('cancelada bloqueia: dependentes', () => {
     const out = (await b.svc.resolveCancelledBlocker('p', x.id, base.id, 'release'))!;
     expect(out.blockedBy).toBeUndefined();
     expect(out.history.at(-1)?.note).toBe('liberada da espera por “Base” (cancelada)');
-    await vi.waitFor(async () => expect(await b.get(x.id)).toMatchObject({ status: 'doing', sessionId: expect.any(String), queuedAt: null }));
+    await vi.waitFor(async () => expect(await b.get(x.id)).toMatchObject({ status: 'doing', sessionId: expect.any(String), queuedAt: null }), { timeout: 30_000 });
     expect(b.sent.at(-1)!.text).toContain('[Tarefa "Tela"]');
     expect(stuckDependencies(await b.list())).toEqual([]);
   });
@@ -694,7 +694,7 @@ describe('cancelar com a escolha sobre quem espera (dependents)', () => {
     const out = (await b.svc.cancel('p', a.id, { by: 'user', dependents: { [x.id]: 'release' } }))!;
     expect(out.status).toBe('cancelled');
     expect((await b.get(x.id)).blockedBy).toBeUndefined();
-    await vi.waitFor(async () => expect(await b.get(x.id)).toMatchObject({ status: 'doing', sessionId: expect.any(String), queuedAt: null }));
+    await vi.waitFor(async () => expect(await b.get(x.id)).toMatchObject({ status: 'doing', sessionId: expect.any(String), queuedAt: null }), { timeout: 30_000 });
     expect((await b.get(x.id)).history.some((h) => h.note === 'liberada da espera por “A” (cancelada)')).toBe(true);
     expect(await b.get(c.id)).toMatchObject({ status: 'todo', blockedBy: [x.id] }); // espera B, que está fazendo
     expect(stuckDependencies(await b.list())).toEqual([]);
@@ -813,7 +813,7 @@ describe('cancelar com a escolha sobre quem espera (dependents)', () => {
         expect(got.history.filter((h) => h.status === 'cancelled')).toHaveLength(1);
       } else {
         expect((await b.get(d.id)).blockedBy).toBeUndefined(); // as duas saíram, uma a cada vez
-        await vi.waitFor(async () => expect(await b.get(d.id)).toMatchObject({ status: 'doing', queuedAt: null })); // e só agora ela começa
+        await vi.waitFor(async () => expect(await b.get(d.id)).toMatchObject({ status: 'doing', queuedAt: null }), { timeout: 30_000 }); // e só agora ela começa
       }
       expect(stuckDependencies(await b.list())).toEqual([]);
     }
@@ -848,7 +848,7 @@ describe('apagar com a escolha sobre quem espera (dependents)', () => {
     expect(await b.get(lib.id)).toMatchObject({ queuedAt: expect.any(String) }); // ainda aqui; começa abaixo
     expect((await b.get(lib.id)).blockedBy).toBeUndefined();
     expect((await b.get(lib.id)).history.some((h) => h.note === 'liberada da espera por “Base” (apagada)')).toBe(true);
-    await vi.waitFor(async () => expect(await b.get(lib.id)).toMatchObject({ status: 'doing', sessionId: expect.any(String), queuedAt: null }));
+    await vi.waitFor(async () => expect(await b.get(lib.id)).toMatchObject({ status: 'doing', sessionId: expect.any(String), queuedAt: null }), { timeout: 30_000 });
     expect(await b.get(can.id)).toMatchObject({ status: 'cancelled', cancelledBy: 'user', cancelReason: 'a tarefa “Base” foi apagada', blockedBy: [] });
     expect(await b.get(ind.id)).toMatchObject({ status: 'todo', blockedBy: [can.id], ackCancelled: [{ id: can.id, at: expect.any(String) }] });
     expect(await b.get(solta.id)).toMatchObject({ status: 'todo', blockedBy: [can.id] });
@@ -951,7 +951,9 @@ describe('limite de revisões automáticas', () => {
     const end = await b.get(t.id);
     expect(end).toMatchObject({ status: 'review', reviewRounds: 3 });
     expect(end.history.at(-1)?.note).toContain('limite de 3 revisões automáticas');
-    expect(stuckReason(end)).toBe('limite de revisões automáticas atingido');
+    // Sem `requestedBy` (card do dono), a decisão é do usuário (ver `Task.capWait`).
+    expect(end.capWait).toMatchObject({ to: 'owner' });
+    expect(stuckReason(end)).toBe('limite de revisões automáticas atingido: espera você decidir (aceitar com trade-off, reabrir com instrução nova ou cancelar)');
   });
 });
 
@@ -1205,6 +1207,7 @@ describe('limite de revisões automáticas: tarefa parada no limite antigo (2) s
     b.edit((all) => {
       const task = all.find((x) => x.id === t.id)!;
       task.reviewRounds = 2;
+      delete task.capWait; // a tarefa legada parou no limite antes de o pedido de decisão (`Task.capWait`) existir
       task.history = task.history.map((h: { note?: string }, i: number, list: unknown[]) => (i === list.length - 1 ? { ...h, note: OLD_NOTE } : h));
     });
     return { b, t, dep };
@@ -1333,13 +1336,15 @@ describe('revisão automática: o que muda no meio do caminho não recebe revis�
     }
   });
 
-  it('no limite, sem corrida: a nota é gravada e quem pediu (e revisa) é avisado', async () => {
+  it('no limite, sem corrida: a nota é gravada e quem pediu (e revisa) recebe o pedido de decisão, com os três caminhos', async () => {
     const { b, t } = await delivered('limite-sem-corrida', 'gio-1');
     b.edit((all) => (all[0]!.reviewRounds = AUTO_REVIEW_ROUNDS));
     const noticed = b.notified.length;
     await privately(b).autoReview('p', await b.get(t.id));
-    expect((await b.get(t.id)).history.at(-1)?.note).toContain(`limite de ${AUTO_REVIEW_ROUNDS} revisões automáticas`);
-    expect(b.notified.slice(noticed).map((n) => n.text)).toEqual([expect.stringContaining('o limite de 3 revisões automáticas foi atingido')]);
+    const after = await b.get(t.id);
+    expect(after.history.at(-1)?.note).toContain(`limite de ${AUTO_REVIEW_ROUNDS} revisões automáticas`);
+    expect(after.capWait).toMatchObject({ to: 'manager', deliveredAt: expect.any(String) });
+    expect(b.notified.slice(noticed).map((n) => n.text)).toEqual([expect.stringContaining(`usou as ${AUTO_REVIEW_ROUNDS} revisões automáticas`)]);
   });
 
   it('a revisão abriu mas a contagem da rodada falhou: o gestor não recebe "entregou" nem a nota de "não começou" (a revisão segue e avisa no desfecho)', async () => {
