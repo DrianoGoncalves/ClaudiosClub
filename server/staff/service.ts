@@ -10,6 +10,7 @@ import type {
   ConsultStamp,
   EngineOverride,
   FtpConnection,
+  FtpConnectionSaved,
   LaunchResult,
   McpServerInfo,
   Project,
@@ -52,8 +53,10 @@ import type { CodexModelsResult } from '../codexModels';
 import { readCodexThread } from '../chat/codexProcess';
 import { buildClaudeArgs, buildClaudeConsultArgs, capAutonomy } from './ficha';
 import { mcpAccessOfInput, mergeMcpAccess } from './mcpAccess';
+import { registeredClubPorts } from '../clubAddress';
 import { greeting, prepareCodexRun, prepareConsultRun, prepareRun, sessionCwd, writeFicha, type LaunchContext } from './launch';
 import { attachThreadId, getRegisteredSession, recordSession, type NewRegisteredSession } from '../sessionsRegistry';
+import { ownsProject } from '../projectOwner';
 import { ensureWorktree, worktreeFor, type Worktree } from './worktree';
 // (`Worktree` também é o formato da worktree de card: `{ path, branch }`.)
 import { convertMcps, duplicateMcpNames, isMcpRef } from '../mcpAccessRefs';
@@ -336,7 +339,7 @@ export class StaffService {
   }
 
   /** FTP: criar ou editar (senha ausente na edição = mantém a do cofre). Nunca devolve a senha. */
-  async saveFtpConnection(projectId: string, body: unknown): Promise<FtpConnection | null> {
+  async saveFtpConnection(projectId: string, body: unknown): Promise<FtpConnectionSaved | null> {
     const project = await this.project(projectId);
     if (!project) return null;
     const original = (body as { originalName?: unknown } | null)?.originalName;
@@ -1039,7 +1042,8 @@ export class StaffService {
     const out: StaffProfile[] = [];
     for (const project of (await this.adapter.listProjects()).filter((p) => p.exists)) {
       const temps = (await listProjectStaff(project.path, project.id)).filter((s) => s.temporary);
-      if (!temps.length) continue;
+      // Arquivar é gravar na equipe: só o servidor que manda no projeto varre (ver server/projectOwner.ts).
+      if (!temps.length || !(await ownsProject(project.path))) continue;
       // A data real de cada uma (inclusive as antigas): a limpeza de temporários não depende da retenção.
       const sessions = (await this.adapter.getProjectSessions(project.id, { includeOld: true }).catch(() => null)) ?? [];
       const touched = new Map(sessions.map((s) => [s.id, s.updatedAt]));
@@ -1681,6 +1685,8 @@ export class StaffService {
       codexBrowser: config.codexBrowser,
       // O navegador do funcionário não abre a tela do Club (hook e --blocked-origins); lida ao abrir a conversa.
       clubGuard: config.clubGuard,
+      // As origens registradas que servem a tela do Club (o Vite do dev): entram no --blocked-origins do Codex e do navegador limpo (o hook do Claude relê a cada chamada).
+      clubPorts: registeredClubPorts(),
       // Claude contratado por gestor no Codex (selo `claude`) e ainda no "Pede tudo": a ficha conta o porquê.
       lockedByCodexManager: profile.autonomy === 'manual' && profile.engine !== 'codex' && (await readSeal(this.opts.runDir, project.path, profile.id))?.engine === 'claude',
       // A equipe dele: quem reporta a ele (os temporários encerrados já saíram do quadro, mas a ficha
@@ -1770,28 +1776,6 @@ export class StaffService {
     const project = await this.project(projectId);
     if (!project) return false;
     return (await listProjectStaff(project.path, project.id)).some((s) => s.sessions.some((x) => x.id === sessionId));
-  }
-
-  /**
-   * A sandbox do Codex (quem chama, pelo token) pode falar com este alvo? Só com a própria conversa e com as de quem reporta a ele (`reportsTo`
-   * inclui quem chama). Com conversa e funcionário juntos, os dois têm que ser da mesma pessoa. Conversa sem ficha nunca chama nem é alvo.
-   */
-  async mayReach(
-    projectId: string,
-    caller: { staffId: string | null; sessionId: string },
-    target: { sessionId: string | null; staffId: string | null },
-  ): Promise<boolean> {
-    const project = await this.project(projectId);
-    if (!project || !caller.staffId) return false;
-    if (target.sessionId === caller.sessionId) return !target.staffId || target.staffId === caller.staffId;
-    const everyone = await listProjectStaff(project.path, project.id);
-    const mine = (s: StaffProfile) => s.reportsTo.includes(caller.staffId!);
-    if (target.sessionId) {
-      const owner = everyone.find((s) => s.sessions.some((x) => x.id === target.sessionId));
-      return !!owner && mine(owner) && (!target.staffId || target.staffId === owner.id);
-    }
-    const person = target.staffId ? everyone.find((s) => s.id === target.staffId) : undefined;
-    return !!person && mine(person);
   }
 
   /**
