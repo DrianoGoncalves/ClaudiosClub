@@ -26,8 +26,18 @@ const FAIL_LINE = /^\s*FAIL\s+(\S+)(?:\s+>|\s+\[|\s*$)/;
 const FILES_LINE = /^\s*Test Files\s.*\((\d+)\)\s*$/;
 /** `      Tests  3 failed | 2 passed (5)`. */
 const TESTS_LINE = /^\s*Tests\s+(.*)\((\d+)\)\s*$/;
+/** `   Duration  1508s (transform …)`: a última linha do resumo do vitest (depois dela não vem mais nada do resumo). */
+const DURATION_LINE = /^\s*Duration\s+\S/;
+/** `     Errors  1 error` (o resumo) e o cabeçalho `⎯⎯ Unhandled Errors ⎯⎯` / `Unhandled Rejection`: erro fora de qualquer teste, que o vitest conta como falha da rodada. */
+const ERRORS_LINE = /^\s*Errors\s+\d/;
+const UNHANDLED_LINE = /\bUnhandled\s+(?:Errors?|Rejections?)\b|\bVitest caught \d+ unhandled\b/i;
 /** Erro do tsc: `src/a.ts(12,5): error TS2322: msg` (saída sem cores), `src/a.ts:12:5 - error TS2322: msg` (com cores) ou, sem arquivo, `error TS5083: msg`. */
-const TS_LINE = /^(?:(\S.*?)(?:\(\d+,\d+\)|:\d+:\d+)\s*[:-]\s+)?error\s+(TS\d+):\s+(.*\S)\s*$/;
+/**
+ * Os avisos que o vitest imprime DEPOIS do resumo quando fecha e algo o impede de sair (handle aberto): `close timed out after 10000ms`, `Tests closed successfully but something prevents Vite
+ * server from exiting` e `You can try to identify the cause by enabling "hanging-process" reporter`. É o caso que a folga existe para tratar: não contam como saída de outra etapa.
+ */
+const TEARDOWN_LINE = /close timed out after \d+\s*ms|something prevents Vite server from exiting|hanging-process|did not exit/i;
+const TS_LINE =/^(?:(\S.*?)(?:\(\d+,\d+\)|:\d+:\d+)\s*[:-]\s+)?error\s+(TS\d+):\s+(.*\S)\s*$/;
 const SOURCE = /\.[cm]?[jt]sx?$/;
 /** Quantos ids de falha a leitura guarda, e o tamanho de cada um: o baseline compara ids, e a saída de uma suíte quebrada pode ter milhares. */
 export const IDS_MAX = 500;
@@ -37,6 +47,23 @@ const ID_MAX = 300;
 export function testFileOf(name: string): string | null {
   const file = name.replace(/\\/g, '/');
   return /^[A-Za-z0-9_@+.][A-Za-z0-9_@+./-]*$/.test(file) && SOURCE.test(file) && !file.split('/').includes('..') ? file : null;
+}
+
+/** `Tests  5 passed | 1 skipped (6)` → { passed: 5, skipped: 1 } (o total entre parênteses fica de fora). */
+function summaryParts(text: string): Map<string, number> {
+  const parts = new Map<string, number>();
+  for (const m of text.replace(/\(\d+\)\s*$/, '').matchAll(/(\d+)\s+([A-Za-z]+)/g)) parts.set(m[2]!.toLowerCase(), (parts.get(m[2]!.toLowerCase()) ?? 0) + Number(m[1]));
+  return parts;
+}
+
+/** Sem falha, só palavras conhecidas (`passed`, `skipped`, `todo`), total maior que zero e a soma das partes igual a ele. */
+function coherent({ parts, total }: { parts: Map<string, number>; total: number }): boolean {
+  let sum = 0;
+  for (const [word, n] of parts) {
+    if (word === 'passed' || word === 'skipped' || word === 'todo') sum += n;
+    else if (n > 0) return false;
+  }
+  return total > 0 && sum === total;
 }
 
 /**
@@ -51,6 +78,15 @@ export class TestScan {
   private typeTotal = 0;
   private total: number | null = null;
   private counts: TestCounts | null = null;
+  /** As partes da linha "Test Files" e "Tests" (`passed`, `failed`, `skipped`…) e o total entre parênteses; null até a linha aparecer. */
+  private fileParts: { parts: Map<string, number>; total: number } | null = null;
+  private testParts: { parts: Map<string, number>; total: number } | null = null;
+  private duration = false;
+  private errors = false;
+  /** Saída (qualquer fluxo) depois da linha "Duration": o comando seguiu fazendo algo (outra etapa, `posttest`, outra rodada), então o resumo não é o fim da saída. Só linhas completas. */
+  private trailing = false;
+  /** Os avisos do próprio vitest ao fechar sem conseguir sair (ver `TEARDOWN_LINE`): vêm depois do resumo, não são etapa nova. */
+  private readonly teardown: string[] = [];
 
   feed(chunk: string, stream: 0 | 1 = 0): void {
     const lines = (this.rest[stream]! + chunk).split(/\r?\n/);
@@ -69,6 +105,13 @@ export class TestScan {
   private line(raw: string): void {
     if (raw.length > LINE_MAX) return;
     const text = raw.replace(ANSI, '');
+    if (this.duration && text.trim()) {
+      if (!TEARDOWN_LINE.test(text)) this.trailing = true;
+      else {
+        if (this.teardown.length < 5) this.teardown.push(text.trim().slice(0, 200));
+        return;
+      }
+    }
     const fail = FAIL_LINE.exec(text);
     if (fail) {
       const file = testFileOf(fail[1]!);
@@ -83,12 +126,22 @@ export class TestScan {
     const files = FILES_LINE.exec(text);
     if (files) {
       this.total = Number(files[1]);
+      this.fileParts = { parts: summaryParts(text), total: this.total };
       return;
     }
     const tests = TESTS_LINE.exec(text);
     if (tests) {
       const n = (word: string) => Number(new RegExp(`(\\d+)\\s+${word}\\b`).exec(tests[1]!)?.[1] ?? 0);
       this.counts = { passed: n('passed'), failed: n('failed'), total: Number(tests[2]) };
+      this.testParts = { parts: summaryParts(text), total: this.counts.total };
+      return;
+    }
+    if (DURATION_LINE.test(text)) {
+      this.duration = true; // (uma segunda "Duration", de outra rodada do vitest, já entrou como saída posterior no começo de `line`)
+      return;
+    }
+    if (ERRORS_LINE.test(text) || UNHANDLED_LINE.test(text)) {
+      this.errors = true;
       return;
     }
     const ts = TS_LINE.exec(text);
@@ -100,6 +153,36 @@ export class TestScan {
         if (this.typeIds.size < IDS_MAX) this.typeIds.add(id);
       }
     }
+  }
+
+  /** O resumo final do vitest já foi impresso por inteiro (até a linha "Duration"); só então `greenSummary` tem o que julgar. */
+  summarySeen(): boolean {
+    return this.duration && this.fileParts !== null && this.testParts !== null;
+  }
+
+  /**
+   * O resumo final do vitest é limpo: arquivos e testes sem falha, as contagens fecham (passados + pulados + a fazer = total, nos dois), nenhuma falha, erro de tipo,
+   * "Errors" nem erro não tratado lidos na saída, e nada impresso depois da linha "Duration". Fail closed: sem o resumo por inteiro, ou com qualquer dúvida, é false. Serve para julgar uma rodada em que o processo
+   * imprimiu o resumo e não saiu (handle aberto); nunca para saída parcial.
+   */
+  greenSummary(): boolean {
+    if (!this.summarySeen() || this.outputAfterSummary() || this.failed.size || this.typeIds.size || this.errors) return false;
+    return coherent(this.fileParts!) && coherent(this.testParts!);
+  }
+
+  /** Chegou linha completa depois da linha "Duration" (que não é aviso de fechamento do vitest): o resumo não é o fim do comando (outra etapa, `posttest`, outra rodada). Decide cancelar a folga. */
+  lateLines(): boolean {
+    return this.trailing;
+  }
+
+  /** Como `lateLines`, e também uma linha ainda sem quebra no fim (um `posttest` que escreve sem `\n`) que não é aviso de fechamento. Vale na hora de julgar, não de cancelar (a linha pode estar no meio). */
+  outputAfterSummary(): boolean {
+    return this.trailing || (this.duration && this.rest.some((r) => r.replace(ANSI, '').trim() !== '' && !TEARDOWN_LINE.test(r.replace(ANSI, ''))));
+  }
+
+  /** Os avisos de fechamento do vitest lidos depois do resumo (o processo não saía): vão para o log do servidor. */
+  teardownNotes(): string[] {
+    return [...this.teardown];
   }
 
   /** `failedFiles` só vem com falha lida; `files` e `counts` só com as linhas do vitest; `typeErrors`, com erro do tsc lido. Mais falhas primeiro. */

@@ -78,6 +78,7 @@ import type {
   UserScope,
 } from '../../shared/model';
 import type { FlowGates, FlowPolicy } from '../../shared/model';
+import type { StaffUsage } from '../../shared/staffUsage';
 import type { RoleEntry, RoleTemplate } from '../../shared/roles';
 import type { ReleaseHistory, ReleaseMode, ReleaseView } from '../../shared/release';
 import type { CiStatus, PrCi } from '../../shared/ci';
@@ -984,6 +985,8 @@ export const api = {
   taskRuns: (projectId: string, taskId: string) => get<TaskRunEvent[] | null>(`/api/projects/${projectId}/tasks/${taskId}/runs`),
   /** Custo da tarefa: todas as conversas dela, por papel (fazer, revisar, dúvida), com as voltas de retrabalho. */
   taskCost: (projectId: string, taskId: string) => get<TaskCost>(`/api/projects/${projectId}/tasks/${taskId}/cost`),
+  /** Uso do funcionário (tokens e chamadas por conversa e por tarefa). `null`: o projeto não está no quadro. */
+  staffUsage: (projectId: string, staffId: string) => get<StaffUsage | null>(`/api/projects/${projectId}/staff/${staffId}/usage`),
   /** Custo por tarefa concluída nos últimos `days` dias (null = desde sempre), por executor e por gestor. */
   taskCosts: (days: number | null) => get<TaskCostRanking>(days === null ? '/api/task-costs' : `/api/task-costs?days=${days}`),
   /** Equipe em arquivo: as fichas de `ids` (sem ids = todas as ativas) e as skills da biblioteca que usam. O JSON vira download. */
@@ -1007,6 +1010,9 @@ export const api = {
   /** Cancelar: fecha sem entrega. `dependents`: o que fazer com quem espera (sem entrada, segue esperando e aparece na caixa). */
   cancelTask: (projectId: string, taskId: string, body: { reason?: string; dependents?: DepMap } = {}) =>
     post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/cancel`, body),
+  /** Decidir o plano que o card entregou (`Task.planWait`): aprovar (com nota opcional) ou recusar (com o motivo). 403 para quem não pediu o card; 409 se o plano já foi decidido. */
+  decidePlan: (projectId: string, taskId: string, body: { decision: 'approve'; note?: string } | { decision: 'reject'; reason: string }) =>
+    post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/plan`, body),
   /** Reabrir a cancelada: volta para "a fazer", fora da fila. */
   reopenTask: (projectId: string, taskId: string) => post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/reopen`),
   /** O que fazer com `taskId` (a que espera) agora que `blockerId` foi cancelada: liberar, cancelar junto ou continuar esperando. */

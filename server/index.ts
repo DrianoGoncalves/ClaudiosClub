@@ -46,6 +46,7 @@ import { createSkill } from './skillCreate';
 import { projectClaudeDir } from './adapters/claude/projects';
 import { ChatClosingError, ChatError, ChatManager, CloseRefusedError, findTranscript } from './chat/manager';
 import { ResumeFile, bootResume, resumeText } from './chat/resume';
+import { sessionLost } from './chat/sessionLost';
 import { platformTaskText } from './chat/items';
 import { AnnotationsField, AnswersField, TaskAnswerBody } from './chat/questions';
 import { touchedFiles } from './chatChanges';
@@ -54,6 +55,7 @@ import { searchConversations } from './chatSearch';
 import { searchFiles } from './fileSearch';
 import { CodeError, detectTest, locateCode, mergeCode, readCode, runTests } from './taskCode';
 import { ChatRegistry } from './chat/registry';
+import { sweepTestRuns } from './testRuns';
 import { AutoContinue } from './chat/autoContinue';
 import { WakeBody, WakeStreakError, watchWakeups } from './chat/wake';
 import { StaffSendLimitError, StaffSendRate, sendTargetKey } from './chat/sendRate';
@@ -125,6 +127,7 @@ import { CiService } from './ciStatus';
 import { DeployError, DeployService } from './deploy';
 import { parsePrUrl } from '../shared/ci';
 import { FlowPolicies, publishOf } from './flowPolicy';
+import { TaskBudgets } from './taskBudgets';
 import { deliverToAsker } from './consult/deliver';
 import { ConsultLinks } from './consult/links';
 import { ConsultError, ConsultService } from './consult/service';
@@ -141,6 +144,8 @@ import { codexSession, rolloutStat, rolloutUpdatedAt } from './adapters/codex/ro
 import { readSessionRegistry, REGISTRY_FILE } from './sessionsRegistry';
 import { TitleService } from './titles/generator';
 import { codexUsageOf } from './adapters/codex/usage';
+import { codexCallsOf } from './adapters/codex/calls';
+import { projectStaffUsage, staffUsageOf, type StaffUsageInput } from './staffUsage';
 import type { TranscriptCost } from './adapters/claude/costs';
 import { claudeFilesBy, taskCostOf, taskCostRanking, type CostSources } from './taskCost';
 import { TtlCache } from './ttlCache';
@@ -519,6 +524,8 @@ const chats: ChatManager = new ChatManager({
   wakeups,
   retries: turnRetries,
   retryLedger: turnLedger,
+  beforeTaskMessage: (sessionId, retry) => tasks.beforeTaskMessage(sessionId, retry),
+  onTaskTurnTime: (sessionId, elapsed) => tasks.taskTurnTime(sessionId, elapsed),
   inbox: inboxState,
   contextSwitch: async () => (await readConfig()).contextSwitch,
   // Teto por turno (ferramentas e minutos): lido a cada turno, mudança vale sem reiniciar (0 = desligado).
@@ -588,6 +595,30 @@ async function taskCostSources(files: TranscriptCost[]): Promise<CostSources> {
   const registry = await readSessionRegistry().catch((): Map<string, { threadId?: string }> => new Map());
   return { claudeFiles: claudeFilesBy(files), registry, codexUsage: (threadId) => codexUsageOf(threadId) };
 }
+/**
+ * Entradas do uso por funcionário (ver server/staffUsage.ts): as fontes do custo por tarefa, a equipe e o quadro do projeto,
+ * e as chamadas do Codex. Projeto fora do quadro: null.
+ */
+async function staffUsageInput(projectId: string): Promise<StaffUsageInput | null> {
+  const dir = await projectPathOf(projectId);
+  if (!dir) return null;
+  const [{ files, scanning }, staff, tasks, registry] = await Promise.all([
+    adapter.getAllSessionCostFiles(),
+    listProjectStaff(dir, projectId),
+    readTasks(dir),
+    readSessionRegistry().catch(() => null),
+  ]);
+  return {
+    projectId,
+    staff,
+    tasks,
+    transcripts: files,
+    scanning,
+    registry: registry ?? new Map(),
+    codexUsage: (threadId) => codexUsageOf(threadId),
+    codexCalls: (threadId) => codexCallsOf(threadId),
+  };
+}
 /** Codex CLI só como segunda opinião na revisão de tarefas (o motor dos funcionários é o Claude). */
 const codex = new CodexAdapter();
 const codexUsage = new CodexUsageReader({ check: (fresh) => codex.check(fresh) });
@@ -621,7 +652,7 @@ const readLimitOf = async (engine: 'claude' | 'codex'): Promise<LimitHit | null 
 };
 
 /** Abre uma conversa nova com o funcionário e manda o texto. Sem `force`, confere o consumo antes. Usado pelas tarefas e pelas ações do guia. */
-const sendNewConversation = async (projectId: string, staffId: string, text: string, force: boolean, override?: EngineOverride, reviewOnly = false, place?: Worktree) => {
+const sendNewConversation = async (projectId: string, staffId: string, text: string, force: boolean, override?: EngineOverride, reviewOnly = false, place?: Worktree, beforeFirstMessage?: (sessionId: string) => Promise<void>) => {
   // Lenta (2 s ou mais), escreve no log quanto levou a trava de consumo e quanto levou abrir a conversa (ver stageTimer.ts).
   const timer = new StageTimer(`abrir conversa de ${staffId}`);
   try {
@@ -630,7 +661,7 @@ const sendNewConversation = async (projectId: string, staffId: string, text: str
     timer.stage('consumo');
     if (!force) await staff.checkUsage(projectId, { staffId, ...(override && { engine: override.engine }) });
     timer.stage('abrir');
-    return await chats.send(projectId, null, staffId, platformTaskText(text), undefined, [], [], false, undefined, override, reviewOnly, undefined, place);
+    return await chats.send(projectId, null, staffId, platformTaskText(text), undefined, [], [], false, undefined, override, reviewOnly, undefined, place, beforeFirstMessage);
   } finally {
     timer.finish();
   }
@@ -720,6 +751,8 @@ const tasks = new TaskService({
   holdEngine: (sessionId) => chats.holdEngineStop(sessionId),
   restartCut: (projectId, sessionId) => chats.restartCut(projectId, sessionId),
   setOverride: (sessionId, override) => chats.setOverride(sessionId, override),
+  // A conversa de trabalho perdeu o histórico no motor (sem transcript nem rollout, e sem processo vivo)? Então a retomada abre conversa nova com o contexto do card (ver chat/sessionLost.ts).
+  sessionLost: (sessionId, engine) => sessionLost({ claudeProjectsDir: defaultTranscripts, runDir: path.join(MYCO_HOME, 'run'), alive: (sid) => chats.liveWork(sid) !== null }, sessionId, engine),
   // O limite de cada motor agora (ver taskFallback.ts). Sem leitura, 'unknown': não troca às cegas.
   readLimit: readLimitOf,
   settleLimit: (sessionId) => chats.settledLimit(sessionId),
@@ -753,6 +786,7 @@ const tasks = new TaskService({
   // Versão aberta: só as tarefas dela saem da fila e mesclam (ver server/release.ts). `releases` vem logo abaixo; a pergunta só acontece depois da subida.
   releaseScope: (projectId) => releases.scope(projectId),
   flow: flowPolicies,
+  budgets: new TaskBudgets(path.join(MYCO_HOME, 'task-budgets')),
 });
 // Versão com escopo (ver server/release.ts): o git e o gh sem hooks do projeto e com ambiente controlado, como o MCP de git; push e tag só pelos botões do dono.
 const releaseHooks = path.join(MYCO_HOME, 'run', 'release-nohooks');
@@ -1358,6 +1392,24 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     },
   ],
   ['GET', new RegExp(`^/api/projects/${ID}/staff/${ID}/versions$`), ({ params: [id, staffId] }) => staff.versions(id!, staffId!)],
+  // Uso por funcionário (server/staffUsage.ts): tokens e chamadas das conversas (Claude e Codex; o que o Codex não traz vem como ausente). Só leitura,
+  // com a regra das rotas de staff: o token só alcança o próprio projeto (outro projeto leva 403) e a sandbox do Codex não lê (apiPolicy.ts). Sem texto de conversa.
+  [
+    'GET',
+    new RegExp(`^/api/projects/${ID}/staff/usage$`),
+    async ({ params: [id] }) => {
+      const input = await staffUsageInput(id!);
+      return input ? projectStaffUsage(input) : null;
+    },
+  ],
+  [
+    'GET',
+    new RegExp(`^/api/projects/${ID}/staff/${ID}/usage$`),
+    async ({ params: [id, staffId] }) => {
+      const input = await staffUsageInput(id!);
+      return input ? staffUsageOf(input, staffId!) : null;
+    },
+  ],
   // Registro de acesso aos servidores: os comandos ssh/scp/vps das conversas do funcionário.
   [
     'GET',
@@ -3678,6 +3730,8 @@ server.listen(PORT, HOST, () => {
   });
   // Só quem conseguiu a porta limpa: um segundo servidor que falhou não mexe nos processos do outro.
   chats.cleanOrphans().catch((err) => console.error('[chat] limpeza de órfãos falhou:', err));
+  // Árvores de teste cujo servidor dono já saiu (ver testRuns): o boot recolhe o que o servidor anterior deixou.
+  void sweepTestRuns().catch((err) => console.error('[testes] recolha falhou:', err));
   // Só o servidor que ficou com a porta agenda: um segundo que falhou não dispara rotinas em dobro.
   routines.start();
   // Tarefas que trocaram de motor voltam ao secundário ANTES do "continue", do despertador e da fila: o override vive só na
@@ -3732,6 +3786,8 @@ server.listen(PORT, HOST, () => {
         setInterval(() => void releases.sweep().catch(() => {}), 60_000).unref();
         // Deploy como código: acompanha só os deploys que rodam (uma rodada por vez, ver DeployService.sweep).
         setInterval(() => void deploys.sweep().catch(() => {}), 60_000).unref();
+        // Recolha das árvores de teste de servidor morto (uma rodada por vez, ver sweepTestRuns; no Unix não faz nada).
+        setInterval(() => void sweepTestRuns().catch(() => {}), 60_000).unref();
       }).catch((err) => console.error('[retomar] falhou:', err));
     });
   // Temporários parados há dias saem do quadro (arquivados, nada apagado).

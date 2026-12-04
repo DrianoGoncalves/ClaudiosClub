@@ -253,6 +253,19 @@ export function App() {
     if (sheetDirty.current && !(await askConfirm(t('hr.discardAsk')))) return;
     go();
   };
+  // Esc fecha o painel lateral (pela confirmação do RH, se a ficha estiver mexida), mas só se nenhum modal, menu ou campo por cima já tratou a tecla.
+  const leaveManageRef = useRef(leaveManage);
+  leaveManageRef.current = leaveManage;
+  useEffect(() => {
+    if (!selectedId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (document.querySelector('.modal-backdrop, [role="dialog"], [role="menu"]')) return;
+      void leaveManageRef.current(() => setSelectedId(null));
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [selectedId]);
 
   // Uma conversa nova grava o transcript logo depois da primeira resposta.
   const reloadSoon = useCallback(() => {
@@ -570,7 +583,7 @@ export function App() {
           style={chatStyle && { ...chatStyle, '--drawer-w': `${drawerWidth}px` } as CSSProperties}
         >
           {selection.kind === 'employee' && <DrawerResize width={drawerWidth} onResize={setDrawerWidth} />}
-          <button className="drawer-close" onClick={() => setSelectedId(null)} aria-label={t('app.close')}>
+          <button className="drawer-close" onClick={() => void leaveManage(() => setSelectedId(null))} aria-label={t('app.close')}>
             ×
           </button>
           <LazyScreen>
