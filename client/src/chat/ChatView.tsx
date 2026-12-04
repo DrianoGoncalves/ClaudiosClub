@@ -30,6 +30,7 @@ import { draftKey, loadDraft, saveDraft } from './draftStore';
 import { createHeldDiscarder } from './heldDiscard';
 import { HeldDiscardButton } from './HeldDiscardButton';
 import { FollowUpNotice } from './FollowUpNotice';
+import { TaskOpenedNotice, taskOfSession } from './TaskOpenedNotice';
 import { errorLineShown, errorNoticesFor, errorSeenAsNotice, sandboxNoticesFor, secretNoticesFor } from './secretAlerts';
 import { SecretNotice } from './SecretNotice';
 import { actionableDenials, denialHintOf } from './denialHint';
@@ -92,6 +93,8 @@ interface Props {
   onInboxChanged?: () => void | Promise<void>;
   /** A equipe do projeto: quem pode receber o card criado pelo balão de follow-up. */
   team?: readonly TeamMember[];
+  /** O id do balão "Aberta pela tarefa" abre o card dela no quadro; sem ele, o balão mostra o id como texto. */
+  onOpenTask?: (taskId: string) => void;
 }
 
 /**
@@ -105,12 +108,15 @@ export interface MoreTab {
 }
 
 /** Conversa com o funcionário dentro do Claudio’s Club, sem terminal. */
-export function ChatView({ projectId, sessionId, staffId, name, autonomy, disabled, onSessionStarted, level = 'advanced', fichaModel = null, fichaEffort = null, engine = 'claude', top, moreTabs = [], focus = null, onFocusDone, awaiting = false, projectRoot, onOpenFile, inbox, onDismissAlert, onInboxChanged, team = [] }: Props) {
+export function ChatView({ projectId, sessionId, staffId, name, autonomy, disabled, onSessionStarted, level = 'advanced', fichaModel = null, fichaEffort = null, engine = 'claude', top, moreTabs = [], focus = null, onFocusDone, awaiting = false, projectRoot, onOpenFile, inbox, onDismissAlert, onInboxChanged, team = [], onOpenTask }: Props) {
   const chat = useChat(projectId, sessionId, staffId, name);
   // Follow-ups que esperam a sua decisão nesta conversa (a conversa de trabalho da tarefa): viram balão, o "vale fazer" primeiro. O status da tarefa de origem (Finalizado) e o texto
   // inteiro vêm da tarefa; o aviso de "já decidido" e a frase do que se fez ficam aqui, porque o balão decidido some da lista.
   const followUps = useMemo(() => (onInboxChanged ? followUpNoticesFor(inbox, chat.sessionId ?? sessionId) : []), [inbox, onInboxChanged, chat.sessionId, sessionId]);
-  const fuTasks = useProjectTasks(followUps.map((i) => i.projectId), followUps.length > 0);
+  // As mesmas tarefas dão o balão "Aberta pela tarefa" no topo (a tarefa da conversa vem de `Task.sessions`); uma leitura só para os dois usos.
+  const openedSession = chat.sessionId ?? sessionId;
+  const fuTasks = useProjectTasks([projectId, ...followUps.map((i) => i.projectId)], followUps.length > 0 || !!openedSession);
+  const openedBy = useMemo(() => taskOfSession(fuTasks.byProject.get(projectId), openedSession), [fuTasks.byProject, projectId, openedSession]);
   const [fuGone, setFuGone] = useState<string | null>(null);
   const [fuDone, setFuDone] = useState<string | null>(null);
   // A frase do que a decisão fez é um recibo, não um aviso: some depois de uns segundos (o erro de "já decidido" fica até a próxima tentativa).
@@ -496,6 +502,7 @@ export function ChatView({ projectId, sessionId, staffId, name, autonomy, disabl
           {!chat.loading && visible.length === 0 && (
             <p className="muted small chat-empty">{sessionId ? t('chat.noMessages') : t('chat.startChat', { name })}</p>
           )}
+          {openedBy && <TaskOpenedNotice task={openedBy} onOpen={onOpenTask} />}
           {view.hidden > 0 && (
             <div className="chat-notice">
               <button type="button" className="link small" onClick={showEarlier}>
