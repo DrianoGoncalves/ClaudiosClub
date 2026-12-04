@@ -288,6 +288,16 @@ export function ClockIcon({ size = 14 }: { size?: number }) {
   );
 }
 
+/** Ampulheta: o card espera uma resposta de outra pessoa (a contestação da revisão aguarda o revisor). */
+export function HourglassIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} aria-hidden="true" {...base}>
+      <path d="M6 3h12M6 21h12" />
+      <path d="M7 3v3.5a5 5 0 0 0 2 4l1.5 1.5-1.5 1.5a5 5 0 0 0-2 4V21M17 3v3.5a5 5 0 0 1-2 4L13.5 12l1.5 1.5a5 5 0 0 1 2 4V21" />
+    </svg>
+  );
+}
+
 /**
  * Terminal preenchido (janela cheia com o >_ vazado): o login do CLI no topo, na cor do semáforo. O >_
  * é furo (evenodd), então mostra o fundo do topo em qualquer tema.
@@ -455,6 +465,45 @@ export function LifeBuoyIcon({ size = 16 }: { size?: number }) {
       <path d="m14.83 9.17 4.24-4.24" />
       <path d="m14.83 14.83 4.24 4.24" />
       <path d="m9.17 14.83-4.24 4.24" />
+    </svg>
+  );
+}
+
+/** Visto: aprovar. */
+export function CheckIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} aria-hidden="true" {...base}>
+      <path d="M20 6 9 17l-5-5" />
+    </svg>
+  );
+}
+
+/** X: recusar. */
+export function XIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} aria-hidden="true" {...base}>
+      <path d="M18 6 6 18" />
+      <path d="m6 6 12 12" />
+    </svg>
+  );
+}
+
+/** Seta que volta: desistir do que está aberto. */
+export function UndoIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} aria-hidden="true" {...base}>
+      <path d="M9 14 4 9l5-5" />
+      <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+    </svg>
+  );
+}
+
+/** Lupa: buscas (Grep, Glob, pesquisa na web). */
+export function SearchIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} aria-hidden="true" {...base}>
+      <circle cx="11" cy="11" r="8" />
+      <path d="m21 21-4.3-4.3" />
     </svg>
   );
 }

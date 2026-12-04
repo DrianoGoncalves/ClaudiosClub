@@ -4,6 +4,7 @@ import type { Skill } from '../../../shared/model';
 import { api, type SkillDeleted, type SkillHook, type SkillSource } from '../api';
 import { useEscape } from '../chat/usageWarning';
 import { t } from '../i18n';
+import { askConfirm } from '../lib/dialogStore';
 import { hooksChanged, needsHooksConfirm, skillLock, skillRef } from './skillAccess';
 
 // Editar o SKILL.md e excluir (para a lixeira do servidor) uma skill da conta ou do projeto, no painel dela.
@@ -271,6 +272,11 @@ function SkillEditor({ name, scopeLabel, initial, onClose, onSave }: EditorProps
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const dirty = text !== initial;
+  // Texto mexido: Esc pergunta antes de descartar (o clique fora continua só fechando sem texto mexido).
+  useEscape(true, () => {
+    if (!dirty) return onClose();
+    void askConfirm(t('hr.discardAsk')).then((ok) => ok && onClose());
+  });
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();

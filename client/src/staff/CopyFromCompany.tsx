@@ -94,6 +94,7 @@ export function CopyFromCompany({ projectId, projectName, initial, managers, onC
             <input type="checkbox" checked={withMemory} onChange={(e) => setWithMemory(e.target.checked)} /> {t('staff.copyMemory')}
             <span className="muted small"> {t('staff.copyMemoryHint')}</span>
           </label>
+          <p className="person-note small" role="note">{t('staff.copyPersonalNote')}</p>
         </div>
       ) : (
         <div className="form-panel copy-pick">

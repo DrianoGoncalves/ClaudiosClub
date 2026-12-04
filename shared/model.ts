@@ -763,8 +763,17 @@ export const FLOW_PRESETS: Record<'auto' | 'supervised' | 'manual', FlowGates> =
 export interface FlowPolicy extends FlowGates {
   mode: FlowMode;
   source: 'default' | 'stored';
+  /** Tetos acumulados por tarefa. Campo ausente usa o padrão global, 0 desliga o teto. */
+  taskLimits?: Partial<TaskLimits>;
   /** O dono escolheu a conclusão (um preset, ou `completion` no corpo): só então 'ai' sem revisor vira aviso na caixa. Sempre false na política virtual. */
   completionChosen: boolean;
+}
+
+export interface TaskLimits {
+  conversations: number;
+  minutes: number;
+  retries: number;
+  rejections: number;
 }
 
 /** Quantos arquivos do commit e quantos deixados de fora uma tarefa guarda (`TaskCommit.files` e `left`); o resto só entra na contagem da nota. */
@@ -1058,6 +1067,11 @@ export interface Task {
   tests?: TestRun | null;
   /** As provas que o Claudio’s Club gerou na última entrega (tsc e testes relacionados, com baseline); só o servidor grava. Ver `DeliveryProofs`. */
   proofs?: DeliveryProofs;
+  /**
+   * A etapa "aguardando provas": a entrega está em Revisão, mas o tsc ou os testes relacionados ainda não rodaram (fila da máquina cheia, tempo esgotado, comando que não rodou), então o pedido de revisão
+   * NÃO saiu e a aprovação (revisor ou dono) é recusada (409) até as provas rodarem. O tick as roda de novo (`retry`). Só o servidor grava; some quando as provas rodam, ou com entrega nova.
+   */
+  proofWait?: TaskProofWait;
   /** Segunda opinião do Codex sobre o diff (Markdown), quando você pediu. */
   secondOpinion?: { at: string; text: string } | null;
   /** Gestor (funcionário) que pediu a tarefa pela API; recebe o resumo quando ela é entregue. */
@@ -1781,6 +1795,8 @@ export interface HeldMessage {
   doubt?: true;
   /** Veio de um funcionário ou de uma decisão automática (reprovação da revisão, resposta do gestor, mensagem de outro funcionário), não de você: com o projeto pausado ela espera (ver `ProjectPause`); a sua segue. */
   auto?: true;
+  /** É a devolução da mescla automática (conflito ou teste vermelho, ver `bounceMerge` em server/tasks.ts): vale só para a aprovação que a pediu, e a aprovação seguinte do mesmo card a descarta. */
+  mergeBounce?: true;
 }
 
 /** Pendência de uma tentativa que falhou e vai ser repetida (ver server/retryPolicy.ts): quantas já foram, a próxima, a primeira e o último erro. */
@@ -1789,6 +1805,20 @@ export interface RetryState {
   nextAt: string;
   firstAt: string;
   lastError?: string;
+}
+
+/**
+ * A espera por provas da entrega (ver `Task.proofWait`). `kind`: `queue` = a fila de validação da máquina não andou no orçamento das provas (espera sem teto de tentativas); `timeout` e `error` = o comando
+ * estourou o tempo ou não rodou (contam em `tries`; no teto a entrega volta ao responsável como falha). `reason`: o motivo em uma linha. `deliveryAt`: a entrega a que a espera pertence.
+ */
+export interface TaskProofWait {
+  since: string;
+  deliveryAt: string | null;
+  kind: 'queue' | 'timeout' | 'error';
+  reason: string;
+  /** Quantas vezes as provas já voltaram indisponíveis por `timeout` ou `error` (a fila não conta). */
+  tries: number;
+  retry: RetryState;
 }
 
 /** O que só você resolve numa tarefa parada (ver `stuckState` em server/tasks.ts): responder a dúvida, revisar, reenviar o ajuste ou decidir. */
@@ -1956,6 +1986,11 @@ export interface TestRun {
   timedOut?: boolean;
   /** O tempo-limite que valia, em ms; vem junto com `timedOut`. */
   limitMs?: number;
+  /**
+   * O vitest imprimiu o resumo final sem falhas e o processo não saiu: foi encerrado pelo Club e a rodada vale pelo resumo (`ok` true, sem `timedOut` nem `exitCode`).
+   * Ausente = o comando saiu sozinho.
+   */
+  endedAfterSummary?: boolean;
   /** O código de saída do comando (ausente se ele foi morto por sinal ou nem abriu). */
   exitCode?: number;
   /** As linhas "Tests" do vitest: quantos testes passaram, falharam e o total; ausente se a saída não é a do vitest. */
@@ -2012,6 +2047,8 @@ export interface DeliveryProof {
   tail?: string;
   /** `na`: por que não se aplica; `unavailable`: por que não deu para provar. */
   reason?: string;
+  /** Só em `unavailable` por causa passageira (repetir pode resolver): a entrega espera as provas (ver `Task.proofWait`). Ausente = causa estrutural (comando ou projeto sem o que provar): não segura o card. */
+  transient?: 'queue' | 'timeout' | 'error';
   /** O commit da base contra o qual as falhas foram comparadas; ausente = sem comparação (sem falha, ou base indisponível). */
   baseSha?: string;
   /** De onde veio o baseline: `suite` = a última suíte completa no mesmo sha, `checkout` = rodada num checkout destacado, `cache` = rodada anterior de só estes arquivos. */
@@ -2531,6 +2568,11 @@ export interface FtpConnection {
   /** Pasta onde o funcionário fica preso no servidor; null = sem limite (a pasta de login). */
   remoteRoot: string | null;
   hasPassword: boolean;
+}
+
+/** Resposta de `POST /api/projects/:id/connections/ftp`: a conexão e, se o chaveiro do sistema não serviu e a senha foi para arquivo, o aviso em texto. */
+export interface FtpConnectionSaved extends FtpConnection {
+  vaultWarning?: string;
 }
 
 /** Nome do MCP de FTP na sessão do funcionário: as ferramentas aparecem como `mcp__myco-ftp__ftp_*`. */

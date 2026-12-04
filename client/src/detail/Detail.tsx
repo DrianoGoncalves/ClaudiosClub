@@ -30,6 +30,7 @@ import { BrowserCheck } from '../staff/BrowserCheck';
 import type { StaffFormTab } from '../staff/HireForm';
 import { TeamTemplateApply } from '../staff/TeamTemplatePicker';
 import { ModelObsoleteNote } from '../staff/ModelObsoleteNote';
+import { DelegationBlock } from '../staff/DelegationBlock';
 import { StaffHistory } from '../staff/StaffHistory';
 import { TeamFile } from '../staff/TeamFile';
 import { MAX_INPUT_BYTES, PROJECT_IMAGE_MAX, shrinkImage } from '../lib/shrinkImage';
@@ -558,6 +559,12 @@ export function EmployeePanel(props: {
         </p>
       )}
       {s && <p className="muted small mono">{t('detail.sessionId', { id: s.id })}</p>}
+      {staff && (
+        <>
+          <h4>{t('delegation.title')}</h4>
+          <DelegationBlock key={staff.id} projectId={staff.projectId} staffId={staff.id} />
+        </>
+      )}
       {staff && staff.servers.length > 0 && (
         <>
           <h4>{t('detail.servers')}</h4>
@@ -1349,7 +1356,7 @@ export function RankingPanel({
   onOpenTask?: (projectId: string, taskId: string) => void;
 }) {
   const [limit, setLimit] = useState(10);
-  const [period, setPeriod] = useState('90');
+  const [period, setPeriod] = useState('1');
   const [report, setReport] = useState<SavingsReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Carrega ao abrir e ao trocar o período, e rebusca: a cada 5 s enquanto os transcripts são lidos,

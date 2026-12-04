@@ -10,6 +10,8 @@ import { RecommendationBadge } from '../tasks/FollowUpFields';
 import { followUpHasMore } from '../tasks/followUp';
 import { fullText, hasFields, taskFinished } from '../tasks/followUpNotice';
 import { giveBackBody, giveBackHeldNote } from '../tasks/noCode';
+import { PLAN_PREVIEW_MAX, type PlanDecisionBody } from '../tasks/planDecision';
+import { PlanDecisionForm } from '../tasks/PlanDecisionForm';
 import { FollowUpDecide, FollowUpDoneNote, FollowUpGoneNote } from '../tasks/TaskFollowUps';
 import { TaskCloseDialog } from '../tasks/TaskCloseDialog';
 import { taskIn, useProjectTasks } from '../tasks/useProjectTasks';
@@ -25,7 +27,7 @@ import { ReviewShortcutForm } from './ReviewShortcut';
 import { reviewShortcutOf } from './delegateReview';
 import { SandboxFix } from './SandboxFix';
 import { secretVerdictOf } from './secretVerdict';
-import { alertAction, stuckNoCodeOf, stuckOf, type InboxOpen } from './taskAlerts';
+import { alertAction, stuckNoCodeOf, stuckOf, stuckPlanOf, type InboxOpen } from './taskAlerts';
 import { isResolved, pendingOf } from './resolved';
 import type { InboxView } from './useInbox';
 
@@ -147,6 +149,9 @@ export function InboxMenu({
       if (held) setHeldNote({ id: item.id, text: held });
     });
 
+  /** Decide o plano do card (aprovar ou recusar, a rota é a mesma da caixa do gestor): a caixa relê e o item some; o erro (409 "já decidido", 403) fica no item. */
+  const decidePlan = (item: InboxItem, taskId: string, body: PlanDecisionBody) => run(item, () => api.decidePlan(item.projectId, taskId, body));
+
   /** "Corrigir" do aviso de segredo: arquivo comum abre a aba Arquivos (e o menu fecha); arquivo de segredo abre no editor do computador e a frase fica no item. */
   const fix = async (item: InboxItem, target: FixTarget) => {
     if (fixing) return;
@@ -248,6 +253,7 @@ export function InboxMenu({
                 const action = alertAction(item);
                 const denied = deniedAction(item);
                 const noCode = stuckNoCodeOf(item);
+                const plan = stuckPlanOf(item);
                 const fu = item.kind === 'followUp' ? item.followUp : undefined;
                 const fuTask = fu ? taskIn(fuTasks.byProject, item.projectId, fu.taskId) : null;
                 const stuck = stuckOf(item);
@@ -410,6 +416,29 @@ export function InboxMenu({
                         }}
                       />
                     </>
+                  )}
+                  {plan && (
+                    <div className="inbox-plan">
+                      {/* O começo do plano é o que se lê para decidir; o texto é do funcionário, puro. */}
+                      {plan.summary && (
+                        <details className="inbox-fu-text" open>
+                          <summary>{t('inbox.plan.seePlan')}</summary>
+                          <p>{plan.summary}</p>
+                          {plan.summary.length >= PLAN_PREVIEW_MAX && (
+                            <button
+                              className="link small"
+                              onClick={() => {
+                                setOpen(false);
+                                onOpen(item, { taskId: plan.taskId });
+                              }}
+                            >
+                              {t('inbox.plan.seeCard')}
+                            </button>
+                          )}
+                        </details>
+                      )}
+                      <PlanDecisionForm onDecide={(body) => decidePlan(item, plan.taskId, body)} busy={busy === item.id} error={failed?.id === item.id ? failed.message : null} />
+                    </div>
                   )}
                   {noCode && (
                     <>
