@@ -396,7 +396,7 @@ Clicar no item abre o quadro de tarefas do projeto já no cartão; o **follow-up
 A suíte completa de testes e o `tsc` do projeto inteiro gastam memória e processador. Por isso rodam **uma por vez no computador**: quem chega com outra em andamento espera a vez.
 
 - **Vale para**: o **Rodar testes**, os testes da revisão e da mescla (do Club) e o terminal dos funcionários, no Claude e no Codex. Se dois pedem a suíte juntos, o segundo espera o primeiro acabar.
-- **Quem pega a vez primeiro**: a **mescla de card aprovado** vem antes da **prova da entrega** (a que pede a revisão), e as duas antes do **terminal** do funcionário. Dentro de cada grupo, vale a ordem de chegada. Até duas repetições de prova ficam na fila ao mesmo tempo; as outras entram quando uma delas acaba.
+- **Quem pega a vez primeiro**: a **mescla de card aprovado** vem antes da **prova da entrega** (a que pede a revisão), e as duas antes do **terminal** do funcionário. Dentro de cada grupo, vale a ordem de chegada. Até duas repetições de prova por vez; as outras entram quando uma delas acaba.
 - **Passa direto**: teste de um arquivo ou com filtro, e qualquer outro comando.
 - **A espera não conta nos 10 minutos** dos testes do Club, nem no orçamento de 12 minutos das provas da entrega (que conta só o que roda), nem no tempo mostrado no cartão.
 - **Limite da espera**: a mescla e as provas do Club esperam a vez sem limite; a prova que não consegue a vez em 5 minutos volta como "aguardando provas" e entra na fila de novo, sem contar como falha. No terminal do funcionário, 13 minutos: passou disso, o comando é negado (nunca roda sem a vez) e pode ser repetido. Trava de um processo que morreu ou que passou do prazo vale como esquecida e é ignorada.
