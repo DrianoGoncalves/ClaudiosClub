@@ -282,6 +282,12 @@ export function ChatView({ projectId, sessionId, staffId, name, autonomy, disabl
 
   // Órfão do Claudio’s Club não trava: a próxima mensagem já retoma a conversa aqui.
   const blocked = disabled ?? (chat.elsewhere && !chat.elsewhere.orphan ? t('chat.openElsewhereShort') : null);
+  // "Tentar novamente" do erro de login: depois de entrar de novo, uma mensagem de continuação na mesma conversa (a rota é a do envio de sempre).
+  const retryAfterLogin = () => {
+    focusing.release();
+    opening.release();
+    return chat.send(t('chat.authRetryText'));
+  };
   // Ao abrir o painel, o cursor já vai para a caixa de mensagem (uma vez, assim que ela estiver liberada).
   const focused = useRef(false);
   useEffect(() => {
@@ -538,7 +544,7 @@ export function ChatView({ projectId, sessionId, staffId, name, autonomy, disabl
             />
           ))}
           {onDismissAlert && secrets.map((item) => <SecretNotice key={item.id} item={item} onIgnore={onDismissAlert} onOpenFile={onOpenFile} />)}
-          {errors.map((item) => <SecretNotice key={item.id} item={item} onIgnore={onDismissAlert} />)}
+          {errors.map((item) => <SecretNotice key={item.id} item={item} onIgnore={onDismissAlert} onRetry={blocked ? undefined : retryAfterLogin} />)}
           {sandboxNotices.map((item) => <SecretNotice key={item.id} item={item} onIgnore={onDismissAlert} />)}
           {followUps.map((item) => (
             <FollowUpNotice

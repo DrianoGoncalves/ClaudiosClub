@@ -65,7 +65,7 @@ describe('código da tarefa', () => {
     expect(git('status', '--porcelain').trim()).toBe('');
   }, 60_000);
 
-  it('com vitest: a mescla roda só os testes ligados ao que traz (`scopedTestCommand`) e essa rodada não vira baseline da suíte (`suite:<sha>`)', async () => {
+  it('com vitest: a mescla roda só os testes ligados ao que traz, código ou só texto (`scopedTestCommand`), e nenhuma rodada escopada vira baseline da suíte (`suite:<sha>`)', async () => {
     const { dir, git } = await repo('escopada');
     // O `vitest` do projeto (versionado) passa sem fazer nada; o que importa é o comando que a mescla rodou.
     await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'vitest run' }, devDependencies: { vitest: '^5.1.0' } }));
@@ -85,10 +85,10 @@ describe('código da tarefa', () => {
     expect(scoped.tests).toMatchObject({ ok: true, command: 'npx vitest related src.ts --run --passWithNoTests --maxWorkers=2' });
     expect(await suites()).toEqual([]);
 
-    await fs.writeFile(path.join(wt.path, 'app.txt'), 'v2\n'); // só texto: nada para o `related` achar, a suíte inteira
-    const full = await mergeCode(dir, place, 'Texto', { wholeBranch: true });
-    expect(full.tests).toMatchObject({ ok: true, command: 'npm test' });
-    expect(await suites()).toHaveLength(1);
+    await fs.writeFile(path.join(wt.path, 'app.txt'), 'v2\n'); // só texto: sem código e sem teste citando `app.txt`, o `related` escopado (não a suíte inteira)
+    const text = await mergeCode(dir, place, 'Texto', { wholeBranch: true });
+    expect(text.tests).toMatchObject({ ok: true, command: 'npx vitest related app.txt --run --passWithNoTests --maxWorkers=2' });
+    expect(await suites()).toEqual([]);
   }, 60_000);
 
   it('a entrega tem o seu commit; mesclar ela não leva o que a próxima tarefa já começou', async () => {
@@ -126,8 +126,11 @@ describe('código da tarefa', () => {
     expect(await fs.readFile(path.join(dir, 'ok.txt'), 'utf8')).toBe('sim'); // a mescla foi desfeita
     expect(git('status', '--porcelain').trim()).toBe('');
 
+    // O principal sujo só atrapalha nos arquivos da mescla (aqui o ok.txt): o app.txt mexido pelo dono não impede, o ok.txt mexido sim (t-9bcd2c).
     await fs.writeFile(path.join(dir, 'app.txt'), 'mexido\n');
-    expect((await readCode(dir, place)).whyNot).toMatch(/1 arquivo alterado sem commit/);
+    expect(await readCode(dir, place)).toMatchObject({ canMerge: true, whyNot: null });
+    await fs.writeFile(path.join(dir, 'ok.txt'), 'mexido pelo dono');
+    expect((await readCode(dir, place)).whyNot).toMatch(/arquivo que a mescla altera: ok\.txt\./);
 
     const plain = await repo('sem-testes', false);
     const wt2 = await ensureWorktree(plain.dir, 'bia-1');
