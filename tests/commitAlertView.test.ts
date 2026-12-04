@@ -112,6 +112,48 @@ describe('caixa: commit com erro (failed)', () => {
   });
 });
 
+describe('caixa: o botão de refazer segue o canRedo do servidor, não o state', () => {
+  const failedRedo = commitItem('commit:p-1:t-hhh888', { ...failed.autoCommit!, files: [file('src/a.ts')], canRedo: true });
+  const html = li(menu([failedRedo]));
+
+  it('failed com canRedo: Revisar sobras (primária) e o erro do git acima dos botões, sem Abrir card', () => {
+    expect(html).toMatch(/class="error small inbox-commit-error"[^>]*>hook recusou o commit</);
+    expect(html.indexOf('inbox-commit-error')).toBeLessThan(html.indexOf('btn-secondary'));
+    expect(html).toMatch(/class="btn-secondary"[^>]*>Ignorar</);
+    expect(html).toMatch(/class="btn-primary"[^>]*aria-expanded="false"[^>]*>Revisar sobras</);
+    expect(html).not.toContain('Abrir card');
+    expect(html).toContain('tone-error');
+  });
+
+  it('a frase pede para corrigir e refazer (o erro já está no parágrafo acima)', () => {
+    expect(commitText(failedRedo)).toContain('refaça pelo botão');
+    expect(commitText(failedRedo)).not.toContain('hook recusou o commit');
+  });
+
+  it('failed com canRedo e sem nota: o botão aparece, sem parágrafo de erro', () => {
+    const bare = li(menu([commitItem('commit:p-1:t-iii999', { ...failedRedo.autoCommit!, note: undefined })]));
+    expect(bare).toContain('>Revisar sobras<');
+    expect(bare).not.toContain('inbox-commit-error');
+  });
+
+  it('failed sem canRedo: sem botão de refazer e sem o parágrafo de erro (a nota fica na frase)', () => {
+    expect(li(menu([failed]))).not.toContain('Revisar sobras');
+    expect(li(menu([failed]))).not.toContain('inbox-commit-error');
+    expect(li(menu([failed]))).toContain('hook recusou o commit');
+  });
+
+  it('ready com canRedo falso (nada que o botão leve): sem Revisar sobras, cai no Abrir card', () => {
+    const none = li(menu([commitItem('commit:p-1:t-jjj000', { ...ready.autoCommit!, canRedo: false })]));
+    expect(none).not.toContain('Revisar sobras');
+    expect(none).toMatch(/class="btn-primary"[^>]*>Abrir card</);
+  });
+
+  it('ready com canRedo segue com o botão e sem parágrafo de erro', () => {
+    expect(li(menu([ready]))).toContain('>Revisar sobras<');
+    expect(li(menu([ready]))).not.toContain('inbox-commit-error');
+  });
+});
+
 describe('caixa: waiting e aviso já passado', () => {
   it('waiting não é item: só a contagem no topo, fora do número do botão', () => {
     const html = menu([], { total: 3, projects: [{ projectId: 'p-1', projectName: 'MyCo', count: 3 }] });

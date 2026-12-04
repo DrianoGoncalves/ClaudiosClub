@@ -145,7 +145,7 @@ Fontes: as páginas 01 a 07 desta pasta e `shared/roles.ts` (nomes dos cargos). 
 1. **RH e ranking** (topo do quadro) → aba **Gastos** → escolha o **Período** → lupa **Analisar o custo de {nome}**.
 2. Veja os achados por prioridade. Revise as caixas marcadas e clique em **Aplicar sugestões (n)** → **Confirmar e aplicar**.
 3. Na ficha, aba **Ficha**, ajuste **Modelo** e **Esforço** (valem a partir da próxima sessão). Tarefa simples não precisa de Opus.
-   - Quem edita código deve ser **pensador**: confira que o **Roteiro** da ficha é **Planeja grande, executa pequeno**. A lista **Quem ajuda neste roteiro** mostra o modelo do executor (Sonnet) e do executor rápido (Haiku). Ficha contratada antes não ganha o roteiro sozinha: escolha-o e salve.
+   - Quem edita código deve delegar o trabalho barato: **Back-end** e **Front-end** novos já vêm com o roteiro **Delega o barato**. Nele o funcionário edita sozinho o que pede julgamento e manda o resto para o **Pesquisador** (mapear código), o **Executor rápido** (rodar tsc, testes e comandos de saída longa, e mudança mecânica em vários arquivos) e o **Revisor** (só antes de entregar mudança arriscada). Ficha contratada antes não muda sozinha: abra a ficha, escolha o **Roteiro** **Delega o barato** e salve. Para os outros cargos, o roteiro é **Planeja grande, executa pequeno** (ver **Pensador × executor** em `02-funcionarios.md`).
 4. **Configurações** → **Consumo** → **Orçamento por projeto** e **Trava de consumo: 5 horas** / **7 dias**. Passando da porcentagem, o Club pergunta antes de conversar.
 5. **Configurações** → **Conversa** → **Conversa nova quando o assunto fecha** → **Seguir sozinho numa nova (recomendado)**.
 6. Dentro de uma conversa grande, clique em **Compactar** para liberar contexto. Para começar do zero, use **+** (Nova conversa) no painel do funcionário; a ficha e a memória continuam.
@@ -181,9 +181,10 @@ Fontes: as páginas 01 a 07 desta pasta e `shared/roles.ts` (nomes dos cargos). 
 
 | Problema | O que fazer |
 | --- | --- |
+| A caixa **Inbox** avisa que o quadro de tarefas foi recuperado | O arquivo do quadro ficou ilegível (por exemplo, queda de energia no meio de uma gravação). O Club voltou para a cópia boa mais nova (feita no máximo a cada 10 minutos) e guardou o arquivo estragado ao lado, em `.myco`. Confira as tarefas mexidas logo antes da queda. |
 | **Mesclar em {base}** não aparece | A tarefa não está numa worktree. Marque **Trabalhar numa worktree própria** na ficha de quem executa (o projeto precisa ser git). |
 | **Aprovar entrega** marcou **Finalizado**, mas o código não entrou na branch | Em card sem cópia própria, esse botão não roda testes nem mescla. Use **Mesclar em {base}**. Com a cópia do card ele pede a junção e só vai a **Finalizado** se ela entrar. |
 | A revisão automática parou | O limite são 3 revisões automáticas (o cartão mostra `n/3`). Use **Delegar revisão** para o resto. |
 | **Atualizar** está desligado | Há arquivos do Club mudados à mão. Guarde-os com `git stash` e tente de novo. |
 | Ações dizem que o navegador não está pareado | Clique em **Parear este navegador** e rode o `npm run pair CÓDIGO` que aparece, sempre no mesmo endereço (`claudio.localhost`). |
-| A conversa de um funcionário com motor Codex não abre | **Usar o Codex (GPT)** está desligado. Ligue-o em **Geral**. |
+| A conversa de um funcionário com motor Codex não abre | **Usar o Codex (GPT)** está desligado. Ligue-o em **Geral**. Se a ficha já é do Claude, escreva na conversa direta: ela segue numa conversa nova no Claude (aviso **Conversa em outro motor**). |
