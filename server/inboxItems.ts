@@ -62,6 +62,8 @@ export function blockedInboxItem(s: StuckDependency, w: Place): InboxItem {
 
 /** O que a dúvida da caixa leva do agente: o texto, as perguntas e cada opção são cortados (a tela mostra como texto puro, e o servidor não repassa o que o agente quiser). */
 const DOUBT_TEXT_MAX = 2000;
+/** A pergunta vai inteira até o teto de `parseQuestions` (1000): é a chave da resposta, e cortada ela não casaria. */
+const DOUBT_QUESTION_MAX = 1000;
 const DOUBT_PART_MAX = 500;
 const DOUBT_QUESTIONS_MAX = 10;
 const DOUBT_OPTIONS_MAX = 20;
@@ -86,7 +88,7 @@ export function taskQuestionInboxItem({ task, state }: OwnAlert, w: Place): Inbo
     ...(q.text && { text: q.text.slice(0, DOUBT_TEXT_MAX) }),
     ...(q.questions && {
       questions: q.questions.slice(0, DOUBT_QUESTIONS_MAX).map((x) => ({
-        question: String(x.question).slice(0, DOUBT_PART_MAX),
+        question: String(x.question).slice(0, DOUBT_QUESTION_MAX),
         options: (x.options ?? []).slice(0, DOUBT_OPTIONS_MAX).map((o) => String(o).slice(0, DOUBT_PART_MAX)),
         ...(x.multiSelect && { multiSelect: true }),
       })),

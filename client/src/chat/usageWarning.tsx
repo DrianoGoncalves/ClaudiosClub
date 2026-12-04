@@ -17,26 +17,25 @@ export function useEscape(open: boolean, close: () => void) {
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') close();
+      if (event.key === 'Escape' && !event.defaultPrevented) close();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [open, close]);
 }
 
-/** A mensagem foi para o motor secundário: motor, modelo e o motivo (limite de uso do principal). */
+/** A mensagem foi para outro motor: motor, modelo e o motivo (limite de uso do principal, ou o motor da conversa que não abre). */
 export function FallbackWarningBody({ notice, onClose, onHide }: { notice: FallbackNotice; onClose: () => void; onHide: () => void }) {
+  const from = t(engineName(otherEngine(notice.engine)));
+  const engineOff = notice.reason === 'engine-off';
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal usage-warning" role="dialog" aria-modal="true" aria-labelledby="fallback-warning-title">
-        <h2 id="fallback-warning-title">{t('chat.fallbackNoticeTitle')}</h2>
+        <h2 id="fallback-warning-title">{t(engineOff ? 'chat.engineOffNoticeTitle' : 'chat.fallbackNoticeTitle')}</h2>
         <p>
-          {t('chat.fallbackNoticeText', {
-            name: notice.name,
-            engine: t(engineName(notice.engine)),
-            model: notice.model,
-            from: t(engineName(otherEngine(notice.engine))),
-          })}
+          {engineOff
+            ? t('chat.engineOffNoticeText', { name: notice.name, engine: t(engineName(notice.engine)), from })
+            : t('chat.fallbackNoticeText', { name: notice.name, engine: t(engineName(notice.engine)), model: notice.model, from })}
         </p>
         <div className="usage-warning-actions">
           <button type="button" className="btn-secondary" onClick={onHide}>{t('chat.fallbackDontWarn')}</button>

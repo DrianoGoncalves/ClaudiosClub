@@ -118,7 +118,7 @@ O botão **Versão**, no cabeçalho do quadro, abre a página da versão (tela c
 - **Pedido de tag**: no modo do meio, a tag pedida pelo funcionário aparece na página (**Aprovar e criar a tag** ou **Recusar pedido**) e na caixa.
 - **Rastro**: cada passo (abrir, escopo, hotfix, preparar, descartar, publicar, pedir e criar a tag) fica no **Registro** da versão, com quem fez. Publicações e preparações automáticas viram aviso na caixa por 7 dias. A tag guarda quem publicou.
 - **Cancelar versão**: a fila e as mesclas de fora voltam. Um commit de versão já feito fica (para desfazê-lo, descarte antes).
-- **Histórico**: a lista das versões publicadas (as tags `vX.Y.Z`), da mais nova para a mais velha, com data, commit e, ao abrir, o resumo e as tarefas que entraram. Versões de antes desta ferramenta aparecem sem a lista de tarefas.
+- **Histórico**: a lista das versões publicadas (as tags `vX.Y.Z`), da mais nova para a mais velha, com data, commit e, ao abrir, o resumo e as tarefas que entraram. A lista de tarefas vem do bloco "Tarefas:" da mensagem da tag (que o fluxo **Versão** grava); numa tag criada à mão, sem esse bloco, vem dos títulos dos commits com "(t-xxxxxx)" desde a tag anterior (o título é o do quadro, quando o cartão existe). A primeira tag, sem anterior, aparece sem a lista.
 - **Só você**: abrir, mudar, hotfix, preparar, descartar, o modo e cancelar são só pelo navegador do Club. Funcionário recebe recusa (403); publicar e a tag seguem o modo acima.
 - **Status do CI**: com o PR publicado, a página mostra o CI do PR e, depois da mescla, o do commit da mescla, com as checagens. No **Histórico**, ao abrir uma versão, aparece o CI do commit dela. No detalhe do cartão com PR do repositório do projeto, também. O Club lê do GitHub só quando você abre a tela (e de minuto em minuto enquanto o CI roda), com o login do `gh` desta máquina. Sem login ou sem rede, aparece "status do CI indisponível".
 - **A tag espera o CI**: com o CI do commit da mescla vermelho ou rodando, a tag é recusada. Com o status indisponível, só você cria a tag, com **Criar a tag sem conferir o CI** (confira no GitHub antes).
@@ -151,7 +151,7 @@ Se a ficha do funcionário está em **Só planeja**, ao começar a tarefa vai pa
 Quem cria a tarefa pela API manda `"planFirst": true` (ou `false` para dispensar; o campo também se edita antes de a tarefa começar). Sem o campo, o Club reconhece na descrição frases como "comece pelo plano" ou "plano primeiro". O funcionário, em qualquer ficha que edita e nos dois motores (Claude e Codex), termina o turno com o plano escrito e sem editar arquivos. Esse plano **não é uma entrega**: o card vai para **Planejando** com o plano pendente de quem pediu, sem abrir revisão, sem contar rodada e sem registrar reprovação.
 
 - **Pedida por um gestor:** o plano chega na conversa em que ele pediu, com os dois caminhos. Ele decide com `POST /api/projects/<projeto>/tasks/<id>/plan`: `{"decision": "approve"}` (o card segue em **Fazendo**, no mesmo card, com o plano guardado em **Plano aprovado**; `note` opcional acrescenta uma observação) ou `{"decision": "reject", "reason": "<o que ajustar>"}` (o motivo vai ao funcionário, o card volta a **Fazendo** e ele entrega o plano de novo). Só quem pediu e o usuário decidem (403 para os outros; 409 se o card não espera plano).
-- **Pedida por você, ou se o aviso ao gestor não chegou em 30 minutos:** o plano vira um item de **card parado** na caixa de entrada, com o começo do plano. A decisão é a mesma rota (a tela de botões para este caso é uma tarefa à parte).
+- **Pedida por você, ou se o aviso ao gestor não chegou em 30 minutos:** o plano vira um item de **card parado** na caixa de entrada, com o começo do plano, e um bloco **Plano para decidir** no painel da tarefa, com o plano inteiro. Nos dois lugares há dois botões de ícone (o texto aparece ao passar o mouse): o **visto** aprova, com uma observação opcional (**Observação (opcional)**), e o **X** recusa, abrindo o campo **Motivo da recusa**, obrigatório (o botão de enviar só liga com o motivo escrito). Decidido, o item sai da caixa. Se o plano já foi decidido por outro caminho, a tela avisa e relê. A decisão é a mesma rota. Quando quem decide é o gestor que pediu o card ou a IA, o painel mostra o plano e quem decide, sem os botões.
 - Uma mensagem na conversa do card também devolve o funcionário ao trabalho, mas só a aprovação grava o plano. O card segue ocupando o funcionário até a decisão, como o cartão de plano de cima.
 - Quem só planeja (**Só planeja**) continua pelo cartão de plano do chat, como acima.
 
@@ -210,7 +210,7 @@ Quando a revisão automática para (o item **parada** em **Inbox**), o mesmo ped
 
 ### Revisor padrão do quadro
 
-Cada projeto tem, no topo do quadro de tarefas, **Revisão automática do quadro** (recolhida; o título já diz se está ligada e quem revisa). Dentro: o botão **Ligada/Desligada** e **Responsável pela revisão**, um funcionário do projeto. Ao ligar, vale o último responsável gravado (ou o primeiro da lista, se ele saiu do projeto). A escolha fica no próprio projeto e vale para as tarefas que chegarem em **Revisão** depois.
+Cada projeto tem, no cabeçalho do quadro de tarefas, o botão de ajustes (ícone de controles, **Ajustes do quadro**) que abre um diálogo (Esc ou × fecha). A primeira linha do diálogo diz se a **Revisão automática do quadro** está ligada e quem revisa. Nele: o botão **Ligada/Desligada** e **Responsável pela revisão**, um funcionário do projeto. Ao ligar, vale o último responsável gravado (ou o primeiro da lista, se ele saiu do projeto). A escolha fica no próprio projeto e vale para as tarefas que chegarem em **Revisão** depois.
 
 Quem revisa cada tarefa em **Revisão**:
 
@@ -283,6 +283,16 @@ Card é para trabalho de código. Se o funcionário **termina o turno sem editar
 - **Devolver ao responsável** manda uma mensagem na conversa de trabalho dele: o card sai de "sem código" e ele volta a trabalhar. Se a conversa não existe mais, o aviso diz para cancelar o card. Se a mensagem ficou guardada (o funcionário está ocupado em outra tarefa e a recebe quando terminar), a tela avisa em texto comum, sem ser erro: não mande de novo.
 - No diálogo de **Cancelar**, o card sem código diz que o turno já terminou (não há o que interromper), em vez do aviso de tarefa em andamento.
 - Mover o card de coluna também desfaz a marca.
+
+### Contestando a revisão
+
+Quando um card **reprovado** volta do funcionário **sem nenhuma edição** (ele discorda do 🔴 ou diz que a prova já existia), não é rodada nova: o card fica em **Fazendo** e quem espera é o **revisor**, não o funcionário.
+
+- **No cartão**: selo com uma **ampulheta** e **Contestando**. Com o mouse (ou o foco do teclado) sobre o cartão, o rótulo vira o texto do estado: a reprovação contestada e quem confere.
+- **No detalhe**: o bloco **Contestação da revisão** mostra o mesmo texto e, por item, o que o funcionário respondeu (e **mantido** ou **retirado**, quando o revisor já decidiu).
+- **O revisor decide**: o revisor que reprovou recebe os itens da reprovação dele e a resposta do funcionário a cada um (sem refazer a revisão) e diz, item a item, **mantido** ou **retirado**. Retirou todos os 🔴: a aprovação segue. Manteve algum: o ajuste volta ao funcionário (se ele estiver ocupado, fica guardado e o card segue em **Revisão**). Item sem resposta não é retirado: o revisor é perguntado uma vez de novo.
+- **Não conta no limite**: a contestação não é rodada de revisão nova, então não entra nas **3** revisões automáticas.
+- **Segundo impasse** (o revisor mantém o item e o funcionário contesta de novo sem editar, ou o revisor não decide): o card vai para **Aguardar** com o selo **Impasse**, e o texto diz **quem decide**: quem pediu o card. Com você, o selo fica amarelo.
 - Para perguntar ou pedir uma análise, converse com o funcionário em vez de criar um card.
 
 ## Dúvida do funcionário
@@ -400,14 +410,14 @@ A suíte completa de testes e o `tsc` do projeto inteiro gastam memória e proce
 
 ### Estado da fila de cada funcionário
 
-No topo das colunas **Fazendo** e **Revisão**, o quadro mostra uma bolinha por funcionário ocupado, para você ver por que a fila dele não anda sem investigar. Passe o mouse, use o teclado (Tab) ou toque na bolinha para ler a frase; toque fora, `Esc` ou rolar a fecha. Com o filtro por funcionário, só a dele. Atualiza sozinho a cada poucos segundos.
+No topo das colunas **Fazendo** e **Revisão**, o quadro mostra uma bolinha por funcionário ocupado, para você ver por que a fila dele não anda sem investigar. Passe o mouse, use o teclado (Tab) ou toque na bolinha para ler a frase; toque fora, `Esc` ou rolar a fecha. Com o filtro por funcionário, só a dele. Atualiza sozinho a cada poucos segundos. Os cartões em **Fazendo** e **Revisão** também mostram o retrato (ou as iniciais) do responsável ao lado do nome; nas outras colunas fica o ícone de pessoa.
 
-- **Bolinha normal** (andamento): em **Fazendo**, quem trabalha num cartão ou numa conversa e quem tem uma entrega recém-começada; em **Revisão**, quem está revisando um cartão (o pedido de revisão ainda sem resposta). A frase diz o que a pessoa faz e quantos cartões esperam atrás.
+- **Bolinha normal** (andamento): em **Fazendo**, quem trabalha num cartão ou numa conversa e quem tem uma entrega recém-começada; em **Revisão**, quem está revisando um cartão (o pedido de revisão ainda sem resposta). Cada um aparece com o retrato (ou as iniciais); em **Revisão** o retrato leva uma bolinha azul no canto, para distinguir quem revisa de quem executa (revisor fora da equipe, como um subagent, fica só com a bolinha). A frase diz o que a pessoa faz e quantos cartões esperam atrás.
 - **Bolinha laranja com halo** (a fila está parada, visível sem passar o mouse), em **Fazendo**: **esperando a máquina folgar** (com o motivo, ex.: pouca memória), **parada pelo limite de consumo**, **testes esperando a vez** (outra suíte pesada roda; diz quem) e **entrega em processamento há mais de 3 minutos** (resumo e commit; a fila só anda quando terminar). Cada uma traz "desde HH:MM" e o motivo.
 - **Sem bolinha**: funcionário livre e projeto pausado (a faixa azul de cima já avisa).
 ### Commit automático
 
-No topo do quadro, dentro de **Revisão automática do quadro**, o botão **Commit automático** (desligado por padrão, por projeto, só pela tela). Ligado, quando uma tarefa vai para **Finalizado** o Club faz **um commit local** com os arquivos que ela alterou. **Nunca faz push.** A mensagem é sempre `<título da tarefa> (<id>)`, sem IA, e os hooks do repositório rodam como num commit seu.
+No cabeçalho do quadro, em **Ajustes do quadro**, o botão **Commit automático** (desligado por padrão, por projeto, só pela tela). Ligado, quando uma tarefa vai para **Finalizado** o Club faz **um commit local** com os arquivos que ela alterou. **Nunca faz push.** A mensagem é sempre `<título da tarefa> (<id>)`, sem IA, e os hooks do repositório rodam como num commit seu.
 
 - **O que entra**: os arquivos que a tarefa alterou (a lista **Arquivos alterados** do cartão) e que ainda têm mudança no git. Arquivo novo, apagado e renomeado entram; o nome vale como está (espaço, `[ ]` e `*` incluídos).
 - **O que fica de fora** (e o cartão diz por quê):
