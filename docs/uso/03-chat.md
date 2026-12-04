@@ -187,6 +187,7 @@ Quando a conversa de um funcionário cai por um erro passageiro, ela segue sozin
 ## Outros avisos e botões
 
 - Mensagem com a etiqueta **automática**: aviso da própria plataforma, não foi você que escreveu.
+- Conversa aberta por uma tarefa (trabalho, revisão ou dúvida) começa com o balão automático **Aberta pela tarefa t-xxxx · título**; clique no id para abrir o card no quadro. Conversa sem tarefa não tem o balão. Ele só aparece na tela: o funcionário não o vê.
 - **Copiar**, nas respostas dele: copia a resposta inteira em markdown.
 - Conversa que está aberta fora do Claudio's Club (app do Claude ou terminal): aparecem **Trazer para o Clube dos Claudios** (cria uma cópia independente aqui, com o histórico; a original segue lá) e **Assumir aqui** (a outra aba perde a conexão; pede confirmação).
 
