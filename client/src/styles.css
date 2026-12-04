@@ -1074,6 +1074,13 @@ textarea.q-field { resize: vertical; }
 .task-asks b { color: var(--tone-action-ink); font-weight: 600; }
 .task-asks ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; }
 .task-asks .task-asks-go { text-align: left; min-height: 32px; font-size: var(--fs-lg); }
+/* "Próxima ação" (tasks/nextAction.ts): dentro da faixa, o que fazer, o motivo, a recomendação e o botão principal (largo no celular, à esquerda no desktop). */
+.task-next { display: grid; gap: 6px; min-width: 0; }
+.task-next p { margin: 0; overflow-wrap: anywhere; }
+.task-next b { color: var(--ink); }
+.task-next .task-next-what { font-size: var(--fs-lg); font-weight: 600; }
+.task-next .task-next-go { justify-self: stretch; min-height: 40px; }
+@media (min-width: 640px) { .task-next .task-next-go { justify-self: start; } }
 .task-card-slot { scroll-margin-top: 8px; min-width: 0; }
 .task-card-slot:focus-visible, .task-review-box:focus-visible { outline: 2px solid var(--ink-blue); outline-offset: 2px; border-radius: 10px; }
 .task-review-box { display: grid; gap: 6px; }
