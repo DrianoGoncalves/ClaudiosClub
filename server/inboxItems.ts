@@ -24,6 +24,7 @@ export function permissionInboxItem(p: Extract<ChatItem, { kind: 'permission' }>
     summary: plan ? 'plano pronto para aprovar' : p.questions ? `pergunta para você: ${p.summary}` : `${p.tool} ${p.summary}`,
     at: p.at,
     itemId: p.id,
+    ...(!plan && (p.questions || p.tool === 'AskUserQuestion') && { ask: true as const }),
   };
 }
 

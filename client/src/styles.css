@@ -1350,6 +1350,14 @@ textarea.q-field { resize: vertical; }
 .plan-decide .btn-icon.plan-decide-btn.is-reject:not(:disabled) { color: var(--danger); border-color: var(--danger); }
 .inbox-plan { padding: 0 10px 8px calc(var(--inbox-kind-w) + 20px); display: grid; gap: 4px; min-width: 0; }
 .inbox-plan .inbox-fu-text { padding: 0; }
+.inbox-doubt, .inbox-perm { padding: 0 10px 8px calc(var(--inbox-kind-w) + 20px); display: grid; gap: 4px; min-width: 0; }
+.inbox-doubt-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow-y: auto; font-size: var(--fs-md); color: var(--ink); }
+.inbox-doubt .task-doubt-reply { border-top: 0; padding-top: 0; }
+.inbox-doubt .actions .btn-icon { flex: none; width: var(--btn-h); height: var(--btn-h); padding: 0; display: inline-grid; place-items: center; }
+.inbox-doubt .q-field { width: 100%; box-sizing: border-box; resize: vertical; }
+.toolbar .inbox-doubt .q-option { padding: 5px 10px 5px 30px; width: 100%; box-sizing: border-box; }
+.inbox-doubt .error, .inbox-perm .error { margin: 0; font-size: var(--fs-sm); }
+@media (max-width: 640px) { .inbox-doubt, .inbox-perm { padding-left: 14px; } }
 @media (max-width: 640px) { .plan-decide-note summary { min-height: 40px; padding: 8px 0; box-sizing: border-box; } .inbox-plan { padding-left: 14px; } }
 /* Contestação da revisão (tasks/TaskContest.tsx): ampulheta + rótulo curto; com o cartão em :hover/:focus-visible o rótulo vira o texto do estado (só troca dentro do selo, o cartão não muda de altura por fora). Cor só dos tons de alerta. */
 .task-badge.task-contest { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; color: var(--ink); }
@@ -2200,7 +2208,7 @@ span.inbox-dismiss { display: flex; flex-wrap: wrap; justify-content: flex-end; 
 .inbox-topic { grid-area: topic; font-size: var(--fs-md); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Texto do aviso (pergunta, erro, permissão): até 2 linhas, para dar para ver se é urgente sem abrir; o resto fica no title. */
 .inbox-summary { grid-area: summary; color: var(--muted); font-size: var(--fs-md); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-.inbox-blocked .inbox-summary, .inbox-notStarted .inbox-summary, .inbox-stuck .inbox-summary, .inbox-followUp .inbox-summary, .inbox-denied .inbox-summary, .inbox-sandbox .inbox-summary { display: block; -webkit-line-clamp: unset; line-clamp: unset; overflow: visible; }
+.inbox-permission .inbox-summary, .inbox-blocked .inbox-summary, .inbox-notStarted .inbox-summary, .inbox-stuck .inbox-summary, .inbox-followUp .inbox-summary, .inbox-denied .inbox-summary, .inbox-sandbox .inbox-summary { display: block; -webkit-line-clamp: unset; line-clamp: unset; overflow: visible; }
 /* Aviso da máquina (terminal do Codex, política de senha): a linha não é botão (não há para onde ir), então sem o realce de passar o mouse; o comando para copiar fica embaixo, alinhado
    com o texto, e o × fica no alto (o centro do item cairia sobre o comando). Em tela estreita o comando usa a largura toda. */
 .toolbar .inbox-sandbox:hover { background: transparent; }
