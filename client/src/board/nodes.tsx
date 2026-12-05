@@ -131,7 +131,10 @@ function CollapseToggle({ collapsed }: { collapsed: boolean }) {
 }
 
 /** Clique no selo "precisa de você": abre a caixa filtrada pelo recorte que o selo contou (projeto ou funcionário). */
-const openNeeds = (needs: NeedsYou, label: string) => (needs.scope ? () => requestInboxFilter({ scope: needs.scope!, label }) : undefined);
+const openNeeds = (needs: NeedsYou | null | undefined, label: string) => {
+  const scope = needs?.scope;
+  return scope ? () => requestInboxFilter({ scope, label }) : undefined;
+};
 
 const resourcesText = (n: number) => t(n === 1 ? 'board.resourceOne' : 'board.resourceOther', { n });
 

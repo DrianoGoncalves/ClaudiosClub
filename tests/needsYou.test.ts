@@ -95,7 +95,7 @@ describe('o selo como botão: abre a caixa filtrada', () => {
 
   it('com onOpen vira <button> (Enter e clique), com o motivo e a ação no rótulo; sem onOpen segue <span>', () => {
     const html = renderToStaticMarkup(createElement(NeedsYouBadge, { needs, onOpen: () => {} }));
-    expect(html).toMatch(/^<button type="button" class="needs-badge tone-action is-button nodrag"/);
+    expect(html).toMatch(/^<button type="button" class="needs-badge tone-action is-button nodrag nokey"/);
     expect(html).toContain('aria-label="2 precisam de você: plano para aprovar. Abrir na caixa de entrada"');
     expect(html).toContain('2 precisam de você');
     expect(renderToStaticMarkup(createElement(NeedsYouBadge, { needs }))).toMatch(/^<span class="needs-badge tone-action" role="img"/);

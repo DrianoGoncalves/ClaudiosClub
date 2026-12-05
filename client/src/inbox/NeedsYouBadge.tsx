@@ -26,7 +26,7 @@ export function NeedsYouBadge({ needs, compact = false, onOpen }: { needs: Needs
   }
   const title = `${label}\n${t('needs.openInbox')}`;
   return (
-    <button type="button" className={`${cls} is-button nodrag`} aria-label={`${label}. ${t('needs.openInbox')}`} title={title} onClick={onOpen}>
+    <button type="button" className={`${cls} is-button nodrag nokey`} aria-label={`${label}. ${t('needs.openInbox')}`} title={title} onClick={onOpen}>
       {body}
     </button>
   );
