@@ -83,7 +83,10 @@ describe('os textos fixos', () => {
     expect(REVIEW_RUBRIC).toContain('Provas do Claudio’s Club (tsc e testes relacionados, anexados ao pedido): quem executou não as redigita, e a falta delas no relato dele não reprova.');
     expect(REVIEW_RUBRIC).toContain('Só falha NOVA (que não já falhava na base) e que vem dos arquivos da tarefa conta contra a entrega');
     expect(REVIEW_RUBRIC).toContain('erro de tsc ou falha de teste que já existia na base ou que não vem dos arquivos da tarefa é no máximo 🟡');
-    expect(REVIEW_RUBRIC).toContain('Prova marcada "indisponível" ou "não se aplica" não reprova e não consome rodada.');
+    expect(REVIEW_RUBRIC).toContain('Prova "não se aplica" não reprova. Prova "indisponível" por limitação do projeto');
+    expect(REVIEW_RUBRIC).toContain('NÃO vale como prova passada');
+    expect(REVIEW_RUBRIC).toContain('A prova que falhou por fila cheia ou tempo esgotado nem chega a você');
+    expect(REVIEW_RUBRIC).not.toContain('não consome rodada'); // a prova indisponível já não é desculpa para aprovar pelo diff
     // Os dois textos entram na ficha do gestor, e a do Codex não pode ter estas palavras (tests/codexEngine.test.ts: "no Codex a ficha não manda usar Agent…").
     for (const text of [REVIEW_RUBRIC, REQUIRED_PROOFS_LINE]) expect(text).not.toMatch(/pesquisador|executor|revisor/i);
   });

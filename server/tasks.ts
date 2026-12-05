@@ -20,10 +20,11 @@ import { fitDeliverySummary, looksLikeDelivery, parseDeliveryNotes } from './del
 import { hasGuide } from './projectGuide';
 import type { LimitHit } from './chat/usageLimit';
 import { RESUME_TEXT } from './chat/items';
+import { isSessionMissingError } from './chat/sessionLost';
 import { BRIEF_RULES, REVIEW_RUBRIC } from './deliveryRules';
 import { checkDeliveryPrints, citedPrints, printBlock, touchesScreen } from './printCheck';
 import { failureBlock } from './testFailures';
-import { generateProofs, proofBaseSha, proofsBlock, unavailableProofs } from './deliveryProofs';
+import { failureWeight, generateProofs, proofBaseSha, proofsBlock, unavailableProofs } from './deliveryProofs';
 import { maskSecretQuery } from './chat/secrets';
 import { capReason, presumedStop } from './chat/turnCap';
 import { ChatClosingError } from './chat/manager';
@@ -35,14 +36,16 @@ import { StateBusyError } from './atomicWrite';
 import { backupTasks, BoardCorruptError, type BoardFile, boardFilePath, boardReadOk, hasBackups, isBoardCorrupt, knownCorruptVersion, recoverTasks } from './boardGuard';
 import { writeAtomic } from './staff/store';
 import { cancelWith, limitWith, tarefaMcpOn, tarefaToolName } from './staff/tarefaText';
-import { abortStaleMerge, checkpoint, CodeError, codeTouchedSince, commitsToMerge, detectTest, formatLimit, integratedSha, locateCode, mergeCode, mergeCollision, readCode, runTests, unresolvedFiles, type CodePlace } from './taskCode';
+import { assertOwner, ownsProject } from './projectOwner';
+import { abortStaleMerge, checkpoint, CodeError, codeTouchedSince, commitsToMerge, detectTest, formatLimit, headOf, integratedSha, locateCode, mergeCode, mergeCollision, readCode, runTests, unresolvedFiles, type CodePlace } from './taskCode';
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
 import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
 import { UsageStopError } from './usageStop';
-import { AUTO_MERGE_MAX_TRIES, BACKGROUND_WAIT_MS, ESCALATE_AFTER_MS, HELD_MAX_FAILS, OUTCOME_HOLD_MAX_MS, PERMISSION_STUCK_MS, PermanentError, REASK_AFTER_MS, REVIEW_WAIT_MS, failedRetry, isTransient, nextRetry, retryDue } from './retryPolicy';
+import { AUTO_MERGE_MAX_TRIES, BACKGROUND_WAIT_MS, ESCALATE_AFTER_MS, HELD_MAX_FAILS, OUTCOME_HOLD_MAX_MS, PERMISSION_STUCK_MS, PROOF_MAX_TRIES, PermanentError, REASK_AFTER_MS, REVIEW_WAIT_MS, failedRetry, isTransient, nextRetry, retryDue } from './retryPolicy';
 import { BLOCKERS_FORMAT, CONTEST_FORMAT, REJECTIONS_MAX, REPLY_MAX, citedIds, contestItems, doubtIsAboutRejection, fitReviewText, keptContestIds, nextBlockerId, parseBlockers, parseContestAnswer, priorBlockers, type ParsedBlock } from './reviewBlockers';
-import type { CommitLeftovers, CommitLeftoversDone, DeliveryPhase, DeliveryProofs, FlowPolicy, QueueColumn, QueueDelivery, QueueReview, QueueWait, Rejection, ReviewBlocker, StaffQueue, TaskAutoMerge, TaskCommitLeft, TaskContest, TaskContestItem, TaskOwnerGate, TaskPlanAi, TaskPlanApproval } from '../shared/model';
+import type { CommitLeftovers, CommitLeftoversDone, DeliveryPhase, DeliveryProofs, FlowPolicy, QueueColumn, QueueDelivery, QueueReview, QueueWait, Rejection, ReviewBlocker, StaffQueue, TaskAutoMerge, TaskCommitLeft, TaskContest, TaskContestItem, TaskOwnerGate, TaskPlanAi, TaskPlanApproval, TaskProofWait } from '../shared/model';
 import { FlowPolicyInput, applyFlowInput, legacyPolicy, ownerGateOf, type FlowPolicies } from './flowPolicy';
+import { DEFAULT_TASK_LIMITS, isTaskBudgetReason, taskBudgetReason, type TaskBudgets, type TaskBudgetUsage } from './taskBudgets';
 import type { HeavyWaitFn } from './heavyQueue';
 import { appendRun, newRunId, readRuns, type RunOutcome, type RunTrigger, type TaskRunEvent } from './taskRuns';
 import { hashSkillFolders } from './skillLibrary';
@@ -162,6 +165,8 @@ const AWAITING_FAILS_MAX = 3;
 const REASK_TEXT = 'Responda com APROVADO ou REPROVADO na primeira linha, exatamente assim, e depois os achados.';
 /** Pedidos de revisão que o tick faz por rodada e por projeto (ver `retryReviews` e `resumeReviews`): o resto fica para a próxima. */
 const REVIEWS_PER_TICK = 3;
+/** Quantas rodadas de provas repetidas o tick deixa em andamento ao mesmo tempo (a fila da máquina já serializa o tsc; mais que isso só espera). */
+const PROOF_RETRIES_MAX = 2;
 /** Arquivos que o pedido de revisão põe na linha de comando do diff (o resto vai só como contagem; ver `requestReview`). */
 const REVIEW_FILES_MAX = 60;
 /** Nome de arquivo que cabe entre aspas na linha de comando do revisor: nada que feche a aspa, expanda ou quebre a linha. */
@@ -403,7 +408,8 @@ export interface TaskServiceDeps {
    * Abre uma conversa nova com o funcionário e manda a mensagem; devolve a sessão. `override`: o motor secundário (ver `Switch`).
    * `reviewOnly`: conversa de revisão, que não edita arquivos do projeto (só a memória dele, pelo MCP); ver `requestReview`.
    */
-  send: (projectId: string, staffId: string, text: string, force: boolean, override?: EngineOverride, reviewOnly?: boolean, place?: Worktree) => Promise<string>;
+  send: (projectId: string, staffId: string, text: string, force: boolean, override?: EngineOverride, reviewOnly?: boolean, place?: Worktree, beforeFirstMessage?: (sessionId: string) => Promise<void>) => Promise<string>;
+  budgets?: TaskBudgets;
   /**
    * O Codex está ligado nas configurações ("Usar o Codex")? Desligado, o revisor que roda nele revisa no Claude (só leitura), no mesmo commit da entrega (ver `requestReview`). Sem esta
    * dependência, o pedido segue ao motor da ficha, como sempre (e o erro "o Codex está desligado" para a revisão).
@@ -494,6 +500,11 @@ export interface TaskServiceDeps {
   restartCut?: (projectId: string, sessionId: string) => Promise<TurnCapHit | null>;
   /** Põe a conversa no motor secundário (ver `restoreFallbacks`): só na memória do servidor. */
   setOverride?: (sessionId: string, override: EngineOverride) => void;
+  /**
+   * A conversa de trabalho perdeu o histórico no motor (sem transcript do Claude nem rollout do Codex, e sem processo vivo)? Então retomá-la só dá "erro sem detalhe": a tarefa abre uma conversa
+   * nova com o contexto do card (ver `replaceLost`). Ver server/chat/sessionLost.ts. Sem esta dependência, ou com erro ao conferir, a retomada segue na conversa de sempre.
+   */
+  sessionLost?: (sessionId: string, engine: Engine) => Promise<boolean>;
   /** Limite agora de um motor: LimitHit, null (sem limite) ou 'unknown' (sem leitura: não troca às cegas). */
   readLimit?: (engine: Engine) => Promise<LimitHit | null | 'unknown'>;
   /**
@@ -569,6 +580,10 @@ export interface TaskServiceDeps {
  * o revisor que reprovou mantém ou retira cada 🔴 que o executor contestou (ver `requestContest`).
  */
 type Role = 'work' | 'review' | 'deploy' | 'question' | 'plan' | 'contest';
+type TaskRef = { projectId: string; taskId: string; budgetWait?: string };
+type BudgetTurn = TaskRef & { epoch: number; elapsed: () => number };
+type BudgetAction = 'apply' | 'reset' | 'close';
+class TaskBudgetError extends TaskConflictError {}
 
 const OCCUPIED: TaskStatus[] = ['planning', 'doing'];
 /** Tarefas cuja conversa de troca volta no boot e segue no secundário: tudo, menos pronta (que sai do quadro ou é arquivada). */
@@ -680,6 +695,8 @@ interface DeliveryActivity {
   since: string;
   startedAt: string;
   holder?: string;
+  /** Desde quando `holder` segura a fila da suíte (ISO). */
+  holderSince?: string;
 }
 
 export class TaskService {
@@ -688,10 +705,17 @@ export class TaskService {
    * (`Task.autoCreated`), e a conversa continua sendo uma conversa direta (sem fila, troca de motor da tarefa nem mensagem guardada).
    */
   private readonly bySession = new Map<string, { projectId: string; taskId: string; role: Role; auto?: boolean }>();
+  private readonly budgetOpening = new Map<string, TaskRef>();
+  private readonly budgetTurns = new Map<string, Promise<BudgetTurn | null>>();
+  private readonly budgetTurnEnds = new Map<string, Promise<void>>();
   /** Edições de código por conversa, uma de cada vez; o fim do turno espera por elas (ver `onCodeEdit` e `workDone`). */
   private readonly edits = new Map<string, Promise<void>>();
   /** Conversas que a troca de motor já deixou para trás: o que chegar delas (fim do turno, limite…) não é da tarefa. */
   private readonly retired = new Set<string>();
+  /** Quando cada card trocou a conversa perdida por uma nova (ver `replaceLost`): a troca por erro de turno não se repete dentro de `LOST_WINDOW_MS`, para a conversa nova que também erra não abrir outra em laço. */
+  private readonly lostSwaps = new Map<string, number>();
+  /** Quando cada conversa de trabalho terminou um turno em "erro sem detalhe" (ver `recoverLostTurn`): o segundo, dentro de `LOST_WINDOW_MS`, vale como conversa perdida. Só em memória. */
+  private readonly blindStops = new Map<string, number>();
   /** Conversas de revisão com veredito gravado que ainda trabalhavam: fecham quando o turno terminar (ver `closeReview` e `onIdle`). Some no reinício, sem custo (o reap fecha). */
   private readonly closeAfterTurn = new Set<string>();
   /** Última leitura do limite do Codex feita para a fila de início (ver readLimit). */
@@ -723,8 +747,12 @@ export class TaskService {
   /** As mesclas automáticas em andamento (ver `mergeSoon`) e as que já estão na fila ou rodando (`projeto:tarefa`): duas varreduras juntas não enfileiram a mesma duas vezes. */
   private readonly mergeRuns = new Set<Promise<void>>();
   private readonly mergeQueued = new Set<string>();
-  /** Os projetos cuja reconciliação das aprovações sem mescla (`reconcileMerges`) já rodou neste processo: o tick a faz uma vez por projeto, nunca de novo. */
-  private readonly mergeReconciled = new Set<string>();
+  /** O que a reconciliação das aprovações sem mescla (`reconcileMerges`) já conferiu de cada card (`projeto:tarefa` → assinatura do que a decide): o tick só confere de novo o que mudou. Só em memória. */
+  private readonly mergeChecked = new Map<string, string>();
+  /** O que a conferência do aprovado que já está no principal (inishIntegrated) viu de cada card (projeto:tarefa → HEAD do principal e commit da entrega): sem mudança, nenhum git. Só em memória. */
+  private readonly integratedChecked = new Map<string, string>();
+  /** As rodadas de provas repetidas pelo tick (etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick não as espera. */
+  private readonly proofRuns = new Set<Promise<void>>();
   /** Os commits automáticos que ainda não terminaram (`projeto:tarefa`, de `commitSoon` até o fim da tentativa): o card pronto segura a vaga de escrita até o commit dele sair (ver `writeHolder`). */
   private readonly committing = new Set<string>();
   /** Os commits automáticos das sobras já na fila ou rodando (`projeto:tarefa`, ver `sweepLeftovers`): duas varreduras juntas não enfileiram a mesma duas vezes. */
@@ -743,6 +771,118 @@ export class TaskService {
   private readonly screenEdits = new Map<string, { ms: number; file: string }>();
 
   constructor(private readonly deps: TaskServiceDeps) {}
+
+  /** A conta é conferida antes do próximo trabalho e o desfecho é recuperável se o quadro falhar depois de gravá-la. */
+  private async checkTaskBudget(projectId: string, taskId: string, usage?: TaskBudgetUsage, liveMs?: (epoch: number) => number): Promise<string | undefined> {
+    const budgets = this.deps.budgets;
+    if (!budgets) return;
+    const policy = await this.deps.flow?.get(projectId);
+    const failed = await budgets.check(projectId, taskId, { ...DEFAULT_TASK_LIMITS, ...policy?.taskLimits }, usage, liveMs);
+    if (!failed) return;
+    const reason = taskBudgetReason(failed);
+    let before: Task | undefined;
+    const parked = await this.change(projectId, taskId, (t) => {
+      if (budgets.failure(projectId, taskId) !== failed || isClosed(t) || (t.status === 'waiting' && t.waitReason === reason)) return t;
+      before = t;
+      const stopped = { ...t, waitReason: reason, runId: null, held: [], queuedAt: null, queuedForce: false, resourceWait: null, startRetry: undefined };
+      return t.status === 'waiting' ? noted(stopped, reason) : moved(stopped, 'waiting', 'auto', reason);
+    }, 'apply');
+    if (before && parked) {
+      const stillFailed = () => budgets.failure(projectId, taskId) === failed;
+      const work = before.autoCreated ? null : before.sessionId;
+      const sessions = new Set([work, before.review?.sessionId, before.planWait?.ai?.sessionId, before.contest?.sessionId, before.question?.managerSession, before.deploy?.sessionId]);
+      await Promise.all([...sessions].filter((sid): sid is string => !!sid).map(async (sid) => {
+        if (!stillFailed()) return;
+        await this.silenceSession(sid, reason, stillFailed);
+        if (stillFailed()) this.deps.stopSession?.(sid);
+      }));
+      if (parked.staffId) void this.kick(projectId, parked.staffId);
+      if (stillFailed()) this.warnDependents(projectId, taskId, reason);
+      await this.logEnd(projectId, before, 'limit', reason);
+    }
+    return budgets.failure(projectId, taskId) === failed ? reason : undefined;
+  }
+
+  private async budgetSession(sessionId: string): Promise<TaskRef | null> {
+    if (!this.deps.budgets) return null;
+    const opening = this.budgetOpening.get(sessionId);
+    if (opening) return opening;
+    const ref = await this.where(sessionId);
+    if (!ref || ref.auto) return null;
+    const dir = await this.deps.projectPath(ref.projectId);
+    const task = dir && (await readActiveTasks(dir)).find((t) => t.id === ref.taskId);
+    if (!task || isClosed(task)) return null;
+    return task.waitReason && isTaskBudgetReason(task.waitReason) ? { ...ref, budgetWait: task.waitReason } : ref;
+  }
+
+  async beforeTaskMessage(sessionId: string, retry = false): Promise<void> {
+    const ref = await this.budgetSession(sessionId);
+    if (!ref) return;
+    if (ref.budgetWait) throw new TaskBudgetError(ref.budgetWait);
+    const reason = await this.checkTaskBudget(ref.projectId, ref.taskId, retry ? 'retries' : undefined);
+    if (reason) throw new TaskBudgetError(reason);
+  }
+
+  taskTurnTime(sessionId: string, elapsed: () => number): (ms: number) => void {
+    let active = true;
+    const turn = this.budgetSession(sessionId).then(async (ref): Promise<BudgetTurn | null> =>
+      ref ? { ...ref, elapsed: () => active ? elapsed() : 0, epoch: await this.deps.budgets!.epoch(ref.projectId, ref.taskId) } : null,
+    );
+    this.budgetTurns.set(sessionId, turn);
+    void turn.catch(() => {});
+    return (ms) => {
+      active = false;
+      if (this.budgetTurns.get(sessionId) === turn) this.budgetTurns.delete(sessionId);
+      const ended = turn.then(async (ref) => {
+        if (ref) await this.checkTaskBudget(ref.projectId, ref.taskId, { turnMs: Math.round(ms), epoch: ref.epoch });
+      });
+      this.budgetTurnEnds.set(sessionId, ended);
+      const release = () => { if (this.budgetTurnEnds.get(sessionId) === ended) this.budgetTurnEnds.delete(sessionId); };
+      void ended.then(release, (err) => {
+        release();
+        (this.deps.log ?? console.warn)(`[tarefas] tempo acumulado: ${(err as Error).message}`);
+      });
+    };
+  }
+
+  private async checkLiveBudgets(projectId: string, tasks: Task[]): Promise<void> {
+    const budgets = this.deps.budgets;
+    if (!budgets) return;
+    await budgets.ready(projectId);
+    const live = new Map<string, BudgetTurn[]>();
+    for (const pending of this.budgetTurns.values()) {
+      const turn = await pending.catch(() => null);
+      if (turn?.projectId !== projectId) continue;
+      const turns = live.get(turn.taskId) ?? [];
+      turns.push(turn);
+      live.set(turn.taskId, turns);
+    }
+    for (const task of tasks) {
+      if (isClosed(task)) continue;
+      const failed = budgets.failure(projectId, task.id);
+      const turns = live.get(task.id);
+      if ((failed && (task.status !== 'waiting' || task.waitReason !== taskBudgetReason(failed))) || turns)
+        await this.checkTaskBudget(projectId, task.id, undefined, turns && ((epoch) => turns.reduce((sum, turn) => sum + (turn.epoch === epoch ? turn.elapsed() : 0), 0)));
+    }
+  }
+
+  private async sendTaskConversation(projectId: string, taskId: string, ...args: [staffId: string, text: string, force: boolean, override?: EngineOverride, reviewOnly?: boolean, place?: Worktree]): Promise<string> {
+    if (!this.deps.budgets) return this.deps.send(projectId, ...args);
+    const reason = await this.checkTaskBudget(projectId, taskId);
+    if (reason) throw new TaskBudgetError(reason);
+    let opening: string | undefined;
+    try {
+      const [staffId, text, force, override, reviewOnly, place] = args;
+      return await this.deps.send(projectId, staffId, text, force, override, reviewOnly, place, async (sessionId) => {
+        const exhausted = await this.checkTaskBudget(projectId, taskId, 'conversations');
+        if (exhausted) throw new TaskBudgetError(exhausted);
+        opening = sessionId;
+        this.budgetOpening.set(sessionId, { projectId, taskId });
+      });
+    } finally {
+      if (opening) this.budgetOpening.delete(opening);
+    }
+  }
 
   async list(projectId: string): Promise<Task[] | null> {
     const dir = await this.deps.projectPath(projectId);
@@ -800,6 +940,8 @@ export class TaskService {
   private async restartAsks(projectId: string, dir: string, tasks: Task[]): Promise<Task[]> {
     const stale = (t: Task) => t.question?.source === 'ask' && t.question.status !== 'answered' && Date.parse(t.question.askedAt) < this.bootedAt;
     if (!tasks.some(stale)) return tasks;
+    // Só a instância dona grava (a listagem também é lida por quem não é: ela só lê, e a dúvida segue como está no arquivo).
+    if (!(await ownsProject(dir))) return tasks;
     await this.mutate(projectId, (all) =>
       all.map((t) => (stale(t) && t.question ? noted({ ...t, question: { ...t.question, source: 'text' } }, 'dúvida de antes do reinício: a resposta do gestor chega como mensagem') : t)),
     );
@@ -813,7 +955,10 @@ export class TaskService {
   async restoreFallbacks(): Promise<number> {
     let n = 0;
     for (const projectId of await this.deps.projectIds()) {
-      for (const t of (await this.list(projectId)) ?? []) {
+      const mine = (await this.list(projectId)) ?? [];
+      // Sem a posse do projeto não há o que restaurar: o override vive na memória de quem manda nas conversas, e a troca não é daqui.
+      if (!mine.some((t) => t.fallback || t.review?.ranOn) || !(await this.owns(projectId))) continue;
+      for (const t of mine) {
         // A revisão que abriu no Claude no lugar do Codex (`review.ranOn`) e ainda espera o veredito: a conversa é do Claude (o transcript não abre no Codex, ligado ou não), e o override vive só na
         // memória; sem ele o re-pedido do veredito cairia no motor da ficha. Vale com o Codex de volta ligado.
         if (t.status === 'review' && t.review?.ranOn && t.review.sessionId && !t.review.verdict) {
@@ -1051,6 +1196,11 @@ export class TaskService {
     const cur = dir ? (await readTasks(dir)).find((t) => t.id === taskId) : undefined;
     // Cancelada só volta pelo `reopen` (limpa os campos do cancelamento e vai para "a fazer"); a coluna não muda por aqui.
     if (cur?.status === 'cancelled' && patch.status !== undefined) throw new TaskConflictError('a tarefa foi cancelada: reabra antes de mudar de coluna');
+    // Aprovar (levar a pronto) a entrega que ainda espera as provas é recusado; só o que já está no principal pode ser finalizado (ver `unprovenReason`).
+    if (patch.status === 'done' && cur && dir) {
+      const unproven = await this.unprovenReason(dir, cur);
+      if (unproven) throw new TaskConflictError(unproven);
+    }
     // Portão de "pronto" da política de fluxo (ver `flowOf`): com a conclusão reservada ao dono, só o pedido dele pela tela leva a tarefa a "pronto".
     if (patch.status === 'done' && cur?.status !== 'done' && !byOwner) await this.needOwnerToFinish(projectId);
     // Código na worktree do card ainda fora do principal: "pronto" só com ele junto. Quem mexe a coluna (o "Aprovar entrega" do dono, a API) passa pela junção (`approveCardByOwner`): se ela não puder rodar
@@ -1079,10 +1229,14 @@ export class TaskService {
     // o patch com o mesmo revisor não muda nada; delegar de novo ao mesmo é o "Delegar revisão" (`requestReview`).
     const swaps = (t: Task): boolean => !!patch.reviewerId && patch.reviewerId !== t.reviewerId && (patch.status === undefined || patch.status === 'review') && reviewCapped(t);
     const handoff = cur && swaps(cur) ? { from: await this.nameOf(projectId, cur.reviewerId!), to: await this.nameOf(projectId, patch.reviewerId!) } : null;
+    const resetsBudget = byOwner && (patch.status === 'todo' || patch.status === 'planning' || patch.status === 'doing' || patch.status === 'review');
+    const closesBudget = byOwner && patch.status === 'done';
     let before: Task | undefined;
     let handed = false;
     const out = await this.change(projectId, taskId, (t, all) => {
       before = t;
+      if (t.status === 'cancelled' && patch.status !== undefined) throw new TaskConflictError('a tarefa foi cancelada: reabra antes de mudar de coluna');
+      if (!resetsBudget && !closesBudget && isTaskBudgetReason(t.waitReason)) return t;
       if (patch.blockedBy) checkBlockedBy(t.id, patch.blockedBy, all);
       // Você levou para "a fazer" o card que já tem conversa: o movimento é a ciência do corte (a de Aguardar por ação cortada, ou a que o transcript ainda mostra).
       const acks = byOwner && patch.status === 'todo' && t.status !== 'todo' && !!t.sessionId;
@@ -1098,7 +1252,7 @@ export class TaskService {
       // Conferido de novo na vez da gravação: o card pode ter saído do limite (ou trocado de revisor) entre a leitura e ela.
       handed = !!handoff && swaps(t);
       return handed ? withReviewHandoff(done, handoff!.from, handoff!.to, 0) : done;
-    });
+    }, resetsBudget ? 'reset' : closesBudget ? 'close' : undefined);
     // O pedido ao novo revisor sai pelo caminho da revisão automática (rodada 1 do novo revisor; falha segue as regras dela: tentar de novo ou ir para a caixa).
     if (handed && out) await this.autoReview(projectId, out);
     // Saiu de "fazendo" à mão (ou mudou de dono, ou tirou dependência): quem estava com ela pode pegar a próxima.
@@ -1220,7 +1374,7 @@ export class TaskService {
         opts.guard?.(t);
         seen.before = t;
         return cancelledTask(t, opts.by, reason);
-      });
+      }, 'close');
       return { out, before: seen.before };
     };
     const staffId = (await readTasks(dir)).find((t) => t.id === taskId)?.staffId;
@@ -1268,20 +1422,20 @@ export class TaskService {
    * nega o que esperava de você (o cartão do plano não executa nada depois), assenta o limite que acabou de agendar o "continue" e tira
    * o "continue" e o despertador. Cada passo falha em silêncio (sem turno aberto, conversa fechada).
    */
-  private async silenceSession(sessionId: string): Promise<void> {
+  private async silenceSession(sessionId: string, message = 'A tarefa foi cancelada: não execute nada.', stillStopped?: () => boolean): Promise<void> {
     try {
       this.deps.interruptSession?.(sessionId);
     } catch {
       // sem turno aberto
     }
     try {
-      this.deps.dismissPending?.(sessionId, 'A tarefa foi cancelada: não execute nada.');
+      this.deps.dismissPending?.(sessionId, message);
     } catch {
       // conversa já fechada
     }
     // O limite que acabou de agendar o "continue" tem de ter terminado de agendar para o cancelamento pegá-lo.
     await this.deps.settleLimit?.(sessionId).catch(() => {});
-    await this.deps.cancelContinue?.(sessionId).catch(() => {});
+    if (stillStopped?.() !== false) await this.deps.cancelContinue?.(sessionId).catch(() => {});
   }
 
   /**
@@ -2150,6 +2304,8 @@ export class TaskService {
       // Outro começo (a fila, ou um "Começar" repetido, ou o que passou do prazo) abriu a conversa enquanto esperava a vez: não começa de novo,
       // nem volta a pô-la na fila.
       if (now?.sessionId) return now;
+      if (isTaskBudgetReason(now?.waitReason)) return now ?? null;
+      if (await this.checkTaskBudget(projectId, taskId)) return (await this.fresh(projectId, taskId)) ?? null;
       // Bloqueada: entra na fila com o motivo, sem erro. Começa sozinha quando as dependências ficarem prontas (ver wakeDependents).
       const open = blockers(now ?? task, fresh);
       // O motivo (quem falta) não fica gravado: a caixa e o quadro o calculam na leitura (ver blockers e stuckDependencies).
@@ -2260,13 +2416,15 @@ export class TaskService {
     let sessionId: string;
     timer?.stage('conversa');
     try {
+      if (task.startRetry && await this.checkTaskBudget(projectId, taskId, 'retries')) return (await this.fresh(projectId, taskId)) ?? null;
       // Sem override, o envio é o de sempre (4 argumentos): só a troca carrega o motor secundário.
       sessionId = place
-        ? await this.deps.send(projectId, profile.id, text, force, s?.override, undefined, place)
+        ? await this.sendTaskConversation(projectId, taskId, profile.id, text, force, s?.override, undefined, place)
         : s?.override
-          ? await this.deps.send(projectId, profile.id, text, force, s.override)
-          : await this.deps.send(projectId, profile.id, text, force);
+          ? await this.sendTaskConversation(projectId, taskId, profile.id, text, force, s.override)
+          : await this.sendTaskConversation(projectId, taskId, profile.id, text, force);
     } catch (err) {
+      if (err instanceof TaskBudgetError) return (await this.fresh(projectId, taskId)) ?? null;
       if (!s) throw err;
       // Reiniciando: não foi o motor secundário que falhou; quem chamou põe na fila (no meio do turno, ver `sw`).
       if (err instanceof ChatClosingError && !sw) throw err;
@@ -2284,6 +2442,7 @@ export class TaskService {
       // Limite da empresa (UsageStopError) sobe: quem chamou põe na fila, como sempre.
       if (err instanceof UsageStopError) throw err;
       // No início, a tarefa continua na fila, como estaria sem fallback. A troca não é gravada: a fila tenta de novo com o limite de hoje.
+      if (task.history.at(-1)?.note === why && await this.checkTaskBudget(projectId, taskId, 'retries')) return (await this.fresh(projectId, taskId)) ?? null;
       return this.change(projectId, taskId, (t) => {
         const from = t.status === 'waiting' ? moved(t, 'todo', 'auto', 'saiu de aguardar') : t;
         const queued = { ...from, queuedAt: from.queuedAt ?? new Date().toISOString(), queuedForce: force, unqueued: undefined };
@@ -2441,7 +2600,7 @@ export class TaskService {
    * Ordem: grava a troca antes de matar a antiga; tira o "continue" dela; para o processo; abre a nova.
    */
   async onLimit(ev: { sessionId: string; engine: Engine; hit: LimitHit }): Promise<void> {
-    const where = await this.where(ev.sessionId);
+    const where = await this.whereOwned(ev.sessionId);
     // Card automático: a conversa é direta, e o limite dela é da troca direta (ver server/directFallback.ts), não da tarefa.
     if (where?.role !== 'work' || where.auto) return;
     const { projectId, taskId } = where;
@@ -2532,14 +2691,17 @@ export class TaskService {
     wakeAt: number | null,
     /** A volta ao principal (sem `hit`): leva também a mensagem que a retomada mandaria à conversa antiga. */
     back?: { message: string },
+    /** A conversa antiga se perdeu (ver `replaceLost`): o texto leva também o estado do card, e o git é lido na pasta onde o card escreve. */
+    lost?: boolean,
   ): Promise<string> {
     const old = oldConversationExtract(snap ?? { history: [], live: null });
-    const place = await locateCode(dir, profile.id, !!profile.worktree).catch(() => null);
+    const place = lost ? await locateTaskCode(dir, task, !!profile.worktree).catch(() => null) : await locateCode(dir, profile.id, !!profile.worktree).catch(() => null);
     const git = await collectGit(place?.path ?? dir).catch(() => null);
     return buildHandoff({
       task: { id: task.id, title: task.title, description: task.description, goal: task.goal, acceptance: task.acceptance },
-      from: { engine: from, reason: back ? 'back' : 'limit', resetsAt: hit?.resetsAt ?? null },
+      from: { engine: from, reason: lost ? 'lost' : back ? 'back' : 'limit', resetsAt: hit?.resetsAt ?? null },
       to,
+      ...(lost && { card: cardStateOf(task, place) }),
       ...(back && { message: back.message }),
       userMessages: old.userMessages,
       lastAssistantText: old.lastAssistantText,
@@ -2592,7 +2754,7 @@ export class TaskService {
     let sessionId: string;
     try {
       // Sem override: é o motor da ficha, como numa partida. O consumo do principal é conferido no envio (sem `force`).
-      sessionId = await this.deps.send(projectId, profile.id, handoff, false);
+      sessionId = await this.sendTaskConversation(projectId, task.id, profile.id, handoff, false);
     } catch (err) {
       // Reiniciando não é falha do principal: quem chamou tenta a antiga e recebe o mesmo erro. Os outros ficam no histórico (uma vez).
       if (!(err instanceof ChatClosingError)) {
@@ -2602,15 +2764,21 @@ export class TaskService {
       return null;
     }
     const note = `motor principal liberado: voltou ao ${ENGINE_LABEL[primary]} em conversa nova, com o resumo da anterior`;
+    return this.adoptWork(projectId, task, old, sessionId, profile, primary, note, { fallback: undefined, fallbackBlocked: undefined });
+  }
+
+  /**
+   * A conversa nova `sessionId` (já aberta, com a mensagem) passa a ser a de trabalho da tarefa no lugar de `old`: `sessionId`, `patch`, a conversa em `Task.sessions` com o motor certo e a nota no
+   * histórico. A antiga sai da tarefa (retirada, sem override, parada). Lança `TaskConflictError` (e para a nova) se a tarefa mudou durante a abertura. Dentro da vez do funcionário (`locked`).
+   */
+  private async adoptWork(projectId: string, task: Task, old: string, sessionId: string, profile: StaffProfile, engine: Engine, note: string, patch: Partial<Task>): Promise<{ sessionId: string; task: Task }> {
     const next = await this.change(projectId, task.id, (t) =>
-      t.sessionId === old && !isClosed(t)
-        ? noted(withSession({ ...t, sessionId, fallback: undefined, fallbackBlocked: undefined }, { id: sessionId, role: 'work', staffId: profile.id, engine: primary, at: new Date().toISOString() }), note)
-        : t,
+      t.sessionId === old && !isClosed(t) ? noted(withSession({ ...t, ...patch, sessionId }, { id: sessionId, role: 'work', staffId: profile.id, engine, at: new Date().toISOString() }), note) : t,
     );
     if (next?.sessionId !== sessionId) {
       // Cancelada (ou a conversa trocou) enquanto a nova abria: a nova não é de ninguém.
       this.deps.stopSession?.(sessionId);
-      throw new TaskConflictError('a tarefa mudou enquanto a conversa nova abria no motor principal');
+      throw new TaskConflictError('a tarefa mudou enquanto a conversa nova abria');
     }
     // A antiga deixa de ser da tarefa antes de parar (o fim de turno e o resto que chegar dela não mexem na tarefa) e volta a ser só uma conversa.
     this.retired.add(old);
@@ -2622,12 +2790,74 @@ export class TaskService {
   }
 
   /**
+   * A conversa de trabalho da tarefa perdeu o histórico no motor (`deps.sessionLost`): o motor que ela usava, ou null se ela existe (ou não deu para conferir: a retomada segue como sempre).
+   * Só a de trabalho de card comum e aberto, sem processo vivo e fora de um turno.
+   */
+  private async lostEngine(task: Task, profile: StaffProfile | null): Promise<Engine | null> {
+    const sid = task.sessionId;
+    if (!sid || !this.deps.sessionLost || task.autoCreated || isClosed(task) || this.deps.isSessionWorking?.(sid)) return null;
+    const engine = workEngineOf(task, sid, profile);
+    return (await this.deps.sessionLost(sid, engine).catch(() => false)) ? engine : null;
+  }
+
+  /**
+   * Conversa de trabalho perdida (o motor não acha mais o histórico: `--resume` aponta para sessão inexistente e cada retomada acaba em "erro sem detalhe"): abre uma conversa NOVA para o
+   * mesmo card, no motor em que a tarefa estava (o secundário, se ela estava nele), com o contexto do card (pedido, critério, plano aprovado, última entrega, último motivo de volta, branch e
+   * commit da entrega, git) e `text` (o que a retomada mandaria) no fim. A tarefa passa para ela, com a nota "conversa anterior perdida: aberta nova" no histórico. Devolve a conversa nova, ou
+   * null se ela não abriu (a tarefa fica como estava, com a nota do motivo, e quem chamou manda à antiga). Dentro da vez do funcionário (`locked`). Lança `TaskConflictError` se a tarefa mudou.
+   */
+  private async replaceLost(projectId: string, task: Task, profile: StaffProfile, text: string, from: Engine, why = ''): Promise<{ sessionId: string; task: Task } | null> {
+    const old = task.sessionId;
+    const dir = await this.deps.projectPath(projectId);
+    if (!old || !dir) return null;
+    const fb = task.fallback;
+    // No secundário por limite, a nova abre no mesmo motor: o principal está barrado e a troca só se desfaz pela volta (`primaryReady`).
+    const override: EngineOverride | undefined = fb ? { engine: fb.engine, model: fb.model, ...(fb.effort && { effort: fb.effort }) } : undefined;
+    const to = override ? { engine: override.engine, model: override.model } : { engine: primaryEngine(profile), model: profile.model ?? profile.lastModel ?? 'o da ficha' };
+    const wakeAt = await (this.deps.cancelContinue?.(old) ?? Promise.resolve(null)).catch(() => null);
+    const snap = await (this.deps.snapshot?.(projectId, old) ?? Promise.resolve(null)).catch(() => null);
+    const handoff = await this.handoffText(projectId, dir, task, profile, from, to, null, snap, wakeAt ?? null, { message: text }, true);
+    // A pasta do card (worktree própria) vale para a conversa nova também: o código dele está lá.
+    const spot = await locateTaskCode(dir, task, !!profile.worktree).catch(() => null);
+    const place: Worktree | undefined = spot?.card ? { path: spot.path, branch: spot.branch ?? '' } : undefined;
+    let sessionId: string;
+    try {
+      // O consumo do motor é conferido no envio (sem `force`).
+      sessionId = place ? await this.deps.send(projectId, profile.id, handoff, false, override, undefined, place) : override ? await this.deps.send(projectId, profile.id, handoff, false, override) : await this.deps.send(projectId, profile.id, handoff, false);
+    } catch (err) {
+      // Reiniciando não é falha da conversa nova: quem chamou tenta a antiga e recebe o mesmo erro. Os outros ficam no histórico (uma vez).
+      if (!(err instanceof ChatClosingError)) {
+        const reason = `conversa anterior perdida, mas a nova não abriu (${(err as Error).message}); segue na antiga`;
+        await this.change(projectId, task.id, (t) => (t.history.at(-1)?.note === reason ? t : noted(t, reason))).catch(() => {});
+      }
+      return null;
+    }
+    if (override) this.deps.setOverride?.(sessionId, override);
+    const note = `conversa anterior perdida: aberta nova${why ? ` (${why})` : ''}, com o contexto do card`;
+    const out = await this.adoptWork(projectId, task, old, sessionId, profile, to.engine, note, {});
+    this.lostSwaps.set(task.id, Date.now());
+    return out;
+  }
+
+  /**
    * `primaryReady` + `moveToPrimary` para quem só quer tentar (ajuste, resposta, reprovação, órfã). Null: segue como antes, mandando à conversa de sempre.
    * Mensagem com print (data URL) ou com carimbo de outro funcionário (`origin`) não vai pela conversa nova (que abre só com texto): espera a próxima retomada.
    */
   private async backToPrimary(projectId: string, task: Task, text: string, opts: { images?: string[]; origin?: string } = {}, profile?: StaffProfile): Promise<{ sessionId: string; task: Task } | null> {
-    if (!task.fallback || !task.staffId || opts.images?.length || opts.origin) return null;
-    const who = profile ?? (await this.deps.readProfile(projectId, task.staffId));
+    if (!task.staffId) return null;
+    let who = profile ?? null;
+    // Conversa perdida (o motor não acha mais o histórico): retomá-la só dá erro, então a mensagem vai numa conversa nova com o contexto do card (ver `replaceLost`). Vale também para o que a
+    // conversa nova não leva (imagem): a mensagem vai sem elas, com o aviso, em vez de ir para uma conversa que não abre.
+    if (this.deps.sessionLost && task.sessionId) {
+      who ??= await this.deps.readProfile(projectId, task.staffId);
+      const lost = who ? await this.lostEngine(task, who) : null;
+      if (who && lost) {
+        const dropped = opts.images?.length ? `\n\n(A mensagem tinha ${opts.images.length} imagem(ns) que não dá para levar a uma conversa nova: peça de novo se precisar delas.)` : '';
+        return this.replaceLost(projectId, task, who, text + dropped, lost);
+      }
+    }
+    if (!task.fallback || opts.images?.length || opts.origin) return null;
+    who ??= await this.deps.readProfile(projectId, task.staffId);
     if (!who || !(await this.primaryReady(projectId, task, who))) return null;
     return this.moveToPrimary(projectId, task, who, text);
   }
@@ -2637,10 +2867,11 @@ export class TaskService {
    * `text` (o aviso do reinício) no fim, em vez de reabrir a antiga. True = devolvida (quem chamou não retoma a antiga); false = segue como sempre.
    */
   async resumeOnPrimary(projectId: string, sessionId: string, text: string): Promise<boolean> {
-    const where = await this.where(sessionId);
+    const where = await this.whereOwned(sessionId);
     if (where?.role !== 'work' || where.auto || where.projectId !== projectId) return false;
     const task = await this.fresh(projectId, where.taskId);
-    if (!task?.staffId || task.sessionId !== sessionId || !task.fallback) return false;
+    // No secundário, ou com a conversa perdida (o motor não acha mais o histórico: abre uma nova com o contexto do card, ver `replaceLost`).
+    if (!task?.staffId || task.sessionId !== sessionId || !(task.fallback || (await this.lostEngine(task, null)))) return false;
     return this.locked(projectId, task.staffId, `voltar-ao-principal ${task.id}`, async () => {
       const now = await this.fresh(projectId, task.id);
       if (now?.sessionId !== sessionId) return false;
@@ -2653,7 +2884,7 @@ export class TaskService {
    * na tarefa e vai quando ele ficar livre. Devolve o motivo, ou null se pode mandar já. `byOwner` (você, pelo navegador; nunca o corpo do pedido): guardada a
    * mensagem, a pergunta dele a esta conversa sai da caixa, como sairia se ela tivesse ido (ver `ChatManager.deliver`); a de outro funcionário não responde por você.
    */
-  async hold(sessionId: string, msg: { text: string; images?: string[]; origin?: string; ask?: HeldMessage['ask']; doubt?: true; byOwner?: true; auto?: true }): Promise<string | null> {
+  async hold(sessionId: string, msg: { text: string; images?: string[]; origin?: string; ask?: HeldMessage['ask']; doubt?: true; byOwner?: true; auto?: true; mergeBounce?: true }): Promise<string | null> {
     const where = await this.where(sessionId);
     // Card automático: a conversa é direta, a sua mensagem não espera a vez de outra tarefa.
     if (!where || where.role !== 'work' || where.auto) return null;
@@ -2661,6 +2892,7 @@ export class TaskService {
     const task = tasks.find((t) => t.id === where.taskId);
     // Cancelada ou pronta já não é a tarefa dele: a mensagem não espera a vez de ninguém, vai direto para a conversa (guardada, ela seria descartada, ver `withoutClosedHeld`).
     if (!task?.staffId || isClosed(task)) return null;
+    if (task.waitReason && isTaskBudgetReason(task.waitReason)) throw new TaskBudgetError(task.waitReason);
     const busyWith = occupant(tasks, task.staffId, task.id);
     // `auto`: a mensagem não é sua (outro funcionário, a decisão do revisor, o gestor respondendo): com o projeto pausado ela não acorda a conversa, espera ser retomado.
     // A sua nunca espera por isso (chat direto é ação manual).
@@ -2668,7 +2900,7 @@ export class TaskService {
     if (!busyWith && !pausedWait && !this.staffBusy(where.projectId, tasks, task.staffId, sessionId)) return null;
     const name = (await this.deps.readProfile(where.projectId, task.staffId))?.name ?? 'ele';
     const reason = pausedWait ? 'espera o projeto ser retomado' : busyWith ? `espera ${name} terminar “${busyWith.title}”` : `espera ${name} terminar a conversa em que está`;
-    const held: HeldMessage = { id: randomBytes(4).toString('hex'), at: new Date().toISOString(), text: msg.text, ...(msg.images?.length && { images: msg.images }), ...(msg.origin && { origin: msg.origin }), ...(msg.ask && { ask: msg.ask }), ...(msg.doubt && { doubt: true as const }), ...(msg.auto && { auto: true as const }), reason };
+    const held: HeldMessage = { id: randomBytes(4).toString('hex'), at: new Date().toISOString(), text: msg.text, ...(msg.images?.length && { images: msg.images }), ...(msg.origin && { origin: msg.origin }), ...(msg.ask && { ask: msg.ask }), ...(msg.doubt && { doubt: true as const }), ...(msg.auto && { auto: true as const }), ...(msg.mergeBounce && { mergeBounce: true as const }), reason };
     await this.change(where.projectId, task.id, (t) => noted({ ...t, held: [...(t.held ?? []), held] }, `ajuste guardado: ${reason}`));
     if (msg.byOwner) this.deps.dismissQuestion?.(sessionId);
     return reason;
@@ -2791,6 +3023,7 @@ export class TaskService {
    * ao fim de turno do Codex: ver `onReviewTurn` abaixo.
    */
   async onIdle(sessionId: string, projectId: string | null, staffId: string | null, reason?: 'turn' | 'background' | 'exit', engine?: 'claude' | 'codex'): Promise<void> {
+    await this.budgetTurnEnds.get(sessionId)?.catch(() => {});
     if (this.deps.closing?.()) return;
     // Revisão que deu o veredito enquanto ainda trabalhava: parou, fecha agora (ver `closeReview`).
     if (this.closeAfterTurn.has(sessionId)) {
@@ -2820,6 +3053,9 @@ export class TaskService {
   async tick(now = new Date(), only?: string): Promise<void> {
     for (const projectId of only ? [only] : await this.deps.projectIds()) {
       const tasks = (await this.list(projectId)) ?? [];
+      // Sem tarefa não há o que fazer, e sem a posse do projeto (outra instância manda nele) a rodada nem começa: a recuperação de reinício, a fila e os avisos só rodam no dono.
+      if (!tasks.length || !(await this.owns(projectId))) continue;
+      await this.safely(() => this.checkLiveBudgets(projectId, tasks));
       // Projeto pausado (ver `paused`): a rodada mantém o que não abre trabalho de execução (avisos, notas, a fila ganhando cartão, a revisão das entregas já feitas) e o que o `takeNext`
       // deixa passar (o seu ajuste guardado). A retomada das órfãs e o prazo do segundo plano ficam para quando ele for retomado, e a rodada que o retoma pega tudo na ordem de
       // sempre. Sem a leitura da pausa (arquivo ilegível), vale como pausado.
@@ -2839,10 +3075,13 @@ export class TaskService {
       await this.safely(() => this.retryOverlaps(projectId, tasks, now));
       // A revisão (abrir, refazer a que não começou, cobrar o veredito, recuperar a entrega que ficou sem pedido) roda pausado ou não: ver `autoReview`.
       await this.safely(() => this.retryReviews(projectId, tasks, now));
+      // As provas da entrega que não rodaram (fila da máquina, tempo): o card espera em Revisão e o tick as refaz; só com elas rodadas sai o pedido de revisão (ver `settleProofs`).
+      await this.safely(() => this.retryProofs(projectId, tasks, now));
       await this.safely(() => this.chaseReviews(projectId, tasks, now));
       await this.safely(() => this.reapplyVerdicts(projectId, tasks));
-      // O que foi aprovado antes de a conclusão por IA ser ligada entra na mescla automática: uma vez por processo e projeto, nunca a cada rodada (ver `reconcileMerges`).
-      await this.safely(() => this.reconcileMergesOnce(projectId));
+      // O aprovado que ficou parado em "revisão" (código já no principal, ou à espera da mescla automática que a política passou a mandar): só o que mudou desde a última conferência (ver `reconcileMerges`).
+      // Pausado não mexe: dependente que acorda é trabalho novo, e a rodada que retoma o projeto confere.
+      if (!paused) await this.safely(() => this.reconcileMerges(projectId, true));
       // A mescla automática da aprovação que ficou sem mescla (reinício, pausa, backoff vencido); roda em segundo plano, o tick não espera os testes (ver `retryMerges`).
       await this.safely(() => this.retryMerges(projectId, tasks, now));
       // O commit das sobras que o card que as travava já liberou (reinício, ou card que ficou pronto sem passar pelo gatilho); ver `retryLeftovers`.
@@ -2974,7 +3213,8 @@ export class TaskService {
       opened++;
       try {
         const fresh = ((await this.list(projectId)) ?? []).find((x) => x.id === t.id);
-        if (fresh && fresh.reviewRetry && onDelivery(fresh, fresh.reviewRetry.deliveryAt)) await this.autoReview(projectId, fresh);
+        if (fresh?.reviewRetry && onDelivery(fresh, fresh.reviewRetry.deliveryAt) && !(await this.checkTaskBudget(projectId, fresh.id, 'retries')))
+          await this.autoReview(projectId, fresh);
       } finally {
         this.inFlight.delete(key);
       }
@@ -3073,6 +3313,7 @@ export class TaskService {
     const t = ((await this.list(projectId)) ?? []).find((x) => x.id === taskId);
     const r = t && liveReview(t);
     if (!t || t.status !== 'review' || !r || r.sessionId !== sessionId || r.reasked || r.verdict || !r.reaskAt || !t.reviewerId || t.reviewerId !== r.staffId) return;
+    if (await this.checkTaskBudget(projectId, taskId, 'retries')) return;
     let error: string | null = null;
     try {
       if (!this.deps.sendTo) throw new TaskError('sem envio para a conversa do revisor');
@@ -3187,6 +3428,7 @@ export class TaskService {
       if (isWorking(projectId, staffId)) return false;
       if (cut) return !!(await this.parkForCap(projectId, taskId, t.sessionId, cut));
       const at = now.toISOString();
+      if (await this.checkTaskBudget(projectId, t.id, 'retries')) return true;
       try {
         if (!this.deps.sendTo) throw new TaskError('sem envio para a conversa de trabalho');
         // No secundário com o principal liberado, a retomada vai numa conversa nova no principal (ver `backToPrimary`).
@@ -3307,8 +3549,8 @@ export class TaskService {
   }
 
   /** `change` de uma operação com prazo (ver `lockedWithDeadline`): `fn` só roda se o prazo não passou, e o que ela decide gravar já não se desfaz (`DeadlineGate.mutating`). */
-  private changeGated(gate: DeadlineGate, projectId: string, taskId: string, fn: (t: Task, all: Task[]) => Task): Promise<Task | null> {
-    return this.change(projectId, taskId, gate.mutating(fn));
+  private changeGated(gate: DeadlineGate, projectId: string, taskId: string, fn: (t: Task, all: Task[]) => Task, budgetAction?: BudgetAction): Promise<Task | null> {
+    return this.change(projectId, taskId, gate.mutating(fn), budgetAction);
   }
 
   /**
@@ -3530,7 +3772,7 @@ export class TaskService {
     const d = own.find((x) => x.phase === 'saving') ?? own.find((x) => x.phase === 'heavy-wait') ?? own[0];
     if (d) {
       const heavy = d.phase === 'heavy-wait';
-      return { ...base, state: heavy ? 'heavy-wait' : 'delivering', taskId: d.taskId, since: heavy ? d.since : d.startedAt, phase: d.phase, ...(d.holder && { detail: `outra validação pesada roda: ${d.holder}` }) };
+      return { ...base, state: heavy ? 'heavy-wait' : 'delivering', taskId: d.taskId, since: heavy ? d.since : d.startedAt, phase: d.phase, ...(d.holder && { detail: `outra validação pesada roda: ${d.holder}${d.holderSince ? ` (desde ${clockOf(d.holderSince)})` : ''}` }) };
     }
     // Sem turno de card nem entrega: revisando é o que ele faz; senão, parado com a fila toda esperando outro card (ver `dependencyWait`).
     const review = reviews[0];
@@ -3566,7 +3808,9 @@ export class TaskService {
 
   /** Se ele está livre: primeiro os ajustes guardados (o mais antigo antes), depois a próxima da fila. */
   private kick(projectId: string, staffId: string): Promise<void> {
-    return this.locked(projectId, staffId, 'fila', () => this.takeNext(projectId, staffId)).catch(() => {});
+    return this.locked(projectId, staffId, 'fila', async () => {
+      if (await this.owns(projectId)) await this.takeNext(projectId, staffId);
+    }).catch(() => {});
   }
 
   /**
@@ -3643,6 +3887,12 @@ export class TaskService {
     return this.mutate(projectId, clearClosedHeld).catch(() => false);
   }
 
+  /** Tira o ajuste guardado que é devolução da mescla anterior ao `autoMerge.since` do card (ver `withoutStaleMergeBounce`). True: gravou; falha de disco não derruba a fila (false, e a próxima rodada tenta de novo). */
+  private async dropStaleMergeBounce(projectId: string, tasks: Task[]): Promise<boolean> {
+    if (!tasks.some((t) => t.autoMerge && t.held?.some((m) => staleMergeBounce(m, t.autoMerge!.since)))) return false;
+    return this.mutate(projectId, (all) => all.map((t) => (t.autoMerge ? withoutStaleMergeBounce(t, t.autoMerge.since, 'devolução da mescla anterior descartada: a aprovação é mais recente que ela') : t))).catch(() => false);
+  }
+
   private async takeNext(projectId: string, staffId: string): Promise<void> {
     // A vaga de escrita que o ajuste guardado pegou (ver `takeSlot`) nunca fica presa, mesmo se algo lançar.
     const claim: { release?: () => void } = {};
@@ -3663,6 +3913,8 @@ export class TaskService {
     // Tarefa encerrada não recebe ajuste guardado: o que ficou nela (de antes de `withoutClosedHeld` valer, ou de uma corrida) sai agora, com nota, e nunca passa na frente do ajuste de uma tarefa aberta.
     // Falhou em gravar: o filtro de `adjusts` abaixo já a pula, e a fila dele segue.
     if (await this.dropClosedHeld(projectId, tasks)) tasks = (await this.list(projectId)) ?? [];
+    // Rede de segurança: a devolução da mescla guardada de ANTES da aprovação atual (`autoMerge.since`) não é enviada, senão tiraria o card aprovado de revisão (a aprovação já a descarta; isto cobre o que ela não alcançou).
+    if (await this.dropStaleMergeBounce(projectId, tasks)) tasks = (await this.list(projectId)) ?? [];
     // A tarefa parada (dúvida escalada sem edição, ou com a resposta dela guardada esperando a vez dele) não ocupa: a próxima da fila começa, e o ajuste vai antes dela.
     // Quem ocupa (planejando ou fazendo) segura a fila; só o ajuste guardado dela própria pode ir, para a conversa que está rodando.
     const occ = occupant(tasks, staffId);
@@ -3670,7 +3922,7 @@ export class TaskService {
     const at = Date.now();
     const sendable = (t: Task) => (t.held ?? []).filter((m) => (m.attempts ?? 0) < HELD_MAX_FAILS && (!m.nextAt || Date.parse(m.nextAt) <= at) && !(paused && m.auto && !(version && inFlight(t))));
     const adjusts = tasks
-      .filter((t) => t.staffId === staffId && t.sessionId && !isClosed(t) && (!occ || t.id === occ.id) && sendable(t).length)
+      .filter((t) => t.staffId === staffId && t.sessionId && !isClosed(t) && !isTaskBudgetReason(t.waitReason) && (!occ || t.id === occ.id) && sendable(t).length)
       .sort((a, b) => sendable(a)[0]!.at.localeCompare(sendable(b)[0]!.at));
     // Mandar o ajuste a um card em "a fazer" ou Aguardar o leva a fazendo (mais abaixo): quem não segura a vaga de escrita passa por ela (ver `takeSlot`). Com a vaga ocupada o ajuste dele espera
     // (o motivo fica em `Task.resourceWait`) e o seguinte vai.
@@ -3693,6 +3945,7 @@ export class TaskService {
     if (adjust && this.deps.sendTo) {
       const sid = adjust.sessionId!;
       const held = sendable(adjust);
+      if (held.some((m) => m.attempts) && await this.checkTaskBudget(projectId, adjust.id, 'retries')) return;
       // A resposta a uma pergunta por opções vai para a pergunta pendente da conversa; sem ela (a conversa reabriu), o texto vai como mensagem, como os outros.
       const answered = held.filter((m) => m.ask && this.deps.hasAsk?.(sid, m.ask.requestId) && this.deps.answerAsk?.(sid, m.ask.requestId, m.ask.answers, m.ask.by));
       const rest = held.filter((m) => !answered.includes(m));
@@ -3832,7 +4085,10 @@ export class TaskService {
         return null;
       }
     }
-    const back = toPrimary ? await this.moveToPrimary(projectId, task, profile, 'A tarefa voltou para "A fazer" e chegou a sua vez: retome-a de onde parou (o que já foi feito vale).') : null;
+    const lost = toPrimary ? null : await this.lostEngine(task, profile);
+    const resumeLine = 'A tarefa voltou para "A fazer" e chegou a sua vez: retome-a de onde parou (o que já foi feito vale).';
+    // Conversa perdida (o motor não acha mais o histórico): a vez dele abre uma conversa nova com o contexto do card, em vez de retomar a que não existe (ver `replaceLost`).
+    const back = toPrimary ? await this.moveToPrimary(projectId, task, profile, resumeLine) : lost ? await this.replaceLost(projectId, task, profile, resumeLine, lost) : null;
     if (back) sessionId = back.sessionId;
     else {
       // Sem volta (ou ela não abriu): a conversa de sempre, com a trava de consumo do motor dela.
@@ -3858,7 +4114,7 @@ export class TaskService {
     return this.change(projectId, task.id, (t) => {
       if (t.status !== 'todo' || t.sessionId !== sessionId) return t;
       const next: TaskStatus = profile.autonomy === 'plan' && !t.plan ? 'planning' : 'doing';
-      const how = back ? `retomada na fila, em conversa nova no motor principal, com ${profile.name}` : `retomada na fila, na conversa que ela já tinha, com ${profile.name}`;
+      const how = back ? (lost ? `retomada na fila, em conversa nova (a anterior se perdeu), com ${profile.name}` : `retomada na fila, em conversa nova no motor principal, com ${profile.name}`) : `retomada na fila, na conversa que ela já tinha, com ${profile.name}`;
       return moved({ ...t, queuedAt: null, queuedForce: false, resourceWait: null, startRetry: undefined, unqueued: undefined, cutAck: undefined, runId }, next, 'auto', task.cutAck ? `${how}; você tinha confirmado a retomada, sem a checagem de ação cortada` : how);
     });
   }
@@ -3936,10 +4192,11 @@ export class TaskService {
   }
 
   /**
-   * "Aprovar entrega" do dono num card de worktree por card: o clique é a aprovação e grava o pedido (`TaskAutoMerge.byOwner`, vale sem veredito nem política de conclusão); a junção roda já, na vez do
-   * projeto (`mergeOne`), e devolve o card como ficou: "pronto" (juntou), "fazendo" (conflito ou teste vermelho: voltou ao responsável com os arquivos) ou "revisão" com o motivo em `autoMerge.wait` e
-   * numa nota (principal sujo nos arquivos do card, testes cortados): o pedido fica gravado e a varredura do tick, e o fim de cada commit automático, tentam de novo sozinhos. Sem testes no projeto, ou sem commit de
-   * entrega, esperar não resolve: 409 com o motivo (os testes se confirmam pela mescla do card). Fora de "revisão" não há entrega aprovável: segue a junção antiga, que recusa com o motivo.
+   * "Aprovar entrega" do dono num card de worktree por card: o clique é a aprovação e grava o pedido (`TaskAutoMerge.byOwner`, vale sem veredito nem política de conclusão); a junção roda em
+   * segundo plano, na vez do projeto (`mergeSoon`/`sweepMerges`), e a resposta NÃO a espera: devolve o card como ficou na gravação, em "revisão" com `autoMerge.byOwner`. O desfecho vem depois, pelo próprio card: "pronto" (juntou),
+   * "fazendo" (conflito ou teste vermelho: voltou ao responsável com os arquivos) ou "revisão" com o motivo em `autoMerge.wait` (principal sujo nos arquivos do card, testes cortados: o tick e o fim de cada commit
+   * automático tentam de novo) ou `autoMerge.stopped` (a caixa avisa; a resposta já não leva este 409). Sem testes no projeto, esperar não resolve: 409 com o motivo. Fora de "revisão" não há entrega aprovável: segue a
+   * junção antiga, que recusa com o motivo.
    */
   private async approveCardByOwner(projectId: string, dir: string, cur: Task, byOwner: boolean): Promise<Task | null> {
     if (cur.status !== 'review') return this.merge(projectId, cur.id, false, byOwner);
@@ -3952,13 +4209,14 @@ export class TaskService {
         ? { ...prior, byOwner: true, stopped: undefined, retry: undefined, wait: undefined }
         : { verdict: { sessionId: t.review?.sessionId ?? '', deliveryAt: t.delivery?.at ?? null }, sha: deliveredAt(t), by: 'o dono', since: now.toISOString(), byOwner: true };
       // O limite de revisões que esperava a decisão (`Task.capWait`) acaba aqui: o clique do dono decide.
-      return noted({ ...t, autoMerge: mark, capWait: undefined }, 'aprovada pelo dono; a junção do código vem a seguir');
+      // A devolução da mescla guardada de antes do clique não vale mais: entregue depois, anularia a aprovação (o card voltaria a "fazendo").
+      const approved = noted({ ...t, autoMerge: mark, capWait: undefined }, 'aprovada pelo dono; a junção do código vem a seguir');
+      return withoutStaleMergeBounce(approved, now.toISOString(), 'devolução da mescla anterior descartada: o dono aprovou de novo');
     });
     if (!asked || asked.status !== 'review') return asked;
-    await this.mergeOne(projectId, dir, cur.id, now);
-    const after = (await readTasks(dir)).find((t) => t.id === cur.id) ?? null;
-    if (after?.autoMerge?.stopped) throw new TaskConflictError(after.autoMerge.stopped.detail);
-    return after;
+    // A aprovação já está gravada: a junção segue em segundo plano pelo tick (`sweepMerges`), sem segurar o pedido atrás da fila do projeto (uma mescla de 30 min na frente deixava o clique sem resposta).
+    this.mergeSoon(projectId, now);
+    return asked;
   }
 
   /** O tick refaz a limpeza do que ficou pendente (pasta em uso na hora): cards `done`/`cancelled` com `codeAt.cleanup`. Uma de cada vez, sem esperar. */
@@ -3981,13 +4239,18 @@ export class TaskService {
     const scope = await this.deps.releaseScope?.(projectId).catch(() => null);
     if (scope && !scope.ids.has(taskId)) throw new TaskConflictError(`a versão ${scope.version} está aberta e esta tarefa não está nela: a mescla espera a versão ser preparada (ou inclua a tarefa na versão)`);
     // Antes de o código entrar: a mescla leva a "pronto", e com a conclusão reservada ao dono só o pedido dele (a rota passa `byOwner`) vale.
-    if (!byOwner) await this.needOwnerToFinish(projectId);
+    if (!byOwner) {
+      await this.needOwnerToFinish(projectId);
+      await this.deps.budgets?.ready(projectId);
+      const failed = this.deps.budgets?.failure(projectId, taskId);
+      if (failed && !isClosed(task)) throw new TaskBudgetError(taskBudgetReason(failed));
+    }
     const place = await locateTaskCode(dir, task, !!profile?.worktree);
     if (!place) throw new TaskError('o projeto não é um repositório git');
     try {
       // Na fila do projeto (ver `inProjectQueue`): o clique do dono também não mescla por cima de uma mescla automática, nem de um commit, em andamento.
       const m = await this.inProjectQueue(dir, () => mergeCode(dir, place, task.title, { skipTests, upTo: deliveredAt(task) }));
-      return await this.finishMerge(projectId, taskId, m);
+      return await this.finishMerge(projectId, taskId, m, undefined, byOwner);
     } catch (err) {
       if (err instanceof CodeError && err.tests) await this.change(projectId, taskId, (t) => ({ ...t, tests: err.tests }));
       // O mesmo gate da mescla automática; o clique diz de quem é cada arquivo que colide, como a espera dela.
@@ -4000,9 +4263,15 @@ export class TaskService {
    * A mescla entrou no principal: grava, leva a "pronto" e avisa quem esperava e quem pediu (a do dono e a automática terminam aqui). `valid`: só a automática, que não leva a "pronto" uma tarefa que
    * mudou durante a mescla (saiu de "revisão", ou foi entregue de novo): o código entrou, e fica dito no histórico.
    */
-  private async finishMerge(projectId: string, taskId: string, m: { sha: string; base: string; branch: string; tests: TestRun | null }, valid?: (t: Task) => boolean): Promise<Task | null> {
+  private async finishMerge(projectId: string, taskId: string, m: { sha: string; base: string; branch: string; tests: TestRun | null }, valid?: (t: Task) => boolean, byOwner = false): Promise<Task | null> {
     let cancelledMeanwhile = false;
+    let settled = false;
     const out = await this.change(projectId, taskId, (t) => {
+      // Já finalizada por outro caminho (a conferência do que já está no principal, `finishIntegrated`, e a tentativa da fila chegando juntas): nada a regravar nem a avisar de novo.
+      if (valid && t.status === 'done' && t.merged) {
+        settled = true;
+        return t;
+      }
       // A mescla demora: cancelada nesse intervalo, a tarefa NÃO vira pronta (liberaria quem depende dela). O código já entrou, e fica dito no histórico.
       if (t.status === 'cancelled') {
         cancelledMeanwhile = true;
@@ -4010,7 +4279,8 @@ export class TaskService {
       }
       if (valid && !valid(t)) return noted({ ...t, autoMerge: undefined }, `mesclado em ${m.base} (${m.sha}), mas a tarefa mudou durante a mescla (entrega nova ou fora de revisão): o código entrou e ela segue como está`);
       return moved({ ...t, tests: m.tests ?? t.tests ?? null, merged: { at: new Date().toISOString(), sha: m.sha, branch: m.branch, base: m.base }, autoMerge: undefined }, 'done', 'auto', `mesclado em ${m.base} (${m.sha})`);
-    });
+    }, byOwner ? 'close' : undefined);
+    if (settled) return out;
     if (cancelledMeanwhile) throw new TaskConflictError(`a tarefa foi cancelada durante a mescla: o código já entrou em ${m.base} (${m.sha}), mas ela continua cancelada`);
     await this.wakeDependents(projectId, taskId);
     if (out?.status === 'done') await this.settleRequester(projectId, out, `mesclada em ${m.base}, foi para pronto`, null);
@@ -4032,6 +4302,7 @@ export class TaskService {
   async requestReview(projectId: string, taskId: string, reviewerId: string, force = false, opts: { assign?: boolean; delivery?: { at: string | null } } = {}): Promise<Task | null> {
     const { dir, task, profile } = await this.context(projectId, taskId);
     if (task.status === 'cancelled') throw new TaskConflictError('a tarefa foi cancelada: reabra antes de pedir revisão');
+    if (task.proofWait) throw new TaskConflictError(`a entrega está aguardando as provas (tsc e testes relacionados): ${task.proofWait.reason}. A revisão só é pedida com as provas rodadas; o Claudio’s Club as repete sozinho`);
     if (reviewerId === task.staffId) throw new TaskError('a revisão precisa ser de outro funcionário');
     const reviewer = await this.staffOrThrow(projectId, reviewerId);
     // Revisor que roda no Codex, com o Codex desligado nas configurações: a revisão abre com ele (a mesma pessoa) no Claude, só leitura (`reviewOnly` abaixo), nesta mesma entrega.
@@ -4111,7 +4382,7 @@ export class TaskService {
     // Só aprova ou reprova: a conversa abre sem edição de arquivo (ver `reviewOnly`) e não entra na fila de trabalho dele (ver `staffBusy`).
     // Quem revisava até agora, para a nota de quando o pedido é a delegação de uma tarefa parada no limite (abaixo).
     const prevName = opts.assign && !opts.delivery && task.reviewerId ? await this.nameOf(projectId, task.reviewerId) : null;
-    const sessionId = await this.deps.send(projectId, reviewer.id, text, force, onClaude ?? undefined, true);
+    const sessionId = await this.sendTaskConversation(projectId, taskId, reviewer.id, text, force, onClaude ?? undefined, true);
     this.bySession.set(sessionId, { projectId, taskId, role: 'review' });
     const at = new Date().toISOString();
     try {
@@ -4164,7 +4435,7 @@ export class TaskService {
     ]
       .filter(Boolean)
       .join('\n\n');
-    const sessionId = await this.deps.send(projectId, infra.id, text, force);
+    const sessionId = await this.sendTaskConversation(projectId, taskId, infra.id, text, force);
     this.bySession.set(sessionId, { projectId, taskId, role: 'deploy' });
     try {
       return await this.change(projectId, taskId, (t) => {
@@ -4212,7 +4483,7 @@ export class TaskService {
    * funcionário anda. Fora de planejando, não mexe.
    */
   async onPlanRejected(sessionId: string): Promise<void> {
-    const where = await this.where(sessionId);
+    const where = await this.whereOwned(sessionId);
     if (!where || where.role !== 'work') return;
     let rejected: Task | null = null;
     const seen: { before?: Task } = {};
@@ -4326,7 +4597,7 @@ export class TaskService {
    * nova dele, e a tarefa segue. True se foi ao gestor; false, a pergunta fica com você, como antes.
    */
   async onAsk(sessionId: string, requestId: string, questions: NonNullable<TaskQuestion['questions']>): Promise<boolean> {
-    const where = await this.where(sessionId);
+    const where = await this.whereOwned(sessionId);
     if (where?.role !== 'work') return false;
     const t = ((await this.list(where.projectId)) ?? []).find((x) => x.id === where.taskId);
     if (!t?.requestedBy || (t.status !== 'doing' && t.status !== 'planning')) return false;
@@ -4337,7 +4608,7 @@ export class TaskService {
 
   /** A pergunta foi respondida na conversa do funcionário (pelo usuário, no chat): fecha a dúvida. Repetida, não muda nada. */
   async onAskAnswered(sessionId: string, requestId: string, by: 'manager' | 'user', summary: string): Promise<void> {
-    const where = await this.where(sessionId);
+    const where = await this.whereOwned(sessionId);
     if (where?.role !== 'work') return;
     await this.change(where.projectId, where.taskId, (t) => closeQuestion(t, requestId, by, summary) ?? t);
   }
@@ -4520,6 +4791,7 @@ export class TaskService {
       const q = t?.question;
       const manager = t && q ? addressee(t, q) : null;
       if (!t || !manager || isClosed(t) || !q || q.id !== qid || q.status === 'answered' || q.managerSession) return false;
+      if (q.pending?.attempts && await this.checkTaskBudget(projectId, taskId, 'retries')) return false;
       try {
         const { engine, apiUrl, known } = await this.doubtRoute(projectId, manager);
         if (!known) throw new PermanentError(q.to === 'reviewer' ? 'o revisor não está mais na equipe' : 'o gestor não está mais na equipe');
@@ -4527,7 +4799,7 @@ export class TaskService {
         const who = (t.staffId ? await this.deps.readProfile(projectId, t.staffId) : null)?.name ?? 'O funcionário';
         // A dúvida ao revisor abre a conversa dele só para responder (sem edição de arquivo, como a da revisão) e leva os 🔴 da reprovação.
         const toReviewer = q.to === 'reviewer';
-        const managerSession = await this.deps.send(projectId, manager, toReviewer ? reviewerDoubtText(apiUrl, projectId, t, who, q) : doubtText(apiUrl, projectId, t, who, q), false, undefined, toReviewer ? true : undefined);
+        const managerSession = await this.sendTaskConversation(projectId, taskId, manager, toReviewer ? reviewerDoubtText(apiUrl, projectId, t, who, q) : doubtText(apiUrl, projectId, t, who, q), false, undefined, toReviewer ? true : undefined);
         this.bySession.set(managerSession, { projectId, taskId, role: 'question' });
         await this.change(projectId, taskId, (x) =>
           x.question?.id === qid && !x.question.managerSession
@@ -5261,7 +5533,7 @@ export class TaskService {
     const files = [...new Set(ev.files.map((f) => codePath(f, ev.cwd, dir)).filter((f): f is string => !!f))];
     if (!files.length) return;
     this.noteScreenEdit(ev.sessionId, files, at);
-    const where = await this.where(ev.sessionId);
+    const where = await this.whereOwned(ev.sessionId);
     // O trabalho de uma tarefa comum: a edição entra na lista dela, que é a prova de "nada editado ainda" da dúvida escalada (ver `releasesStaff`).
     if (where?.role === 'work' && !where.auto) return this.noteTaskEdit(where.projectId, where.taskId, ev.sessionId, dir, files);
     // A conversa já é de uma tarefa (revisão, deploy ou dúvida), ou a troca de motor a deixou para trás: o card é o dela.
@@ -5464,6 +5736,7 @@ export class TaskService {
    * anota que a resposta chegou (a tarefa não muda de coluna sozinha por isso).
    */
   async onTurnDone(sessionId: string): Promise<void> {
+    await this.budgetTurnEnds.get(sessionId)?.catch(() => {});
     // Fechando: nada conclui (ver `onIdle`). A tarefa fica em "fazendo" e a órfã do boot retoma a conversa.
     if (this.deps.closing?.()) return;
     await this.onReviewTurn(sessionId);
@@ -5480,7 +5753,7 @@ export class TaskService {
    * ajustes voltam para a conversa de trabalho.
    */
   private async onReviewTurn(sessionId: string): Promise<void> {
-    const where = await this.where(sessionId);
+    const where = await this.whereOwned(sessionId);
     if (where?.role !== 'review') return;
     const current = ((await this.list(where.projectId)) ?? []).find((t) => t.id === where.taskId);
     // Conversa de uma rodada anterior (a tarefa foi entregue de novo, ou a revisão é outra): o turno dela não responde ao pedido de agora,
@@ -5501,13 +5774,20 @@ export class TaskService {
     try {
       if (task && task.status === 'review' && task.reviewerId && task.reviewerId === task.review?.staffId) {
         const reviewer = (await this.deps.readProfile(where.projectId, task.reviewerId))?.name ?? 'o revisor';
-        if (verdict === 'approved') await this.approve(where.projectId, task.id, reviewer, { sessionId, deliveryAt: task.delivery?.at ?? null });
+        if (verdict === 'approved') await this.approve(where.projectId, task.id, reviewer, { sessionId, deliveryAt: task.delivery?.at ?? null }).catch((err) => this.refusedApproval(where.projectId, task.id, reviewer, err));
         else await this.reject(where.projectId, task.id, reviewer, reviewText ?? '', { sessionId, deliveryAt: task.delivery?.at ?? null });
       }
     } finally {
       // A revisão é de um tiro só: com o veredito gravado (e a decisão tomada), o processo dela não precisa ficar vivo até o reap.
       await this.closeReview(where.projectId, where.taskId, sessionId);
     }
+  }
+
+  /** A aprovação do revisor foi recusada porque a entrega espera provas (`approve` → 409): fica uma nota no histórico (uma só por motivo) e o card segue em Revisão. Outro erro segue para quem chamou. */
+  private async refusedApproval(projectId: string, taskId: string, reviewer: string, err: unknown): Promise<void> {
+    if (!(err instanceof TaskConflictError)) throw err;
+    const note = `aprovação de ${reviewer} recusada: ${oneLine(err.message, 300)}`;
+    await this.change(projectId, taskId, (t) => (t.history.at(-1)?.note === note ? t : noted(t, note)));
   }
 
   /**
@@ -5530,7 +5810,7 @@ export class TaskService {
         const reviewer = (await this.deps.readProfile(projectId, fresh.reviewerId!))?.name ?? 'o revisor';
         const verdict = { sessionId: r.sessionId, deliveryAt: fresh.delivery?.at ?? null };
         if (r.verdict === 'approved') {
-          await this.approve(projectId, t.id, reviewer, verdict);
+          await this.approve(projectId, t.id, reviewer, verdict).catch((err) => this.refusedApproval(projectId, t.id, reviewer, err));
           continue;
         }
         // O texto vem do histórico da conversa (a foto junta o transcript e o que está aberto: a memória do turno se perdeu no reinício). Sem ele, ou com outro texto por cima (o
@@ -5578,6 +5858,9 @@ export class TaskService {
     // desta entrega (`capWait.since`) espera a decisão, e a mesma gravação que decide o desfaz e registra o que foi aceito. Daí em diante é a aprovação de sempre.
     const current = (t: Task) => t.status === 'review' && (cap ? t.capWait?.since === cap.since : isVerdictOf(t, verdict) && !decided(t));
     if (!current(task)) return false;
+    // Revisor ou limite de revisões decidindo com as provas ainda por rodar: recusado (409), quem chama decide o que fazer (ver `unprovenReason`).
+    const unproven = await this.unprovenReason(dir, task);
+    if (unproven) throw new TaskConflictError(unproven);
     const place = task.staffId ? await locateTaskCode(dir, task, !!profile?.worktree).catch(() => null) : null;
     const head = `[MyCo] Tarefa “${titleOf(task)}” (id ${task.id}): `;
     const owner = (await this.flowOf(projectId)).completion === 'owner';
@@ -5596,8 +5879,10 @@ export class TaskService {
         if (!current(t)) return t;
         wrote = true;
         const gated = owner ? withOwnerGate(accept(t), 'approved', cap ? `${reviewer} (trade-off)` : reviewer) : accept(t);
-        const asked: Task = auto ? { ...gated, autoMerge: { verdict: { sessionId: verdict.sessionId, deliveryAt: verdict.deliveryAt }, sha: deliveredAt(t), by: reviewer, since: new Date().toISOString() } } : gated;
-        return noted(asked, note);
+        const since = new Date().toISOString();
+        const asked: Task = auto ? { ...gated, autoMerge: { verdict: { sessionId: verdict.sessionId, deliveryAt: verdict.deliveryAt }, sha: deliveredAt(t), by: reviewer, since } } : gated;
+        const noteOf = noted(asked, note);
+        return auto ? withoutStaleMergeBounce(noteOf, since, 'devolução da mescla anterior descartada: a mescla automática foi pedida de novo') : noteOf;
       });
       if (!wrote) return false;
       if (auto) {
@@ -5638,6 +5923,7 @@ export class TaskService {
     // Veredito que chega depois de a tarefa sair de "revisão" (cancelada, por exemplo), ou já decidido (ver `decided`): não manda ajuste nenhum.
     if (task.status !== 'review' || !isVerdictOf(task, verdict) || decided(task)) return;
     if (!task.staffId || !task.sessionId) {
+      if (await this.checkTaskBudget(projectId, taskId, { rejection: JSON.stringify(verdict) })) return;
       await this.change(projectId, taskId, (t) => (t.status === 'review' && !decided(t) ? noted(t, `reprovada por ${reviewer}, mas não tem conversa de trabalho: fica com você`) : t));
       return;
     }
@@ -5651,6 +5937,7 @@ export class TaskService {
       const now = ((await this.list(projectId)) ?? []).find((t) => t.id === taskId);
       // A conversa de trabalho pode ter voltado ao motor principal enquanto esperava a vez (ver `backToPrimary`): vale a de agora.
       if (now?.status !== 'review' || !now.sessionId || !isVerdictOf(now, verdict) || decided(now)) return;
+      if (await this.checkTaskBudget(projectId, taskId, { rejection: JSON.stringify(verdict) })) return;
       const target = now.sessionId;
       // Os 🔴 e a rodada saem do que está gravado agora (os ids dependem da reprovação anterior), não do que a leitura de antes da vez dele viu.
       const { msg, rejection } = rejectionOf(now, reviewer, reviewText, lesson);
@@ -5778,6 +6065,18 @@ export class TaskService {
     if (wrote && out) this.warnDependents(projectId, task.id, stuckReason(out));
   }
 
+  /**
+   * A aprovação (do revisor, do dono ou do limite de revisões) espera as provas? O motivo para o 409, ou null. A entrega em "aguardando provas" (`Task.proofWait`) não é aprovável: ninguém viu o tsc nem os testes.
+   * Exceção: o commit da entrega já está no principal (mesclado por fora, `integratedSha`): finalizar é só registrar o que já aconteceu, e o 409 vale para aprovar o que ainda não entrou.
+   */
+  private async unprovenReason(dir: string, t: Task): Promise<string | null> {
+    const w = t.proofWait;
+    if (t.status !== 'review' || !w) return null;
+    const sha = deliveredAt(t);
+    if (sha && (await integratedSha(dir, sha).catch(() => null))) return null;
+    return `a entrega está aguardando as provas (tsc e testes relacionados): ${w.reason}. O Claudio’s Club as repete sozinho (próxima tentativa às ${clockOf(w.retry.nextAt)}); a aprovação só vale com as provas rodadas`;
+  }
+
   /** A conclusão por IA foi ESCOLHIDA pelo dono (política gravada, `completionChosen`)? Só ela mescla sozinha: o projeto sem política gravada (legado, virtual) segue pedindo o clique. */
   private async autoMergeOn(projectId: string): Promise<boolean> {
     const flow = await this.flowOf(projectId);
@@ -5810,18 +6109,6 @@ export class TaskService {
     if (tasks.some((t) => t.status === 'review' && t.autoMerge && !t.autoMerge.stopped)) this.mergeSoon(projectId, now);
   }
 
-  /** O primeiro tick de cada projeto neste processo (o boot): reconcilia as aprovações sem mescla (ver `reconcileMerges`). Falhou: o próximo tick tenta de novo, só até dar certo uma vez. */
-  private async reconcileMergesOnce(projectId: string): Promise<void> {
-    if (this.mergeReconciled.has(projectId)) return;
-    this.mergeReconciled.add(projectId);
-    try {
-      await this.reconcileMerges(projectId);
-    } catch (err) {
-      this.mergeReconciled.delete(projectId);
-      throw err;
-    }
-  }
-
   /** A política passou a mandar a IA concluir (`applyFlow`): reconcilia em segundo plano, na lista das mesclas em andamento (`mergesSettled` espera por ela). */
   private reconcileSoon(projectId: string): void {
     const run: Promise<void> = this.reconcileMerges(projectId)
@@ -5831,20 +6118,34 @@ export class TaskService {
   }
 
   /**
-   * Aprovação que a mescla automática não viu (ver `mergeSoon`): o card foi aprovado ANTES de a conclusão por IA ser ligada (veredito aprovado e aplicado, em revisão, sem `autoMerge`, nota "falta mesclar")
-   * e, com a política ligada, nada o levaria ao principal. Entra pelo mesmo caminho e gate da aprovação (grava `Task.autoMerge`, e a varredura mescla na vez do projeto, com os testes). Também reabre a mescla que
-   * parou por principal sujo no gate de antes (`LEGACY_DIRTY_STOP`: contava os arquivos do dono; hoje só os da mescla travam, e a causa se resolve sozinha). Roda uma vez por processo e projeto (`reconcileMergesOnce`) e
-   * quando a política passa a mandar a IA concluir (`applyFlow`); o card que não entra (conclusão reservada ao dono, sem código para mesclar) fica como está. Não é varredura: nada a repete a cada tick.
+   * Aprovação que ficou parada em "revisão" sem passar pela mescla automática (ver `mergeSoon`): veredito aprovado e aplicado, sem `autoMerge`, `ownerGate` nem `capWait` (o que espera o dono continua esperando).
+   * Dois caminhos, nesta ordem, por card: (1) a entrega (`Task.checkpoint`) JÁ está no principal (a mescla foi feita por fora, ou o Club caiu antes de gravar) e a política não reserva a conclusão ao dono:
+   * vai a "pronto" com o sha em `merged`, como a mescla automática que encontra o commit já lá (`integratedSha`); nunca sem o commit estar no HEAD do principal. (2) Com a conclusão por IA escolhida e o código
+   * numa worktree por mesclar (card aprovado ANTES de ela ser ligada): entra pelo mesmo caminho e gate da aprovação (grava `Task.autoMerge`, e a varredura mescla na vez do projeto, com os testes). Também
+   * reabre a mescla que parou por principal sujo no gate de antes (`LEGACY_DIRTY_STOP`: contava os arquivos do dono; hoje só os da mescla travam, e a causa se resolve sozinha).
+   * Roda no tick (`onlyChanged`) e quando a política passa a mandar a IA concluir (`applyFlow`, tudo de novo). Custo do tick: sem candidato (o normal), nenhuma leitura além do quadro já guardado; com candidato,
+   * um `rev-parse HEAD` por projeto e, por card, só se a assinatura mudou (HEAD do principal, entrega, veredito, política), no máximo `MERGE_RECONCILE_PER_TICK` cards por rodada, um de cada vez: um `merge-base
+   * --is-ancestor` (mais um `log` se achou) e as leituras de arquivo da worktree. O card parado que nada mudou não custa git.
    */
-  private async reconcileMerges(projectId: string): Promise<void> {
+  private async reconcileMerges(projectId: string, onlyChanged = false): Promise<void> {
     const dir = await this.deps.projectPath(projectId);
     if (!dir || this.deps.closing?.()) return;
-    const on = await this.autoMergeOn(projectId);
+    const stopped = (x: Task) => !!x.autoMerge?.stopped && LEGACY_DIRTY_STOP.test(x.autoMerge.stopped.detail);
+    const candidates = (await readActiveTasks(dir)).filter((x) => x.status === 'review' && (stopped(x) || approvedIdle(x)));
+    // O que já não é candidato (pronto, mesclado, com pedido) sai do guardado; o map não cresce com o quadro.
+    const live = new Set(candidates.map((x) => `${projectId}:${x.id}`));
+    for (const key of [...this.mergeChecked.keys()]) if (key.startsWith(`${projectId}:`) && !live.has(key)) this.mergeChecked.delete(key);
+    if (!candidates.length) return;
+    const flow = await this.flowOf(projectId);
+    const on = flow.source === 'stored' && flow.completion === 'ai' && flow.completionChosen;
+    const owner = flow.completion === 'owner';
+    let mainHead: string | undefined;
+    let looked = 0;
     let touched = false;
-    for (const t of (await readActiveTasks(dir)).filter((x) => x.status === 'review')) {
+    for (const t of candidates) {
       const am = t.autoMerge;
       if (am?.stopped) {
-        if (!(on || am.byOwner) || !LEGACY_DIRTY_STOP.test(am.stopped.detail) || !verdictHolds(t, am)) continue;
+        if (!(on || am.byOwner) || !verdictHolds(t, am)) continue;
         const at = am.stopped.at;
         const out = await this.change(projectId, t.id, (x) =>
           x.status === 'review' && x.autoMerge?.stopped?.at === at ? noted({ ...x, autoMerge: { ...x.autoMerge, stopped: undefined, retry: undefined, wait: undefined, merging: undefined } }, 'mescla automática retomada: o principal sujo só trava a mescla nos arquivos dela') : x,
@@ -5853,26 +6154,81 @@ export class TaskService {
         continue;
       }
       const r = liveReview(t);
-      const waits = (x: Task) => x.status === 'review' && !x.autoMerge && !x.merged && !x.ownerGate && !x.capWait && !!x.staffId && liveReview(x)?.verdict === 'approved' && decided(x);
-      if (!on || !r || !waits(t)) continue;
-      // O mesmo que `approve` olha: o código está numa worktree por mesclar (card de análise, sem mudança, não tem o que juntar).
-      const profile = await this.deps.readProfile(projectId, t.staffId!).catch(() => null);
-      const place = await locateTaskCode(dir, t, !!profile?.worktree).catch(() => null);
-      if (place?.where !== 'worktree' || (await this.cardEmpty(dir, t, place))) continue;
-      const by = (await this.deps.readProfile(projectId, r.staffId).catch(() => null))?.name ?? 'o revisor';
+      if (!r) continue;
+      mainHead ??= await headOf(dir);
+      const key = `${projectId}:${t.id}`;
+      // Sem o HEAD (git não respondeu) não há assinatura: confere, dentro do teto, e tenta de novo na rodada seguinte.
+      const signature = mainHead ? [mainHead, t.delivery?.at ?? '', r.sessionId, on ? 'ai' : owner ? 'owner' : 'other'].join('|') : null;
+      if (onlyChanged && signature && this.mergeChecked.get(key) === signature) continue;
+      if (onlyChanged && ++looked > MERGE_RECONCILE_PER_TICK) break;
       const verdict: Verdict = { sessionId: r.sessionId, deliveryAt: t.delivery?.at ?? null };
-      const out = await this.change(projectId, t.id, (x) => (waits(x) && isVerdictOf(x, verdict) ? noted({ ...x, autoMerge: { verdict, sha: deliveredAt(x), by, since: new Date().toISOString() } }, 'mescla automática pedida: aprovada antes de a conclusão por IA ser ligada') : x));
-      touched ||= !!out?.autoMerge;
+      const sha = deliveredAt(t);
+      // (1) O código da entrega já está no principal: "pronto", sem mesclar nada. A conclusão reservada ao dono segue com ele (`needOwnerToFinish`).
+      const already = sha && !owner ? await integratedSha(dir, sha).then((v) => v, () => undefined) : null;
+      if (already) {
+        const base = (await locateCode(dir, null, false).catch(() => null))?.branch ?? 'o principal';
+        const out = await this.finishMerge(projectId, t.id, { sha: already, base, branch: t.codeAt?.branch ?? '', tests: null }, (x) => approvedIdle(x) && isVerdictOf(x, verdict) && deliveredAt(x) === sha).catch(() => null);
+        if (out?.status === 'done') continue;
+      }
+      let conclusive = already !== undefined;
+      // (2) Aprovado antes de a conclusão por IA ser ligada: entra na mescla automática. O mesmo que `approve` olha: o código está numa worktree por mesclar (card de análise, sem mudança, não tem o que juntar).
+      // Com devolução da mescla guardada, não pede de novo: a devolução espera o responsável; pedir agora a descartaria e entraria em loop (suíte de 25 min a cada volta).
+      if (on && !already && !t.held?.some((m) => m.mergeBounce)) {
+        const profile = await this.deps.readProfile(projectId, t.staffId!).catch(() => null);
+        const place = await locateTaskCode(dir, t, !!profile?.worktree).catch(() => null);
+        if (place?.where === 'worktree' && !(await this.cardEmpty(dir, t, place))) {
+          const by = (await this.deps.readProfile(projectId, r.staffId).catch(() => null))?.name ?? 'o revisor';
+          const out = await this.change(projectId, t.id, (x) => {
+            if (!(approvedIdle(x) && isVerdictOf(x, verdict)) || x.held?.some((m) => m.mergeBounce)) return x;
+            const since = new Date().toISOString();
+            return withoutStaleMergeBounce(noted({ ...x, autoMerge: { verdict, sha: deliveredAt(x), by, since } }, 'mescla automática pedida: aprovada antes de a conclusão por IA ser ligada'), since, 'devolução da mescla anterior descartada: a mescla automática foi pedida de novo');
+          });
+          touched ||= !!out?.autoMerge;
+          conclusive = true;
+        }
+      }
+      if (conclusive && signature) this.mergeChecked.set(key, signature);
     }
     if (touched) this.mergeSoon(projectId);
+  }
+
+  /**
+   * Os cards aprovados (com `Task.autoMerge`) cujo commit da entrega JÁ está no principal (mesclado à mão, ou o Club caiu depois de commitar) vão a "pronto" aqui, fora da fila do projeto: só leem o git e gravam o card,
+   * não tocam o checkout principal, então não esperam atrás de uma mescla com testes (30 min) de outro card, que deixava dois cards já mesclados em "revisão" (visto em 26/11). Pula o card cuja mescla já
+   * toca o principal (`merging`: ela mesma se finaliza). Custo de git: um `merge-base --is-ancestor` por card, só quando o HEAD do principal ou o commit da entrega mudou (`integratedChecked`). Devolve os ids finalizados.
+   */
+  private async finishIntegrated(projectId: string, dir: string, cards: Task[]): Promise<Set<string>> {
+    const finished = new Set<string>();
+    const live = new Set(cards.map((t) => `${projectId}:${t.id}`));
+    for (const key of [...this.integratedChecked.keys()]) if (key.startsWith(`${projectId}:`) && !live.has(key)) this.integratedChecked.delete(key);
+    let head: string | null | undefined;
+    for (const t of cards) {
+      const am = t.autoMerge!;
+      const sha = am.sha;
+      if (!sha || am.merging || sha !== deliveredAt(t) || !verdictHolds(t, am)) continue;
+      head ??= (await headOf(dir)) ?? null;
+      const key = `${projectId}:${t.id}`;
+      const signature = head ? `${head}|${sha}` : null;
+      if (signature && this.integratedChecked.get(key) === signature) continue;
+      const already = await integratedSha(dir, sha).catch(() => null);
+      if (!already) {
+        if (signature) this.integratedChecked.set(key, signature);
+        continue;
+      }
+      const base = (await locateCode(dir, null, false).catch(() => null))?.branch ?? 'o principal';
+      const out = await this.finishMerge(projectId, t.id, { sha: already, base, branch: t.codeAt?.branch ?? '', tests: null }, (x) => x.status === 'review' && !!x.autoMerge && verdictHolds(x, am)).catch(() => null);
+      if (out?.status === 'done') finished.add(t.id);
+    }
+    return finished;
   }
 
   private async sweepMerges(projectId: string, now: Date): Promise<void> {
     const dir = await this.deps.projectPath(projectId);
     if (!dir || this.deps.closing?.() || (await this.paused(projectId).catch(() => true))) return;
-    const due = (await readActiveTasks(dir))
-      .filter((t) => t.status === 'review' && t.autoMerge && !t.autoMerge.stopped && mergeDue(t.autoMerge, now.getTime()))
-      .sort((a, b) => a.autoMerge!.since.localeCompare(b.autoMerge!.since));
+    const asked = (await readActiveTasks(dir)).filter((t) => t.status === 'review' && t.autoMerge && !t.autoMerge.stopped);
+    // Antes de qualquer fila: o que já está no principal só se finaliza, sem esperar a vez do projeto atrás de uma mescla de 30 min (ver `finishIntegrated`).
+    const finished = await this.finishIntegrated(projectId, dir, asked);
+    const due = asked.filter((t) => !finished.has(t.id) && mergeDue(t.autoMerge!, now.getTime())).sort((a, b) => a.autoMerge!.since.localeCompare(b.autoMerge!.since));
     const jobs: Array<Promise<boolean>> = [];
     for (const t of due) jobs.push(this.mergeOne(projectId, dir, t.id, now));
     // Um card entrou no principal: quem esperava por ele (o commit dele estava no caminho) já pode seguir, sem esperar o próximo tick. Só se andou, então não há laço.
@@ -5908,6 +6264,7 @@ export class TaskService {
     const task = all.find((t) => t.id === taskId);
     const am = task?.autoMerge;
     if (!task || !am || am.stopped || task.status !== 'review') return;
+    if (await this.checkTaskBudget(projectId, taskId, am.retry ? 'retries' : undefined)) return;
     // A aprovação vale para ESTA entrega: entrega nova (ou outra revisão) não é a que o revisor aprovou, e a marca sai sem mesclar nada.
     if (!verdictHolds(task, am) || am.sha !== deliveredAt(task)) {
       return async () => {
@@ -5943,7 +6300,7 @@ export class TaskService {
     // Principal com mudança sem commit num arquivo da mescla: espera sem gravar o marcador (nada toca o principal), sem ler o diff e sem rodar teste. A espera só grava quando o motivo muda (`waitDirty`), então
     // um card parado a espera custa poucas leituras de git por rodada, e nenhuma escrita no quadro.
     const blocked = await mergeCollision(dir, place, sha).then(() => null, (err: unknown) => ({ err }));
-    if (blocked) return () => this.mergeFailed(projectId, task, am, blocked.err, now);
+    if (blocked) return () => this.mergeFailed(projectId, task, am, blocked.err);
     // A espera pelo principal limpo (`waitDirty`) fica gravada durante a tentativa: o motivo e o `since` não somem a cada varredura, e a nota sai uma vez só.
     const marked = await this.change(projectId, taskId, (t) => (valid(t) ? { ...t, autoMerge: { ...t.autoMerge!, merging: new Date().toISOString(), wait: t.autoMerge!.wait?.why === 'main-dirty' ? t.autoMerge!.wait : undefined } } : t));
     if (!marked?.autoMerge?.merging) return;
@@ -5952,13 +6309,13 @@ export class TaskService {
       (merged) => ({ merged }),
       (err: unknown) => ({ err }),
     );
-    if ('err' in result) return () => this.mergeFailed(projectId, task, am, result.err, now);
+    if ('err' in result) return () => this.mergeFailed(projectId, task, am, result.err);
     // Cancelada no meio da mescla (o código entrou, e o histórico diz): `finishMerge` lança o conflito, e não há mais nada a fazer aqui.
     return async () => (await this.finishMerge(projectId, taskId, result.merged, valid).catch(() => null))?.status === 'done';
   }
 
   /** O desfecho de uma mescla que não entrou (ver `mergeSoon`): cada tipo de falha tem o seu caminho. */
-  private async mergeFailed(projectId: string, task: Task, am: TaskAutoMerge, err: unknown, now: Date): Promise<void> {
+  private async mergeFailed(projectId: string, task: Task, am: TaskAutoMerge, err: unknown): Promise<void> {
     const tests = err instanceof CodeError ? err.tests : null;
     const detail = oneLine(err instanceof Error ? err.message : String(err), 300);
     if (err instanceof CodeError && err.code === 'conflict') {
@@ -5986,7 +6343,7 @@ export class TaskService {
     // nem parar no teto; a mescla roda quando ficar limpo (o tick, o fim de cada commit automático). Nunca vira parada definitiva.
     if (err instanceof CodeError && err.code === 'main-dirty') return this.waitDirty(projectId, task, am, await this.dirtyDetail(projectId, err));
     // Testes cortados no tempo, falha de git: passageiro, tenta de novo com backoff até o teto.
-    await this.retryMerge(projectId, task, am, 'retry', detail, tests, now);
+    await this.retryMerge(projectId, task, am, 'retry', detail, tests);
   }
 
   /**
@@ -6025,7 +6382,9 @@ export class TaskService {
   }
 
   /** Falha passageira: marca a próxima tentativa (backoff com jitter, ver `failedRetry`); no teto, para. A nota sai na primeira falha e no fim. */
-  private async retryMerge(projectId: string, task: Task, am: TaskAutoMerge, why: 'main-dirty' | 'retry', detail: string, tests: TestRun | null, now: Date): Promise<void> {
+  private async retryMerge(projectId: string, task: Task, am: TaskAutoMerge, why: 'main-dirty' | 'retry', detail: string, tests: TestRun | null): Promise<void> {
+    // O fim da tentativa, não o começo: o `now` da varredura é de ANTES da fila e dos testes (até 30 min), e a próxima tentativa já nasceria vencida.
+    const now = new Date();
     let stopped = null as Task | null;
     await this.change(projectId, task.id, (t) => {
       if (!stillAsked(t, am)) return t;
@@ -6064,20 +6423,37 @@ export class TaskService {
    */
   private async bounceMerge(projectId: string, task: Task, am: TaskAutoMerge, why: string, instruction: string, tests: TestRun | null): Promise<void> {
     if (!task.staffId || !task.sessionId) return this.stopMerge(projectId, task, am, `${why}; a tarefa não tem conversa de trabalho para devolver`, tests);
+    await this.sendBack(projectId, task, {
+      op: `mescla ${task.id}`,
+      current: (t) => stillAsked(t, am),
+      strip: (t) => ({ ...(tests ? { ...t, tests } : t), autoMerge: undefined }),
+      instruction,
+      note: `mescla automática falhou: ${why}; devolvida ao responsável`,
+      failNote: 'ajuste da mescla automática não foi enviado',
+      mergeBounce: true,
+    });
+  }
+
+  /**
+   * Devolve a entrega ao responsável com um ajuste do Club (a mescla que falhou, as provas que não passaram), pelo mesmo caminho da reprovação (`reject`): na vez dele, o ajuste vai para a conversa de trabalho e o card volta
+   * para "fazendo"; com a conversa ocupada ou o projeto pausado (`hold`) o ajuste fica guardado e o card segue em "revisão"; se o envio falha, fica guardado e o card volta para "revisão" (o vigia manda depois).
+   * `current`: o card ainda é o que motivou o ajuste (conferido na vez dele e na gravação); `strip`: o que sai do card nessa gravação (a marca que motivou). `mergeBounce`: o ajuste é a devolução da mescla
+   * (`HeldMessage.mergeBounce`): o clique de aprovação do dono depois dele a descarta (`withoutStaleMergeBounce`).
+   */
+  private async sendBack(projectId: string, task: Task, b: { op: string; current: (t: Task) => boolean; strip: (t: Task) => Task; instruction: string; note: string; failNote: string; mergeBounce?: true }): Promise<void> {
+    if (!task.staffId) return;
     const staffId = task.staffId;
-    const current = (t: Task) => stillAsked(t, am);
-    await this.locked(projectId, staffId, `mescla ${task.id}`, async () => {
+    await this.locked(projectId, staffId, b.op, async () => {
       const now = ((await this.list(projectId)) ?? []).find((t) => t.id === task.id);
-      if (!now || !current(now) || !now.sessionId) return;
+      if (!now || !b.current(now) || !now.sessionId) return;
       const target = now.sessionId;
-      const msg = `[MyCo] Tarefa “${titleOf(now)}” (id ${now.id}): ${instruction}`;
-      const note = `mescla automática falhou: ${why}; devolvida ao responsável`;
-      const reason = await this.hold(target, { text: msg, auto: true });
+      const msg = `[MyCo] Tarefa “${titleOf(now)}” (id ${now.id}): ${b.instruction}`;
+      const reason = await this.hold(target, { text: msg, auto: true, ...(b.mergeBounce && { mergeBounce: true as const }) });
       if (reason) {
-        await this.change(projectId, task.id, (t) => (current(t) ? noted({ ...(tests ? { ...t, tests } : t), autoMerge: undefined }, `${note} (ajuste guardado: ${reason})`) : t));
+        await this.change(projectId, task.id, (t) => (b.current(t) ? noted(b.strip(t), `${b.note} (ajuste guardado: ${reason})`) : t));
         return;
       }
-      const after = await this.change(projectId, task.id, (t) => (current(t) ? moved({ ...(tests ? { ...t, tests } : t), autoMerge: undefined }, 'doing', 'auto', note) : t));
+      const after = await this.change(projectId, task.id, (t) => (b.current(t) ? moved(b.strip(t), 'doing', 'auto', b.note) : t));
       if (after?.status !== 'doing') return;
       try {
         if (!this.deps.sendTo) throw new TaskError('sem envio para a conversa de trabalho');
@@ -6085,9 +6461,9 @@ export class TaskService {
       } catch (err) {
         // Não foi (limite de consumo, conversa fechada…): fica guardado e volta para revisão; o vigia manda depois (como na reprovação).
         const error = (err as Error).message;
-        const held: HeldMessage = { id: randomBytes(4).toString('hex'), at: new Date().toISOString(), text: msg, reason: `não foi enviado: ${error}` };
+        const held: HeldMessage = { id: randomBytes(4).toString('hex'), at: new Date().toISOString(), text: msg, reason: `não foi enviado: ${error}`, ...(b.mergeBounce && { mergeBounce: true as const }) };
         await this.change(projectId, task.id, (t) => {
-          const back = t.status === 'doing' ? moved(t, 'review', 'auto', `ajuste da mescla automática não foi enviado: ${error}`) : t;
+          const back = t.status === 'doing' ? moved(t, 'review', 'auto', `${b.failNote}: ${error}`) : t;
           return { ...back, held: [...(back.held ?? []), held] };
         });
       }
@@ -6110,7 +6486,7 @@ export class TaskService {
   private async workDone(sessionId: string, reason?: 'turn' | 'background' | 'exit', now = new Date()): Promise<void> {
     // Edição que ainda está sendo registrada (o card automático nasce dela) entra antes de fechar o turno.
     await this.edits.get(sessionId);
-    const where = await this.where(sessionId);
+    const where = await this.whereOwned(sessionId);
     if (where?.role !== 'work') return;
     // Turno que falhou por causa passageira: a decisão de retomar (marcar a retomada, ou segurar a conversa para você) sai antes de ler o que vem abaixo.
     await this.deps.settleRetry?.(sessionId).catch(() => {});
@@ -6124,6 +6500,8 @@ export class TaskService {
     const stop = where.auto ? null : (this.deps.engineStop?.(sessionId) ?? null);
     const cap = where.auto ? null : (stop ?? this.deps.turnCap?.(sessionId));
     if (cap) {
+      // O motor disse que a sessão não existe, ou o "erro sem detalhe" se repetiu na mesma conversa: ela se perdeu, e a tarefa segue numa conversa nova em vez de parar (ver `recoverLostTurn`).
+      if (stop && (await this.recoverLostTurn(where.projectId, where.taskId, sessionId, stop))) return;
       const parked = await this.parkForCap(where.projectId, where.taskId, sessionId, cap);
       if (parked && stop) await this.engineStopped(where.projectId, parked, stop);
       if (parked?.staffId) void this.kick(where.projectId, parked.staffId);
@@ -6216,8 +6594,8 @@ export class TaskService {
       void this.kick(projectId, staffId);
       if (!deliveredTask) return null;
       const after = await this.afterDelivery(projectId, staffId, sessionId, deliveredTask);
-      // Fora da vez dele: a revisão automática (com revisor marcado) é pedida depois da entrega.
-      if (after) {
+      // Fora da vez dele: a revisão automática (com revisor marcado) é pedida depois da entrega, com as provas rodadas. Esperando provas (`proofWait`), o pedido sai quando o tick as refizer (ver `retryProofs`).
+      if (after && !after.proofWait) {
         if (owns) this.deliveryPhase(projectId, taskId, staffId, 'review');
         await this.autoReview(projectId, after);
       }
@@ -6240,29 +6618,105 @@ export class TaskService {
    * segue (e mostra só a lista), e o aviso que não foi é do gestor perder, não da fila. Devolve o card como ficou.
    */
   private async afterDelivery(projectId: string, staffId: string, sessionId: string, delivered: Task): Promise<Task | null> {
-    const at = delivered.delivery?.at ?? null;
-    let current = delivered;
     // Antes das provas (que levam minutos): quem entregou sabe do print velho a tempo de regravá-lo, e o pedido de revisão confere de novo na hora em que sai. Fora da vez e da espera de ninguém.
     if (citedPrints(delivered.delivery?.summary ?? '').length) this.later(this.warnPrints(projectId, staffId, sessionId, delivered));
     // Provas (tsc e testes relacionados): todo card que editou código e vai para revisão, seja a de quem pediu o card (gestor) ou a automática do quadro (card do dono); sem revisão nenhuma, segue sem prova.
     const wantProofs = !!delivered.requestedBy || (!!delivered.changedFiles?.length && !!(await this.reviewerOf(projectId, delivered).catch(() => null)));
-    if (wantProofs) {
-      this.deliveryPhase(projectId, delivered.id, staffId, 'tests');
-      const made = await this.deliveryProofs(projectId, delivered, (wait) => this.deliveryPhase(projectId, delivered.id, staffId, wait ? 'heavy-wait' : 'tests', wait?.holder));
-      let live = false;
-      const written = await this.change(projectId, delivered.id, (t) => {
-        if (!onDelivery(t, at)) return t;
-        live = true;
-        return made ? { ...t, proofs: made.proofs, ...(made.tests && { tests: made.tests }) } : t;
+    return wantProofs ? this.settleProofs(projectId, staffId, sessionId, delivered, undefined) : delivered;
+  }
+
+  /**
+   * Roda as provas da entrega e decide o que vem delas. Três desfechos, nesta ordem:
+   * (1) prova indisponível por causa passageira (fila da máquina que não andou no orçamento, tempo esgotado, comando que não rodou): o card FICA em Revisão na etapa "aguardando provas" (`Task.proofWait`), sem
+   * pedido de revisão nem aviso, e o tick as roda de novo (`retryProofs`). A fila nunca esgota as tentativas; tempo e erro contam, e no teto (`PROOF_MAX_TRIES`) vira falha: ver (2). A indisponível estrutural
+   * (projeto sem o comando, lista grande demais) não segura o card: a revisão vai com a prova marcada indisponível, e a rubrica manda conferir à mão.
+   * (2) as provas não terminaram no teto, ou há falha NOVA que toca os arquivos da tarefa (`failureWeight`): volta ao responsável como falha, sem passar pelo revisor, somando uma rodada de revisão
+   * (`reviewRounds`); no limite de rodadas não devolve mais, e o `autoReview` leva a decisão a quem pediu (`capWait`). Devolve null: não há revisão a pedir.
+   * (3) provas rodadas, sem falha que conte: o aviso a quem pediu e o card segue para a revisão.
+   * `prior`: a espera de antes (repetição do tick), de onde vêm `since`, `tries` e o backoff. A gravação confere que o card ainda está NESTA entrega (`onDelivery`): senão nada mais sai daqui (null).
+   */
+  private async settleProofs(projectId: string, staffId: string, sessionId: string, delivered: Task, prior: TaskProofWait | undefined): Promise<Task | null> {
+    const at = delivered.delivery?.at ?? null;
+    this.deliveryPhase(projectId, delivered.id, staffId, 'tests');
+    const made = await this.deliveryProofs(projectId, delivered, (wait) => this.deliveryPhase(projectId, delivered.id, staffId, wait ? 'heavy-wait' : 'tests', wait?.holder, wait?.holderSince));
+    const hold = made ? proofHold(made.proofs) : null;
+    const tries = (prior?.tries ?? 0) + (hold && hold.kind !== 'queue' ? 1 : 0);
+    const exhausted = !!hold && tries >= PROOF_MAX_TRIES;
+    const now = new Date();
+    let live = false;
+    const written = await this.change(projectId, delivered.id, (t) => {
+      if (!onDelivery(t, at)) return t;
+      live = true;
+      const proven = made ? { ...t, proofs: made.proofs, ...(made.tests && { tests: made.tests }) } : t;
+      if (!hold || exhausted) return proven.proofWait ? { ...proven, proofWait: undefined } : proven;
+      const proofWait: TaskProofWait = { since: prior?.since ?? now.toISOString(), deliveryAt: at, kind: hold.kind, reason: hold.reason, tries, retry: failedRetry(prior?.retry, new Error(hold.reason), now) };
+      return prior ? { ...proven, proofWait } : noted({ ...proven, proofWait }, `aguardando provas: ${hold.reason}`);
+    });
+    if (!live || !written) return null;
+    if (written.proofWait) return written;
+    const failing = made ? proofBlockers(made.proofs) : [];
+    if ((exhausted || failing.length) && (written.reviewRounds ?? 0) < AUTO_REVIEW_ROUNDS) {
+      const why = exhausted ? `as provas não terminaram em ${tries} tentativas: ${hold!.reason}` : `falha nova nos arquivos da tarefa (${failing.length})`;
+      const instruction = exhausted
+        ? `as provas da sua entrega (tsc e testes relacionados) não terminaram em ${tries} tentativas: ${untrustedLine(hold!.reason, 300)}. A revisão NÃO foi pedida. Confira se o tsc e os testes relacionados aos seus arquivos rodam na sua worktree e entregue de novo.`
+        : `o Claudio’s Club rodou as provas da sua entrega e achou falha NOVA nos arquivos da tarefa; a revisão NÃO foi pedida. Corrija e entregue de novo (rode só os arquivos que você mudou):\n\n${proofsBlock(made!.proofs, untrustedLine)}`;
+      await this.sendBack(projectId, written, {
+        op: `provas ${written.id}`,
+        current: (t) => onDelivery(t, at),
+        strip: (t) => ({ ...t, proofWait: undefined, reviewRounds: (t.reviewRounds ?? 0) + 1 }),
+        instruction,
+        note: `provas da entrega: ${why}; devolvida ao responsável sem revisão`,
+        failNote: 'ajuste das provas não foi enviado',
       });
-      if (!live || !written) return null;
-      current = written;
-      if (delivered.requestedBy && !selfReview(current)) {
-        this.deliveryPhase(projectId, delivered.id, staffId, 'notice');
-        await this.tellManager(projectId, current, sessionId, false, current.delivery?.summary ?? '').catch(() => {});
-      }
+      return null;
     }
-    return current;
+    if (delivered.requestedBy && !selfReview(written)) {
+      this.deliveryPhase(projectId, delivered.id, staffId, 'notice');
+      await this.tellManager(projectId, written, sessionId, false, written.delivery?.summary ?? '').catch(() => {});
+    }
+    return written;
+  }
+
+  /**
+   * O tick repete as provas das entregas em "aguardando provas" (`Task.proofWait`) cuja próxima tentativa venceu, em segundo plano (levam minutos na fila da máquina), no máximo `PROOF_RETRIES_MAX` ao
+   * mesmo tempo e na chave da entrega (`review:`), como a recuperação de revisão perdida. Vencidas, as mais antigas vão primeiro (`retry.nextAt`, depois `since`): a da ponta do quadro não fica sem vaga.
+   * Com as provas rodadas, o desfecho é o de sempre (`settleProofs`) e a revisão é pedida.
+   */
+  private async retryProofs(projectId: string, tasks: Task[], now: Date): Promise<void> {
+    if (this.deps.closing?.()) return;
+    const due = tasks
+      .filter((t) => !!t.proofWait && !!t.staffId && onDelivery(t, t.proofWait.deliveryAt) && retryDue(t.proofWait.retry, now.getTime()))
+      .sort((a, b) => Date.parse(a.proofWait!.retry.nextAt) - Date.parse(b.proofWait!.retry.nextAt) || Date.parse(a.proofWait!.since) - Date.parse(b.proofWait!.since));
+    for (const t of due) {
+      const w = t.proofWait!;
+      if (this.proofRuns.size >= PROOF_RETRIES_MAX) break;
+      const key = `review:${projectId}:${t.id}`;
+      if (this.inFlight.has(key)) continue;
+      this.inFlight.add(key);
+      const run: Promise<void> = this.rerunProofs(projectId, t.id, w)
+        .catch(() => {}) // registro, não trava: a próxima rodada do tick refaz (o estado gravado decide)
+        .finally(() => {
+          this.inFlight.delete(key);
+          this.deliveries.delete(`${projectId}:${t.id}`);
+          this.proofRuns.delete(run);
+        });
+      this.proofRuns.add(run);
+    }
+  }
+
+  private async rerunProofs(projectId: string, taskId: string, w: TaskProofWait): Promise<void> {
+    // Relê com a chave na mão: o estado pode ter mudado desde o começo do tick (entrega nova, cancelada, aprovada à mão).
+    const fresh = ((await this.list(projectId)) ?? []).find((x) => x.id === taskId);
+    if (!fresh?.staffId || fresh.proofWait?.since !== w.since || !onDelivery(fresh, w.deliveryAt)) return;
+    const after = await this.settleProofs(projectId, fresh.staffId, fresh.sessionId ?? '', fresh, w);
+    if (!after || after.proofWait) return;
+    this.deliveryPhase(projectId, taskId, fresh.staffId, 'review');
+    await this.autoReview(projectId, after);
+  }
+
+  /** As rodadas de provas repetidas pelo tick que ainda estão rodando; resolve quando não há mais nenhuma (os testes esperam por isto). */
+  async proofsSettled(): Promise<void> {
+    while (this.proofRuns.size) await Promise.all([...this.proofRuns]);
   }
 
   /**
@@ -6287,10 +6741,12 @@ export class TaskService {
   }
 
   /** A fase em que a entrega está agora (ver `DeliveryPhase`), só para o estado da fila (`queueStates`). `holder`: em `heavy-wait`, quem segura a fila da suíte. */
-  private deliveryPhase(projectId: string, taskId: string, staffId: string, phase: DeliveryPhase, holder?: string): void {
+  private deliveryPhase(projectId: string, taskId: string, staffId: string, phase: DeliveryPhase, holder?: string, holderSince?: string): void {
     const key = `${projectId}:${taskId}`;
-    const since = new Date().toISOString();
-    this.deliveries.set(key, { staffId, phase, since, startedAt: this.deliveries.get(key)?.startedAt ?? since, ...(holder && { holder }) });
+    const prev = this.deliveries.get(key);
+    // A espera pela fila avisa de novo quando quem segura a vez muda: a espera é a mesma, e começou quando começou.
+    const since = phase === 'heavy-wait' && prev?.phase === 'heavy-wait' ? prev.since : new Date().toISOString();
+    this.deliveries.set(key, { staffId, phase, since, startedAt: prev?.startedAt ?? since, ...(holder && { holder }), ...(holder && holderSince && { holderSince }) });
   }
 
   /**
@@ -6492,6 +6948,7 @@ export class TaskService {
       const t = await this.fresh(projectId, taskId);
       const c = t?.contest;
       if (!t || !c || c.sessionId || t.status !== 'doing') return;
+      if (c.retry?.attempts && await this.checkTaskBudget(projectId, taskId, 'retries')) return;
       const [reviewer, worker] = await Promise.all([this.deps.readProfile(projectId, c.reviewer.staffId).catch(() => null), t.staffId ? this.deps.readProfile(projectId, t.staffId).catch(() => null) : null]);
       if (!reviewer) {
         await this.escalateContest(projectId, taskId, c.at, 'o revisor que reprovou não está mais no projeto');
@@ -6499,7 +6956,7 @@ export class TaskService {
       }
       let sessionId: string | null = null;
       try {
-        sessionId = await this.deps.send(projectId, reviewer.id, contestText(t, c, worker?.name ?? 'O responsável'), false, undefined, true);
+        sessionId = await this.sendTaskConversation(projectId, taskId, reviewer.id, contestText(t, c, worker?.name ?? 'O responsável'), false, undefined, true);
         this.bySession.set(sessionId, { projectId, taskId, role: 'contest' });
         const opened = sessionId;
         let recorded = false;
@@ -7145,6 +7602,7 @@ export class TaskService {
       const n = t?.planWait;
       const ai = n?.ai;
       if (!t || !n || !ai || ai.sessionId || !waitsPlan(t)) return;
+      if (ai.retry?.attempts && await this.checkTaskBudget(projectId, taskId, 'retries')) return;
       const [decider, worker] = await Promise.all([this.deps.readProfile(projectId, ai.staffId).catch(() => null), t.staffId ? this.deps.readProfile(projectId, t.staffId).catch(() => null) : null]);
       if (!decider) {
         await this.escalatePlanAi(projectId, taskId, n.since, 'quem decide o plano não está mais no projeto');
@@ -7152,7 +7610,7 @@ export class TaskService {
       }
       let sessionId: string | null = null;
       try {
-        sessionId = await this.deps.send(projectId, decider.id, await this.planDecisionText(projectId, t, n.text, worker), false, undefined, true);
+        sessionId = await this.sendTaskConversation(projectId, taskId, decider.id, await this.planDecisionText(projectId, t, n.text, worker), false, undefined, true);
         this.bySession.set(sessionId, { projectId, taskId, role: 'plan' });
         const opened = sessionId;
         let recorded = false;
@@ -7470,6 +7928,41 @@ export class TaskService {
   }
 
   /**
+   * O turno de trabalho terminou em erro do motor (`engineStop`): é conversa perdida (ver `replaceLost`)? Sim quando o motor diz que a sessão não existe ("No conversation found…") ou quando o
+   * "erro sem detalhe" é o segundo da mesma conversa em menos de `LOST_WINDOW_MS`. Então abre a conversa nova, no lugar de ir a Aguardar; devolve true (o fim de turno não decide mais nada).
+   * Falso: segue como sempre (Aguardar com o aviso). O erro de autenticação nunca entra, e cada card troca no máximo uma vez por janela (a conversa nova que também erra vai a Aguardar).
+   */
+  private async recoverLostTurn(projectId: string, taskId: string, sessionId: string, stop: Extract<TurnCapHit, { kind: 'engine' }>): Promise<boolean> {
+    if (stop.why !== 'error') return false;
+    const now = Date.now();
+    const blind = stop.error === 'sem detalhe';
+    const prev = blind ? this.blindStops.get(sessionId) : undefined;
+    if (blind) this.blindStops.set(sessionId, now);
+    const repeated = prev !== undefined && now - prev <= LOST_WINDOW_MS;
+    if (!repeated && !isSessionMissingError(stop.error)) return false;
+    const swapped = this.lostSwaps.get(taskId);
+    if (swapped !== undefined && now - swapped <= LOST_WINDOW_MS) return false;
+    try {
+      const task = await this.fresh(projectId, taskId);
+      if (!task?.staffId || task.sessionId !== sessionId || task.autoCreated || (task.status !== 'doing' && task.status !== 'todo' && task.status !== 'planning')) return false;
+      const profile = await this.deps.readProfile(projectId, task.staffId);
+      if (!profile) return false;
+      const why = repeated ? 'o erro sem detalhe se repetiu na mesma conversa' : `o motor não achou a sessão: ${untrustedLine(stop.error, 80)}`;
+      const text = `A conversa anterior terminou o turno com erro (${untrustedLine(stop.error, 80)}) e foi trocada por esta: retome a tarefa de onde parou (o que já foi feito vale).`;
+      return await this.locked(projectId, task.staffId, `conversa-perdida ${taskId}`, async () => {
+        const cur = await this.fresh(projectId, taskId);
+        if (cur?.sessionId !== sessionId || isClosed(cur)) return false;
+        const out = await this.replaceLost(projectId, cur, profile, text, workEngineOf(cur, sessionId, profile), why);
+        if (out) this.blindStops.delete(sessionId);
+        return !!out;
+      });
+    } catch {
+      // A troca não deu (a tarefa mudou, o envio falhou): segue para Aguardar, como sem esta saída.
+      return false;
+    }
+  }
+
+  /**
    * Turno da tarefa parou no teto: ela sai de "fazendo" para Aguardar, com o motivo (sem commit, sem revisão, sem aviso ao
    * gestor). Só se ainda estiver "fazendo" (ou em "a fazer", o card cuja conversa trabalhou por fora do status, ver `resumeTodo`) com esta
    * conversa. Devolve a tarefa, se foi para Aguardar agora.
@@ -7606,7 +8099,7 @@ export class TaskService {
    * resposta, e a resposta a reabre). A fila do funcionário anda. Devolve a tarefa, se foi para Aguardar.
    */
   async parkClosed(sessionId: string): Promise<Task | null> {
-    const where = await this.where(sessionId);
+    const where = await this.whereOwned(sessionId);
     if (where?.role !== 'work' || where.auto) return null;
     const asking = (t: Task) => t.question?.status === 'open' || t.question?.status === 'escalated';
     const parked = await this.parkWaiting(where.projectId, where.taskId, sessionId, CLOSED_BY_YOU, 'you', 'stopped', ['doing', 'planning', 'todo'], asking);
@@ -7841,7 +8334,7 @@ export class TaskService {
   }
 
   private async onSession(sessionId: string, role: Role, fn: (t: Task) => Task | null): Promise<void> {
-    const where = await this.where(sessionId);
+    const where = await this.whereOwned(sessionId);
     if (where && where.role === role) await this.change(where.projectId, where.taskId, (t) => fn(t) ?? t);
   }
 
@@ -7896,26 +8389,53 @@ export class TaskService {
     return this.bySession.get(sessionId) ?? null;
   }
 
+  /**
+   * Esta instância manda no projeto (ver server/projectOwner.ts)? Sem a posse ela só lê: não grava cards, não anda a fila, não retoma órfã nem abre conversa. Toma a
+   * posse se ninguém tem. Projeto que não existe: não é dela.
+   */
+  private async owns(projectId: string): Promise<boolean> {
+    const dir = await this.deps.projectPath(projectId);
+    return !!dir && (await ownsProject(dir));
+  }
+
+  /** `where` para os avisos que MEXEM na tarefa (fim de turno, plano, pergunta, limite): de projeto que esta instância não possui, o aviso é de outro servidor e não é tratado aqui. */
+  private async whereOwned(sessionId: string) {
+    const where = await this.where(sessionId);
+    return where && (await this.owns(where.projectId)) ? where : null;
+  }
+
   /** `fn` recebe a tarefa e o quadro inteiro (para conferir dependências); lançar aborta a gravação. */
-  private async change(projectId: string, taskId: string, fn: (t: Task, all: Task[]) => Task): Promise<Task | null> {
+  private async change(projectId: string, taskId: string, fn: (t: Task, all: Task[]) => Task, budgetAction?: BudgetAction): Promise<Task | null> {
     const seen: { before?: Task; after?: Task } = {};
-    const ok = await this.mutate(projectId, (tasks) =>
-      tasks.map((t) => {
-        if (t.id !== taskId) return t;
-        seen.before = t;
-        // O que volta a quem chamou já é o que `mutate` grava (ver `withoutClosedHeld`): a tarefa que acabou de fechar não devolve o ajuste guardado que vai sair.
-        seen.after = withoutClosedHeld(fn(t, tasks));
-        return seen.after;
-      }),
-    );
+    const ok = await this.mutate(projectId, async (tasks) => {
+      const index = tasks.findIndex((t) => t.id === taskId);
+      if (index < 0) return tasks;
+      const t = (seen.before = tasks[index]!);
+      const failed = this.deps.budgets?.failure(projectId, taskId);
+      const resets = budgetAction === 'reset' && (t.status === 'waiting' || t.status === 'done');
+      if (failed && budgetAction !== 'apply' && budgetAction !== 'close' && !resets && !isClosed(t)) {
+        seen.after = t;
+        return tasks;
+      }
+      const next = fn(t, tasks);
+      if (resets && next.status !== t.status) await this.deps.budgets?.reset(projectId, taskId);
+      // Devolve o mesmo estado que a mutação grava, inclusive o descarte de ajustes ao encerrar.
+      seen.after = withoutClosedHeld(next);
+      if (seen.after === t) return tasks;
+      const updated = tasks.slice();
+      updated[index] = seen.after;
+      return updated;
+    });
     if (ok && seen.before && seen.after) await this.syncOverride(projectId, seen.before, seen.after);
     return ok ? (seen.after ?? null) : null;
   }
 
   /** Lê, muda e grava o arquivo do projeto, um pedido por vez (duas mudanças juntas não se perdem). */
-  private async mutate(projectId: string, fn: (tasks: Task[]) => Task[]): Promise<boolean> {
+  private async mutate(projectId: string, fn: (tasks: Task[]) => Task[] | Promise<Task[]>): Promise<boolean> {
     const dir = await this.deps.projectPath(projectId);
     if (!dir) return false;
+    // A porta de toda gravação nos cards: sem a posse do projeto, lança NotOwnerError antes de tocar no arquivo (ver server/projectOwner.ts).
+    await assertOwner(dir);
     const file = tasksFile(dir);
     const prev = this.queues.get(file) ?? Promise.resolve();
     const finished: string[] = [];
@@ -7924,7 +8444,7 @@ export class TaskService {
       // Leitura estrita: arquivo preso ou corrompido lança aqui, e nada é gravado por cima (ver `readTasksForWrite`). `fn` recebe o quadro inteiro (o ativo e o arquivo morto).
       const read = await readTasksForWrite(dir);
       const before = mergeBoard(read.active, read.cold);
-      const next = clearClosedHeld(clearStaleRanks(clearBlockAlerts(fn(before))));
+      const next = clearClosedHeld(clearStaleRanks(clearBlockAlerts(await fn(before))));
       await writeBoard(dir, read, before, next);
       // Toda tarefa que ficou pronta por qualquer caminho (a tela, a aprovação da revisão, a mescla) passa por aqui: é o ponto do commit automático (ver `autoCommit`).
       const was = new Map(before.map((t) => [t.id, t.status]));
@@ -8158,6 +8678,9 @@ async function loadFile(dir: string, board: BoardFile, strict: boolean): Promise
     return null;
   };
   const recover = async (version: string | null, missing: boolean): Promise<readonly Task[] | null> => {
+    // Recuperar GRAVA no projeto (guarda o estragado ao lado e põe a cópia no lugar): só o servidor que manda nele (ver server/projectOwner.ts). Quem só lê fica com a
+    // última versão lida, ou sem quadro (o aviso explica), e não conserta o arquivo de outro.
+    if (!(await ownsProject(dir))) return hit ? freeze([...hit.tasks]) : nothing();
     const restored = await recoverTasks(dir, parseTasks, hit ? [...hit.tasks] : null, version, board, missing);
     tasksCache.delete(file);
     return restored ? freeze(restored) : nothing();
@@ -8484,6 +9007,8 @@ export function stuckState(t: Task, now = Date.now()): StuckState | null {
   // Plano primeiro: o card entregou o plano (ver `holdPlan`) e quem pediu decide, aprovando ou recusando com o motivo: só ele destrava.
   if (waitsPlan(t)) return { reason: t.planWait!.ai ? 'entregou o plano e espera a decisão da IA (APROVADO ou REPROVADO)' : 'entregou o plano e espera quem pediu aprovar ou recusar', selfHeals: false, humanAction: 'decide', since: t.planWait!.since };
   if (t.status !== 'review') return null;
+  // Esperando as provas da entrega (`Task.proofWait`): o Club as repete sozinho e o pedido de revisão sai quando rodarem; não é "ninguém revisou" (abaixo) e não há o que o dono fazer.
+  if (t.proofWait) return { reason: `aguardando as provas da entrega (tsc e testes relacionados): ${t.proofWait.reason}`, selfHeals: true, humanAction: null, since: t.proofWait.since };
   // Aprovada, e a mescla automática parou (sem testes, sem commit de entrega, principal sujo além do teto…): só o dono mescla pelo card (ver `TaskService.mergeSoon`).
   const stopped = stoppedMerge(t);
   if (stopped) return { reason: `aprovada, mas a mescla automática parou: ${stopped.detail}`, selfHeals: false, humanAction: 'decide', since: stopped.at };
@@ -8543,6 +9068,10 @@ export function ownAlerts(tasks: Task[], now = Date.now()): OwnAlert[] {
     if (isClosed(task)) continue;
     const state = stuckState(task, now);
     if (!state) continue;
+    if (task.status === 'waiting' && isTaskBudgetReason(task.waitReason)) {
+      out.push({ task, state: { ...state, humanAction: 'decide' } });
+      continue;
+    }
     if (state.humanAction === 'answer' || state.humanAction === 'review' || state.humanAction === 'resend') out.push({ task, state: { ...state, humanAction: state.humanAction } });
     // Card sem código: o gestor que pediu recebe o aviso na conversa dele; é do usuário quando foi ele que pediu ou o aviso ao gestor se perdeu (`TaskNoCode.to`).
     else if (state.humanAction === 'decide' && markedNoCode(task) && task.noCode!.to === 'owner') out.push({ task, state: { ...state, humanAction: 'decide' } });
@@ -8755,6 +9284,19 @@ function withoutClosedHeld(t: Task): Task {
 }
 
 const clearClosedHeld = (tasks: Task[]): Task[] => tasks.map(withoutClosedHeld);
+
+/** A devolução da mescla (`HeldMessage.mergeBounce`) é anterior à aprovação que pediu a junção (`since`)? Ela falou de uma aprovação que já não vale. */
+const staleMergeBounce = (m: HeldMessage, since: string): boolean => !!m.mergeBounce && Date.parse(m.at) < Date.parse(since);
+
+/**
+ * Tira do ajuste guardado as devoluções da mescla anteriores a `since` (a aprovação de agora, do dono ou de quem pediu), com `note` no histórico: entregues depois, mandariam o card de volta
+ * a "fazendo" e anulariam a aprovação. O ajuste que não é devolução da mescla (a mensagem do dono ou de quem pediu) fica e segue como sempre. Sem o que tirar, devolve a mesma tarefa.
+ */
+function withoutStaleMergeBounce(t: Task, since: string, note: string): Task {
+  const held = t.held ?? [];
+  const keep = held.filter((m) => !staleMergeBounce(m, since));
+  return keep.length === held.length ? t : noted({ ...t, held: keep }, note);
+}
 
 /** O aviso ao gestor de quem espera: quem parou, o motivo e os dependentes dele (um gestor, uma mensagem). */
 function blockedText(blocker: Task, deps: Task[], reason: string): string {
@@ -9203,7 +9745,7 @@ const supersedeReview = (t: Task): Task => {
   // A espera pela aprovação do dono era da entrega que acabou (ver `Task.ownerGate`): a entrega nova é revisada de novo.
   // A aprovação (e a mescla automática que ela pediu, ver `Task.autoMerge`) era da entrega que acabou: entrega nova invalida as duas.
   // O limite de revisões (`Task.capWait`) e a entrega aceita nele (`Task.capAccepted`) também eram da entrega que acabou.
-  const open = t.ownerGate || t.autoMerge || t.capWait || t.capAccepted ? { ...t, ownerGate: undefined, autoMerge: undefined, capWait: undefined, capAccepted: undefined } : t;
+  const open = t.ownerGate || t.autoMerge || t.capWait || t.capAccepted || t.proofWait ? { ...t, ownerGate: undefined, autoMerge: undefined, capWait: undefined, capAccepted: undefined, proofWait: undefined } : t;
   return open.review && !open.review.superseded ? { ...open, review: { ...open.review, superseded: true } } : open;
 };
 
@@ -9218,6 +9760,8 @@ const onDelivery = (t: Task, deliveryAt: string | null): boolean => t.status ===
 function reviewLost(t: Task): boolean {
   const d = t.delivery;
   if (t.status !== 'review' || !d || t.reviewRetry || (t.reviewRounds ?? 0) >= AUTO_REVIEW_ROUNDS) return false;
+  // Esperando as provas (o tick as repete e, rodadas, pede a revisão) ou com o ajuste das provas guardado para o responsável: o pedido de revisão ainda não é devido.
+  if (t.proofWait || t.held?.length) return false;
   if (liveReview(t)) return false;
   // O pedido já foi decidido para esta entrega: falhou de vez ("não começou") ou parou no limite (a nota do limite, de qualquer época, fica com o dono).
   if (t.history.some((h) => h.at >= d.at && (h.note?.startsWith('revisão automática não começou') || CAP_NOTE.test(h.note ?? '')))) return false;
@@ -9245,6 +9789,24 @@ function testsLine(t: TestRun | null | undefined, hasList = true): string {
   if (list) return `Testes (\`${t.command}\`, rodados pelo Claudio’s Club): FALHARAM. Não rode a suíte de novo: a lista abaixo já é da saída inteira.\n${list}`;
   return `Testes (\`${t.command}\`, rodados pelo Claudio’s Club): FALHARAM. Fim da saída:\n${t.output.slice(-800)}`;
 }
+
+/**
+ * As provas que seguram a entrega (ver `Task.proofWait`): alguma `unavailable` de causa passageira (`DeliveryProof.transient`), com o motivo de cada uma. `kind`: `timeout` e `error` contam tentativa; só a fila, não.
+ * Null: todas rodaram, ou a que falta é estrutural (sem comando para rodar, lista grande demais), que não segura nada.
+ */
+function proofHold(p: DeliveryProofs): { kind: 'queue' | 'timeout' | 'error'; reason: string } | null {
+  const held = [
+    { title: 'tsc', proof: p.typecheck },
+    { title: 'testes relacionados', proof: p.tests },
+  ].filter((x) => x.proof.status === 'unavailable' && x.proof.transient);
+  if (!held.length) return null;
+  const kinds = held.map((x) => x.proof.transient!);
+  const kind = kinds.includes('timeout') ? 'timeout' : kinds.includes('error') ? 'error' : 'queue';
+  return { kind, reason: oneLine(held.map((x) => `${x.title}: ${x.proof.reason ?? 'sem motivo'}`).join('; '), 400) };
+}
+
+/** As falhas das provas que contam contra a entrega: NOVAS (não já falhavam na base) e que tocam os arquivos da tarefa (`failureWeight`). */
+const proofBlockers = (p: DeliveryProofs) => [...(p.typecheck.failures ?? []), ...(p.tests.failures ?? [])].filter((f) => failureWeight(f) === 'counts');
 
 /** As provas que o Club gerou, se são DESTA entrega (gravadas depois dela): as de uma entrega anterior não dizem nada sobre esta. */
 const freshProofs = (t: Task): DeliveryProofs | null => (t.proofs && (!t.delivery || t.proofs.at >= t.delivery.at) ? t.proofs : null);
@@ -9681,8 +10243,46 @@ function blocksMerge(o: Task, end: string, inRange: ReadonlySet<string>): boolea
 /** A parada de antes do gate por colisão: "desisti depois de N tentativas: o projeto principal tem N arquivos alterados sem commit" (a contagem de sujos do dono, que hoje nem trava a mescla). Só esta se reabre (ver `reconcileMerges`). */
 const LEGACY_DIRTY_STOP = /^desisti depois de \d+ tentativas: o projeto principal tem \d+ arquivos? alterados? sem commit/;
 
+/** Quantos aprovados parados o tick confere por rodada (ver `reconcileMerges`): o custo de git por rodada tem teto, e o resto fica para a seguinte. */
+const MERGE_RECONCILE_PER_TICK = 4;
+
+/** Aprovado e parado em "revisão": veredito vigente aprovado e aplicado, sem mescla pedida nem feita, sem esperar o dono (`ownerGate`) nem a decisão do limite de revisões (`capWait`). Só o que está gravado: sem git. */
+const approvedIdle = (x: Task): boolean => x.status === 'review' && !x.autoMerge && !x.merged && !x.ownerGate && !x.capWait && !!x.staffId && liveReview(x)?.verdict === 'approved' && decided(x);
+
 /** A mescla automática parada nesta entrega (só o que o dono destrava): ver `stuckState`. */
 const stoppedMerge = (t: Task) => (t.status === 'review' && t.autoMerge?.stopped && t.autoMerge.verdict.deliveryAt === (t.delivery?.at ?? null) ? t.autoMerge.stopped : undefined);
+
+/** O "erro sem detalhe" repetido na mesma conversa vale como conversa perdida dentro desta janela, e o card troca de conversa por esse motivo no máximo uma vez nela (ver `recoverLostTurn`). */
+const LOST_WINDOW_MS = 5 * 60_000;
+
+/**
+ * O que a conversa perdida de um card sabia e que está no card: onde o código é escrito (branch, worktree, commit da entrega), o plano aprovado, a última entrega, o último motivo de volta
+ * (reprovação, ajuste guardado, motivo de Aguardar) e o fim do histórico. Vai no texto de início da conversa nova (ver `buildHandoff`, `card`); o que está vazio não entra.
+ */
+function cardStateOf(task: Task, place: CodePlace | null): Array<{ title: string; text: string }> {
+  const rej = task.rejections?.at(-1);
+  const held = task.held?.at(-1);
+  const sha = task.checkpoint?.sha ?? task.checkpoints?.at(-1);
+  const where = [
+    `Coluna do card: ${task.status}`,
+    task.branch && `Branch: ${task.branch}`,
+    place && `Pasta do código: ${place.path}${place.card ? ' (worktree própria do card)' : ''}`,
+    sha && `Commit da entrega: ${sha}`,
+  ].filter(Boolean);
+  const back = [
+    rej && [`Última reprovação (rodada ${rej.round}, ${rej.at}):`, ...(rej.blockers.length ? rej.blockers.map((b) => `- ${b.id} ${b.where}: ${b.problem}`) : [rej.raw ?? '(sem itens lidos)'])].join('\n'),
+    held && `Ajuste guardado (${held.at}; ${held.reason}):\n${held.text}`,
+    task.waitReason && `Motivo de estar em Aguardar: ${task.waitReason}`,
+  ].filter(Boolean);
+  const recent = task.history.slice(-4).map((h) => `${h.at} · ${h.status}${h.note ? ` · ${h.note}` : ''}`);
+  return [
+    { title: 'Onde o card está', text: where.join('\n') },
+    { title: 'Plano aprovado', text: task.plan ?? '' },
+    { title: 'Última entrega', text: task.delivery ? `${task.delivery.at}\n${task.delivery.summary}` : '' },
+    { title: 'Último motivo de volta ou ajuste', text: back.join('\n\n') },
+    { title: 'Histórico recente do card', text: recent.join('\n') },
+  ];
+}
 
 /** Uma linha no histórico, sem mudar de coluna. */
 /**
@@ -9982,7 +10582,8 @@ function moved(t: Task, status: TaskStatus, by: 'you' | 'auto', note?: string): 
   const waitReason = status === 'waiting' && t.waitReason ? { waitReason: maskSecretQuery(t.waitReason) } : {};
   // Saiu de Aguardar: o motivo era de lá, e a parada presumida (`waitCut`) também. Saiu de revisão: o retry da revisão automática era da entrega que acabou.
   const leavesWait = t.status === 'waiting' ? { waitReason: null, engineStop: undefined, waitCut: undefined } : {};
-  const leavesReview = t.status === 'review' && (t.reviewRetry || t.ownerGate || t.autoMerge || t.capWait) ? { reviewRetry: undefined, ownerGate: undefined, autoMerge: undefined, capWait: undefined } : {};
+  // A espera pelas provas (proofWait) também era da entrega que estava em revisão.
+  const leavesReview = t.status === 'review' && (t.reviewRetry || t.ownerGate || t.autoMerge || t.capWait || t.proofWait) ? { reviewRetry: undefined, ownerGate: undefined, autoMerge: undefined, capWait: undefined, proofWait: undefined } : {};
   // A ciência do corte era para a retomada na fila (em "a fazer"): em outra coluna já não vale.
   const leavesTodo = status !== 'todo' && t.cutAck ? { cutAck: undefined } : {};
   // A espera das subtarefas e a do segundo plano eram do "fazendo", e o "voltou de revisão por mensagem" (`reopened`) também: em outra coluna (entrega, Aguardar, cancelada) já não valem.

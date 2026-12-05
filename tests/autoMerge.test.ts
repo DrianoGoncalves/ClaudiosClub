@@ -15,17 +15,23 @@ import { removeTemp } from './support/tmp';
 // Cada teste começa cards (a worktree avança à base, git de verdade) e roda `npm test` na mescla: na máquina cheia passa de 3 min.
 vi.setConfig({ testTimeout: 600_000, hookTimeout: 60_000 });
 
-const probe = vi.hoisted(() => ({ active: 0, max: 0, calls: 0, pause: 0, fail: null as Error | null }));
+const probe = vi.hoisted(() => ({ active: 0, max: 0, calls: 0, integrated: 0, pause: 0, fail: null as Error | null, onRun: null as (() => void) | null }));
 vi.mock('../server/taskCode', async (original) => {
   const actual = await original<typeof import('../server/taskCode')>();
   return {
     ...actual,
+    // Conta as conferências "a entrega já está no principal" (o git que a reconciliação do tick faz por card).
+    integratedSha: ((...args: Parameters<typeof actual.integratedSha>) => {
+      probe.integrated++;
+      return actual.integratedSha(...args);
+    }) as typeof actual.integratedSha,
     mergeCode: (async (...args: Parameters<typeof actual.mergeCode>) => {
       probe.calls++;
       probe.active++;
       probe.max = Math.max(probe.max, probe.active);
       try {
         if (probe.pause) await new Promise((r) => setTimeout(r, probe.pause));
+        probe.onRun?.();
         if (probe.fail) throw probe.fail;
         return await actual.mergeCode(...args);
       } finally {
@@ -92,6 +98,7 @@ async function proj(name: string, opts: { policy?: Policy; tests?: boolean } = {
       readProfile: async (_p, id) => people[id] ?? null,
       send: async () => `s-${++n}`,
       sendTo: async (_p, session, staffId, text) => {
+        if (sendRefused) throw new Error('conversa fechada (teste)');
         sent.push({ staffId, session, text });
         return session;
       },
@@ -493,6 +500,31 @@ describe('mescla automática na aprovação', () => {
     expect(existsSync(path.join(p.dir, 'a.txt'))).toBe(false);
   });
 
+  it('tempo-limite na mescla: a próxima tentativa conta do FIM da tentativa, não do começo (o `now` da varredura é de antes da fila e dos testes e nascia vencida)', async () => {
+    const p = await proj('backoff-fim', { policy: 'auto' });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
+    const timeout = new CodeError('os testes passaram do tempo-limite de 30 min com a mescla: nada foi mesclado', 'tests-timeout');
+    vi.useFakeTimers({ toFake: ['Date'] }); // só o relógio: a tentativa "dura" 40 min sem esperar nada
+    try {
+      probe.fail = timeout;
+      probe.onRun = () => vi.setSystemTime(Date.now() + 40 * 60_000);
+      await p.approve(a);
+      await p.settle();
+      const end = Date.now(); // o fim da tentativa
+      const card = await p.get(a.id);
+      expect(card.autoMerge).toMatchObject({ retry: { attempts: 1 }, wait: { why: 'retry', detail: expect.stringMatching(/passaram do tempo-limite/) } });
+      const next = Date.parse(card.autoMerge!.retry!.nextAt);
+      // O backoff da 1ª falha é de 1 min × 0,8 a 1,2: a partir do fim, e nunca já vencida (a partir do começo, a conta dava ~39 min no passado).
+      expect(next).toBeGreaterThanOrEqual(end + 0.8 * 60_000 - 1000);
+      expect(next).toBeLessThanOrEqual(end + 1.2 * 60_000 + 1000);
+      expect(Date.parse(card.autoMerge!.wait!.since)).toBeGreaterThanOrEqual(end - 1000);
+    } finally {
+      probe.fail = null;
+      probe.onRun = null;
+      vi.useRealTimers();
+    }
+  });
+
   it('projeto sem testes: a mescla automática nunca pula os testes, para na hora e o dono decide', async () => {
     const p = await proj('sem-testes', { policy: 'auto', tests: false });
     const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
@@ -625,6 +657,8 @@ describe('mescla automática na aprovação', () => {
   });
 });
 
+/** Com `true`, o envio à conversa falha: o ajuste guardado (a devolução da mescla) fica guardado, como com o responsável ocupado. */
+let sendRefused = false;
 /** Dois cards aprovados com a política que pede o clique (nenhum tem `autoMerge`): o estado de antes de a conclusão por IA ser ligada. */
 async function approvedBefore(name: string) {
   const p = await proj(name, { policy: 'unchosen' });
@@ -697,7 +731,7 @@ describe('aprovados que ficaram parados voltam sozinhos (t-9bcd2c)', () => {
     expect(probe.calls).toBe(calls);
   });
 
-  it('no boot: o aprovado de antes entra na mescla automática UMA vez por processo, e o tick seguinte não varre de novo', async () => {
+  it('no boot: o aprovado de antes entra na mescla automática, e o que aparece depois também entra no tick seguinte (sem reinício), sem repetir o que já entrou', async () => {
     const { p, a, b } = await approvedBefore('antes-boot');
     await turnOnBehindTheBack(p);
     const calls = probe.calls;
@@ -709,27 +743,25 @@ describe('aprovados que ficaram parados voltam sozinhos (t-9bcd2c)', () => {
     expect(probe.calls).toBe(calls + 2);
     expect(p.merges()).toBe(2);
 
-    // Outro aprovado sem mescla aparece (a política foi desligada na hora de aprovar): o tick NÃO o reprocessa, não há varredura recorrente.
+    // Outro aprovado sem mescla aparece (a política estava sem a escolha na hora de aprovar): enquanto a política não manda a IA concluir, o tick o deixa como está.
     await p.policies.set('p', { mode: 'custom', plan: 'owner', completion: 'ai', commit: true, completionChosen: false });
     const c = await p.deliver('ana-1', 'Tarefa C', { 'c.txt': 'do C\n' });
     await p.approve(c);
     await p.settle();
     expect(await p.get(c.id)).toMatchObject({ status: 'review' });
-    await turnOnBehindTheBack(p);
     await boot.tick(new Date(Date.now() + 3_600_000));
-    await boot.tick(new Date(Date.now() + 7_200_000));
     await boot.mergesSettled();
     expect((await p.get(c.id)).autoMerge).toBeUndefined();
     expect(probe.calls).toBe(calls + 2);
 
-    // Reiniciou: o primeiro tick do processo novo o encontra, uma vez.
-    const restarted = p.mk();
-    await restarted.tick(new Date());
-    await restarted.mergesSettled();
+    // A política passa a mandar a IA concluir (por fora do serviço): o MESMO processo, no tick seguinte, o encontra, uma vez.
+    await turnOnBehindTheBack(p);
+    await boot.tick(new Date(Date.now() + 7_200_000));
+    await boot.mergesSettled();
     await until(async () => (await p.get(c.id)).status === 'done');
     expect(probe.calls).toBe(calls + 3);
-    await restarted.tick(new Date(Date.now() + 3_600_000));
-    await restarted.mergesSettled();
+    await boot.tick(new Date(Date.now() + 10_800_000));
+    await boot.mergesSettled();
     expect(probe.calls).toBe(calls + 3);
   });
 
@@ -760,6 +792,141 @@ describe('aprovados que ficaram parados voltam sozinhos (t-9bcd2c)', () => {
     // A outra parou por causa que esperar não resolve: continua parada, para o dono.
     expect(await p.get(b.id)).toMatchObject({ status: 'review', autoMerge: { stopped: { detail: expect.stringMatching(/não achei testes/) } } });
     expect(probe.calls).toBe(calls + 1);
+  });
+});
+
+// t-8f2a96: aprovado que ficou parado em "revisão" volta sozinho no tick, sem reinício e sem varrer git à toa.
+describe('aprovados parados: o tick os leva adiante (t-8f2a96)', () => {
+  const tick = async (p: Awaited<ReturnType<typeof proj>>, service: TaskService = p.svc) => {
+    await service.tick(new Date());
+    await service.mergesSettled();
+  };
+
+  it('a entrega já está no principal (mescla feita por fora): vai a Finalizado no tick, com o sha em `merged`, sem mesclar de novo; o que ainda não está no principal segue esperando', async () => {
+    const { p, a, b } = await approvedBefore('ja-no-principal');
+    git(p.dir, 'merge', '--no-ff', '-m', 'mescla do dono', a.sha!);
+    const mergeSha = git(p.dir, 'rev-parse', '--short', 'HEAD');
+    const calls = probe.calls;
+
+    await tick(p); // o mesmo serviço, sem reinício e sem clique
+
+    const done = await p.get(a.id);
+    expect(done).toMatchObject({ status: 'done', merged: { sha: mergeSha, base: 'main', branch: 'myco/ana-1' } });
+    expect(notes(done).some((n) => n.startsWith('mesclado em main ('))).toBe(true);
+    expect(await p.get(b.id)).toMatchObject({ status: 'review' }); // o código do B não está no principal: nada de finalizar sem mesclar
+    expect((await p.get(b.id)).autoMerge).toBeUndefined();
+    expect(probe.calls).toBe(calls); // nenhuma mescla, nenhum teste
+    expect(p.merges()).toBe(1);
+  });
+
+  // t-ad6eef (visto em 26/11: t-745966 e t-8f2a96, já mesclados à mão, ficaram em Revisão atrás da mescla de 30 min de t-322330).
+  it('card aprovado com o commit já no principal vai a Finalizado na rodada seguinte do tick, mesmo com outra mescla rodando testes na vez do projeto', async () => {
+    const p = await proj('integrado-na-frente', { policy: 'auto' });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
+    const b = await p.deliver('bia-1', 'Tarefa B', { 'b.txt': 'do B\n' });
+    probe.pause = 20_000; // a mescla de A "roda os testes" por 20 s, segurando a vez do projeto
+    try {
+      await p.approve(a);
+      await until(async () => probe.active === 1);
+      await p.approve(b); // B entra na fila do projeto, atrás de A
+      git(p.dir, 'merge', '--no-ff', '-m', 'mescla do dono', b.sha!); // o dono mescla o B à mão
+      const mergeSha = git(p.dir, 'rev-parse', '--short', 'HEAD');
+      const t0 = Date.now();
+
+      await p.svc.tick(new Date()); // não espera a mescla: roda em segundo plano
+      await until(async () => (await p.get(b.id)).status === 'done');
+
+      expect(Date.now() - t0).toBeLessThan(15_000); // antes de a mescla de A acabar (20 s): sem a conferência fora da fila, B esperava a vez
+      expect((await p.get(a.id)).status).toBe('review'); // A ainda está na vez do projeto
+      expect(probe.active).toBe(1);
+      expect(await p.get(b.id)).toMatchObject({ status: 'done', merged: { sha: mergeSha, base: 'main', branch: 'myco/bia-1' } });
+      expect((await p.get(b.id)).autoMerge).toBeUndefined();
+    } finally {
+      probe.pause = 0;
+    }
+    await p.svc.mergesSettled();
+    expect(await p.get(a.id)).toMatchObject({ status: 'done' });
+    expect(notes(await p.get(b.id)).filter((n) => n.startsWith('mesclado em main ('))).toHaveLength(1); // a tentativa que estava na fila não regrava nem avisa de novo
+    expect(p.merges()).toBe(2); // a do dono e a de A; nenhuma segunda mescla de B
+  });
+
+  it('aprovado antes de ligar a conclusão por IA, com o código na worktree: o tick o põe na mescla automática, sem reinício', async () => {
+    const { p, a, b } = await approvedBefore('ligou-sem-reinicio');
+    const calls = probe.calls;
+    await tick(p); // política ainda pede o clique: nada muda
+    expect((await p.get(a.id)).autoMerge).toBeUndefined();
+
+    await turnOnBehindTheBack(p);
+    await tick(p);
+    await until(async () => (await p.get(a.id)).status === 'done' && (await p.get(b.id)).status === 'done');
+
+    expect(probe.calls).toBe(calls + 2);
+    expect(notes(await p.get(a.id))).toContain('mescla automática pedida: aprovada antes de a conclusão por IA ser ligada');
+    expect(p.merges()).toBe(2);
+  });
+
+  it('card aprovado com devolução da mescla guardada (held mergeBounce): o tick não pede a mescla de novo, a devolução segue guardada (sem loop)', async () => {
+    const { p, a, b } = await approvedBefore('devolucao-guardada');
+    const bounce = { id: 'mb1', at: new Date().toISOString(), text: 'testes vermelhos', reason: 'aguardando o responsável', mergeBounce: true };
+    await p.patch(a.id, { held: [bounce] });
+    const calls = probe.calls;
+
+    await turnOnBehindTheBack(p);
+    sendRefused = true; // o responsável não recebe a devolução: ela segue guardada
+    try {
+      await tick(p);
+      await tick(p);
+    } finally {
+      sendRefused = false;
+    }
+
+    const card = await p.get(a.id);
+    expect(card).toMatchObject({ status: 'review', held: [expect.objectContaining({ id: 'mb1', mergeBounce: true })] });
+    expect(card.autoMerge).toBeUndefined();
+    expect((await p.get(b.id)).status).toBe('done'); // o outro aprovado, sem devolução, segue a mescla normal
+    expect(probe.calls).toBe(calls + 1); // só a suíte de B: a de A não roda
+  });
+
+  it('esperando o dono (ownerGate) ou a decisão do limite (capWait): continua esperando, mesmo com o código já no principal', async () => {
+    const p = await proj('espera-dono', { policy: 'none' });
+    await p.svc.setFlowPolicy('p', { mode: 'manual' }, true);
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
+    const b = await p.deliver('bia-1', 'Tarefa B', { 'b.txt': 'do B\n' });
+    await p.approve(a);
+    await p.settle();
+    expect(await p.get(a.id)).toMatchObject({ status: 'review', ownerGate: { why: 'approved' } });
+    // O B também aprovado, mas esperando a decisão do limite de revisões.
+    await p.policies.set('p', { mode: 'custom', plan: 'owner', completion: 'ai', commit: true, completionChosen: false });
+    await p.approve(b);
+    await p.settle();
+    const cardB = await p.get(b.id);
+    await p.patch(b.id, { capWait: { since: new Date().toISOString(), deliveryAt: cardB.delivery?.at ?? null, sha: b.sha, to: 'owner' } });
+    git(p.dir, 'merge', '--no-ff', '-m', 'mescla do dono A', a.sha!);
+    git(p.dir, 'merge', '--no-ff', '-m', 'mescla do dono B', b.sha!);
+    await turnOnBehindTheBack(p);
+
+    await tick(p);
+
+    expect(await p.get(a.id)).toMatchObject({ status: 'review', ownerGate: { why: 'approved' } });
+    expect(await p.get(b.id)).toMatchObject({ status: 'review', capWait: { to: 'owner' } });
+    expect((await p.get(a.id)).merged).toBeUndefined();
+    expect((await p.get(b.id)).merged).toBeUndefined();
+  });
+
+  it('custo: só confere o git do que mudou (o HEAD do principal, a entrega, o veredito ou a política), e com teto por rodada', async () => {
+    const { p } = await approvedBefore('custo-tick');
+    const first = probe.integrated;
+
+    await tick(p);
+    expect(probe.integrated).toBe(first + 2); // os dois aprovados, uma conferência cada
+    for (let i = 0; i < 3; i++) await tick(p);
+    expect(probe.integrated).toBe(first + 2); // nada mudou: nenhuma conferência nova
+
+    git(p.dir, 'commit', '-q', '--allow-empty', '-m', 'o dono commita');
+    await tick(p);
+    expect(probe.integrated).toBe(first + 4); // o principal andou: confere de novo, uma vez cada
+    await tick(p);
+    expect(probe.integrated).toBe(first + 4);
   });
 });
 

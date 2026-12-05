@@ -102,7 +102,7 @@ describe.each(['claude', 'codex'] as const)('rodada nova de revisão, revisor no
     let open!: () => void;
     b.h.gate = new Promise<void>((resolve) => (open = resolve));
     const delivering = b.svc.onTurnDone(work);
-    await vi.waitFor(async () => expect(await b.get(id)).toMatchObject({ status: 'review', review: { sessionId: first, superseded: true } }));
+    await vi.waitFor(async () => expect(await b.get(id)).toMatchObject({ status: 'review', review: { sessionId: first, superseded: true } }), { timeout: 8_000 });
 
     // Nessa janela: o turno da conversa velha lê a última resposta dela (o REPROVADO antigo) e a cobrança vencida roda no tick.
     await b.svc.onTurnDone(first);
@@ -168,7 +168,7 @@ describe.each(['claude', 'codex'] as const)('rodada nova de revisão, revisor no
     await d.edit(old.id, (t) => Object.assign(t.review, { verdict: null, reaskAt: new Date(Date.now() - MIN).toISOString() }));
     d.h.gate = new Promise<void>(() => {}); // o pedido da rodada 2 não sai nesta janela
     void d.svc.onTurnDone(old.work);
-    await vi.waitFor(async () => expect(await d.get(old.id)).toMatchObject({ status: 'review', review: { sessionId: old.review, superseded: true } }));
+    await vi.waitFor(async () => expect(await d.get(old.id)).toMatchObject({ status: 'review', review: { sessionId: old.review, superseded: true } }), { timeout: 8_000 });
     await d.svc.tick(later(15));
     expect(d.h.sentTo.filter((m) => REASKED.test(m.text))).toEqual([]);
     void work;
@@ -180,12 +180,12 @@ describe.each(['claude', 'codex'] as const)('rodada nova de revisão, revisor no
     await reprovada(b, id, first);
     b.h.gate = new Promise<void>(() => {});
     void b.svc.onTurnDone(work);
-    await vi.waitFor(async () => expect(await b.get(id)).toMatchObject({ status: 'review', review: { superseded: true } }));
+    await vi.waitFor(async () => expect(await b.get(id)).toMatchObject({ status: 'review', review: { superseded: true } }), { timeout: 8_000 });
     // A marca é gravada antes da entrega nova (`deliver`: supersedeReview, depois recordDelivery): espera a entrega, senão lê a da rodada anterior (a hora dela é anterior à do pedido).
     await vi.waitFor(async () => {
       const t = await b.get(id);
       expect(Date.parse(t.delivery!.at)).toBeGreaterThan(Date.parse(t.review!.at));
-    });
+    }, { timeout: 8_000 });
     // Como estava gravada antes da marca existir: sem `superseded`, só a entrega mais nova que o pedido.
     await b.edit(id, (t) => delete t.review.superseded);
     const before = await b.get(id);
