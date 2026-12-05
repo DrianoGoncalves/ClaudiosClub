@@ -5,7 +5,9 @@ import { PLAYBOOK_AGENTS } from '../../../shared/agentPresets';
 import { colorCss, type GitState, type LiveSession, type StaffProfile } from '../../../shared/model';
 import { employeeName, ENTRYPOINT_LABEL, formatAgo, initials, STATUS_LABEL } from '../format';
 import { AgentIcon, BranchIcon, ChromeIcon, FallbackModelIcon, GhostIcon, McpIcon, PlayIcon, ServerIcon, SkillIcon, TasksIcon, UserPlusIcon } from '../icons';
+import { requestInboxFilter } from '../inbox/inboxFilter';
 import { NeedsYouBadge } from '../inbox/NeedsYouBadge';
+import type { NeedsYou } from '../inbox/needsYou';
 import { PausedTag } from '../tasks/ProjectPauseBar';
 import { t } from '../i18n';
 import { engineName } from '../staff/fallbackEngine';
@@ -128,6 +130,9 @@ function CollapseToggle({ collapsed }: { collapsed: boolean }) {
   );
 }
 
+/** Clique no selo "precisa de você": abre a caixa filtrada pelo recorte que o selo contou (projeto ou funcionário). */
+const openNeeds = (needs: NeedsYou, label: string) => (needs.scope ? () => requestInboxFilter({ scope: needs.scope!, label }) : undefined);
+
 const resourcesText = (n: number) => t(n === 1 ? 'board.resourceOne' : 'board.resourceOther', { n });
 
 /**
@@ -200,7 +205,7 @@ export function ProjectNode({ id, data, selected, width }: NodeProps<Node<Projec
           {/* O selo "Pausado" fica na linha de baixo, antes do resumo: no título ele tomava o lugar do nome nas salas estreitas (1 funcionário). */}
           {(metaParts.length > 0 || paused || dots || data.needs) && (
             <div className="bn-meta" title={active > 0 ? liveTitle(data.liveWho) : undefined}>
-              <NeedsYouBadge needs={data.needs} />
+              <NeedsYouBadge needs={data.needs} onOpen={openNeeds(data.needs, p.name)} />
               {paused &&<PausedTag pause={paused} now={Date.now()} className="bn-tag is-paused" />}
               {metaParts.map((m, i) => (
                 <Fragment key={m.key}>
@@ -304,7 +309,7 @@ function EmployeeNode({ id, data, selected }: NodeProps<Node<EmployeeNodeData, '
           <div className="bn-title bn-title-sm">{name}</div>
           <div className="bn-meta">
             {[
-              data.needs && <NeedsYouBadge key="needs" needs={data.needs} compact />,
+              data.needs && <NeedsYouBadge key="needs" needs={data.needs} compact onOpen={openNeeds(data.needs, name)} />,
               staff && <span key="role" className="bn-role">{staff.role}</span>,
               ghost && ghost.length > 1 && (
                 <span key="ghost" className="bn-role">
