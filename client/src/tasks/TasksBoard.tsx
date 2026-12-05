@@ -20,6 +20,7 @@ import { ReviewerChip } from './ReviewerChip';
 import { ReviewIcon } from '../icons';
 import { ownerAsks, footerPlan, type AskCard } from './detailActions';
 import { NeedsYouStrip, TaskDetailFooter } from './TaskDetailParts';
+import { nextActionOf, type NextGo } from './nextAction';
 import { GrowTextarea } from './GrowTextarea';
 import { useKeyboardInset } from './useKeyboardInset';
 import { TaskCodePanel } from './TaskCodePanel';
@@ -1147,6 +1148,14 @@ function TaskDetail({
     el.scrollIntoView({ block: 'start', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     el.focus({ preventScroll: true });
   };
+  const hasChat = !!(task.sessionId && who);
+  const next = nextActionOf({ task, tasks, asks, canOpenPermission: !!onOpenPermission, canOpenChat: hasChat });
+  const goNext = (target: NextGo) => {
+    if (target.to === 'card') goTo(target.card);
+    else if (target.to === 'permission') onOpenPermission?.();
+    else if (target.to === 'chat') onOpen();
+    else onOpenTask(target.id);
+  };
   const reviewerName = plan.kind === 'staff' ? (nameOf(plan.id) ?? plan.id) : t('tasks.headReviewerYou');
   const showReview = task.status === 'review' && (!!task.review || plan.kind === 'staff' || fellToOwner(plan));
   const pause = pauseText(task.pause, nameOf(task.staffId), now);
@@ -1207,7 +1216,7 @@ function TaskDetail({
             {error}
           </p>
         )}
-        <NeedsYouStrip asks={asks} onGo={goTo} />
+        <NeedsYouStrip asks={asks} onGo={goTo} next={next} onNext={goNext} />
         {showReview && (
           <section className="task-review-box" data-card="review" tabIndex={-1} aria-label={t('tasks.reviewLabel')}>
             {plan.kind === 'staff' && (

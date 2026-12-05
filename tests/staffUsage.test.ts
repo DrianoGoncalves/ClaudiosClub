@@ -152,6 +152,64 @@ describe('staffUsageOf', () => {
   });
 });
 
+describe('separação por origem: principal x subagents', () => {
+  it('Claude: sessão, tarefa e total separam principal e subagents; o total continua igual', async () => {
+    const r = await staffUsageOf(input(), 'ada');
+    const s1 = r!.sessions.find((s) => s.sessionId === 's-ada-1')!;
+    expect(s1.tokensBy).toEqual({
+      main: { input: 10, cacheRead: 100, cacheWrite: 0, output: 5 },
+      subagents: { input: 1, cacheRead: 50, cacheWrite: 0, output: 7 },
+    });
+    expect(s1.callsBy).toEqual({
+      main: { tools: { Read: 3, Agent: 1 }, agents: { 'executor|sonnet': 1 }, screenshots: 2 },
+      subagents: { tools: { Edit: 2 }, agents: {}, screenshots: 0 },
+    });
+    expect(s1.tokens).toEqual({ input: 11, cacheRead: 150, cacheWrite: 0, output: 12 });
+    expect(s1.missingCodes).toEqual([]);
+
+    expect(r!.tasks[0]!.callsBy.subagents).toEqual({ tools: { Edit: 2 }, agents: {}, screenshots: 0 });
+    expect(r!.total.tokensBy.main).toEqual({ input: 10, cacheRead: 100, cacheWrite: 0, output: 5 });
+    expect(r!.total.callsBy.subagents).toEqual({ tools: { Edit: 2 }, agents: {}, screenshots: 0 });
+    expect(r!.total.calls).toEqual({ tools: { Read: 3, Agent: 1, Edit: 2 }, agents: { 'executor|sonnet': 1 }, screenshots: 2 });
+    expect(r!.total.missingCodes).toEqual(['no_transcript']);
+  });
+
+  it('Claude sem subagent: a origem subagents é zero (o principal existe)', async () => {
+    const solo = transcript('s-ada-1', {
+      tokens: { 'claude-sonnet-5': tok(10, 5, 100) },
+      calls: { tools: { Read: 1 }, agents: {}, screenshots: 0 },
+    });
+    const r = await staffUsageOf(input({ transcripts: [solo] }), 'ada');
+    const s1 = r!.sessions.find((s) => s.sessionId === 's-ada-1')!;
+    expect(s1.callsBy).toEqual({ main: { tools: { Read: 1 }, agents: {}, screenshots: 0 }, subagents: { tools: {}, agents: {}, screenshots: 0 } });
+    expect(s1.tokensBy.subagents).toEqual({ input: 0, cacheRead: 0, cacheWrite: 0, output: 0 });
+  });
+
+  it('Codex: o rollout é a conversa principal; os subagents ficam null e a ausência sai com código', async () => {
+    const r = await staffUsageOf(input(), 'bob');
+    const c1 = r!.sessions[0]!;
+    expect(c1.tokensBy).toEqual({ main: { input: 20, cacheRead: 10, cacheWrite: 0, output: 4 }, subagents: null });
+    expect(c1.callsBy).toEqual({ main: { tools: { exec_command: 2 }, agents: { 'explorer|(padrão)': 1 }, screenshots: null }, subagents: null });
+    expect(c1.missingCodes).toEqual(['codex_no_screenshots', 'codex_no_subagents']);
+    expect(r!.total.callsBy.subagents).toBeNull();
+    expect(r!.total.missingCodes).toEqual(['codex_no_screenshots', 'codex_no_subagents']);
+  });
+
+  it('ausências têm código estável, além do texto em português', async () => {
+    const r = await projectStaffUsage(input());
+    const ada = r.staff.find((s) => s.staffId === 'ada')!.total;
+    expect(ada.missingCodes).toEqual(['no_transcript']);
+    expect(ada.missing).toEqual([NO_TRANSCRIPT]);
+
+    const noThread = await staffUsageOf(input({ registry: new Map([['c-1', { engine: 'codex' }]]) }), 'bob');
+    expect(noThread!.sessions[0]!.missingCodes).toEqual(['no_thread', 'codex_no_screenshots', 'codex_no_subagents']);
+    expect(noThread!.sessions[0]!.missing[0]).toBe('thread do Codex não registrado: tokens e chamadas indisponíveis');
+
+    const noRollout = await staffUsageOf(input({ codexUsage: async () => null, codexCalls: async () => null }), 'bob');
+    expect(noRollout!.sessions[0]!.missingCodes).toEqual(['no_rollout', 'codex_no_screenshots', 'codex_no_subagents']);
+  });
+});
+
 describe('acesso às rotas de uso (mesma regra das rotas de staff)', () => {
   it('token do próprio projeto pode; token de outro projeto leva 403', () => {
     expect(projectScopeVerdict('GET', '/api/projects/p1/staff/usage', 'p1')).toBeNull();
