@@ -459,7 +459,7 @@ describe('dúvida ao gestor: retry, escalada e resposta do dono', () => {
     expect(item.question).toMatchObject({ taskId: id, taskTitle: 'Relatório', questionId: 'req-1', source: 'ask', escalatedAt: expect.any(String) });
     expect(item.question!.questions).toHaveLength(10);
     expect(item.question!.questions![0]).toMatchObject({ multiSelect: true });
-    expect(item.question!.questions![0]!.question).toHaveLength(500);
+    expect(item.question!.questions![0]!.question).toBe(perguntas[0]!.question); // 903: a pergunta passa inteira (o corte é 1000)
     expect(item.question!.questions![0]!.options[0]).toHaveLength(500);
     expect(item.summary.length).toBeLessThan(220);
     expect(item.summary).toContain('“Relatório” tem uma dúvida esperando você');
@@ -558,6 +558,24 @@ describe('resposta do gestor por opções: a chave é a pergunta inteira (t-253c
     const qt = (await texto.get(tid)).question!;
     await texto.svc.answerQuestion('p', tid, gestor(await texto.get(tid)), { questionId: qt.id, answers: { qualquer: 'pode' } });
     expect((await texto.get(tid)).question).toMatchObject({ status: 'answered', answer: 'qualquer: pode' });
+  });
+
+  it('3. dúvida escalada de 700 e de 1000 caracteres: a caixa leva a pergunta inteira e o dono fecha com essa chave', async () => {
+    const [p700, p1000] = [pergunta(700), pergunta(1000)];
+    const { b, id, t } = await aberta('r-caixa-longa', [
+      { question: p700, options: ['Postgres', 'MySQL'] },
+      { question: p1000, options: ['a', 'b'], multiSelect: true },
+    ]);
+    await b.svc.answerQuestion('p', id, gestor(t), { questionId: 'req-1', escalate: true });
+    const item = taskQuestionInboxItem(ownAlerts(await b.list())[0]!, { projectId: 'p', projectName: 'P', sessionId: '', staffId: 'ana-1', name: 'Ana' });
+    const chaves = item.question!.questions!.map((x) => x.question);
+    expect(chaves).toEqual([p700, p1000]); // sem corte em 500
+    // A tela monta o corpo com a chave da caixa: é o que o servidor confere.
+    const answers = { [chaves[0]!]: 'MySQL', [chaves[1]!]: ['a', 'b'] };
+    expect(TaskAnswerBody.safeParse({ questionId: 'req-1', answers }).success).toBe(true);
+    const out = await b.svc.answerQuestion('p', id, null, { questionId: 'req-1', answers }, true);
+    expect(out?.question).toMatchObject({ status: 'answered', answeredBy: 'user' });
+    expect(ownAlerts(await b.list())).toEqual([]);
   });
 });
 

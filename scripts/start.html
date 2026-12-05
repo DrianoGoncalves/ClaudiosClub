@@ -4,6 +4,27 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Claudio’s Club</title>
+    <script>
+      // Rede de segurança. Em 03/12/2026 um git merge com conflito deixou as marcas de conflito no script principal desta página: ele não rodou e a
+      // página ficou para sempre em "Procurando o Claudio’s Club…", sem dizer nada e sem o Iniciar. Se em 5 s a checagem não terminou, o Iniciar
+      // aparece (sem depender do script principal); se o script principal nem rodou, o texto diz o motivo provável.
+      setTimeout(function () {
+        var p = document.getElementById('checking');
+        if (!p || p.hidden) return;
+        var ran = !!window.claudioStartRan;
+        var main = document.getElementById('down-main');
+        if (main) main.hidden = false;
+        if (ran) return;
+        var start = document.getElementById('start');
+        if (start) start.onclick = function () { location.href = location.protocol === 'file:' ? 'myco://open' : 'myco://start'; };
+        var marks = false;
+        for (var i = 0; i < document.scripts.length; i++) if (/^(<{7}|>{7})( |$)/m.test(document.scripts[i].text)) marks = true;
+        p.setAttribute('role', 'alert');
+        p.textContent = marks
+          ? 'Esta página está com as marcas de conflito de um git merge e não roda; o Claudio’s Club também não sobe assim. Na pasta dele, resolva os conflitos e faça o commit, ou desfaça a mescla com git merge --abort, e recarregue.'
+          : 'Esta página não terminou de carregar. Se há um git merge com conflito em andamento na pasta do Claudio’s Club, resolva e faça o commit, ou desfaça com git merge --abort, e recarregue. Senão, veja o log com npm run daily:status.';
+      }, 5000);
+    </script>
     <link rel="icon" href="../client/public/icon-32.png" sizes="32x32" type="image/png" />
     <!-- O DS do app de verdade (tokens e componentes), não uma cópia: muda lá, muda aqui. Aberta como
          arquivo, a página não carrega a fonte do projeto (o navegador bloqueia fonte de file://): vale a
@@ -169,6 +190,8 @@
       // checklist e o botão "Iniciar", que abre o link myco://start (registrado sozinho a cada subida, no Windows e
       // no Linux: scripts/lib.ts registerLink). Abre como arquivo ou pela própria porta, quando o service worker a mostra no lugar do
       // erro de conexão (server/startPage.ts).
+      // O sinal para a rede de segurança do <head>: este script rodou.
+      window.claudioStartRan = true;
       const port = new URLSearchParams(location.search).get('port') || location.port || '4848';
       const app = `http://claudio.localhost:${port}`;
       const el = (id) => document.getElementById(id);
@@ -207,7 +230,7 @@
       const loadLog = () => loadData('log.js', 'claudioLog');
 
       // Linhas de erro em vermelho: o que o vigia ou o setup registram quando algo dá errado.
-      const ERROR_LINE = /erro|error|falhou|failed|não subiu|parou|EADDRINUSE|ENOENT|No such file/i;
+      const ERROR_LINE = /erro|error|falhou|failed|não subiu|não sobe|parou|EADDRINUSE|ENOENT|No such file/i;
 
       function renderLog(log) {
         const entries = log && Array.isArray(log.entries) ? log.entries : [];
@@ -239,6 +262,8 @@
         oom: 'O sistema encerrou o Claudio’s Club por falta de memória. Feche programas pesados antes de seguir. A conversa que estava no meio de um turno foi interrompida: abra-a e peça para continuar.',
         'memory-low': 'A memória estava no fim. Feche programas pesados antes de seguir. A conversa que estava no meio de um turno pode ter sido interrompida: abra-a e peça para continuar.',
         unknown: 'A conversa que estava no meio de um turno pode ter sido interrompida: abra-a e peça para continuar.',
+        'merge-conflict':
+          'Na pasta do Claudio’s Club, git status mostra os arquivos com conflito. Resolva cada um (fique com o código certo e apague as linhas de marca), rode git add e git commit; ou desfaça tudo com git merge --abort. O vigia sobe o Club sozinho quando a mescla acabar. Da próxima vez, mescle numa pasta separada (git worktree add): o Club segue no ar enquanto você resolve.',
       };
       // O aviso vale por 30 min e uma vez: o relatório nasce na subida que traz o Claudio’s Club de volta, e o service worker guarda a cópia do log.js de uma
       // visita anterior (ela não sabe que o usuário parou o Club depois). `Abrir` marca o aviso como visto neste navegador; um aviso visto ou velho não volta.
@@ -246,14 +271,17 @@
       const EXIT_SEEN_KEY = 'claudioExitSeen';
       const seenExit = () => { try { return localStorage.getItem(EXIT_SEEN_KEY); } catch (e) { return null; } };
       const markExitSeen = (exit) => { try { localStorage.setItem(EXIT_SEEN_KEY, exit.detectedAt); } catch (e) { /* sem armazenamento: o aviso só volta em 30 min */ } };
-      function freshExit(exit) {
+      // A mescla com conflito é o estado de agora, não uma saída passada: vale enquanto o Club está parado (o vigia apaga o aviso antes de subir), sem
+      // prazo nem "visto". Com o Club no ar, já acabou.
+      function freshExit(exit, up) {
         if (!exit || typeof exit.message !== 'string' || !exit.message) return null;
+        if (exit.cause === 'merge-conflict') return up ? null : exit;
         const at = Date.parse(exit.detectedAt);
         if (isNaN(at) || Date.now() - at > EXIT_SHOW_MS || seenExit() === exit.detectedAt) return null;
         return exit;
       }
-      function renderExit(exit) {
-        const shown = freshExit(exit);
+      function renderExit(exit, up) {
+        const shown = freshExit(exit, up);
         el('last-exit').hidden = !shown;
         if (!shown) return;
         el('last-exit-text').textContent = shown.message.charAt(0).toUpperCase() + shown.message.slice(1) + '.';
@@ -501,7 +529,7 @@
         const [st, buildOk, log] = await Promise.all([loadStatus(), buildProbe, loadLog()]);
         render(st, buildOk, up);
         renderLog(log);
-        renderExit(log && log.exit);
+        renderExit(log && log.exit, up);
         el('recheck').disabled = false;
       }
 
@@ -509,7 +537,7 @@
       // clicar Iniciar), a página fica com o motivo e um botão para abrir; sem aviso, entra direto. `opened`: o Iniciar já abriu o app numa aba nova (aberta como arquivo).
       async function enterApp(opened) {
         const log = await loadLog();
-        const exit = freshExit(log && log.exit);
+        const exit = freshExit(log && log.exit, true);
         if (!exit) {
           if (!opened) return location.replace(app);
           el('down').hidden = true;
@@ -524,7 +552,7 @@
         el('down-main').hidden = false;
         el('start-controls').hidden = true;
         el('down-title').textContent = opened ? 'Pronto: o Claudio’s Club abriu numa aba nova, já pareado. Pode fechar esta.' : 'O Claudio’s Club está no ar de novo.';
-        renderExit(exit);
+        renderExit(exit, true);
         el('open-app').hidden = opened;
         el('open-app').onclick = () => {
           markExitSeen(exit);
