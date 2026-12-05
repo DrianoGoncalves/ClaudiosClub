@@ -195,6 +195,28 @@ describe('dúvida ao revisor sem resposta: vai a quem pediu, não ao usuário', 
     expect(t.rejections![0]!.blockers.map((x) => x.id)).toEqual(['R1', 'R2']);
   });
 
+  it('quem pediu a tarefa não se indica como revisor (`other` com o próprio id): 400, na dúvida e na revisão, sem mudar reviewerId nem question.reviewerId', async () => {
+    const b = await club('other-quem-pediu-duvida');
+    const { id, q } = await doubted(b);
+    await b.svc.tick(later(FIFTY));
+    const before = await b.get(id);
+    await expect(b.svc.forwardReviewer('p', id, caller('gio-1', 'gio-1-s'), false, { action: 'other', reviewerId: 'gio-1' })).rejects.toThrow(/quem pediu a tarefa não pode ser o revisor/);
+    await expect(b.svc.forwardReviewer('p', id, null, true, { action: 'other', reviewerId: 'gio-1' })).rejects.toBeInstanceOf(TaskError); // nem pelo usuário
+    const after = await b.get(id);
+    expect(after.question).toMatchObject({ id: q.id, reviewerId: 'rev-1', managerSession: before.question!.managerSession });
+    expect(after.reviewerWait).toMatchObject({ to: 'manager' }); // a espera segue aberta
+    expect(doubtsTo(b, 'gio-1')).toEqual([]);
+    expect(after.reviewerForwards).toBeUndefined();
+
+    const c = await club('other-quem-pediu-revisao');
+    const r = await inReview(c);
+    await silent(c);
+    await expect(c.svc.forwardReviewer('p', r.id, caller('gio-1', 'gio-1-s'), false, { action: 'other', reviewerId: 'gio-1' })).rejects.toThrow(/quem pediu a tarefa não pode ser o revisor/);
+    const t = await c.get(r.id);
+    expect(t).toMatchObject({ reviewerId: 'rev-1', review: { staffId: 'rev-1', sessionId: r.review }, reviewerWait: { to: 'manager' } });
+    expect(reviewsTo(c, 'gio-1')).toEqual([]);
+  });
+
   it('o revisor que responde (mesmo tarde) fecha a espera: a dúvida é respondida uma vez e a espera sai', async () => {
     const b = await club('duvida-tardia');
     const { id, work, q, doubt } = await doubted(b);

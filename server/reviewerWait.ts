@@ -271,6 +271,8 @@ export class ReviewerWaits {
     const other = input.action === 'other' ? input.reviewerId : undefined;
     if (other !== undefined) {
       if (other === first.staffId) throw invalid('o revisor precisa ser outro funcionário, não quem faz a tarefa');
+      // Quem pediu a tarefa só encaminha: como revisor ele responderia a dúvida ou aprovaria no lugar do revisor (e fecharia o ciclo que `decider` evita).
+      if (other === first.requestedBy) throw invalid('quem pediu a tarefa não pode ser o revisor: ele só encaminha, não responde nem aprova no lugar do revisor');
       if (other === current) throw invalid('esse já é o revisor: use `again` para devolver a ele');
       if (!(await this.host.profile(projectId, other))) throw invalid('revisor não encontrado neste projeto');
     }

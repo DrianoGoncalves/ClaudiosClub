@@ -1014,7 +1014,7 @@ export class TaskService {
     for (const projectId of await this.deps.projectIds()) {
       const mine = (await this.list(projectId)) ?? [];
       // Sem a posse do projeto não há o que restaurar: o override vive na memória de quem manda nas conversas, e a troca não é daqui.
-      if (!mine.some((t) => t.fallback || t.review?.ranOn) || !(await this.owns(projectId))) continue;
+      if (!mine.some((t) => t.fallback || t.review?.ranOn || t.question?.ranOn) || !(await this.owns(projectId))) continue;
       for (const t of mine) {
         // A revisão que abriu no Claude no lugar do Codex (`review.ranOn`) e ainda espera o veredito: a conversa é do Claude (o transcript não abre no Codex, ligado ou não), e o override vive só na
         // memória; sem ele o re-pedido do veredito cairia no motor da ficha. Vale com o Codex de volta ligado.
