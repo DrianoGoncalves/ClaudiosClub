@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { RELATED_MAX_CHARS, scopedTestCommand } from '../server/taskCode';
 import { tempDirs } from './support/tmp';
 
-// Testes da entrega e da mescla em camadas: só os ligados aos arquivos mudados (vitest related, 2 processos); a suíte inteira fica no CI do PR (SPEC "Desempenho" 9).
+// Testes da entrega e da mescla em camadas: só os testes diretos dos arquivos mudados (vitest run; sem nenhum, vitest related; 2 processos); a suíte inteira fica no CI do PR (SPEC "Desempenho" 9).
 
 const tmp = tempDirs();
 afterEach(() => {
@@ -24,9 +24,50 @@ const vitestPkg = { scripts: { test: 'vitest run' }, devDependencies: { vitest: 
 const code = { 'server/a.ts': 'export const a = 1;\n', 'tests/a.test.ts': '' };
 
 describe('scopedTestCommand', () => {
-  it('vitest com a lista: só os relacionados, sem repetir arquivo, barras normalizadas e no máximo 2 processos', async () => {
+  it('código com teste na própria lista: vitest run só dele, sem repetir arquivo, barras normalizadas e no máximo 2 processos', async () => {
     const dir = await project(vitestPkg, code);
-    expect(await scopedTestCommand(dir, ['server\\a.ts', 'tests/a.test.ts', 'server/a.ts'])).toBe('npx vitest related server/a.ts tests/a.test.ts --run --passWithNoTests --maxWorkers=2');
+    expect(await scopedTestCommand(dir, ['server\\a.ts', 'tests/a.test.ts', 'server/a.ts'])).toBe('npx vitest run tests/a.test.ts --passWithNoTests --maxWorkers=2');
+  });
+
+  it('código: só os testes diretos (os da lista que existem + os de tests/ que citam o nome), sem repetir e ordenados; nunca o related do grafo', async () => {
+    const dir = await project(vitestPkg, {
+      ...code,
+      'server/nucleo.ts': 'export const n = 1;\n',
+      'tests/z.test.ts': "// cobre nucleo.ts\n",
+      'tests/sub/b.test.ts': "import '../../server/a';\n// a.ts\n",
+      'tests/outro.test.ts': 'nada\n',
+    });
+    expect(await scopedTestCommand(dir, ['server/nucleo.ts'])).toBe('npx vitest run tests/z.test.ts --passWithNoTests --maxWorkers=2');
+    expect(await scopedTestCommand(dir, ['server/nucleo.ts', 'server/a.ts', 'tests/z.test.ts', 'tests/apagado.test.ts'])).toBe(
+      'npx vitest run tests/sub/b.test.ts tests/z.test.ts --passWithNoTests --maxWorkers=2',
+    );
+  });
+
+  it('código importado sem a extensão (`from "../server/tarefas"`) também é teste direto; nome parecido não é', async () => {
+    const dir = await project(vitestPkg, {
+      'server/tarefas.ts': 'export const t = 1;\n',
+      'tests/t.test.ts': "import { t } from '../server/tarefas';\n",
+      'tests/js.test.ts': 'import { t } from "../server/tarefas.js";\n',
+      'tests/outro.test.ts': "import { x } from '../server/tarefasExtra';\n",
+    });
+    expect(await scopedTestCommand(dir, ['server/tarefas.ts'])).toBe('npx vitest run tests/js.test.ts tests/t.test.ts --passWithNoTests --maxWorkers=2');
+  });
+
+  it('código sem nenhum teste direto: o vitest related de antes (nunca fica sem rodar nada)', async () => {
+    const dir = await project(vitestPkg, { ...code, 'tests/outro.test.ts': 'nada\n' });
+    expect(await scopedTestCommand(dir, ['server/a.ts'])).toBe('npx vitest related server/a.ts --run --passWithNoTests --maxWorkers=2');
+  });
+
+  it('código com teste citante de nome que não vai na linha de comando: a suíte inteira', async () => {
+    const dir = await project(vitestPkg, { ...code, 'tests/meu teste.test.ts': "'a.ts'\n" });
+    expect(await scopedTestCommand(dir, ['server/a.ts'])).toBe('npm test');
+  });
+
+  it('código com teste direto, mas configuração junto ou MYCO_FULL_TESTS=1: a suíte inteira', async () => {
+    const dir = await project(vitestPkg, { ...code, 'tests/b.test.ts': "'a.ts'\n" });
+    expect(await scopedTestCommand(dir, ['server/a.ts', 'vitest.config.ts'])).toBe('npm test');
+    process.env.MYCO_FULL_TESTS = '1';
+    expect(await scopedTestCommand(dir, ['server/a.ts'])).toBe('npm test');
   });
 
   it('mudança na configuração (dependências, tsconfig, config do vitest, .env): a suíte inteira', async () => {
