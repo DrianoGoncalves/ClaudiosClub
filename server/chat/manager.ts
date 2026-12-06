@@ -48,6 +48,7 @@ import { InboxState } from '../inboxState';
 import { isAlive, killTree, type ChatRegistry } from './registry';
 import { confirmProcess, startedBeforeBoot, type ProcLister } from '../procIdentity';
 import { CONTINUE_TEXT, type AutoContinue, type AutoContinueEvent, type CancelBy, type Pending, type RetryInfo } from './autoContinue';
+import { causeKnown, causeLabel, causeLogLine } from './exitCause';
 import { attemptsAllowed, backoffMs, classifyTurnError, errorLine, isAuthFailure, retryField, retryNotice, TurnRetryLedger, type Transient, type TurnEnd, type TurnError } from './turnRetry';
 import { limitNotice, MAX_LIMIT_HITS, resumePlan, type LimitHit, type ResumePlan } from './usageLimit';
 import { codexLimitHit } from '../codexUsage';
@@ -2126,6 +2127,8 @@ export class ChatManager {
       void retries.cancel(sessionId, 'resume').catch(() => {});
       return;
     }
+    // Uma linha por queda do processo, qualquer que seja a decisão que vem depois (retomar, segurar ou nada): é a única que traz a causa inteira.
+    if (end.kind === 'lost') this.log(causeLogLine(sessionId, engine, end.error.exit));
     // Só conversa de funcionário: a sem ficha é sua, e é você quem decide continuar.
     if (!staffId) return;
     // Login recusado ou expirado (o sinal estruturado do motor, ver `isAuthFailure`): tentar de novo não adianta e não gasta o orçamento da retomada (`retryLedger.take` nem é chamado).
@@ -2170,7 +2173,9 @@ export class ChatManager {
       if (end.background.length) return;
     }
     const kind: RetryInfo['kind'] = transient ? 'transient' : 'unknown';
-    const label = transient?.label ?? 'o processo caiu sem aviso';
+    // Queda do processo: o rótulo diz a causa quando o processo deixou dado (sinal, código de erro, stderr); sem nenhum, é o de sempre.
+    const cause = end.kind === 'lost' && causeKnown(end.error.exit) ? end.error.exit : undefined;
+    const label = transient?.label ?? causeLabel(cause);
     // Efeito externo incerto: uma ação que mexe fora do projeto ficou pela metade, ou algo em segundo plano morreu junto e o transcript não o
     // mostra só no projeto (agent ou comando que só edita/testa não conta). Retomar poderia repetir a ação.
     const cut = await this.cutOf(projectId, sessionId, end.items, end.awaitingAnswer, end.background, engine).catch(() => 'uma ação que não deu para conferir');
@@ -2188,7 +2193,7 @@ export class ChatManager {
       return;
     }
     const budget = this.retryLedger.take(sessionId, this.now());
-    const info: RetryInfo = { turnId: budget.turnId, attempt: budget.attempts, max: attemptsAllowed(kind), kind, error: label };
+    const info: RetryInfo = { turnId: budget.turnId, attempt: budget.attempts, max: attemptsAllowed(kind), kind, error: label, ...(cause && { cause }) };
     const pending: Pending = { projectId, sessionId, staffId, at, resetsAt: at, text: RETRY_TEXT, retry: info, ...(engine === 'codex' && { engine }) };
     if (!(await retriesOn.schedule(pending))) return;
     if (voided()) {

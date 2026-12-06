@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import type { BackgroundTask, ChatItem, TurnRetryNotice } from '../../shared/model';
 import { writeAtomic } from '../staff/store';
 import type { RetryInfo } from './autoContinue';
+import type { ExitCause } from './exitCause';
 import { wakeClock } from './wake';
 
 // Retomada automática de um turno que caiu por causa passageira (API sobrecarregada, 5xx, limite de taxa, falha de conexão) ou
@@ -26,6 +27,8 @@ export interface TurnError {
   text: string;
   status?: number | null;
   kind?: string | null;
+  /** Só na queda do processo (`lost`): como ele saiu (código, sinal, stderr sem segredo, duração do turno). */
+  exit?: ExitCause;
 }
 
 /** O que o processo sabe no instante em que o turno acaba, lido antes de limpar o estado (a decisão é assíncrona). */
