@@ -1,4 +1,5 @@
 import type { InboxItem, TaskQuestion } from '../../../shared/model';
+import type { WithAsk } from '../../../shared/inboxAsk';
 import { canAnswer } from '../tasks/doubtAnswer';
 import { questionOf } from './taskAlerts';
 
@@ -25,7 +26,7 @@ export function doubtOf(item: Pick<InboxItem, 'kind' | 'question'>): TaskQuestio
  * O pedido de permissão que a caixa aprova ou nega: o id que a rota espera (o do cartão sem o `p:`). Fica de fora a pergunta com opções
  * (`ask`): aprovar sem as respostas vale "não respondeu", então ela só abre a conversa. O plano é outro tipo de item.
  */
-export function permissionRequestOf(item: Pick<InboxItem, 'kind' | 'itemId' | 'ask'>): string | null {
+export function permissionRequestOf(item: Pick<InboxItem, 'kind' | 'itemId'> & WithAsk): string | null {
   if (item.kind !== 'permission' || item.ask || !item.itemId?.startsWith('p:')) return null;
   return item.itemId.slice(2) || null;
 }

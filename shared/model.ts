@@ -2864,8 +2864,6 @@ export interface InboxItem {
   itemId?: string;
   /** Pergunta detectada no texto da resposta: o cliente acha o trecho dentro do balão (ou nos últimos balões, sem `itemId`). */
   quote?: string;
-  /** Permissão que é pergunta com opções (AskUserQuestion): aprovar sem as respostas vale "não respondeu", então a caixa não a decide, só abre a conversa. */
-  ask?: true;
   /** Segredo no chat: o cliente monta a frase no idioma da página (sem isso, vale `summary`, em pt-BR). Nunca traz o valor. */
   secret?: {
     kind: SecretKind;

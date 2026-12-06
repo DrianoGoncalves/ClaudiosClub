@@ -6,6 +6,7 @@ import { doubtOf, permissionRequestOf } from '../client/src/inbox/inlineAction';
 import { InboxMenu } from '../client/src/inbox/InboxMenu';
 import { PermissionDecide } from '../client/src/inbox/PermissionDecide';
 import { permissionInboxItem } from '../server/inboxItems';
+import type { WithAsk } from '../shared/inboxAsk';
 import type { ChatItem, InboxItem } from '../shared/model';
 
 afterEach(() => {
@@ -27,7 +28,7 @@ const doubt = (over: Partial<NonNullable<InboxItem['question']>> = {}): InboxIte
   summary: '“Tela nova” tem uma dúvida esperando você',
   question: { taskId: 't-aaaaaa', taskTitle: 'Tela nova', questionId: 'q-1', source: 'text', text: 'Qual banco uso?\n<img src=x onerror=alert(1)>', escalatedAt: AT, ...over },
 });
-const perm = (over: Partial<InboxItem> = {}): InboxItem => ({ ...base, id: 'perm:p:r1', kind: 'permission', summary: 'Bash npm test', itemId: 'p:r1', ...over });
+const perm = (over: Partial<InboxItem> & WithAsk = {}): InboxItem & WithAsk => ({ ...base, id: 'perm:p:r1', kind: 'permission', summary: 'Bash npm test', itemId: 'p:r1', ...over });
 const menu = (items: InboxItem[]) =>
   html(createElement(InboxMenu, { inbox: { items, notify: false, canNotify: false, setNotify: async () => {}, dismiss: async () => {}, refresh: async () => {} }, titleOf: new Map(), onOpen: noop, initialOpen: true }));
 

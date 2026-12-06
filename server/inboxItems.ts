@@ -1,3 +1,4 @@
+import type { WithAsk } from '../shared/inboxAsk';
 import type { ChatItem, InboxItem, SecretHint, SecretKind, SecretReason, SecretSource, SecretVerdict } from '../shared/model';
 import { leftText } from './autoCommit';
 import { secretFile } from './chat/codeEdits';
@@ -15,7 +16,7 @@ import type { CommitAlert, FollowUpAlert, NotStartedTask, OwnAlert, StuckDepende
 export type Place = Pick<InboxItem, 'projectId' | 'projectName' | 'sessionId' | 'staffId' | 'name'>;
 
 /** Pedido de permissão (ou plano, ou pergunta com opções) sem resposta: o alvo é o cartão dele na lista. */
-export function permissionInboxItem(p: Extract<ChatItem, { kind: 'permission' }>, w: Place): InboxItem {
+export function permissionInboxItem(p: Extract<ChatItem, { kind: 'permission' }>, w: Place): InboxItem & WithAsk {
   const plan = p.plan !== undefined;
   return {
     id: `perm:${p.id}`,
