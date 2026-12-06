@@ -1777,6 +1777,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <ul>
         <li>Quando a conversa de um funcionário cai por uma <b>falha passageira</b> (API sobrecarregada, erro 5xx, limite de taxa, queda de conexão), ou o processo cai no meio do turno, o Club <b>retoma sozinho</b>. A conversa sem ficha (<b>Freela</b>) fica de fora: é sua.</li>
         <li>Espera <b>30 s, 2 min e 8 min</b> (com variação de até 20%) e faz até <b>3 tentativas</b> por turno (1, quando o processo caiu sem causa conhecida). A mensagem pede para conferir o que já foi feito antes de seguir.</li>
+        <li>No <b>Codex</b>, se o primeiro turno caiu antes de a conversa ser gravada, a retomada (esta, o “continue” do limite e a do reinício) leva junto o <b>pedido original</b>: o funcionário não volta numa conversa vazia perguntando qual é a tarefa.</li>
         <li>O aviso mostra a tentativa e a contagem até a hora, por segundo, na hora do seu navegador. Para <b>cancelar</b>, mande uma mensagem na conversa.</li>
         <li>Para desligar: <b class="ui">Configurações</b> → <b class="ui">Conversa</b> → <b class="ui">Retomar sozinho quando a conversa cair por falha passageira</b> (nível <b>Avançado</b>; padrão ligado). Desligado, a conversa fica parada até você mandar mensagem.</li>
       </ul>
