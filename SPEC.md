@@ -23,6 +23,8 @@ Permite memória compartilhada entre motores de LLM e reutilização por funcion
 Organiza tasks em filas de dev por funcionário
 CI/CD automatizado
 Otimização de consumo de tokens
+Possibilita projetos diversos, em várias frentes, moldando fichas dos funcionários
+linux & windows platform
 
 ## Fora do escopo
 
@@ -43,6 +45,33 @@ Ex.: dados sensíveis só no servidor; dependência nova só com aprovação.
 Dados sensíveis apenas em .env com gitignore garantido
 Não usar dependencias pagas sem permissão explicita.
 Pedir autorização informando bonus e onus antes de instalar alguma dependencia nova
+Quando uma doc conflitar com pedido, deve questionar o usuario e registrar a decisão.
+
+
+## Automação
+
+<!--
+O que a equipe faz sozinha e o que sempre espera o dono.
+O que não estiver em "Pode sozinho" nem for claramente parte dele: pergunte antes.
+-->
+
+Pode sozinho (desde que o pedido esteja claro; pedido vago → perguntas de contexto antes de começar, nunca supor):
+- criar, ordenar e passar tarefas entre funcionários; planejar e aprovar plano de tarefa que ele mesmo pediu
+- editar código e docs do repositório, rodar tsc, testes e build local
+- revisar, reprovar, devolver ajustes, aprovar e juntar o card na branch de trabalho quando provas, revisor e mescla estão verdes
+- commit local, push e PR em branch que não é `main`/`master`
+- registrar follow-up (quem decide se vira card segue a regra do follow-up)
+- gravar em "Lições da revisão" a regra que saiu de um 🔴, como o pedido de revisão orienta (única exceção à trava do guia abaixo)
+
+Nunca sozinho (pede ao dono, com bônus e ônus, e espera):
+- mesclar na `main`, publicar versão (tag, release) e qualquer deploy
+- `push --force`, reescrever histórico, apagar branch remota
+- instalar, trocar ou remover dependência
+- apagar dados, o quadro, conversas ou a memória de outro funcionário
+- ler, mover ou gravar segredos (`.env*`, chaves, `undefined/secrets/`)
+- gasto pago, publicidade ou serviço externo novo
+- mudar este guia (`SPEC.md`) fora de "Lições da revisão": propõe, o dono decide
+- reiniciar ou atualizar o Claudio's Club
 
 
 ## Glossário
@@ -63,13 +92,16 @@ Ex.: 2026-11-06: SQLite, porque o cliente não tem servidor de banco.
 - 2026-11-25: projeto sigiloso usa funcionário exclusivo, mas isso é só recomendação e nada bloqueia. Trazer um funcionário existente avisa que a memória pessoal vai junto. A responsabilidade de reaproveitar o funcionário depois é do usuário.
 - 2026-11-25: estilo de comunicação trata do jeito de escrever no chat, e roteiro trata do jeito de trabalhar. "Ponytail" (código mínimo, inspirado em github.com/DietrichGebert/ponytail, MIT) é roteiro, com texto próprio e não o plugin original, porque assim vale igual no Claude e no Codex e não depende de terceiro. Atalho com limite conhecido leva o marcador `ponytail:` no comentário.
 - 2026-11-26: plataforma é desktop-first, com i18n em pt-br prioritário. O layout é pensado para desktop; o celular segue utilizável (responsivo), e a prova a 360 px só é exigida quando o critério de pronto pedir.
-- 
+- 2026-12-03: o fluxo roda sem intervenção do dono no que a seção "Automação" diz "Pode sozinho"; o que ela lista em "Nunca sozinho", ou não deixa claro, espera o dono. O histórico do card não é vetorizado: cada etapa deve gravar um resumo estruturado (decisão, motivo, itens reprovados) e o detalhe fica disponível sob demanda (a implementar: t-12e11e, t-4ce360, t-61ced7), porque o histórico de um card é pequeno e ordenado, e busca por semelhança perderia a ordem e exigiria modelo de embedding (dependência e carga na máquina).
+- 2026-12-03: prioridade entre projetos por peso (alta, média, baixa), que divide as vagas de conversa, a fila de testes e a cota dos motores; projeto baixo que espera demais sobe de nível (envelhecimento) e o dono pode marcar um card como urgente, que passa à frente. Nada interrompe um turno em andamento, e o esforço segue o peso do card, não o do projeto. Ainda não implementado (hoje só há prioridade por mensagem): o card entra depois que a parada de card com motivo e a integração visível do código fecharem.
 
 ## Dúvidas em aberto
 
 <!--
 O que ainda não foi decidido. Quando resolver, passe para Decisões.
 -->
+
+- 2026-12-03: ideias para depois, ainda sem card: permissão por funcionário (arquivos, comandos, MCP, servidores) com revisão forte em autenticação, banco e deploy, e cuidado com prompt injection de página ou issue; limite de carga da máquina inteira (testes, builds, conversas); matriz de paridade Claude × Codex com troca automática no limite de uso; backup e restauração do quadro pela tela; reprovação repetida vira proposta de lição para o dono aprovar; projeto novo em minutos (modelo de equipe, assistente do guia, Linux).
 
 ## Lições da revisão
 
@@ -82,10 +114,10 @@ Ex.: 2026-11-06: toda rota que grava confere o cabeçalho x-myco.
 - 2026-11-20: `.myco/` está no `.gitignore`, então o revisor que lê pelo diff não vê os prints: na entrega liste o caminho absoluto de cada print com a hora de gravação e, na rodada de ajuste, regrave-os depois da última edição do CSS.
 - 2026-11-20: quando a tela tiver versão celular, nela a ação de decisão do dono (rodapé fixo, Aprovar, Responder) nunca some com o foco em campo ou o teclado aberto; o corpo é que encolhe e rola. "Com o teclado aberto" se prova no navegador nos dois modelos (layout que encolhe: viewport baixo; teclado que só cobre: `visualViewport` reduzido), não só com regra de CSS; no segundo o rodapé precisa seguir `visualViewport` (`client/src/tasks/useKeyboardInset.ts`).
 - 2026-11-20 (ampliada 2026-11-21): toda entrega que edita código traz a saída de `npx tsc --noEmit` e a contagem dos testes do tema, mesmo quando o pedido veio pela conversa e não por card; print de tela só vale se for posterior ao último mtime de `client/src/styles.css` (arquivo compartilhado, outras tarefas regravam).
-- 2026-11-20: teste que simula "parada resolvida" (`stuckState`, caixa, selos derivados) parte de um estado resolvido de verdade (revisão aberta, veredito, resposta dada), não de tirar só o campo que causou a parada: `stuckState` ganha regras novas e o fixture fica vermelho (conferir o teste do tema no `tasks.ts` sujo de hoje, não só o do dia).
+- 2026-11-20 (ampliada em 2026-11-26): teste que simula "parada resolvida" (`stuckState`, caixa, selos derivados) parte de um estado resolvido de verdade (revisão aberta, veredito, resposta dada), não de tirar só o campo que causou a parada. Trava de retomada preserva Cancelar e Pronto quando autorizados. Teste as duas decisões com o card já parado.
 - 2026-11-25 (substitui a de 21/11): card com cópia (worktree do card ou do funcionário) edita TUDO nela, `docs/uso/` e `client/public/manual.html` inclusive, e nunca aplica à mão na pasta principal: a revisão lê a cópia (`codeAt`) e o Club junta na aprovação; documentação aplicada na principal suja o checkout e trava a mescla automática. Só quem trabalha SEM cópia (opção desligada, sem git, card automático, card já começado no principal) edita a principal, e aí o diff dela é o que a revisão lê.
-- 2026-11-21: critério "o botão X faz Y" se prova acionando o handler (onClick/onSubmit) e conferindo a chamada que sai (rota e corpo), não só o HTML renderizado; sem jsdom, use o despachante de hooks mínimo de `tests/followUpDecideFlow.test.ts`.
-- 2026-11-21: botões de ação fora do `ActionBar` (formulário, balão, caixa) seguem a mesma ordem: secundárias primeiro, a primária por último no DOM; quando a tela tiver versão celular, nela a primária ocupa a largura inteira, embaixo (confira em cada estado: fechado e aberto).
+- 2026-11-21: critério "o botão X faz Y" se prova acionando o handler (onClick/onSubmit) e conferindo a chamada que sai (rota e corpo), não só o HTML renderizado; sem jsdom, use o despachante de hooks mínimo de `tests/followUpDecideFlow.test.ts`. Botões de ação fora do `ActionBar` seguem a mesma ordem (secundárias primeiro, a primária por último no DOM; na versão celular a primária ocupa a largura, embaixo), conferida em cada estado (fechado e aberto).
+- 2026-11-28: diálogo novo aberto sobre tela que já escuta Esc no `document` (quadro, detalhe) entra no guarda desse listener e nas dependências do efeito; senão um Esc fecha os dois. Regra pura em `client/src/tasks/boardEscape.ts`, testada com o diálogo aberto.
 - 2026-11-21: regra de token de CSS (fonte, cor, espaçamento) cobre também o shorthand (`font: 700 9px`); varra e teste todas as formas, não só a declaração isolada (`font-size:`).
 - 2026-11-24: passo do `tick` que decide pelo quadro e só depois lê o git/rede (ex.: `autoLeft` → `redoDone` em modo `auto`) tem de gravar a tentativa em TODA saída que chega à leitura cara e não faz nada (sem mudança, já no HEAD, erro); recusa "comum" que não grava deixa o candidato verdadeiro e o tick repete a leitura a cada volta. O teste conta as chamadas da leitura (`vi.mock` com `vi.fn(original)`) em ticks seguidos.
 - 2026-11-24: todo caminho que leva um card a "pronto" (coluna pelo dono ou API, aprovação do revisor, mescla automática) tem de passar pela junção do código quando ele está numa worktree, e a junção que não pode rodar deixa o card fora de "pronto" COM o motivo e tenta de novo sozinha (`approveCardByOwner`/`mergeOne` em `server/tasks.ts`); entregar só o caminho que dá 409 reabre o caso de 23/11 (card Finalizado com commit fora do principal). Entrega de função com critério de aceite numerado leva um teste com git real por item, no mesmo commit.
@@ -93,8 +125,17 @@ Ex.: 2026-11-06: toda rota que grava confere o cabeçalho x-myco.
 - 2026-11-25: na entrega, a prova (a linha do `tsc`, os arquivos de teste com a contagem de cada um) vai na própria linha do critério, nunca "ver item N abaixo": quem revisa vê só o começo do texto e o resto sai cortado, e critério sem prova visível reprova. Teste que falhou por tempo esgotado sob carga entra na entrega com o motivo e a rodada isolada que passou.
 - 2026-11-25: critério de print "A e B lado a lado ou em sequência" pede UMA imagem com os dois, não um arquivo por coluna; no quadro a 360 px as colunas rolam na horizontal, então no harness de print empilhe as colunas por CSS (diga na entrega que o empilhamento é só do print).
 - 2026-11-23: ao mudar o que toda conversa recebe por padrão (mcp.json, `--allowedTools`, ficha), rode TODOS os testes que leem `mcp.json`/`chatSpawn`/`prepareRun` (`grep` em `tests/`), não só os que citam a função alterada: o `codexConsultor.test.ts` esperava "sem MCP = null" e ficou velho.
+- 2026-12-02: todo caminho que abre conversa em outro motor (troca automática, envio que muda de motor) confere a trava de consumo do motor de destino, não só a do override da conversa: a rota checa só o motor do override, então o que cai fora dele (Claude barrado numa conversa trocada para o Codex) passa pela conferência própria do caminho (`checkUsage` em `server/directFallback.ts`).
+
+- 2026-11-26: rodada de testes (`runTests`) só é julgada pelo resumo do vitest quando o resumo é o fim do comando: uma chamada só do vitest, por LISTA DE PERMISSÃO (`vitest`/`npx vitest`/`.bin/vitest`, ou `npm test` cujo script é só `vitest …`; pnpm, yarn, make, `node script` e o resto ficam de fora), sem `&&`/`||`/`;`/`|` nem `pre`/`post`, e nenhuma saída depois da linha `Duration` (fora os avisos de fechamento do próprio vitest); encadeado, `posttest` ou segunda rodada ficam como antes (`singleVitestRun`, `TestScan.greenSummary`). Atalho que aprova pelo que já foi impresso precisa de teste com a etapa seguinte viva e em silêncio.
 
 - 2026-11-25: classificar mensagem por origem (quem enviou), nunca só pelo texto: o que decide o balão (usuário × plataforma) é uma marca posta pelo servidor (`[MyCo]`, `platformTaskText` em `server/chat/items.ts`), e o mesmo texto digitado pelo usuário tem que seguir como dele (teste com os dois casos).
+- 2026-11-27: no Windows, PID não identifica processo: o `ParentProcessId` aponta para o PID do pai mesmo depois que ele morre, e esse PID pode ser reutilizado. Antes de matar um processo achado pela lista (filho, neto, raiz registrada), conferir a data de criação: o filho nasceu depois do pai, e a raiz é a mesma (data igual). Sem a data, não mata.
+
+- 2026-11-25: classificar mensagem por origem (quem enviou), nunca só pelo texto: o que decide o balão (usuário × plataforma) é uma marca posta pelo servidor (`[MyCo]`, `platformTaskText` em `server/chat/items.ts`), e o mesmo texto digitado pelo usuário tem que seguir como dele (teste com os dois casos).
+- 2026-11-27: trava de dono (posse de projeto, `server/projectOwner.ts`) nunca deixa "quem chegar primeiro" registrar o que ainda não tem dono: o ambiente de teste roda o mesmo código e chega antes; só a casa padrão (`~/.myco`) registra, e a prova cobre a ordem teste → principal, não só principal → teste.
+- 2026-11-27: o que a tela diz sobre um estado (servidor reiniciando × parou) sai da mesma fonte (`client/src/serverStatus.ts`) em todo lugar: aviso, erros das ações e modais; teste com o limite vencido, não só o aviso.
+- 2026-11-27: aviso que explica um estado ("por que parou") se prova no fluxo inteiro do usuário: onde nasce, em que tela aparece naquele momento (a subida que o produz é a que redireciona) e quando some (parada de propósito, cópia velha em cache); teste a página rodando (`tests/startPageExit.test.ts`), não só o texto renderizado.
 
 ## Desempenho: regras que não podem voltar atrás
 
@@ -181,3 +222,17 @@ nessas áreas confere a regra antes de entregar; mudar uma delas pede medição 
 - Conversa fechando (`isClosing`: o processo ainda não saiu) não recebe nada: quem vai mandar espera sair e reabre. Duas aberturas da mesma conversa ao mesmo tempo dividem um processo só (`ChatManager.opening`).
 
 *Por quê:* cada conversa aberta segura o Claude Code (~580 MB) até 15 min depois do último turno. Em 25/11/2026, 7 conversas abertas (4 paradas) numa máquina de 8 GB: 16,6 GB em uso, disco 0% ocioso e até 4 mil páginas por segundo no HDD.
+
+### 11. Quem o sistema mata quando falta memória (Linux, systemd do usuário)
+
+- O Club nunca roda como um bloco só. O `systemd-oomd` mata a **folha de cgroup** mais pesada de `app.slice` (pressão de memória acima de 50% por 20 s); se vigia, servidor e conversas dividem um escopo, ele mata os três de uma vez e ninguém religa. Por isso, no Linux com systemd do usuário (`server/scopeCommand.ts`): o **vigia** (`scripts/daemon.ts`) roda no próprio escopo `app-claudios-<hora>` com `ManagedOOMPreference=omit` e `OOMPolicy=continue`; o **servidor** no dele (`app-claudios-server-<hora>`, `avoid`); cada **conversa do Claude** no dela (`app-claudios-chat-<casa>-<hora>-<sessão>`, `--scope`: mesmo PID, mesmo grupo de processos, `killTree` segue valendo). O vigia se põe no escopo sozinho quando não está num (login automático, `npm run daemon`).
+- **Consequência aceita:** com o Club dividido, o sistema pode escolher outro programa do usuário (o navegador, por exemplo) em vez do Club quando a memória acaba. Isso não bloqueia nada e não é bug. O `omit` só vale para pressão de memória: para kill por swap o oomd só respeita o marcador em cgroup de root, então o vigia e o servidor não ficam imunes (são pequenos e raramente são o maior uso de swap). O Codex abre um processo por mensagem e fica no escopo do servidor.
+- O escopo da conversa **nunca** impede a conversa de abrir: liga só com `MYCO_CONV_SCOPE=1` (o vigia põe quando ele mesmo está num escopo; `MYCO_SCOPES=0` desliga tudo) e depois de uma sonda bem-sucedida (a cada 5 min, `ScopeSupport`). `systemd-run` ausente (ENOENT), saída antes do claude (sem a linha "Running as unit" no stderr) ou sem confirmação em 10 s: a conversa abre de novo, na hora, sem escopo, a escrita que ficou sem o claude é refeita, a sonda desliga até a próxima e o `onRelaunch` atualiza o pid do registro de órfãos. O servidor do vigia segue a mesma regra (sobe de novo sem escopo).
+- Servidor que morre sem fechar as conversas deixa escopos vivos e sem dono: o `claude` seguiria o turno por conta própria e a retomada abriria outro na mesma sessão (dois processos no mesmo jsonl). Por isso **antes de retomar qualquer conversa** o boot encerra os `app-claudios-chat-<casa>-*` lançados antes dele (`beforeResume` em `bootResume`: SIGTERM, 5 s, SIGKILL); Parar, Reiniciar, sinal de término e `daily stop` encerram os que sobrarem (só quem ficou com a porta, e o `daily stop` só com o vigia de fato parado). A etiqueta da casa (`homeTag(MYCO_HOME)`) impede uma instância de teste de encerrar as conversas da real.
+- **Saída anterior não limpa nunca é silêncio.** O vigia grava `run/daemon.session.json` ao subir e a cada 30 s (arquivo temporário + rename, sem fsync: é sinal de vida, não o quadro) e só uma parada de verdade o marca `clean` (laço do vigia terminado, ou `daily stop`, que cobre o `taskkill /F` do Windows). Na subida seguinte, `diagnoseExit` (`server/exitReason.ts`) lê o marcador antes de sobrescrevê-lo: `oom` (o journal do usuário tem o kill do escopo, com a hora), `memory-low` (RAM livre < 8% ou pressão de memória ≥ 30% no último sinal: "provavelmente"), `reboot` (o computador ligou depois do último sinal: só log) ou `unknown`. O motivo vai ao log e a `run/last-exit.json`; o vigia espera o diagnóstico (até 3 s) **antes** de subir o servidor, para o relatório existir quando o Club passar a responder. O `/log.js` o entrega na página de início (`exit` no `window.claudioLog`).
+- **Ciclo de vida do aviso "Por que parou" (nasce → aparece → some).** Nasce na subida seguinte, não antes: com o Club parado não há relatório novo. Aparece **quando o Club volta**: a página de início, ao ver o servidor responder (depois do Iniciar), não redireciona se há aviso recente e não visto; fica com o motivo e o botão "Abrir o Claudio’s Club" (`enterApp` em `scripts/start.html`). Vale por 30 min e uma vez por navegador (`localStorage.claudioExitSeen`, marcado no Abrir): o service worker guarda a cópia do `log.js` de uma visita anterior, que não sabe que o usuário parou o Club depois, e sem essas duas travas ela mostraria um aviso velho. Some quando o Club é parado **de propósito**: o fim do laço do vigia (`beat(true)` + `saveLastExit(null)`, **antes** de `log('parado')`, que regrava o `scripts/log.js`) e o `daily stop` (`markCleanStop`) apagam `last-exit.json`; o `/log.js` e o snapshot passam a vir com `exit: null`. Reiniciar pelo botão (só o servidor) não o apaga; 24 h é o teto do arquivo.
+- **Implantação:** o botão Reiniciar recarrega o servidor, não o vigia; o `execve` para o escopo e a gravação do marcador são do vigia novo. A divisão em escopos só vale depois de **Parar e Iniciar** (ou reiniciar o computador). Vai na nota da versão e em `docs/uso/01-comecando.md`.
+- Com escopo, o stderr do servidor é um pipe para o vigia: o servidor ignora o erro de `process.stderr` (EPIPE se o vigia morrer), senão cairia em vez de seguir no ar como antes.
+- Teste do comportamento real em cópia isolada (`MYCO_HOME` e porta próprios), a partir de um `git worktree` fora da pasta de trabalho compartilhada: o vigia real sobe de `dist/daemon.mjs`, `dist/server.mjs` e `scripts/log.js` dela ao reiniciar (e o oomd pode forçar esse reinício a qualquer hora), então ninguém reconstrói esses arquivos por ali.
+
+*Por quê:* em 27/11/2026, às 09:25:09, numa máquina de 3,8 GB, o oomd marcou o `app-claudios-<n>.scope` (1,6 GB, pressão Avg10 72,95) e matou 234 processos de uma vez. O `server.log` não registrou nada (o último registro era das 08:56; o seguinte, o clique em Iniciar às 09:39) e a aba do navegador ficou em "reiniciando" com o app desligado.

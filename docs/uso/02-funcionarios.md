@@ -20,14 +20,14 @@ Fontes: `client/src/staff/HireForm.tsx`, `AgentForm.tsx`, `agentRoles.ts`, `Play
 
 ### No nível simples
 
-- Escolha o cargo nos botões. Já vem marcado o cargo padrão, se houver; senão, o Orquestrador(a).
+- O cargo escolhido aparece num card (nome, missão, modelo e a marca **padrão**). Já vem escolhido o cargo padrão, se houver; senão, o Orquestrador(a). **Trocar cargo** abre a tela cheia de cargos, com os mesmos cards e filtros de **Ver cargos** mas só para escolher (sem editar nada): toque no card para aplicar o cargo e voltar ao formulário, com o que você já digitou; **Voltar** ou Esc fecham sem trocar.
 - Preencha **Nome\*** e, se quiser, **Retrato**. Clique em **Contratar**.
 - Ele nasce sem MCPs. Para os outros campos, clique em **Mostrar todos os campos**.
 - A conversa abre vazia. A primeira tarefa você manda pelo chat (ver `03-chat.md`).
 
 ## Cargos prontos
 
-Um cargo é um modelo de ficha: preenche o formulário, e cada campo continua editável naquele funcionário. Para mudar o modelo de um cargo, vá em **Configurações** → **Cargos** (**Cargos para contratar**): **editar**, **padrão** (o que já vem marcado ao contratar), **tirar** ou **voltar ao original**, e **Novo cargo**. Salve com **Salvar cargo**. A mudança vale para os próximos contratados.
+Um cargo é um modelo de ficha: preenche o formulário, e cada campo continua editável naquele funcionário. Para mudar o modelo de um cargo, vá em **Configurações** → **Cargos** (**Cargos para contratar**): ali ficam o cargo padrão e o botão **Ver cargos**, que abre uma tela cheia com um card por cargo (nome, missão, modelo e se é pronto, editado ou seu). Use os filtros do topo (**Todos**, os nichos como **Fábrica de software**, **Sites e landing pages**, **E-commerce**, **Produto com IA**, **Infra e servidores**, **Dados e BI**, e **Meus cargos**); um mesmo cargo pode aparecer em mais de um nicho. Clique no card para **editar** (inclusive os nichos do cargo); no card também ficam **padrão** (o que já vem marcado ao contratar) e **tirar** ou **voltar ao original**; **Novo cargo** fica no topo da tela. Salve com **Salvar cargo**; **Voltar** ou Esc fecham a tela. A mudança vale para os próximos contratados.
 
 | Cargo | Modelo | Esforço | Autonomia |
 | --- | --- | --- | --- |
@@ -47,7 +47,7 @@ Um cargo é um modelo de ficha: preenche o formulário, e cada campo continua ed
 | DevOps / SRE | Sonnet | High | Edita sozinho |
 | Documentação | Sonnet | Medium | Edita sozinho |
 
-O Orquestrador(a) pode contratar subfuncionários. Ao dividir o trabalho, ele segue a ordem que você pedir; sem ela, só passa na frente o bug que perde dados, abre falha de segurança ou trava um fluxo essencial (bug cosmético e melhoria viram pendência para você decidir), e só liga uma tarefa a outra quando ela realmente precisa da outra pronta. Ele e os cargos que editam código (Back-end, Dados (DBA), Front-end, Design system, Web designer, Tráfego (SEO e mídia paga), Engenharia de IA, QA, DevOps / SRE e Documentação) já vêm com o roteiro **Planeja grande, executa pequeno** (ver **Pensador × executor** abaixo). Produto (PO) e Arquiteto(a) decidem e planejam, sem roteiro. O Tráfego cuida de SEO (palavras-chave, auditoria técnica, conteúdo, Search Console) e de mídia paga (Google Ads, Meta Ads) com medição de conversão. A ficha manda não criar, ativar nem pausar campanha, não mudar orçamento, lance nem público e não publicar anúncio sem o seu ok com valor e período, mas isso é instrução escrita, não uma trava: nada no sistema impede o funcionário de agir se ele descumprir. Se ele usa um MCP de anúncios (Google Ads, Meta Ads), marque o acesso desse MCP como **Pede antes de escrever** (ou **Só leitura**): aí quem segura é o sistema (ver **MCPs** abaixo). O navegador nasce ligado e usa o seu Chrome com os seus logins, que chega ao Google Ads e ao Meta Ads sem passar pelo MCP e, nele, só a instrução da ficha segura. Se ele usa o navegador para anúncio, ponha também o **Acesso do navegador** em **Pede antes de escrever** (ou **Só leitura**, que bloqueia o navegador inteiro). Construir as páginas é do Web designer. Revisor(a) e Segurança entregam parecer, não corrigem. DevOps / SRE trabalha em servidores e já nasce com autonomia que permite escrever; a escrita só vale nas conexões com **Permitir comandos de escrita** marcado (ver **Servidores (SSH e FTP)** abaixo).
+O Orquestrador(a) pode contratar subfuncionários. Ao dividir o trabalho, ele segue a ordem que você pedir; sem ela, só passa na frente o bug que perde dados, abre falha de segurança ou trava um fluxo essencial (bug cosmético e melhoria viram pendência para você decidir), e só liga uma tarefa a outra quando ela realmente precisa da outra pronta. Ele e os cargos que editam código (Dados (DBA), Design system, Web designer, Tráfego (SEO e mídia paga), Engenharia de IA, QA, DevOps / SRE e Documentação) já vêm com o roteiro **Planeja grande, executa pequeno** (ver **Pensador × executor** abaixo). Back-end e Front-end vêm com **Delega o barato** (ver abaixo). Produto (PO) e Arquiteto(a) decidem e planejam, sem roteiro. O Tráfego cuida de SEO (palavras-chave, auditoria técnica, conteúdo, Search Console) e de mídia paga (Google Ads, Meta Ads) com medição de conversão. A ficha manda não criar, ativar nem pausar campanha, não mudar orçamento, lance nem público e não publicar anúncio sem o seu ok com valor e período, mas isso é instrução escrita, não uma trava: nada no sistema impede o funcionário de agir se ele descumprir. Se ele usa um MCP de anúncios (Google Ads, Meta Ads), marque o acesso desse MCP como **Pede antes de escrever** (ou **Só leitura**): aí quem segura é o sistema (ver **MCPs** abaixo). O navegador nasce ligado e usa o seu Chrome com os seus logins, que chega ao Google Ads e ao Meta Ads sem passar pelo MCP e, nele, só a instrução da ficha segura. Se ele usa o navegador para anúncio, ponha também o **Acesso do navegador** em **Pede antes de escrever** (ou **Só leitura**, que bloqueia o navegador inteiro). Construir as páginas é do Web designer. Revisor(a) e Segurança entregam parecer, não corrigem. DevOps / SRE trabalha em servidores e já nasce com autonomia que permite escrever; a escrita só vale nas conexões com **Permitir comandos de escrita** marcado (ver **Servidores (SSH e FTP)** abaixo).
 
 ### Pensador × executor
 
@@ -68,16 +68,31 @@ Quem tem o roteiro **Planeja grande, executa pequeno** é o **pensador**: planej
 - **Codex**: os agents rodam como subagents e **herdam o modelo da conversa** do funcionário; o modelo escrito no agent não vale lá. Só o esforço vem do agent. Ver `06-consumo-e-motores.md`.
 - **Gastar menos**: o executor e o executor rápido só poupam se o modelo deles for menor que o do funcionário. Se o funcionário já roda em Sonnet, o ganho está no executor rápido (Haiku) e no esforço.
 
+### Delega o barato
+
+Roteiro em que o funcionário **faz ele mesmo** o que pede julgamento (editar, decidir, bug de causa desconhecida) e só delega o trabalho de custo baixo. É o padrão dos cargos prontos **Back-end** (desenvolvedor) e **Front-end**. Usa três agents, sem o executor:
+
+| Agent | Quando o funcionário chama |
+| --- | --- |
+| **Pesquisador** | Área desconhecida ou busca ampla: mapeia o código (arquivo:linha) antes de ele ler. |
+| **Executor rápido** | Rodar tsc, testes e comandos de saída longa, devolvendo só as falhas; e mudança mecânica em vários arquivos (o funcionário confere o diff). |
+| **Revisor** | Só antes de entregar mudança arriscada. |
+
+- **Claude** chama esses agents pela ferramenta Agent; o **Codex**, pelo `spawn_agent`.
+- **Sem subagents** (o motor ou o projeto não os tem), o funcionário faz os passos direto, sozinho.
+- **Fichas que já existem não mudam sozinhas.** Só Back-end e Front-end contratados daqui para frente nascem com ele. Nos que já estão na equipe, e em cargo que você editou em **Configurações** → **Cargos**, abra a ficha, escolha **Delega o barato** em **Roteiro** e salve (vale a partir da próxima sessão).
+- Os agents faltantes no projeto são criados ao abrir a conversa, como no outro roteiro.
+
 ## A ficha
 
-Abra o funcionário e, no painel dele, clique em **⋯** (**Mais opções**). As abas são **Ficha** (quem é) e **Projeto** (o que usa e como trabalha no projeto).
+Abra o funcionário e, no painel dele, clique em **⋯** (**Mais opções**). As abas são **Ficha** (quem é) e **Projeto** (o que usa e como trabalha no projeto). A aba **Desempenho** traz o bloco **Delegação**: quantas vezes as conversas dele chamaram subagents (por tipo), fizeram buscas, leituras e edições, tiraram screenshots e quantos tokens de saída gastaram, com o total, a média por conversa e a lista por tarefa. Passe o mouse num ícone para ver o nome da medida. Enquanto o Club ainda lê as conversas, os números podem crescer; no Codex os screenshots aparecem como **—** (não contados).
 
 Na aba **Ficha**:
 
 - **Nome\*** e **Cargo\***: nome e cargo na ficha. **Retrato**: foto pequena, mostrada no quadro.
 - **Missão\***: o que ele faz. A primeira frase é o que o gestor vê dele. **Definição de pronto** e **Regras (uma por linha)**.
 - **Modelo** e **Esforço**: começam do cargo. Se o motor recusar o modelo da ficha (ele deixou de existir), a conversa segue no modelo padrão, o cartão no quadro ganha o selo **Modelo obsoleto** e o painel e a ficha mostram o aviso; trocar o modelo e salvar tira a marca.
-- **Roteiro**: **Nenhum (trabalha do jeito dele)**, **Planeja grande, executa pequeno**, **Reconhece, depois constrói** ou **Portão de revisão**. Com um roteiro escolhido, a lista **Quem ajuda neste roteiro** mostra cada agent dele com o papel e o modelo (o que falta no projeto aparece como "criado ao abrir a conversa"). No Codex a lista mostra "modelo da conversa" e o esforço. No nível simples, a explicação do roteiro aparece embaixo do resumo do cargo.
+- **Roteiro**: **Nenhum (trabalha do jeito dele)**, **Planeja grande, executa pequeno**, **Delega o barato**, **Reconhece, depois constrói** ou **Portão de revisão**. Com um roteiro escolhido, a lista **Quem ajuda neste roteiro** mostra cada agent dele com o papel e o modelo (o que falta no projeto aparece como "criado ao abrir a conversa"). No Codex a lista mostra "modelo da conversa" e o esforço. No nível simples, a explicação do roteiro aparece embaixo do resumo do cargo.
 - **Autonomia** (tabela abaixo).
 - **Trabalhar numa worktree própria**: cópia git só dele, num branch próprio, que serve a todos os cards dele. O projeto precisa ser repositório git. Hoje cada card que edita código já ganha por padrão a **sua própria** cópia (e o Club a junta no projeto quando a entrega é aprovada), então esta opção da ficha pesa menos: veja "Cada card na sua cópia" em `04-tarefas.md`. Sem a cópia do card (projeto sem git, opção do projeto desligada, falha ao criar) e sem esta opção, o funcionário edita direto no projeto; com a opção "um escritor por vez" ligada no projeto, ele espera o card de outro funcionário que está editando fechar, e a ficha mostra um aviso disso embaixo da opção. Com a worktree da ficha, trabalha em paralelo sem esperar. Veja "Um card escrevendo por vez" em `04-tarefas.md`.
 - **Pode contratar subfuncionários**: os contratados entram como temporários, com no máximo a autonomia dele.
@@ -114,9 +129,9 @@ Com conexões marcadas na ficha, o funcionário trabalha no servidor (por exempl
 - **Escrita, só com as duas condições juntas**: **Permitir comandos de escrita** marcado na conexão (aba **Projeto**) e uma autonomia que altera algo (**Edita sozinho**, **Autônomo** ou **Sem travas**). Com **Só planeja** ou **Pede tudo**, o servidor fica só leitura, mesmo com a caixa marcada. Escrever é rodar um comando livre (`ssh_executar`) ou enviar um arquivo do projeto para a pasta do servidor (`ssh_enviar`).
 - **Aprovação**: no Claude, a escrita segue a autonomia (em **Edita sozinho** cada comando pede o seu ok; em **Sem travas** não pede). O Codex não pergunta a cada comando: nele, as travas são a caixa de escrita e a autonomia.
 - **Envio de arquivo**: só arquivo do projeto, até 10 MB, para dentro da **Pasta do projeto no servidor** (sem ela, não envia). Não cria pastas e só troca um arquivo que já existe se o funcionário pedir. Não envia `.env`, chaves nem `.git`, e não escreve em `.ssh`, `.git` nem `authorized_keys`.
-- **Limites**: 60 segundos por comando, um comando por vez em cada conexão, e pausa de 30 segundos depois de 3 falhas seguidas de conexão. Todo comando fica no registro `~/.myco/logs/ssh-comandos.jsonl`. O `ssh` precisa estar instalado no seu computador (no Windows, o recurso opcional **Cliente OpenSSH**).
+- **Limites**: 60 segundos por comando, um comando por vez em cada conexão, e pausa de 30 segundos depois de 3 falhas seguidas de conexão. Todo comando fica no registro `~/.myco/logs/ssh-comandos.jsonl`. O `ssh` precisa estar instalado no seu computador (no Windows, o recurso opcional **Cliente OpenSSH**; no Linux, o pacote `openssh`: `sudo pacman -S openssh` no Arch, `sudo apt install openssh-client` no Debian/Ubuntu).
 - **No projeto do próprio Claudio’s Club** o acesso a servidor fica desligado nos dois motores.
-- **FTP só no Claude**, pelas ferramentas `ftp_*`, presas à pasta da conexão (a senha fica no cofre do sistema). Com conexão FTP marcada, não dá para escolher o Codex.
+- **FTP só no Claude**, pelas ferramentas `ftp_*`, presas à pasta da conexão (a senha fica no cofre do sistema: no Linux, no chaveiro do sistema quando existe; ver `07-configuracoes-e-atualizacao.md`, "Problemas comuns"). Com conexão FTP marcada, não dá para escolher o Codex.
 
 O que não funciona:
 
@@ -218,7 +233,7 @@ Os selos aparecem onde você decide: **Modelo** e **Esforço** (aba **Ficha**), 
 
 | Recurso | Selo | O que pesa | Quando vale ligar |
 |---|---|---|---|
-| Cada conversa aberta do Claude | Usa memória | 200–290 MB por conversa aberta. O Club fecha sozinho a que fica 15 minutos parada. | Não é uma opção, é o custo de manter conversas abertas: feche as que não usa. |
+| Cada conversa aberta do Claude | Usa memória | 200–290 MB por conversa aberta. O Club fecha sozinho a que fica 15 minutos parada (a de tarefa, 2 minutos; com pouca RAM livre, antes). | Não é uma opção, é o custo de manter conversas abertas: feche as que não usa. |
 | **Usar o navegador** (Claude) | Usa memória | Um aviso leve, cerca de 54 MB, fica aberto em toda conversa com a caixa marcada. Ao abrir uma página, o navegador sem os seus logins soma 80–120 MB e fecha sozinho depois de 10 minutos sem uso. O seu Chrome real (Claude in Chrome) não foi medido. | Para quem testa telas, confere sites ou lê páginas. Para quem só mexe em código, desmarque. |
 | **Perguntar ao GPT** (**Usar o Codex (GPT)** nas Configurações) | Usa memória e Gasta limite | 20–45 MB em cada conversa do Claude. Cada pergunta abre outra chamada no Codex e gasta a cota do seu ChatGPT (não a do Claude). | Para quem decide coisas que pesam e ganha com uma segunda opinião. Desligar tira também o GPT como motor. |
 | **Modelo** Opus ou Fable | Gasta limite | Custam mais por token que Sonnet e Haiku na tabela de preços do Club, e tendem a gastar o limite mais rápido. | Para planejar, decidir e revisar. Em trabalho mecânico, Sonnet ou Haiku gastam menos. |

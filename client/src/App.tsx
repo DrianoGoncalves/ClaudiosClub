@@ -22,6 +22,7 @@ import { api, isPairingError, NEEDS_PAIRING_EVENT, PAIRED_EVENT, withUsageConfir
 import { ANIMATIONS_KEY, animationsOn, readAnimationsChoice, systemReducesMotion } from './animations';
 import { BoardView } from './board/Board';
 import { boardStyle, useBoardBackground } from './board/colors';
+import { ServerStoppedBanner } from './lib/ServerStoppedBanner';
 import { LazyScreen } from './LazyScreen';
 import { startPresence } from './presence';
 import { useTheme } from './theme';
@@ -46,6 +47,7 @@ import { taskIdOf, type InboxOpen } from './inbox/taskAlerts';
 import { pendingOf } from './inbox/resolved';
 import { useInbox } from './inbox/useInbox';
 import { withTaskStaff } from './tasks/followUpNotice';
+import { openTaskCard } from './tasks/openTaskCard';
 import { rankingGroups } from './ranking';
 import { staffIndex } from './taskCost';
 import type { AgentFormTarget } from './staff/AgentForm';
@@ -148,6 +150,7 @@ export function App() {
   const [filesLine, setFilesLine] = useState<number | null>(null);
   /** Tarefa escolhida no Ctrl+K: o quadro de tarefas abre com ela selecionada. */
   const [jumpTask, setJumpTask] = useState<string | null>(null);
+  const openTask = openTaskCard({ setJumpTask, setTasksFor });
   /** Conversa achada na busca do Ctrl+K (ou a do aviso): o painel do funcionário abre nela. Vale só para a seleção que a pediu. */
   const [jumpConversation, setJumpConversation] = useState<{ node: string; sessionId: string } | null>(null);
   const jumpTo = jumpConversation?.node === selectedId ? jumpConversation.sessionId : null;
@@ -253,6 +256,19 @@ export function App() {
     if (sheetDirty.current && !(await askConfirm(t('hr.discardAsk')))) return;
     go();
   };
+  // Esc fecha o painel lateral (pela confirmação do RH, se a ficha estiver mexida), mas só se nenhum modal, menu ou campo por cima já tratou a tecla.
+  const leaveManageRef = useRef(leaveManage);
+  leaveManageRef.current = leaveManage;
+  useEffect(() => {
+    if (!selectedId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (document.querySelector('.modal-backdrop, [role="dialog"], [role="menu"]')) return;
+      void leaveManageRef.current(() => setSelectedId(null));
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [selectedId]);
 
   // Uma conversa nova grava o transcript logo depois da primeira resposta.
   const reloadSoon = useCallback(() => {
@@ -495,6 +511,7 @@ export function App() {
 
   return (
     <div className={`app ${animations ? 'anim-on' : 'anim-off'}`}>
+      <ServerStoppedBanner />
       {!board && <div className="center">{error ? <p className="error">{error}</p> : <Skeleton label={t('app.loadingBoard')} variant="columns" />}</div>}
       {board && (
         <ReactFlowProvider>
@@ -570,7 +587,7 @@ export function App() {
           style={chatStyle && { ...chatStyle, '--drawer-w': `${drawerWidth}px` } as CSSProperties}
         >
           {selection.kind === 'employee' && <DrawerResize width={drawerWidth} onResize={setDrawerWidth} />}
-          <button className="drawer-close" onClick={() => setSelectedId(null)} aria-label={t('app.close')}>
+          <button className="drawer-close" onClick={() => void leaveManage(() => setSelectedId(null))} aria-label={t('app.close')}>
             ×
           </button>
           <LazyScreen>
@@ -594,10 +611,6 @@ export function App() {
                   </LazyScreen>
                 }
                 ranking={(tab) => {
-                  const openTask = (projectId: string, taskId: string) => {
-                    setJumpTask(taskId);
-                    setTasksFor(projectId);
-                  };
                   // Com o próprio Suspense: na primeira troca de aba só o conteúdo espera, o cabeçalho e as abas do PeoplePanel ficam.
                   return (
                     <LazyScreen>
@@ -699,6 +712,7 @@ export function App() {
                 onDismissAlert={(item) => inbox.dismiss(item)}
                 onInboxChanged={inbox.refresh}
                 team={board.staff.filter((s) => s.projectId === selection.projectId)}
+                onOpenTask={openTask}
                 session={
                   selection.session && {
                     ...selection.session,
