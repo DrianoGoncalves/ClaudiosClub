@@ -1659,7 +1659,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <thead><tr><th>Rótulo</th><th>Quando aparece</th></tr></thead>
       <tbody>
         <tr><td data-label="Rótulo">plano</td><td data-label="Quando aparece">Tem um plano para você aprovar.</td></tr>
-        <tr><td data-label="Rótulo">permissão</td><td data-label="Quando aparece">Pede permissão para uma ação.</td></tr>
+        <tr><td data-label="Rótulo">permissão</td><td data-label="Quando aparece">Pede permissão para uma ação. Mostra o que foi pedido e os ícones <b class="ui">✓</b> (aprovar) e <b class="ui">✕</b> (negar), com o mesmo efeito do cartão na conversa. Se o erro aparecer no item (por exemplo, sem permissão para responder), o pedido segue esperando. A pergunta com opções não tem os ícones: abra a conversa para responder.</td></tr>
         <tr><td data-label="Rótulo">segredo</td><td data-label="Quando aparece">Recebeu um segredo no chat, com um selo que diz se parece de verdade ou falso positivo (ver abaixo). Botões: <b class="ui">corrigir</b> (quando o aviso sabe o arquivo), <b class="ui">já troquei</b> e <b class="ui">não é segredo</b>.</td></tr>
         <tr><td data-label="Rótulo">esperando</td><td data-label="Quando aparece">Espera sua resposta.</td></tr>
         <tr><td data-label="Rótulo">parada</td><td data-label="Quando aparece">A revisão automática de uma tarefa não começou ou ficou sem veredito, ou o ajuste não chegou ao funcionário. Revisão parada: <b class="ui">Revisar</b> (abre o cartão) e <b class="ui">Delegar revisão</b> (abre ali mesmo o seletor de quem revisa, com os mesmos funcionários do cartão, e pede a revisão sem abrir o cartão). Ajuste que não chegou: <b class="ui">Reenviar ajuste</b>.</td></tr>
@@ -1668,6 +1668,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <tr><td data-label="Rótulo">sem dono</td><td data-label="Quando aparece">Ficou sem dono num reinício.</td></tr>
         <tr><td data-label="Rótulo">sobras / falhou</td><td data-label="Quando aparece">O commit automático de uma tarefa deixou arquivos de fora e nenhum card aberto mexe neles (<b class="ui">sobras</b>, selo <b class="ui">pede ação</b>), ou o git falhou (<b class="ui">falhou</b>). Botões: <b class="ui">Revisar sobras</b> ou <b class="ui">Ignorar</b>; <b class="ui">Abrir card</b> ou <b class="ui">Ignorar</b>. Detalhes em <a href="#commit-automatico">Commit automático</a>.</td></tr>
         <tr><td data-label="Rótulo">ação barrada</td><td data-label="Quando aparece">Uma regra de permissão barrou uma ferramenta numa conversa de tarefa. Mostra a tarefa, a ferramenta, quem barrou e o motivo, com um atalho para destravar e o <b>×</b> para ignorar (ver abaixo).</td></tr>
+        <tr><td data-label="Rótulo">dúvida</td><td data-label="Quando aparece">Uma dúvida de tarefa espera você. Responda no próprio item: escreva no campo (ou marque as opções) e clique no ícone de enviar (<b class="ui">Responder</b>); a resposta chega à conversa da tarefa e o item some. Se o envio falhar, o erro aparece no item e o que você escreveu continua lá.</td></tr>
       </tbody>
     </table></div>
     <ul>
@@ -1777,6 +1778,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <ul>
         <li>Quando a conversa de um funcionário cai por uma <b>falha passageira</b> (API sobrecarregada, erro 5xx, limite de taxa, queda de conexão), ou o processo cai no meio do turno, o Club <b>retoma sozinho</b>. A conversa sem ficha (<b>Freela</b>) fica de fora: é sua.</li>
         <li>Espera <b>30 s, 2 min e 8 min</b> (com variação de até 20%) e faz até <b>3 tentativas</b> por turno (1, quando o processo caiu sem causa conhecida). A mensagem pede para conferir o que já foi feito antes de seguir.</li>
+        <li>No <b>Codex</b>, se o primeiro turno caiu antes de a conversa ser gravada, a retomada (esta, o “continue” do limite e a do reinício) leva junto o <b>pedido original</b>: o funcionário não volta numa conversa vazia perguntando qual é a tarefa.</li>
         <li>O aviso mostra a tentativa e a contagem até a hora, por segundo, na hora do seu navegador. Para <b>cancelar</b>, mande uma mensagem na conversa.</li>
         <li>Para desligar: <b class="ui">Configurações</b> → <b class="ui">Conversa</b> → <b class="ui">Retomar sozinho quando a conversa cair por falha passageira</b> (nível <b>Avançado</b>; padrão ligado). Desligado, a conversa fica parada até você mandar mensagem.</li>
       </ul>
@@ -2124,6 +2126,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li><b>X (Recusar plano):</b> abre o campo <b class="ui">Motivo da recusa</b>, obrigatório. Ele ajusta o plano com o seu motivo e entrega de novo.</li>
     </ul>
     <p>Decidido, o item some da Inbox. Se o gestor que pediu o card (ou a IA) é quem decide, o painel só mostra o plano e quem decide, sem os botões.</p>
+    <p>Enquanto o plano espera a decisão, o card <b>não prende o funcionário</b>: os outros cards dele começam. Se a decisão chega com ele em outro card, ela fica guardada e o card volta para <b>A fazer</b>; na vez dele, retoma na mesma conversa (aprovado, segue para <b>Fazendo</b>; recusado, volta a <b>Planejando</b> para ajustar o plano).</p>
   </article>
 
   <article class="blk" id="precisa-de-voce">
