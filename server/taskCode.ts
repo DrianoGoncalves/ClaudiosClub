@@ -637,8 +637,17 @@ export function summaryNote(graceMs: number): string {
   return `[o vitest imprimiu o resumo sem falhas e o processo não saiu: foi encerrado (folga de ${formatLimit(graceMs)}) e a rodada vale pelo resumo.]`;
 }
 
-/** Quem roda o comando de testes (o `spawnTests`; os testes trocam por um falso). `held`: a chave da trava da fila que esta execução segura. */
+/** Quem roda o comando de testes (o `testExec`; os testes trocam por um falso). `held`: a chave da trava da fila que esta execução segura. */
 export type TestExec = (dir: string, command: string, timeoutMs: number, held: string | null) => Promise<TestRun>;
+
+/**
+ * O `TestExec` de verdade: `spawnTests` com a mesma regra de folga do `runTests` (ver `singleVitestRun`): a folga pós-resumo só vale quando o comando é UMA chamada do vitest, e vale também para a
+ * repetição (`vitest run <arquivos>`). Qualquer outro comando (`vitest run && tsc`, `posttest`, `pnpm test`) não ganha folga: o resumo do vitest não é o fim dele. `graceMs`: a folga (os testes trocam).
+ */
+export const testExec =
+  (graceMs = SUMMARY_GRACE_MS): TestExec =>
+  async (dir, command, timeoutMs, held) =>
+    spawnTests(dir, command, timeoutMs, held, undefined, (await singleVitestRun(dir, command)) ? graceMs : null);
 
 /** O que a mescla devolve: o commit, de onde e para onde, a rodada de testes e, se houve, os testes instáveis (ver `runMergeTests`). */
 export interface MergeResult {
@@ -659,10 +668,10 @@ export interface MergeResult {
 export async function runMergeTests(
   dir: string,
   command: string,
-  o: { timeoutMs?: number; exec?: TestExec; retry?: boolean } = {},
+  o: { timeoutMs?: number; exec?: TestExec; retry?: boolean; graceMs?: number } = {},
 ): Promise<{ run: TestRun; flaky: string[]; retried: boolean }> {
   const timeoutMs = o.timeoutMs ?? TEST_TIMEOUT_MS;
-  const exec = o.exec ?? ((d, c, t, held) => spawnTests(d, c, t, held));
+  const exec = o.exec ?? testExec(o.graceMs);
   return withHeavyLock(
     'npm test',
     async (held) => {
