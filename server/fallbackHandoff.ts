@@ -21,6 +21,8 @@ const MAX_USER = 1_500;
 const MAX_USER_COUNT = 10;
 const MAX_ASSISTANT = 3_000;
 const MAX_GIT = 3_000;
+/** Cada bloco do estado do card (plano, entrega, motivo de volta…). */
+const MAX_CARD = 2_500;
 const CUT = '[…cortado]';
 const MYCO_NOTE = '[MyCo]';
 
@@ -32,8 +34,13 @@ export interface HandoffInput {
    * A conversa antiga: o motor dela e por que sai. 'limit': o motor bateu no limite (`resetsAt` = quando volta). 'back': ela rodava no
    * secundário e o principal (`to`) já está liberado, então a tarefa volta a ele (sem `resetsAt`).
    */
-  from: { engine: Engine; reason: 'limit' | 'back'; resetsAt: number | null };
+  from: { engine: Engine; reason: 'limit' | 'back' | 'lost'; resetsAt: number | null };
   to: { engine: Engine; model: string };
+  /**
+   * O estado do card que a conversa perdida levava na cabeça (`reason: 'lost'`): plano aprovado, última entrega, último motivo de volta, branch/worktree e commit da entrega. Um bloco por
+   * item, em texto do funcionário (vai delimitado); o que está vazio nem vem.
+   */
+  card?: Array<{ title: string; text: string }>;
   /** Mensagens do dono/gestor depois do pedido inicial (correções, restrições), da mais antiga para a mais nova. */
   userMessages: string[];
   lastAssistantText: string | null;
@@ -166,7 +173,10 @@ function gitBlocks(git: GitSnapshot | null): Block[] {
 function sections(i: HandoffInput, now: number): Block[] {
   const { task, from, to } = i;
   const why =
-    from.reason === 'back'
+    from.reason === 'lost'
+      ? `A conversa anterior desta tarefa se perdeu: o motor ${ENGINE_NAME[from.engine]} não encontrou mais o histórico dela e não dá para retomá-la. ` +
+        `O trabalho segue aqui, em conversa nova, no motor ${ENGINE_NAME[to.engine]} (modelo ${to.model}). Você não tem a memória dela: o que ela sabia está abaixo, no código e na memória da ficha. `
+      : from.reason === 'back'
       ? `A conversa anterior rodava no motor ${ENGINE_NAME[from.engine]} (o secundário da ficha) porque o motor ${ENGINE_NAME[to.engine]} tinha batido no limite de uso; ` +
         `o limite baixou. O trabalho volta para o motor ${ENGINE_NAME[to.engine]}, em conversa nova (modelo ${to.model}). `
       : `A conversa anterior parou porque o motor ${ENGINE_NAME[from.engine]} bateu no limite de uso (${volta(from.resetsAt, now)}). ` +
@@ -192,6 +202,7 @@ function sections(i: HandoffInput, now: number): Block[] {
     fenced: true,
   });
   blocks.push(ownerBlock(i.userMessages, 'Correções do dono (depois do pedido)', 'Nenhuma, além do pedido.'));
+  for (const c of i.card ?? []) if (c.text.trim()) blocks.push({ title: c.title, text: clip(c.text.trim(), MAX_CARD), fenced: true });
   blocks.push(lastBlock(i.lastAssistantText));
   blocks.push(...gitBlocks(i.git));
   if (i.notes?.length) blocks.push({ title: 'Avisos da conversa anterior', text: i.notes.join('\n'), fenced: false });

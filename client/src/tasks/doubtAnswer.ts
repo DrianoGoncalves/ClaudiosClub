@@ -6,8 +6,10 @@ import type { TaskQuestion } from '../../../shared/model';
 
 /** Teto do texto da resposta (o servidor recusa acima disso; é o mesmo da dúvida escrita). */
 export const ANSWER_MAX = 2000;
-/** Teto de cada opção e de cada pergunta como chave (o servidor recusa acima disso). */
-const PART_MAX = 500;
+/** Teto de cada opção (o servidor recusa acima disso). */
+const OPTION_MAX = 500;
+/** Teto da pergunta como chave da resposta: o mesmo de `parseQuestions` no servidor. */
+const QUESTION_MAX = 1000;
 
 /** Opções marcadas por pergunta; o índice é a posição em `question.questions`. */
 export type Picks = string[][];
@@ -47,7 +49,7 @@ export function answerBody(q: TaskQuestion, picks: Picks, text: string): AnswerB
     const pairs: Array<[string, string | string[]]> = [];
     for (let i = 0; i < asked.length; i++) {
       const list = (picks[i] ?? []).filter((o) => asked[i]!.options.includes(o));
-      if (!list.length || asked[i]!.question.length > PART_MAX || list.some((o) => o.length > PART_MAX)) return null;
+      if (!list.length || asked[i]!.question.length > QUESTION_MAX || list.some((o) => o.length > OPTION_MAX)) return null;
       pairs.push([asked[i]!.question, asked[i]!.multiSelect ? list : list[0]!]);
     }
     return { questionId: q.id, answers: Object.fromEntries(pairs) };

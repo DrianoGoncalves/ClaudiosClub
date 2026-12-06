@@ -97,7 +97,7 @@ async function childDirs(dir: string): Promise<string[]> {
  * Todos os rollouts de um thread, do mais antigo para o mais novo. Se o Codex compactou um rollout (`.jsonl.zst`) e o
  * `.jsonl` do mesmo nome ainda existe, vale só o `.jsonl` (não se soma o mesmo arquivo duas vezes).
  */
-async function rolloutsOf(threadId: string, home: string): Promise<string[]> {
+export async function rolloutsOf(threadId: string, home: string): Promise<string[]> {
   const suffix = `-${threadId}.jsonl`;
   const root = path.join(home, 'sessions');
   const byBase = new Map<string, string>();

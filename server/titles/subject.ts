@@ -1,4 +1,4 @@
-import { hasCheckpoint, isInjectedUserText, stripCheckpoint } from '../chat/items';
+import { hasCheckpoint, isInjectedUserText, stripCheckpoint, unmarkTaskText } from '../chat/items';
 
 // Assunto da conversa, com a mesma regra para o Claude e para o Codex. Cada motor lê o próprio formato (transcript ou
 // rollout) e manda as mensagens em ordem; daqui sai o assunto atual e a mensagem que o começou.
@@ -39,6 +39,8 @@ export const REPLY_MAX = 600;
 const TOPIC_MAX = 80;
 
 const TASK = /^\[Tarefa "(.+?)"\]/;
+/** A dúvida de tarefa que o Club abre na conversa do gestor, ou do revisor sobre a reprovação (ver doubtText e reviewerDoubtText): o assunto é a tarefa. */
+const DOUBT = /^\[Dúvida (?:da|sobre a sua reprovação da) tarefa "(.+?)" \(id [^)]*\)\]/;
 /** O pedido de revisão que o Club manda ao revisor (ver TaskService.requestReview). */
 const REVIEW = /^\[Revisão da tarefa "(.+?)"\]/;
 /** A saudação de sessão nova ("Olá, X. Leia sua memória…") não é assunto. */
@@ -73,8 +75,9 @@ export function feedSubject(st: SubjectState, ev: SubjectEvent): void {
     }
     return;
   }
-  const text = ev.text.trim();
-  const task = TASK.exec(text);
+  // O pedido do quadro vem com "[MyCo] " na frente (platformTaskText): tira, e as regras abaixo valem como antes do prefixo.
+  const text = unmarkTaskText(ev.text.trim());
+  const task = TASK.exec(text) ?? DOUBT.exec(text);
   if (task) {
     st.topic = clipTopic(task[1]!);
     st.waiting = false;

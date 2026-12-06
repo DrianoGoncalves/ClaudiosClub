@@ -39,6 +39,14 @@ export function sandboxNoticesFor(inbox: readonly InboxItem[] | undefined, engin
 }
 
 /**
+ * O aviso é o de erro de autenticação do motor (turno não entregue por login vencido, `capText` em server/chat/turnCap.ts)? O item da caixa não traz o motivo em campo
+ * próprio: só `cap:<sessão>` e a frase do servidor, então o reconhecimento é pela frase. Só esse aviso ganha o "Tentar novamente".
+ */
+export function isAuthErrorNotice(item: Pick<InboxItem, 'id' | 'kind' | 'summary'>): boolean {
+  return item.kind === 'error' && item.id.startsWith('cap:') && /^Erro de autenticação d[oe] \S+ \(/.test(item.summary);
+}
+
+/**
  * A faixa vermelha do erro da conversa (`error`) e o balão do mesmo erro não aparecem juntos. `seen` é o erro que já virou balão:
  * dispensado o balão (na conversa ou na caixa), a faixa não volta no lugar dele, porque o erro continua no estado da conversa.
  */

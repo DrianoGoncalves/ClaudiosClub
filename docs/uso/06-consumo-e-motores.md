@@ -27,7 +27,7 @@
 ## Motor por ficha
 
 - Na ficha do funcionário, campo **Motor**: **Claude** ou **Codex (GPT)**.
-- **Codex (GPT)** roda numa sandbox: só o projeto, sem internet. Precisa de **Usar o Codex (GPT)** ligado. Com ele desligado, a conversa de quem roda no Codex não abre.
+- **Codex (GPT)** roda numa sandbox: só o projeto, sem internet. Precisa de **Usar o Codex (GPT)** ligado. Com ele desligado, a conversa de quem roda no Codex não abre. Se a ficha já é do Claude, a sua mensagem segue numa **conversa nova no Claude**, com o resumo da antiga e o aviso **Conversa em outro motor**; a antiga fica no histórico. Conversa de tarefa não muda: a mensagem diz que ela abriu no Codex e o que fazer.
 - **SSH** vale nos dois motores: quem roda no Codex também opera servidores, pelo mesmo MCP `myco-ssh` do Club (ver **Servidores (SSH e FTP)** em `02-funcionarios.md`). Nessa conversa o Codex fica sem busca na web e sem o Chrome.
 - **FTP** só funciona no Claude. Com conexão FTP marcada na ficha, o botão do Codex fica desligado: para escolher o Codex, tire as conexões FTP na aba **Projeto**.
 
@@ -124,7 +124,7 @@ Sinais na tela:
 - O botão **RH e ranking** (ícone de pessoas) no topo do quadro abre o painel lateral, com as abas **RH**, **Gastos** e **Economia**.
 - Aba **Gastos** ("Quem mais gasta"): a parte de cada um no consumo total. Serve para comparar; as sessões rodam pela assinatura.
 - Aba **Economia** ("Quem mais economiza"): estimativa, comparada com o chefe fazendo tudo no modelo dele.
-- **Período**: **Hoje**, **7 dias**, **1 mês**, **Últimos 3 meses** (padrão) ou **Tudo**.
+- **Período**: **Hoje** (padrão), **7 dias**, **1 mês**, **Últimos 3 meses** ou **Tudo**.
 - Enquanto os transcripts são lidos, aparece "Ainda lendo os transcripts: os números vão crescer."
 - Na aba **Gastos**, a linha de quem tem ficha tem um botão de lupa, **Analisar o custo de {nome}**. Conversa sem ficha (**Freela**) só leva ao nó no quadro.
 

@@ -5,7 +5,8 @@ import { pollVisible } from '../usePoll';
 import { Markdown } from '../chat/markdown';
 import { formatAgo, formatShare } from '../format';
 import { t, locale } from '../i18n';
-import { BranchIcon, ClockIcon, UserIcon } from '../icons';
+import { BranchIcon, ClockIcon, SlidersIcon, UserIcon } from '../icons';
+import { boardEscapeAction } from './boardEscape';
 import { PrimaryReturnBadge, PrimaryReturnLine, TaskFallbackBadge } from '../staff/FallbackBadge';
 import { AutoBadge, AutoInfo } from './AutoCard';
 import { BoardReview, useBoardCommit, useBoardReview, useBoardWriter, useFlowCompletion } from './BoardReview';
@@ -19,6 +20,7 @@ import { ReviewerChip } from './ReviewerChip';
 import { ReviewIcon } from '../icons';
 import { ownerAsks, footerPlan, type AskCard } from './detailActions';
 import { NeedsYouStrip, TaskDetailFooter } from './TaskDetailParts';
+import { nextActionOf, type NextGo } from './nextAction';
 import { GrowTextarea } from './GrowTextarea';
 import { useKeyboardInset } from './useKeyboardInset';
 import { TaskCodePanel } from './TaskCodePanel';
@@ -46,6 +48,10 @@ import { followUpsOf } from './followUp';
 import { chatFollowUpIds, conversationItemFor, verdictShown } from './followUpNotice';
 import { giveBackBody, giveBackHeldNote, noCodeOf } from './noCode';
 import { NoCodeBadge, NoCodeBlock } from './TaskNoCode';
+import { TaskPlanBlock } from './TaskPlanBlock';
+import { planWaitOf } from './planDecision';
+import { ContestBadge, ContestBlock } from './TaskContest';
+import { contestOf } from './contest';
 import { TaskCloseDialog } from './TaskCloseDialog';
 import { TaskCostBlock } from './TaskCostBlock';
 import { SectionSummary } from './SectionSummary';
@@ -206,6 +212,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   /** A versão com escopo (ver ReleaseDialog): a faixa lê de 15 em 15 s; a página abre por cima do quadro. */
   const [release, setRelease] = useRelease(projectId);
   const [releaseOpen, setReleaseOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const queues = useQueues(projectId, initialQueues);
   // O relógio do quadro: sem ele, com a leitura estável, "há 3 min" e as contagens dos selos congelavam enquanto nada mudasse. Só força o
   // redesenho: a hora é lida a cada render (depois de uma ação, "agora" é agora mesmo, não a hora do último tique).
@@ -228,11 +235,15 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   }, [load]);
 
   useEffect(() => {
-    // Com o diálogo de cancelar/apagar (ou a página da versão) aberto, o Esc é dele (fecha só o diálogo).
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && !closing && !releaseOpen && (selected ? setSelected(null) : onClose());
+    // Com o diálogo de cancelar/apagar, a página da versão ou os ajustes abertos, o Esc é dele (fecha só o diálogo).
+    const onKey = (e: KeyboardEvent) => {
+      const action = boardEscapeAction(e.key, { closing: !!closing, releaseOpen, settingsOpen, selected: !!selected });
+      if (action === 'back') setSelected(null);
+      else if (action === 'close') onClose();
+    };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [onClose, selected, closing, releaseOpen]);
+  }, [onClose, selected, closing, releaseOpen, settingsOpen]);
 
   // O erro de uma tarefa não segue para a próxima.
   useEffect(() => setError(null), [selected]);
@@ -488,6 +499,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
         {/* Selos de situação (plano, sem código, veredito, revisor, follow-up, commit): no fim do cartão, depois de quem revisa. */}
         <StatusBadge task={task} hasDeploy={hasDeploy} planWaiting={awaitingPlan(task)} />
         <NoCodeBadge task={task} />
+        <ContestBadge task={task} nameOf={nameOf} />
         <VerdictBadge task={task} nameOf={nameOf} />
         {task.status === 'review' && <OwnerBadge plan={reviewPlan(task, boardReview.config)} />}
         <FollowUpBadge task={task} />
@@ -561,6 +573,11 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
                 <ClockIcon /> {t('schedules.open')}
               </button>
             )}
+            {boardReview.config && !boardReview.missing && (
+              <button className="btn-secondary btn-icon" onClick={() => setSettingsOpen(true)} title={t('tasks.boardSettings')} aria-label={t('tasks.boardSettings')}>
+                <SlidersIcon />
+              </button>
+            )}
             <button
               className="btn-primary"
               onClick={() => {
@@ -590,7 +607,9 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
             onClose={() => setDup(null)}
           />
         )}
-        <BoardReview review={boardReview} commit={boardCommit} writer={boardWriter} flow={flowCompletion} staff={byHierarchy(staff)} />
+        {settingsOpen && (
+          <BoardReview review={boardReview} commit={boardCommit} writer={boardWriter} flow={flowCompletion} staff={byHierarchy(staff)} onClose={() => setSettingsOpen(false)} />
+        )}
         {adding && (
           <TaskForm
             staff={byHierarchy(staff)}
@@ -1129,6 +1148,14 @@ function TaskDetail({
     el.scrollIntoView({ block: 'start', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     el.focus({ preventScroll: true });
   };
+  const hasChat = !!(task.sessionId && who);
+  const next = nextActionOf({ task, tasks, asks, canOpenPermission: !!onOpenPermission, canOpenChat: hasChat });
+  const goNext = (target: NextGo) => {
+    if (target.to === 'card') goTo(target.card);
+    else if (target.to === 'permission') onOpenPermission?.();
+    else if (target.to === 'chat') onOpen();
+    else onOpenTask(target.id);
+  };
   const reviewerName = plan.kind === 'staff' ? (nameOf(plan.id) ?? plan.id) : t('tasks.headReviewerYou');
   const showReview = task.status === 'review' && (!!task.review || plan.kind === 'staff' || fellToOwner(plan));
   const pause = pauseText(task.pause, nameOf(task.staffId), now);
@@ -1157,7 +1184,7 @@ function TaskDetail({
         ? t('tasks.startBusyHint', { who: who?.name ?? '', title: busyWith.title })
         : t('tasks.startHint', { who: who?.name ?? '' });
   /** O cartão de um pedido: o `data-card` é o alvo do atalho da faixa e do rodapé. */
-  const slot = (card: AskCard | 'cancelreq', body: ReactNode) => (
+  const slot = (card: AskCard | 'cancelreq' | 'contest', body: ReactNode) => (
     <div className="task-card-slot" data-card={card} tabIndex={-1}>
       {body}
     </div>
@@ -1189,7 +1216,7 @@ function TaskDetail({
             {error}
           </p>
         )}
-        <NeedsYouStrip asks={asks} onGo={goTo} />
+        <NeedsYouStrip asks={asks} onGo={goTo} next={next} onNext={goNext} />
         {showReview && (
           <section className="task-review-box" data-card="review" tabIndex={-1} aria-label={t('tasks.reviewLabel')}>
             {plan.kind === 'staff' && (
@@ -1224,7 +1251,9 @@ function TaskDetail({
             'followup',
             <FollowUpBlock task={task} tasks={tasks} team={staff} nameOf={nameOf} now={now} projectId={projectId} chatIds={chatFollowUps} onOpenChat={onOpenChat} onOpenTask={onOpenTask} onChanged={onChanged} />,
           )}
+        {planWaitOf(task) && slot('plan', <TaskPlanBlock projectId={projectId} task={task} nameOf={nameOf} onChanged={onChanged} />)}
         {noCodeOf(task) && slot('nocode', <NoCodeBlock task={task} nameOf={nameOf} note={giveBackNote} />)}
+        {contestOf(task) && slot('contest', <ContestBlock task={task} nameOf={nameOf} />)}
         {task.cancelRequest && slot('cancelreq', <CancelRequestBlock request={task.cancelRequest} staffName={who?.name ?? null} nameOf={nameOf} now={now} open={!isClosed(task)} />)}
         {/* Explica por que o card está parado em Fazendo e leva à subtarefa (ou ao card de origem); no celular o detalhe cobre o quadro. */}
         <SubtaskBlock task={task} tasks={tasks} labels={LABEL} staffName={who?.name ?? null} onOpen={onOpenTask} />

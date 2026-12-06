@@ -38,14 +38,31 @@ function harness(opts: {
   runnable?: Error;
   sendError?: Error;
   history?: ChatItem[];
+  /** O motor em que a conversa abriu (o registro); null = sem registro. */
+  registered?: 'claude' | 'codex' | null;
+  /** Por que o Codex não abre agora; null = abre. */
+  codexOff?: string | null;
+  /** A conversa é de tarefa. */
+  task?: boolean;
+  /** A trava de consumo do Claude barra (o erro que ela lança). */
+  claudeBarred?: UsageStopError;
 } = {}) {
   const sends: Sent[] = [];
   const logs: string[] = [];
   const cancels: string[] = [];
+  /** Cada conferência da trava do Claude feita pela troca (projeto e funcionário). */
+  const usageChecks: string[] = [];
   const deps: DirectFallbackDeps = {
     cancelContinue: async (sessionId) => {
       cancels.push(sessionId);
     },
+    registeredEngine: async () => opts.registered ?? null,
+    codexBlocked: async () => opts.codexOff ?? null,
+    checkUsage: async (projectId, staffId) => {
+      usageChecks.push(`${projectId}:${staffId}`);
+      if (opts.claudeBarred) throw opts.claudeBarred;
+    },
+    isTaskConversation: async () => !!opts.task,
     readProfile: async () => (opts.profile === undefined ? profile() : opts.profile),
     readLimit: async (engine) => (engine === 'claude' ? (opts.provider ?? null) : (opts.other ?? null)),
     stopHit: async (_p, _s, engine) => (engine === 'codex' ? (opts.otherStop ?? null) : null),
@@ -61,7 +78,7 @@ function harness(opts: {
     },
     log: (line) => logs.push(line),
   };
-  return { dx: new DirectFallback(deps), sends, logs, cancels };
+  return { dx: new DirectFallback(deps), sends, logs, cancels, usageChecks };
 }
 
 const switchInput = (over: Partial<{ sessionId: string | null; text: string; barred: UsageStopError }> = {}) => ({
@@ -256,5 +273,101 @@ describe('handoff da conversa direta e leitura da conversa antiga', () => {
     const snap = { history: [userItem('pedido'), userItem('correção')], live: null };
     expect(oldConversationExtract(snap).userMessages).toEqual(['correção']);
     expect(oldConversationExtract(snap, { skipRequest: false }).userMessages).toEqual(['pedido', 'correção']);
+  });
+});
+
+describe('conversa que abriu no Codex, com o Codex desligado: a ficha no Claude segue numa conversa nova', () => {
+  const codexOff = { registered: 'codex' as const, codexOff: 'o Codex está desligado nas configurações' };
+  const offInput = (over: Partial<{ text: string }> = {}) => ({
+    projectId: 'p1',
+    staffId: 'ana',
+    sessionId: 'velha',
+    text: 'agora faz o relatório',
+    images: [],
+    files: [],
+    ...over,
+  });
+
+  it('abre conversa nova no Claude com o handoff e a mensagem; a antiga só é lida; a resposta traz o fallback com o motivo', async () => {
+    const { dx, sends, cancels } = harness({ ...codexOff, history: [userItem('pedido antigo'), assistantItem('parei na migração')] });
+    const r = await dx.switchOffEngine(offInput());
+    expect(r).toEqual({ sessionId: 'nova-1', fallback: { movedFrom: 'velha', engine: 'claude', model: '', reason: 'engine-off' } });
+    expect(sends).toHaveLength(1);
+    expect(sends[0]!.sessionId).toBeNull();
+    expect(sends[0]!.override).toBeUndefined(); // a conversa nova segue o motor da ficha (Claude)
+    const t = sends[0]!.text;
+    expect(t).toContain('a conversa anterior rodava no Codex, que não pode abrir agora; a ficha agora usa o Claude');
+    expect(t).toContain('roda no motor Claude (modelo padrão)');
+    expect(t).toContain('pedido antigo');
+    expect(t).toContain('parei na migração');
+    expect(t).toContain('?? novo.ts');
+    expect(t.endsWith('## Pedido atual do dono\n\nagora faz o relatório')).toBe(true);
+    expect(cancels).toEqual(['velha']);
+  });
+
+  it('o 2º envio seguido, ainda na conversa antiga, vai para a nova: não abre outra', async () => {
+    const { dx, sends } = harness(codexOff);
+    await dx.switchOffEngine(offInput({ text: 'um' }));
+    const r2 = await dx.switchOffEngine(offInput({ text: 'dois' }));
+    expect(r2).toMatchObject({ sessionId: 'nova-1' });
+    expect(sends).toHaveLength(2);
+    expect(sends[1]).toMatchObject({ sessionId: 'nova-1', text: 'dois' });
+  });
+
+  it('dois envios ao mesmo tempo: uma conversa nova só (a fila por funcionário)', async () => {
+    const { dx, sends } = harness(codexOff);
+    const [a, b] = await Promise.all([dx.switchOffEngine(offInput({ text: 'um' })), dx.switchOffEngine(offInput({ text: 'dois' }))]);
+    expect(a?.sessionId).toBe('nova-1');
+    expect(b?.sessionId).toBe('nova-1');
+    expect(sends.filter((s) => s.sessionId === null)).toHaveLength(1);
+  });
+
+  it('sem troca possível, devolve null e não envia: conversa sem Codex registrado, Codex que abre, ficha no Codex, conversa de tarefa', async () => {
+    const casos = [
+      harness({ registered: 'claude', codexOff: 'x' }),
+      harness({ registered: null, codexOff: 'x' }),
+      harness({ ...codexOff, codexOff: null }),
+      harness({ ...codexOff, task: true }),
+      harness({ ...codexOff, profile: profile({ engine: 'codex' }) }),
+    ];
+    for (const { dx, sends } of casos) {
+      expect(await dx.switchOffEngine(offInput())).toBeNull();
+      expect(sends).toHaveLength(0);
+    }
+  });
+
+  it('a conversa nova não abre: devolve null (a antiga dá o próprio erro), não guarda a troca e registra o motivo', async () => {
+    const { dx, sends, logs, cancels } = harness({ ...codexOff, sendError: new Error('sem processo') });
+    expect(await dx.switchOffEngine(offInput())).toBeNull();
+    expect(sends).toHaveLength(1);
+    expect(sends[0]!.sessionId).toBeNull();
+    expect(cancels).toHaveLength(0);
+    expect(logs.some((l) => l.includes('sem processo'))).toBe(true);
+  });
+
+  it('confere a trava do Claude antes de abrir a conversa nova: barrada, propaga o erro e não envia nada', async () => {
+    const barred = barredFive();
+    const { dx, sends, cancels, usageChecks } = harness({ ...codexOff, claudeBarred: barred });
+    await expect(dx.switchOffEngine(offInput())).rejects.toBe(barred);
+    expect(usageChecks).toEqual(['p1:ana']);
+    expect(sends).toHaveLength(0);
+    expect(cancels).toHaveLength(0);
+  });
+
+  it('a trava do Claude vale também no 2º envio, que segue para a conversa nova (sem pular a conferência)', async () => {
+    const { dx, sends, usageChecks } = harness(codexOff);
+    await dx.switchOffEngine(offInput({ text: 'um' }));
+    await dx.switchOffEngine(offInput({ text: 'dois' }));
+    expect(usageChecks).toHaveLength(2);
+    expect(sends).toHaveLength(2);
+    expect(sends[1]).toMatchObject({ sessionId: 'nova-1', text: 'dois' });
+  });
+
+  it('com `force` (o dono já passou da trava nesta mensagem): não confere de novo e troca', async () => {
+    const { dx, sends, usageChecks } = harness({ ...codexOff, claudeBarred: barredFive() });
+    const r = await dx.switchOffEngine({ ...offInput(), force: true });
+    expect(r?.sessionId).toBe('nova-1');
+    expect(usageChecks).toHaveLength(0);
+    expect(sends).toHaveLength(1);
   });
 });

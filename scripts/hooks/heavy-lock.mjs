@@ -98,7 +98,7 @@ async function attempt(file, rec, now, alive) {
 }
 
 /**
- * Espera a vez e pega a trava. `acquired: false` = passou de `maxWaitMs` (quem chama decide; o normal é seguir sem trava).
+ * Espera a vez e pega a trava. `acquired: false` = passou de `maxWaitMs` (quem chama decide: o hook nega e o agente repete a chamada, nunca segue sem trava; o servidor espera sem teto). `onWait`: ao começar a esperar e a cada vez que quem segura muda.
  * `key` identifica a chamada (quem pega solta com a mesma); `owner`, quem a pediu (uma conversa); `pid`, o processo que a segura
  * enquanto vale (morreu = órfã); `leaseMs`, o prazo. `signal`: quem pediu desistiu da vez; a espera acaba na hora com `acquired: false, aborted: true`
  * (e a trava não é pega: quem chama não deve rodar nada).
@@ -107,7 +107,7 @@ export async function acquire({ dir, key, owner = null, pid, label = '', leaseMs
   await fs.mkdir(dir, { recursive: true });
   const file = path.join(dir, LOCK_FILE);
   const started = now();
-  let notified = false;
+  let notified = null; // a chave de quem segura a vez que `onWait` já ouviu: avisa de novo só quando a trava muda de mãos
   for (;;) {
     if (signal?.aborted) return { acquired: false, aborted: true, waitedMs: now() - started, holder: null };
     const at = now();
@@ -119,8 +119,8 @@ export async function acquire({ dir, key, owner = null, pid, label = '', leaseMs
       continue;
     }
     if (now() - started >= maxWaitMs) return { acquired: false, waitedMs: now() - started, holder };
-    if (!notified) {
-      notified = true;
+    if (notified !== holder.key) {
+      notified = holder.key;
       onWait?.(holder);
     }
     // Com folga aleatória (as esperas não batem juntas na trava), sem passar do limite de espera.
