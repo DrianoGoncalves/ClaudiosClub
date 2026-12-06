@@ -14,23 +14,46 @@ export type NeedReason = 'plan' | 'permission' | 'waiting' | 'question' | 'noCod
 
 const ORDER: NeedReason[] = ['plan', 'permission', 'waiting', 'question', 'noCode', 'stuck', 'followUp', 'review', 'resend', 'blocked'];
 
+/** O recorte da caixa que um selo conta: a sala inteira (`staff` ausente) ou um funcionário (`staff`: a ficha, ou null no fantasma, mais as conversas dele). */
+export interface NeedsScope {
+  projectId: string;
+  staff?: { id: string | null; sessionIds: ReadonlyArray<string> };
+}
+
+/** O que a caixa mostra quando o selo é clicado: o recorte e o nome de quem é (rótulo do filtro). */
+export interface InboxFilter {
+  scope: NeedsScope;
+  label: string;
+}
+
 export interface NeedsYou {
   /** Quantos itens esperam o dono. */
   count: number;
   /** Os motivos distintos (um por tipo de item), na ordem de `ORDER`. */
   reasons: NeedReason[];
+  /** O recorte que gerou a contagem: o filtro da caixa abre com o mesmo (ver `needsItemsOf`). */
+  scope?: NeedsScope;
 }
 
 /** Os itens da caixa que esperam uma decisão do dono. */
 export const needsYouItems = (items: ReadonlyArray<InboxItem>): InboxItem[] =>
   pendingOf(items).filter((i) => INBOX_TONE[i.kind] === 'action' && !isFallbackWait(i));
 
+/** Os itens que o selo do recorte conta; a caixa filtrada lista exatamente estes, então o número do selo é o da lista. */
+export function needsItemsOf(items: ReadonlyArray<InboxItem>, scope: NeedsScope): InboxItem[] {
+  const { projectId, staff } = scope;
+  const sessions = new Set(staff?.sessionIds);
+  return needsYouItems(items).filter(
+    (i) => i.projectId === projectId && (!staff || (staff.id !== null && i.staffId === staff.id) || (i.sessionId !== '' && sessions.has(i.sessionId))),
+  );
+}
+
 const reasonOf = (item: InboxItem): NeedReason => (stuckNoCodeOf(item) ? 'noCode' : (item.kind as NeedReason));
 
-function summarize(items: InboxItem[]): NeedsYou | null {
+function summarize(items: InboxItem[], scope: NeedsScope): NeedsYou | null {
   if (!items.length) return null;
   const seen = new Set(items.map(reasonOf));
-  return { count: items.length, reasons: ORDER.filter((r) => seen.has(r)) };
+  return { count: items.length, reasons: ORDER.filter((r) => seen.has(r)), scope };
 }
 
 /** Card do quadro: o que o servidor marcou em `Task.inboxWait` (sem recalcular). Só a ação do dono vira selo; a do gestor não é sua. */
@@ -41,13 +64,15 @@ export function taskWaitNeeds(task: Pick<Task, 'inboxWait'>): NeedsYou | null {
 
 /** Funcionário: os itens dele (`staffId`) ou das conversas dele; o fantasma (sem ficha) só pelas conversas. */
 export function staffNeeds(items: ReadonlyArray<InboxItem>, projectId: string, staffId: string | null, sessionIds: ReadonlyArray<string>): NeedsYou | null {
-  const sessions = new Set(sessionIds);
-  return summarize(needsYouItems(items).filter((i) => i.projectId === projectId && ((staffId !== null && i.staffId === staffId) || (i.sessionId !== '' && sessions.has(i.sessionId)))));
+  const scope: NeedsScope = { projectId, staff: { id: staffId, sessionIds: [...sessionIds] } };
+  return summarize(needsItemsOf(items, scope), scope);
 }
 
 /** Projeto: tudo da sala que espera o dono. */
-export const projectNeeds = (items: ReadonlyArray<InboxItem>, projectId: string): NeedsYou | null =>
-  summarize(needsYouItems(items).filter((i) => i.projectId === projectId));
+export function projectNeeds(items: ReadonlyArray<InboxItem>, projectId: string): NeedsYou | null {
+  const scope: NeedsScope = { projectId };
+  return summarize(needsItemsOf(items, scope), scope);
+}
 
 /** O texto do selo e o rótulo acessível (o motivo, e a contagem quando passa de um). */
 export function needsYouText(needs: NeedsYou, tr: Tr = t): { text: string; label: string } {
