@@ -46,14 +46,14 @@ O botão **Inbox** fica no topo do quadro, com um contador. Clique para abrir a 
 | Rótulo | Quando aparece |
 | --- | --- |
 | plano | Tem um plano para você aprovar. |
-| permissão | Pede permissão para uma ação. |
+| permissão | Pede permissão para uma ação. Mostra o que foi pedido e os ícones **✓** (aprovar) e **✕** (negar), com o mesmo efeito do cartão na conversa. Se o erro aparecer no item (por exemplo, sem permissão para responder), o pedido segue esperando. A pergunta com opções não tem os ícones: abra a conversa para responder. |
 | segredo | Recebeu um segredo no chat, com um selo que diz se parece de verdade ou falso positivo (ver abaixo). Botões: **corrigir** (quando o aviso sabe o arquivo), **já troquei** e **não é segredo**. |
 | esperando | Espera sua resposta. |
 | erro | Parou com erro. |
 | rotina | Uma rotina não rodou. |
 | sem dono | Ficou sem dono num reinício. |
 | ação barrada | Uma regra de permissão barrou uma ferramenta numa conversa de tarefa. Mostra a tarefa, a ferramenta, quem barrou e o motivo, com um atalho para destravar e o **×** para ignorar (ver abaixo). |
-| dúvida, parada, bloqueada, não começou | Itens de tarefa: dúvida que espera você, revisão ou ajuste que não anda, tarefa que espera outra parada, cartão esquecido. Cada um traz a ação e abre o cartão da tarefa (ver 04, "A fila se recupera sozinha"). |
+| dúvida, parada, bloqueada, não começou | Itens de tarefa: dúvida que espera você, revisão ou ajuste que não anda, tarefa que espera outra parada, cartão esquecido. Cada um traz a ação e abre o cartão da tarefa (ver 04, "A fila se recupera sozinha"). A **dúvida** se responde no próprio item: escreva no campo (ou marque as opções) e clique no ícone de enviar (**Responder**); a resposta chega à conversa da tarefa e o item some. Se o envio falhar, o erro aparece no item e o que você escreveu continua lá. |
 
 - Pergunta, espera e rotina têm um **×** para tirar o item da caixa. Ao tirar uma pergunta, ela sai sem resposta ("Tira da caixa sem responder agora"). Ao tirar uma espera, ela só sai da caixa até a sessão mudar de status.
 - **Cores dos alertas** (iguais na caixa e no quadro): **vermelho** = erro, segredo, ação barrada; **amarelo** = espera você (pergunta, permissão, plano, follow-up); **laranja** = fila que não anda (dependência, recurso, não começou); **verde** = resolvido, aprovado; **azul** = informativo (rotina, uso, recomendação).
@@ -134,6 +134,7 @@ Quando a conversa de um funcionário cai por um erro passageiro, ela segue sozin
 - Espera 30 s, 2 min e 8 min (com uma variação de até 20%, para várias conversas não voltarem juntas). Se o próprio erro pede uma espera maior, vale a maior, até 15 min; acima disso não é falha passageira e não retoma.
 - Até 3 tentativas por turno (1, quando o processo caiu sem causa conhecida). Então manda uma mensagem pedindo para conferir o que já foi feito antes de seguir.
 - O orçamento de tentativas recomeça quando um turno termina bem ou quando você manda uma mensagem.
+- No **Codex**, se o primeiro turno caiu antes de a conversa ser gravada (sem histórico para retomar), a retomada (esta, o "continue" do limite de uso e a do reinício do servidor) leva junto o **pedido original**, guardado pelo Club. Assim o funcionário não volta numa conversa vazia perguntando qual é a tarefa. Se o Club também não tem o pedido (a conversa já abriu numa retomada), a mensagem avisa que o histórico não está disponível e manda conferir o git, a memória e o quadro.
 
 **O aviso no chat**
 
