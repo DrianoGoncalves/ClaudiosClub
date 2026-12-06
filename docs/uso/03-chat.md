@@ -134,6 +134,7 @@ Quando a conversa de um funcionário cai por um erro passageiro, ela segue sozin
 - Espera 30 s, 2 min e 8 min (com uma variação de até 20%, para várias conversas não voltarem juntas). Se o próprio erro pede uma espera maior, vale a maior, até 15 min; acima disso não é falha passageira e não retoma.
 - Até 3 tentativas por turno (1, quando o processo caiu sem causa conhecida). Então manda uma mensagem pedindo para conferir o que já foi feito antes de seguir.
 - O orçamento de tentativas recomeça quando um turno termina bem ou quando você manda uma mensagem.
+- No **Codex**, se o primeiro turno caiu antes de a conversa ser gravada (sem histórico para retomar), a retomada (esta, o "continue" do limite de uso e a do reinício do servidor) leva junto o **pedido original**, guardado pelo Club. Assim o funcionário não volta numa conversa vazia perguntando qual é a tarefa. Se o Club também não tem o pedido (a conversa já abriu numa retomada), a mensagem avisa que o histórico não está disponível e manda conferir o git, a memória e o quadro.
 
 **O aviso no chat**
 

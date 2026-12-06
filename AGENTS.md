@@ -4,7 +4,7 @@ No Windows, PowerShell 5.1 (sem `&&`/`||`; encadeie com `;`). No Linux/macOS, o 
 
 ## Verificar
 - Tipos: `npx tsc --noEmit` (na raiz, cobre server, client e shared).
-- Testes do que você mexeu: `npx vitest related <arquivos> --passWithNoTests --maxWorkers=2`.
+- Testes do que você mexeu: `npx vitest run <arquivos de teste do assunto> --maxWorkers=2` (ex.: `tests/tasks.test.ts`). Não use `vitest related` em arquivo do núcleo (`server/tasks.ts`, `shared/model.ts`, `server/index.ts`): puxa quase a suíte inteira (25+ min) e trava a fila de validação de todos.
 - Rode tsc e vitest um depois do outro, nunca juntos (pesa a máquina).
 - A suíte inteira (`npm test`) roda no CI do PR; localmente só com motivo (`MYCO_FULL_TESTS=1` força no fluxo do Club).
 - Vitest roda em `environment: node` (sem DOM): tela se testa por `renderToStaticMarkup`.
