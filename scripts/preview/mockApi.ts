@@ -29,7 +29,7 @@ export function route(method: string, path: string): { status: number; body: unk
     '/api/health': { ok: true },
     '/api/extension': { id: 'preview', available: false, pairings: [] },
     '/api/update': { supported: false, current: 'v1.5.1', latest: 'v1.5.1', behind: 0, diverged: false, dirty: false, notes: null, commits: [], checkedAt: null, error: null },
-    '/api/inbox': [],
+    '/api/inbox': fx.inbox,
     '/api/turns': [],
     '/api/costs': fx.costs,
     '/api/git': Object.fromEntries(fx.projects.map((x) => [x.id, { branch: 'main', dirty: 2, upstream: 'origin/main', ahead: 0, behind: 0 }])),
