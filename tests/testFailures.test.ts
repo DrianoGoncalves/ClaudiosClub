@@ -115,6 +115,76 @@ describe('TestScan: a lista vem da saída inteira', () => {
   });
 });
 
+describe('TestScan.greenSummary (t-8559f1): só o resumo final limpo e coerente vale', () => {
+  const green = ' Test Files  264 passed | 2 skipped (266)\n      Tests  6056 passed (6056)\n   Start at  10:00:00\n   Duration  1508s (transform 1s)\n';
+  const read = (text: string, stream: 0 | 1 = 0) => {
+    const scan = new TestScan();
+    scan.feed(text, stream);
+    return scan;
+  };
+
+  it('o resumo da t-bc0caf (264 passed | 2 skipped, 6056 passed) é limpo; com cores também', () => {
+    const scan = read(green);
+    expect(scan.summarySeen()).toBe(true);
+    expect(scan.greenSummary()).toBe(true);
+    expect(read(green.replace(/(\d+) passed/g, '\u001b[32m$1 passed\u001b[39m')).greenSummary()).toBe(true);
+  });
+
+  it('pulados e a fazer entram na conta dos testes', () => {
+    expect(read(' Test Files  4 passed (4)\n      Tests  5 passed | 1 skipped | 2 todo (8)\n   Duration  1s\n').greenSummary()).toBe(true);
+  });
+
+  it.each([
+    ['sem Duration', ' Test Files  4 passed (4)\n      Tests  5 passed (5)\n'],
+    ['sem a linha Tests', ' Test Files  4 passed (4)\n   Duration  1s\n'],
+    ['arquivo com falha', ' Test Files  1 failed | 3 passed (4)\n      Tests  5 passed (5)\n   Duration  1s\n'],
+    ['teste com falha', ' Test Files  4 passed (4)\n      Tests  1 failed | 4 passed (5)\n   Duration  1s\n'],
+    ['arquivos: passados + pulados != total', ' Test Files  3 passed | 1 skipped (5)\n      Tests  5 passed (5)\n   Duration  1s\n'],
+    ['testes: soma != total', ' Test Files  4 passed (4)\n      Tests  4 passed (5)\n   Duration  1s\n'],
+    ['total zero', ' Test Files  0 passed (0)\n      Tests  0 passed (0)\n   Duration  1s\n'],
+    ['palavra desconhecida com valor', ' Test Files  4 passed (4)\n      Tests  4 passed | 1 flaky (5)\n   Duration  1s\n'],
+    ['linha Errors', ' Test Files  4 passed (4)\n      Tests  5 passed (5)\n     Errors  1 error\n   Duration  1s\n'],
+    ['FAIL antes do resumo', ' FAIL  tests/a.test.ts > a > b\n' + green],
+    ['erro do tsc', "src/a.ts(1,2): error TS2322: x\n" + green],
+  ])('%s: não é limpo', (_nome, text) => {
+    expect(read(text).greenSummary()).toBe(false);
+  });
+
+  it('saída depois da linha Duration (outra etapa, posttest, outra rodada) tira o "limpo"; linha vazia e escape de terminal não contam', () => {
+    expect(read(green + '\n\u001b[?25h\n').greenSummary()).toBe(true);
+    for (const later of ['tsc --noEmit\n', 'sem quebra de linha', green]) {
+      const scan = read(green + later);
+      expect(scan.outputAfterSummary(), later).toBe(true);
+      expect(scan.greenSummary(), later).toBe(false);
+    }
+    const scan = read(green);
+    scan.feed('vindo do stderr', 1);
+    expect(scan.greenSummary()).toBe(false);
+  });
+
+  it('os avisos de fechamento do vitest depois do resumo não contam como saída de outra etapa (e ficam guardados para o log)', () => {
+    const teardown =
+      'close timed out after 10000ms\nTests closed successfully but something prevents Vite server from exiting\n\u001b[2mYou can try to identify the cause by enabling "hanging-process" reporter.\u001b[22m\n';
+    const scan = read(green);
+    scan.feed(teardown, 1);
+    expect(scan.lateLines()).toBe(false);
+    expect(scan.outputAfterSummary()).toBe(false);
+    expect(scan.greenSummary()).toBe(true);
+    expect(scan.teardownNotes()).toHaveLength(3);
+    expect(scan.teardownNotes()[0]).toBe('close timed out after 10000ms');
+    // sem quebra de linha no fim também vale; o aviso mais outra linha qualquer não
+    expect(read(green + 'close timed out after 10000ms').greenSummary()).toBe(true);
+    expect(read(green + teardown + 'tsc --noEmit\n').greenSummary()).toBe(false);
+  });
+
+  it('Unhandled Errors em stderr, mesmo depois do resumo, derruba', () => {
+    const scan = read(green);
+    expect(scan.greenSummary()).toBe(true);
+    scan.feed('⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯\n', 1);
+    expect(scan.greenSummary()).toBe(false);
+  });
+});
+
 describe('runTests com processo de verdade: 28 falhas, e o fim da saída não tem a lista', () => {
   it('a lista de arquivos vem completa mesmo quando o começo da saída sai dos 6 mil caracteres guardados', async () => {
     const dir = path.join(root, 'saida-grande');
@@ -434,33 +504,33 @@ describe('o pedido de revisão e o aviso ao gestor (TaskService)', () => {
     expect(green.ran.map((r) => r.command)).toEqual([RELATED]);
     expect(green.sent.at(-1)).toContain(`(\`${RELATED}\`, código de saída 0, 5 s): 120 passaram, 0 falharam (de 120).`);
 
-    // O comando saiu com erro e a saída não é a do vitest: não há falha lida, e a prova não finge uma (fica indisponível, e diz por quê).
+    // O comando saiu com erro e a saída não é a do vitest: não há falha lida, e a prova não finge uma (fica indisponível, e diz por quê). Prova que não rodou NÃO vai ao revisor (t-ad6eef):
+    // o card espera em Revisão na etapa "aguardando provas" e o tick a refaz.
     const plain = await flow('sem-formato', run({ output: 'quebrou de um jeito que ninguém lê', exitCode: 1 }), again);
     await plain.svc.onTurnDone('s-1');
     expect(plain.ran.map((r) => r.command)).toEqual([RELATED]);
-    expect(plain.sent.at(-1)).toContain('INDISPONÍVEL');
-    expect(plain.sent.at(-1)).toContain('o comando terminou com código 1 sem nenhuma falha de teste lida na saída');
-    expect(plain.sent.at(-1)).toContain('NÃO é motivo de reprovação e não consome rodada');
-    expect((await plain.svc.list('p'))![0]!.status).toBe('review'); // a revisão segue
+    expect(plain.sent.filter((s) => s.startsWith('[Revisão da tarefa'))).toEqual([]);
+    expect(plain.told).toEqual([]);
+    const held = (await plain.svc.list('p'))![0]!;
+    expect(held.status).toBe('review');
+    expect(held.proofWait).toMatchObject({ kind: 'error', tries: 1, reason: expect.stringContaining('o comando terminou com código 1 sem nenhuma falha de teste lida na saída') });
   });
 
-  it('tempo estourado: a prova fica INDISPONÍVEL (não é falha de teste) e a revisão é pedida do mesmo jeito', async () => {
+  it('tempo estourado: a prova fica INDISPONÍVEL (não é falha de teste) e o card espera as provas em Revisão, sem pedido de revisão (t-ad6eef: antes a revisão saía do mesmo jeito)', async () => {
     const f = await flow('tempo-esgotado', run({ ms: 600_000, output: 'cortada', timedOut: true, limitMs: 600_000 }), again);
     await f.svc.onTurnDone('s-1');
     expect(f.ran.map((r) => r.command)).toEqual([RELATED]); // sem lista de falhas: não há o que rodar de novo
-    for (const text of [f.sent.at(-1)!, f.told.join('\n')]) {
-      expect(text).toContain('INDISPONÍVEL');
-      expect(text).toContain('tempo esgotado: cortado aos 10 min; não diz nada sobre o código');
-      expect(text).not.toContain('FALHARAM');
-    }
+    expect(f.sent.filter((s) => s.startsWith('[Revisão da tarefa'))).toEqual([]);
+    expect(f.told).toEqual([]);
     const saved = (await f.svc.list('p'))![0]!;
     expect(saved.status).toBe('review');
-    expect(saved.review?.staffId).toBe('rev-1');
-    expect(saved.proofs?.tests).toMatchObject({ status: 'unavailable', command: RELATED });
+    expect(saved.review).toBeUndefined();
+    expect(saved.proofWait).toMatchObject({ kind: 'timeout', tries: 1, reason: expect.stringContaining('tempo esgotado: cortado aos 10 min; não diz nada sobre o código') });
+    expect(saved.proofs?.tests).toMatchObject({ status: 'unavailable', command: RELATED, transient: 'timeout' });
     expect(saved.tests).toMatchObject({ ok: false, timedOut: true, limitMs: 600_000 });
   });
 
-  it('o comando que quebra (a rodada lança): a prova fica INDISPONÍVEL com o motivo, e a entrega não cai', async () => {
+  it('o comando que quebra (a rodada lança): a prova fica INDISPONÍVEL com o motivo, e o card espera as provas (a entrega não cai)', async () => {
     const dir = await project('quebrou');
     const sent: string[] = [];
     const svc = new TaskService({
@@ -489,9 +559,9 @@ describe('o pedido de revisão e o aviso ao gestor (TaskService)', () => {
     all.find((x) => x.id === t.id)!.changedFiles = ['server/y.ts'];
     await fs.writeFile(file, JSON.stringify(all));
     await svc.onTurnDone('s-1');
-    const review = sent.at(-1)!;
-    expect(review).toContain('INDISPONÍVEL');
-    expect(review).toContain('o comando não rodou: sem rede');
-    expect((await svc.list('p'))![0]!.status).toBe('review');
+    expect(sent.filter((s) => s.startsWith('[Revisão da tarefa'))).toEqual([]);
+    const held = (await svc.list('p'))![0]!;
+    expect(held.status).toBe('review');
+    expect(held.proofWait).toMatchObject({ kind: 'error', reason: expect.stringContaining('o comando não rodou: sem rede') });
   });
 });

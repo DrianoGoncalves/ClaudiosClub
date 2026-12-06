@@ -23,9 +23,10 @@ export interface AcquireOptions {
   pid: number;
   label?: string;
   leaseMs: number;
+  /** Quanto esperar pela vez; `Infinity` espera sem teto (só o `signal` interrompe). */
   maxWaitMs: number;
   pollMs?: number;
-  /** Chamada uma vez, quando a trava está com outro e vai esperar. */
+  /** Chamada quando a trava está com outro e vai esperar, e de novo cada vez que quem segura muda. */
   onWait?: (holder: HeavyHolder) => void;
   /** Quem pediu desistiu da vez: a espera acaba na hora com `acquired: false, aborted: true`, sem pegar a trava. */
   signal?: AbortSignal;

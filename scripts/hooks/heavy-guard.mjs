@@ -2,7 +2,7 @@
 // validação pesada por máquina (suíte completa de testes, tsc do projeto inteiro): uma por vez, as outras esperam aqui, antes de o
 // comando rodar. Teste de um arquivo passa direto. A lógica (o que é pesado, a trava e o prazo) está em heavy-lock.mjs.
 //   uso: node heavy-guard.mjs <pasta da trava> pre|post [pid do dono [prazo da trava em segundos]]
-//   pre:  espera a vez (até WAIT_MAX_MS) e pega a trava; quem esperou ouve disso na tela (`systemMessage`) e na resposta (`additionalContext`).
+//   pre:  espera a vez (até WAIT_MAX_MS) e pega a trava; quem esperou ouve disso na tela (`systemMessage`) e na resposta (`additionalContext`). Passou do prazo: NEGA (com quem segura e desde quando), nunca segue sem trava.
 //   post: solta a trava (PostToolUse e PostToolUseFailure: comando que falha, como teste vermelho, só dispara o segundo).
 // Claude Code: sem os dois últimos argumentos. O dono da trava é o processo que abriu o hook (o Claude, que vive mais que o comando) e o
 // prazo é o `timeout` da própria chamada. Codex (o mesmo script, ligado pelo codexHeavyArgs): quem abre o hook é um shell de vida curta, então o
@@ -15,7 +15,7 @@ import { acquire, isHeavyCommand, release } from './heavy-lock.mjs';
 
 const TOOLS = new Set(['Bash', 'PowerShell']);
 /** Espera máxima pela vez: abaixo do `timeout` do hook no settings (900 s), para sair daqui e não ser cortado. */
-const WAIT_MAX_MS = 13 * 60_000;
+const WAIT_MAX_MS = Number(process.env.MYCO_HEAVY_WAIT_MAX_MS) > 0 ? Number(process.env.MYCO_HEAVY_WAIT_MAX_MS) : 13 * 60_000; // a variável é dos testes
 const DEFAULT_COMMAND_MS = 120_000;
 
 const [dir, stage, ownerPid, leaseSeconds] = process.argv.slice(2);
@@ -54,12 +54,15 @@ async function pre(ev, command) {
     label: command.replace(/\s+/g, ' ').trim(),
     leaseMs: leaseMs(ev.tool_input),
     maxWaitMs: WAIT_MAX_MS,
-    onWait: (holder) => (who = holder.label ? ` (${holder.label.slice(0, 80)})` : ''),
+    onWait: (holder) => (who = holder.label ? ` (${holder.label.slice(0, 80)})` : ''), // chamado de novo se a trava mudar de mãos: `who` é sempre o de agora
   });
   if (got.acquired && got.waitedMs < 1000) return;
-  const text = got.acquired
-    ? `Esperei ${seconds(got.waitedMs)} s a vez: outra validação pesada rodava${who}. Uma por vez nesta máquina.`
-    : `Esperei ${seconds(got.waitedMs)} s e a fila não andou${who}: o comando segue sem trava.`;
+  // O hook tem prazo (o Claude Code corta e o comando rodaria sem trava): a fila não andou, então NEGA e o agente repete a chamada, que volta a esperar a vez.
+  if (!got.acquired) {
+    const since = got.holder?.since ? ` desde ${new Date(got.holder.since).toISOString().slice(11, 16)} UTC` : '';
+    return deny(`Esperei ${seconds(got.waitedMs)} s e a fila de validação da máquina segue ocupada${who}${since}. O comando NÃO rodou (nunca roda sem a vez): rode de novo, que volta a esperar, ou rode só os arquivos que você mudou.`);
+  }
+  const text = `Esperei ${seconds(got.waitedMs)} s a vez: outra validação pesada rodava${who}. Uma por vez nesta máquina.`;
   out({ systemMessage: `[MyCo] ${text}`, hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `[MyCo] ${text}` } });
 }
 
