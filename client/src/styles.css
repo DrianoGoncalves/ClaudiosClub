@@ -364,6 +364,9 @@ details.collapse > summary.has-sum { padding: 6px 0; }
 /* Aviso automático da plataforma (chega como mensagem do usuário, com prefixo): à esquerda, neutro, tracejado. */
 .msg-system { position: relative; align-self: flex-start; background: var(--panel); border: 1px dashed var(--line); border-bottom-left-radius: 4px; font-size: var(--fs-md); }
 .msg-system-badge { display: inline-block; margin-bottom: 4px; white-space: nowrap; }
+.task-opened { flex: none; }
+.task-opened-line { margin: 0; overflow-wrap: anywhere; }
+.task-opened-line .link { min-height: 0; padding: 6px 2px; margin: -6px 0; }
 /* Consulta de outro projeto: o selo leva quem e o projeto, então quebra linha em vez de estourar a bolha (360 px). */
 .msg-system-badge.msg-consult-badge { white-space: normal; border-radius: 8px; color: var(--ink); border-color: var(--ink-blue); background: color-mix(in srgb, var(--ink-blue) 10%, transparent); }
 /* Seção "Consulta entre projetos" no detalhe do projeto. */
@@ -1012,6 +1015,9 @@ textarea.q-field { resize: vertical; }
 /* Selo "precisa de você" (inbox/NeedsYouBadge.tsx) nos cartões de tarefa, funcionário e projeto: ponto + texto, ou só ponto e contagem (.is-compact). Cor só de --tone (tom action). */
 .needs-badge { display: inline-flex; align-items: center; justify-content: center; min-height: 16px; gap: 2px; justify-self: start; max-width: 100%; box-sizing: border-box; margin-right: 6px; padding: 0 4px; border: 1px solid var(--tone); border-radius: 999px; background: color-mix(in srgb, var(--tone) 22%, var(--panel)); color: var(--ink); font-family: system-ui, sans-serif; font-size: var(--fs-md); font-weight: 600; line-height: 16px; vertical-align: middle; white-space: nowrap; }
 .needs-badge.is-compact { min-width: 16px; padding: 0 2px; }
+.needs-badge.is-button { cursor: pointer; }
+.needs-badge.is-button:hover { background: color-mix(in srgb, var(--tone) 36%, var(--panel)); }
+.needs-badge.is-button:focus-visible { outline: 2px solid var(--tone); outline-offset: 2px; }
 .needs-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--tone); }
 /* Veredito da revisão: aprovada (verde) / reprovada (vermelho). */
 .task-badge.tone-done { color: var(--tone-ink); }
@@ -1071,6 +1077,13 @@ textarea.q-field { resize: vertical; }
 .task-asks b { color: var(--tone-action-ink); font-weight: 600; }
 .task-asks ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; }
 .task-asks .task-asks-go { text-align: left; min-height: 32px; font-size: var(--fs-lg); }
+/* "Próxima ação" (tasks/nextAction.ts): dentro da faixa, o que fazer, o motivo, a recomendação e o botão principal (largo no celular, à esquerda no desktop). */
+.task-next { display: grid; gap: 6px; min-width: 0; }
+.task-next p { margin: 0; overflow-wrap: anywhere; }
+.task-next b { color: var(--ink); }
+.task-next .task-next-what { font-size: var(--fs-lg); font-weight: 600; }
+.task-next .task-next-go { justify-self: stretch; min-height: 40px; }
+@media (min-width: 640px) { .task-next .task-next-go { justify-self: start; } }
 .task-card-slot { scroll-margin-top: 8px; min-width: 0; }
 .task-card-slot:focus-visible, .task-review-box:focus-visible { outline: 2px solid var(--ink-blue); outline-offset: 2px; border-radius: 10px; }
 .task-review-box { display: grid; gap: 6px; }
@@ -2165,6 +2178,10 @@ a.usage:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40
 .inbox-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--waiting-ink); color: #fff; font-size: var(--fs-md); font-weight: 700; line-height: 18px; text-align: center; }
 .inbox-menu { --inbox-kind-w: 76px; position: absolute; top: calc(100% + 8px); left: 0; width: min(440px, calc(100vw - 24px)); max-height: min(70vh, 520px); display: flex; flex-direction: column; background: var(--panel-glass); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.2); overflow: hidden; font-size: var(--fs-md); z-index: 30; }
 .inbox-empty { margin: 0; padding: 14px; }
+.inbox-filter { display: flex; align-items: center; gap: 8px; padding: 8px 10px 8px 14px; border-bottom: 1px solid var(--line); font-weight: 600; }
+.inbox-filter-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-filter-clear { flex: none; width: 28px; height: 28px; padding: 0; display: grid; place-items: center; border: none; border-radius: 8px; background: none; color: var(--muted); font-size: var(--fs-xl); line-height: 1; cursor: pointer; }
+.inbox-filter-clear:hover, .inbox-filter-clear:focus-visible { color: var(--ink); background: color-mix(in srgb, var(--ink) 6%, transparent); }
 .inbox-fu-gone { margin: 0; padding: 10px 14px 0; flex: none; overflow-wrap: anywhere; }
 .inbox-list { list-style: none; margin: 0; padding: 6px; overflow-y: auto; display: grid; gap: 2px; }
 .toolbar .inbox-item { width: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: 'kind who at' 'kind topic at' 'kind summary at'; column-gap: 10px; row-gap: 2px; align-items: center; text-align: left; padding: 7px 10px; border: 1px solid transparent; border-radius: 8px; }
@@ -2601,3 +2618,32 @@ button.link { background: none; border: none; padding: 0; color: var(--ink-blue)
 :is(button, a):is(:hover, :focus-visible) > .ico-trash { transform: rotate(-8deg); }
 @media (prefers-reduced-motion: reduce) { :is(.ico-send, .ico-plus, .ico-trash) { transition: none; transform: none !important; } }
 .anim-off :is(.ico-send, .ico-plus, .ico-trash) { transition: none; transform: none !important; }
+
+/* Tela cheia "Ver cargos" (config → Cargos): 100% da largura, por cima do app; um card por cargo. */
+.roles-current { margin: 0; }
+.roles-screen { position: fixed; inset: 0; z-index: 200; display: flex; flex-direction: column; gap: 10px; padding: 12px; box-sizing: border-box; background: var(--card); color: var(--ink); height: 100dvh; }
+.roles-screen-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.roles-screen-head h2 { margin: 0; font-size: var(--fs-lg); flex: 1 1 auto; min-width: 0; }
+.roles-filters { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; flex: none; }
+.roles-filter { flex: none; background: none; color: var(--ink); font: inherit; font-size: var(--fs-md); cursor: pointer; white-space: nowrap; }
+.roles-filter.is-on { border-color: var(--ink-blue); box-shadow: 0 0 0 1px var(--ink-blue) inset; }
+.roles-screen-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: grid; gap: 10px; align-content: start; }
+.roles-cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.roles-card { display: grid; gap: 6px; align-content: space-between; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.roles-card:hover { border-color: var(--ink-blue); }
+.roles-card-open { display: grid; gap: 3px; text-align: left; background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; min-width: 0; }
+.roles-card-open:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40%, transparent); outline-offset: 2px; }
+@media (min-width: 640px) { .roles-screen { padding: 16px 24px; } .roles-cards { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); } }
+.roles-edit-backdrop { position: absolute; inset: 0; display: grid; place-items: center; background: var(--scrim); padding: 8px; }
+.roles-edit { width: min(640px, 100%); max-height: 100%; overflow-y: auto; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 4px; }
+.role-niches { border: 1px solid var(--line); border-radius: 8px; margin: 0; padding: 6px 10px; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: var(--fs-md); }
+.role-niches legend { padding: 0 4px; }
+.hire-role { border: 0; padding: 0; margin: 0; min-width: 0; }
+.hire-role-card { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.hire-role-info { display: grid; gap: 3px; min-width: 0; flex: 1 1 200px; margin: 0; }
+.roles-card.is-on { border-color: var(--ink-blue); box-shadow: 0 0 0 1px var(--ink-blue) inset; }
+
+/* Aviso fixo de que o Claudio’s Club parou (client/src/lib/ServerStoppedBanner.tsx): acima de tudo, com o botão em destaque. */
+.server-stopped { position: fixed; inset: 0 0 auto 0; z-index: 1000; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 12px 16px; background: var(--danger-soft); color: var(--ink); border-bottom: 2px solid var(--danger); }
+.server-stopped-text { display: flex; flex-direction: column; gap: 2px; flex: 1 1 240px; min-width: 0; }
+.server-stopped .btn-primary { flex: 0 0 auto; min-height: 40px; }
