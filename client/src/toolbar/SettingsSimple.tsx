@@ -70,8 +70,22 @@ export interface SimpleItem {
   id: string;
   simple: SimpleInfo;
   badge?: string;
+  /** Texto do selo ao passar o mouse (title). */
+  badgeHint?: string;
+  /** Variante do `.badge` do design system (ex.: "warn"). */
+  badgeTone?: 'warn';
   toggle?: { checked: boolean; onChange: (v: boolean) => void; disabled?: boolean };
   control?: ReactNode;
+}
+
+/** Selo ao lado do título de um item (usado no Simples e no Avançado). */
+export function SettingBadge({ item: s }: { item: Pick<SimpleItem, 'badge' | 'badgeHint' | 'badgeTone'> }) {
+  if (!s.badge) return null;
+  return (
+    <span className={`badge${s.badgeTone ? ` ${s.badgeTone}` : ''}`} title={s.badgeHint}>
+      {s.badge}
+    </span>
+  );
 }
 
 /** Itens agrupados por tema, só os temas que têm item, cada grupo na ordem de `SIMPLE_ORDER`. */
@@ -103,7 +117,7 @@ export function SimpleRow({ item: s }: { item: SimpleItem }) {
       <div className="ss-text">
         <div className="ss-title" id={titleId}>
           {s.simple.title}
-          {s.badge && <span className="badge">{s.badge}</span>}
+          <SettingBadge item={s} />
         </div>
         <p className="ss-effect">{s.simple.effect}</p>
       </div>
