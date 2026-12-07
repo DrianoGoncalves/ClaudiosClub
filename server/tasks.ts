@@ -27,6 +27,7 @@ import { failureWeight, generateProofs, proofBaseSha, proofsBlock, unavailablePr
 import { maskSecretQuery } from './chat/secrets';
 import { capReason, presumedStop } from './chat/turnCap';
 import { isAuthText } from './chat/turnRetry';
+import { PERMISSION_TIMEOUT_LIMIT } from './chat/projectPermissions';
 import { ChatClosingError } from './chat/manager';
 import type { Caller } from './callers';
 import type { Reservation } from './resourceGate';
@@ -5027,7 +5028,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   /** Grava a política (ver `setFlowPolicy`) e espelha o commit no `board.json`: apagar `~/.myco/flow-policies.json` devolve o projeto exatamente ao que ele fazia. O espelho é só isso, nunca é lido com a política gravada. */
   private async applyFlow(projectId: string, dir: string, input: FlowPolicyInput): Promise<FlowPolicy> {
     const was = await this.autoMergeOn(projectId);
-    const next = await this.deps.flow!.set(projectId, applyFlowInput(await this.flowOf(projectId), input));
+    const previous = await this.flowOf(projectId);
+    const next = await this.deps.flow!.update(projectId, (current) => applyFlowInput(current ?? previous, input));
     await writeBoardCommit(dir, { autoCommit: next.commit }).catch(() => {});
     // A conclusão por IA acabou de ser ligada: o que já estava aprovado, esperando o clique, entra na mescla automática (ver `reconcileMerges`).
     if (!was && next.source === 'stored' && next.completion === 'ai' && next.completionChosen) this.reconcileSoon(projectId);
@@ -8292,7 +8294,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   private async parkForCap(projectId: string, taskId: string, sessionId: string, hit: TurnCapHit): Promise<Task | null> {
     // O erro do motor também para o card que planejava: o plano não chegou, e no Codex o fim do turno de "planejando" seria a entrega (ver `endsInDelivery`).
     // "Parou no meio" é parada presumida (lida do transcript), não fato: a marca deixa o fim de turno normal que vier depois desfazê-la (ver `resumeFromCut`).
-    return this.parkWaiting(projectId, taskId, sessionId, capReason(hit), 'auto', 'limit', hit.kind === 'engine' ? ['doing', 'todo', 'planning'] : ['doing', 'todo'], undefined, presumedStop(hit) ? { waitCut: { at: new Date().toISOString() } } : undefined);
+    const from: TaskStatus[] = hit.kind === 'engine' || hit.kind === 'permissionTimeouts' ? ['doing', 'todo', 'planning'] : ['doing', 'todo'];
+    const mark = hit.kind === 'permissionTimeouts' ? { permissionTimeoutCount: undefined } : presumedStop(hit) ? { waitCut: { at: new Date().toISOString() } } : undefined;
+    return this.parkWaiting(projectId, taskId, sessionId, capReason(hit), 'auto', 'limit', from, undefined, mark);
   }
 
   /**
@@ -8733,6 +8737,21 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (!where || (where.role !== 'work' && where.role !== 'deploy') || where.auto) return null;
     const task = ((await this.list(where.projectId)) ?? []).find((t) => t.id === where.taskId);
     return task ? { taskId: task.id, title: task.title } : null;
+  }
+
+  /** Conta no card, mesmo se a conversa reabrir entre as negações. O teto reinicia depois da parada. */
+  async countPermissionTimeout(sessionId: string): Promise<boolean> {
+    const where = await this.where(sessionId);
+    if (where?.role !== 'work' || where.auto) return false;
+    let reached = false;
+    await this.change(where.projectId, where.taskId, (t) => {
+      if (t.sessionId !== sessionId || !['doing', 'todo', 'planning'].includes(t.status)) return t;
+      const previous = t.permissionTimeoutCount ?? 0;
+      const count = Math.min(previous + 1, PERMISSION_TIMEOUT_LIMIT);
+      reached = count >= PERMISSION_TIMEOUT_LIMIT;
+      return count === previous ? t : { ...t, permissionTimeoutCount: count };
+    });
+    return reached;
   }
 
   /**
