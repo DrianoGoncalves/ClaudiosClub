@@ -9,6 +9,7 @@ import { CodeError, locateCode, mergeCode } from '../server/taskCode';
 import { TaskService, ownAlerts, readTasks } from '../server/tasks';
 import { FLOW_PRESETS, type StaffProfile, type Task } from '../shared/model';
 import { removeTemp } from './support/tmp';
+import { BLOCK } from './support/reviewText';
 
 // Mescla automática na aprovação (t-98d683): com a conclusão por IA ESCOLHIDA pelo dono, a aprovação mescla a worktree do funcionário até o commit da entrega, sem o clique, e leva a "pronto".
 // Git, worktree e `npm test` de verdade; só as conversas são falsas. O `mergeCode` passa por uma sonda (conta quantas mesclas rodam ao mesmo tempo e quantas vezes é chamado).
@@ -331,7 +332,7 @@ describe('mescla automática na aprovação', () => {
     expect(await p.get(b.id)).toMatchObject({ status: 'review', autoMerge: { wait: { why: 'open-card' } } });
 
     // O A é reprovado, volta ao trabalho e entrega de novo DEPOIS do B (o `checkpoint` dele passa a ser o commit novo, fora do caminho do B).
-    p.texts.set(a.review, 'REPROVADO\n\n🔴 R1 · a.txt — a versão tem erro\n  Como provar: ler a.txt');
+    p.texts.set(a.review, 'REPROVADO\n\n🔴 R1 · a.txt — a versão tem erro\n  Como provar: ler a.txt' + BLOCK);
     await p.svc.onTurnDone(a.review);
     await until(async () => (await p.get(a.id)).status === 'doing');
     await fs.writeFile(path.join(p.wts.get('ana-1')!, 'a.txt'), 'do A, corrigido\n');
