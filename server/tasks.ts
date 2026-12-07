@@ -713,6 +713,8 @@ export class TaskService {
   private readonly lostSwaps = new Map<string, number>();
   /** Quando cada conversa de trabalho terminou um turno em "erro sem detalhe" (ver `recoverLostTurn`): o segundo, dentro de `LOST_WINDOW_MS`, vale como conversa perdida. Só em memória. */
   private readonly blindStops = new Map<string, number>();
+  /** Os erros do motor já avaliados pela troca de conversa (ver `recoverLostTurn`): cada turno com erro é um objeto novo, então o mesmo objeto chegando de novo é aviso repetido. Só em memória. */
+  private readonly handledStops = new WeakSet<object>();
   /** Conversas de revisão com veredito gravado que ainda trabalhavam: fecham quando o turno terminar (ver `closeReview` e `onIdle`). Some no reinício, sem custo (o reap fecha). */
   private readonly closeAfterTurn = new Set<string>();
   /** Última leitura do limite do Codex feita para a fila de início (ver readLimit). */
@@ -7923,9 +7925,12 @@ export class TaskService {
    * "erro sem detalhe" vem de uma conversa cujo histórico sumiu do motor (a conferência das retomadas, `lostEngine`: já no 1º erro); ou quando ele é o segundo da mesma conversa em menos de
    * `LOST_WINDOW_MS`. Então abre a conversa nova, no lugar de ir a Aguardar (também se o card já estiver lá pelo mesmo erro); devolve true (o fim de turno não decide mais nada).
    * Falso: segue como sempre (Aguardar com o aviso). O erro de autenticação nunca entra. Uma troca por janela: a conversa nova que também erra não abre outra (sem laço) e vai a Aguardar com a nota.
+   * O mesmo erro (mesmo objeto de `engineStop`) chega mais de uma vez (vigia, processo, despertador) e só conta na primeira: o aviso repetido do mesmo turno devolve true sem trocar nada. Um turno novo com erro é outro objeto.
    */
   private async recoverLostTurn(projectId: string, taskId: string, sessionId: string, stop: Extract<TurnCapHit, { kind: 'engine' }>): Promise<boolean> {
     if (stop.why !== 'error') return false;
+    if (this.handledStops.has(stop)) return true;
+    this.handledStops.add(stop);
     const now = Date.now();
     const blind = stop.error === 'sem detalhe';
     const prev = blind ? this.blindStops.get(sessionId) : undefined;

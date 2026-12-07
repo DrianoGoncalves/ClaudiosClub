@@ -385,6 +385,9 @@ describe('turno que terminou em erro: conversa perdida pelo erro', () => {
       await c.svc.onTurnDone('sess-1');
       expect(c.sent).toHaveLength(1);
       expect(String(c.sent[0]![2])).toContain('perdeu o histórico no motor');
+      // O mesmo erro chegando de novo (aviso repetido) não abre outra conversa.
+      await c.svc.onTurnDone('sess-1');
+      expect(c.sent).toHaveLength(1);
       const t = await c.task();
       expect(t).toMatchObject({ status: 'doing', sessionId: 'sess-novo-1' });
       expect(t.engineStop).toBeUndefined();
@@ -397,7 +400,8 @@ describe('turno que terminou em erro: conversa perdida pelo erro', () => {
       await c.svc.onTurnDone('sess-1');
       expect(c.sent).toHaveLength(0);
       expect(await c.task()).toMatchObject({ status: 'waiting', sessionId: 'sess-1', engineStop: { error: 'sem detalhe' } });
-      // A conversa termina de novo com o mesmo erro, sem o card voltar a "fazendo" à mão.
+      // A conversa termina de novo com outro erro (turno novo, outro objeto de erro), sem o card voltar a "fazendo" à mão.
+      stop.current = blind(engine);
       await c.svc.onTurnDone('sess-1');
       expect(c.sent).toHaveLength(1);
       expect(String(c.sent[0]![2])).toContain('se perdeu');
@@ -405,6 +409,17 @@ describe('turno que terminou em erro: conversa perdida pelo erro', () => {
       expect(t).toMatchObject({ status: 'doing', sessionId: 'sess-novo-1' });
       expect(t.engineStop).toBeUndefined();
       expect(t.history.map((h) => h.note).find((n) => n && LOST_NOTE.test(n))).toContain('o erro sem detalhe se repetiu na mesma conversa');
+    });
+  }
+
+  for (const engine of ['claude', 'codex'] as const) {
+    it(`${LABEL[engine]}: aviso repetido do mesmo erro "sem detalhe" (sem turno novo) com histórico: não troca a conversa, o card segue em Aguardar`, async () => {
+      const stop = { current: blind(engine) };
+      const c = await club(`aviso-repetido-${engine}`, [{ id: 't' }], { stop, engine });
+      await c.svc.onTurnDone('sess-1');
+      await c.svc.onTurnDone('sess-1');
+      expect(c.sent).toHaveLength(0);
+      expect(await c.task()).toMatchObject({ status: 'waiting', sessionId: 'sess-1', engineStop: { error: 'sem detalhe' } });
     });
   }
 
@@ -416,6 +431,7 @@ describe('turno que terminou em erro: conversa perdida pelo erro', () => {
     stop.current = blind();
     await c.svc.onTurnDone('sess-novo-1');
     await c.patch('t', { status: 'doing', engineStop: undefined, waitReason: null });
+    stop.current = blind();
     await c.svc.onTurnDone('sess-novo-1');
     expect(c.sent).toHaveLength(1);
     const t = await c.task();
@@ -428,6 +444,7 @@ describe('turno que terminou em erro: conversa perdida pelo erro', () => {
     const c = await club('laco-sumido', [{ id: 't' }], { stop, lost: new Set(['sess-1']) });
     await c.svc.onTurnDone('sess-1');
     expect(c.sent).toHaveLength(1);
+    stop.current = blind();
     await c.svc.onTurnDone('sess-novo-1');
     expect(c.sent).toHaveLength(1);
     expect(await c.task()).toMatchObject({ status: 'waiting', sessionId: 'sess-novo-1', engineStop: { error: 'sem detalhe' } });
