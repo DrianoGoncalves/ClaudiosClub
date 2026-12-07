@@ -6,7 +6,7 @@ import { linkDeps, unlinkAll } from './cardWorktree';
 import { HeavyAbortedError, type HeavyWaitFn } from './heavyQueue';
 import { fileKey, putBaseline, readBaseline, suiteKey, tscKey, type BaselineEntry, type BaselineStore } from './proofBaseline';
 import { gitReason, hasWorktree, runGit, type GitRun } from './staff/worktree';
-import { detectTest, formatLimit, scopedTestCommand } from './taskCode';
+import { detectTest, formatLimit, testScope } from './taskCode';
 import { IDS_MAX, ISOLATED_MAX, importGraph, isolateFailures, testFileOf } from './testFailures';
 
 // As provas que o Claudio’s Club gera na entrega de um card que editou código: a checagem de tipos e os testes RELACIONADOS aos arquivos alterados (nunca a suíte inteira: ela roda na junção), no mesmo checkout da
@@ -151,10 +151,12 @@ export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig
   if (!files.length) return na(changed.length ? 'nenhum arquivo de código existente foi alterado' : 'a tarefa não tem lista de arquivos alterados');
   if (files.length > RELATED_MAX) return { plan: { kind: 'unavailable', reason: `${files.length} arquivos alterados: lista grande demais para rodar só os relacionados (a suíte inteira não roda na entrega, só na junção da worktree, quando há)` }, onlyFiles: null };
   if (vitest) {
-    // O mesmo comando da mescla (`scopedTestCommand`): vitest related com no máximo 2 processos (SPEC "Desempenho" 9). Se ele cair para a suíte inteira (vitest fora das dependências, linha grande demais), ela
-    // não roda na entrega, só com `MYCO_FULL_TESTS=1`.
-    const command = await scopedTestCommand(cwd, files);
-    if (command && (command.startsWith('npx vitest related ') || process.env.MYCO_FULL_TESTS === '1')) return { plan: { kind: 'run', command }, onlyFiles: only };
+    // O mesmo comando da mescla (`testScope`): os testes diretos (`vitest run`) ou, sem nenhum, o `vitest related`, com no máximo 2 processos (SPEC "Desempenho" 9).
+    // Acima do teto de testes diretos, com CI do GitHub no projeto: ficam para o CI. Se ele cair para a suíte inteira (vitest fora das dependências, linha grande demais), ela não roda na entrega, só com `MYCO_FULL_TESTS=1`.
+    const scope = await testScope(cwd, files);
+    if ('ci' in scope) return { plan: { kind: 'unavailable', reason: scope.ci }, onlyFiles: null };
+    const command = scope.command;
+    if (command && (command.startsWith('npx vitest related ') || command.startsWith('npx vitest run ') || process.env.MYCO_FULL_TESTS === '1')) return { plan: { kind: 'run', command }, onlyFiles: only };
     return { plan: { kind: 'unavailable', reason: 'o `vitest related` não coube (o vitest não está nas dependências do projeto ou a lista de arquivos passa do que cabe na linha de comando): a suíte inteira não roda na entrega (só na junção da worktree, quando há)' }, onlyFiles: null };
   }
   return { plan: { kind: 'run', command: related!(files.join(' ')) }, onlyFiles: only };

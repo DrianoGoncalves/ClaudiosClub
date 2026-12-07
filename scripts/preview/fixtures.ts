@@ -1,6 +1,6 @@
 // Dados fictícios da prévia de interface (npm run preview:ui). Nada aqui lê disco, ~/.claude, ~/.myco nem o servidor do Club:
 // são objetos em memória. Os cargos vêm de shared/roles.ts (os prontos, puros).
-import type { Agent, AppConfig, Board, LiveSession, Project, ProjectInventory, Session, Skill, StaffProfile, Task } from '../../shared/model';
+import type { Agent, AppConfig, Board, InboxItem, LiveSession, Project, ProjectInventory, Session, Skill, StaffProfile, Task } from '../../shared/model';
 import { BUILTIN_ROLES } from '../../shared/roles';
 import type { RoleEntry } from '../../shared/roles';
 
@@ -91,6 +91,19 @@ export const tasks: Record<string, Task[]> = {
   ],
   [P2]: [task('t-demo06', P2, 'Página inicial', 'doing', 'caio-0004'), task('t-demo07', P2, 'Fotos do portfólio', 'todo', null)],
 };
+
+const inboxItem = (id: string, kind: InboxItem['kind'], projectId: string, projectName: string, sessionId: string, staffId: string, name: string, summary: string): InboxItem => ({
+  id, kind, projectId, projectName, sessionId, staffId, name, summary, at: ago(8),
+});
+
+/** A caixa da prévia: o que espera o dono (plano, permissão, pergunta) em duas salas, mais um erro, que não entra no selo "precisa de você". */
+export const inbox: InboxItem[] = [
+  inboxItem('plan:s-ana', 'plan', P1, 'loja-demo', 's-ana', 'ana-0002', 'Ana', 'Plano do checkout no celular para aprovar'),
+  inboxItem('permission:s-ana', 'permission', P1, 'loja-demo', 's-ana', 'ana-0002', 'Ana', 'Pede para rodar npm test'),
+  inboxItem('permission:s-bruno', 'permission', P1, 'loja-demo', 's-bruno', 'bruno-0003', 'Bruno', 'Pede para editar api/pedidos.ts'),
+  inboxItem('error:s-bruno', 'error', P1, 'loja-demo', 's-bruno', 'bruno-0003', 'Bruno', 'Falha ao entregar a mensagem'),
+  inboxItem('waiting:s-caio', 'waiting', P2, 'site-demo', 's-caio', 'caio-0004', 'Caio', 'Qual paleta usar na página inicial?'),
+];
 
 export const roles: RoleEntry[] = BUILTIN_ROLES.map((r) => ({ ...r, builtin: true, edited: false, isDefault: r.id === 'desenvolvedor' }));
 

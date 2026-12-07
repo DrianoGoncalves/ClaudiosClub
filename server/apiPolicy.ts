@@ -40,6 +40,9 @@ const STAFF_POSTS: RegExp[] = [
   // Decidir o limite de revisões automáticas do card que ele pediu (`capWait`: aceitar com trade-off, reabrir com instrução ou cancelar; quem pediu o card, com o token; `decideCap` confere que é ele e que o card espera
   // a decisão; o responsável, o revisor e o resto levam 403).
   new RegExp(`^/api/projects/${ID}/tasks/${ID}/review-limit$`),
+  // Decidir o impasse de revisão do card que ele pediu (`Task.impasse`, em Aguardar: o responsável tem razão e o card volta aprovado, ou o revisor tem razão e os itens voltam ao responsável; quem pediu o card, com o
+  // token; `decideImpasse` confere que é ele e que o card está em impasse; o responsável, o revisor e o resto levam 403).
+  new RegExp(`^/api/projects/${ID}/tasks/${ID}/impasse$`),
   // Consultar um funcionário de outro projeto vinculado pelo dono (server/consult/). A rota é do projeto de ORIGEM (o do token: o gate recusa o resto) e a origem e o remetente vêm do token; o vínculo
   // (só a tela grava: `/api/consult/links*` fica FORA desta lista) e os limites são conferidos pelo serviço. A conversa de consulta não tem token, então nunca chega aqui.
   new RegExp(`^/api/projects/${ID}/consult$`),

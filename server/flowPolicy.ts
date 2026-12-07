@@ -26,7 +26,12 @@ export function ownerGateOf(t: Task): TaskOwnerGate | undefined {
 const PUBLISH = z.enum(['manual', 'staff-pr', 'staff-all']);
 const taskLimit = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const TaskLimitsInput = z.object({ conversations: taskLimit, minutes: taskLimit, retries: taskLimit, rejections: taskLimit }).partial().strict();
-const GatesShape = z.object({ plan: z.enum(['owner', 'ai']), completion: z.enum(['ai', 'owner']), commit: z.boolean(), publish: PUBLISH.optional() });
+const Permissions = z.object({
+  // Uma regra nativa por elemento. A CLI também usa vírgula para separar regras.
+  allow: z.array(z.string().trim().max(240).regex(/^(?!AskUserQuestion\b|ExitPlanMode\b|bypassPermissions\b)[a-zA-Z][\w-]*(?:\([^(),\r\n\x00]+\))?$/).refine((rule) => !/^(Bash|PowerShell)(\(\*\))?$/.test(rule))).max(30),
+  timeoutMs: z.number().int().min(1_000).max(86_400_000),
+}).strict();
+const GatesShape = z.object({ plan: z.enum(['owner', 'ai']), completion: z.enum(['ai', 'owner']), commit: z.boolean(), publish: PUBLISH.optional(), permissions: Permissions.optional() });
 
 /** Quem publica a versão neste projeto (ver `FlowGates.publish`): sem política, sem o portão gravado ou ilegível, só o dono. */
 export const publishOf = (p: FlowPolicy | null | undefined): PublishGate => p?.publish ?? 'manual';
@@ -53,19 +58,18 @@ export const FlowPolicyInput = z
     commit: z.boolean({ message: 'commit: use true ou false' }).optional(),
     publish: z.enum(['manual', 'staff-pr', 'staff-all'], { message: "publish: use 'manual', 'staff-pr' ou 'staff-all'" }).optional(),
     taskLimits: TaskLimitsInput.optional(),
+    permissions: Permissions.nullable().optional(),
   })
   .strict()
   .superRefine((v, ctx) => {
-    const gates = v.plan !== undefined || v.completion !== undefined || v.commit !== undefined || v.publish !== undefined;
-    if (v.mode === undefined && !gates && !Object.keys(v.taskLimits ?? {}).length) ctx.addIssue({ code: 'custom', message: 'mande um preset (mode), um portão (plan, completion, commit, publish) ou taskLimits' });
+    const gates = v.plan !== undefined || v.completion !== undefined || v.commit !== undefined || v.publish !== undefined || v.permissions !== undefined;
+    if (v.mode === undefined && !gates && !Object.keys(v.taskLimits ?? {}).length) ctx.addIssue({ code: 'custom', message: 'mande um preset (mode), um portão (plan, completion, commit, publish, permissions) ou taskLimits' });
     if (v.mode !== undefined && gates) ctx.addIssue({ code: 'custom', message: 'mande um preset (mode) ou os portões, não os dois' });
   });
 export type FlowPolicyInput = z.infer<typeof FlowPolicyInput>;
 
 /** A política como o resto do servidor e a tela a leem: sem a hora da gravação. */
-const viewOf = ({ mode, plan, completion, commit, completionChosen, publish, taskLimits }: Stored): FlowPolicy => ({
-  mode, plan, completion, commit, completionChosen, source: 'stored', ...(publish && { publish }), ...(taskLimits && { taskLimits }),
-});
+const viewOf = ({ at: _at, ...policy }: Stored): FlowPolicy => ({ ...policy, source: 'stored' });
 
 const sameGates = (a: FlowGates, b: FlowGates): boolean =>
   a.plan === b.plan && a.completion === b.completion && a.commit === b.commit && (a.publish ?? 'manual') === (b.publish ?? 'manual');
@@ -78,15 +82,17 @@ const sameGates = (a: FlowGates, b: FlowGates): boolean =>
 export function applyFlowInput(current: FlowPolicy, input: FlowPolicyInput): Omit<FlowPolicy, 'source'> {
   const taskLimits = input.taskLimits ? { ...current.taskLimits, ...input.taskLimits } : current.taskLimits;
   const limits = taskLimits ? { taskLimits } : {};
-  if (input.mode !== undefined) return { mode: input.mode, ...FLOW_PRESETS[input.mode], publish: PUBLISH_PRESETS[input.mode], completionChosen: true, ...limits };
+  if (input.mode !== undefined) return { mode: input.mode, ...FLOW_PRESETS[input.mode], publish: PUBLISH_PRESETS[input.mode], completionChosen: true, permissions: { allow: [], timeoutMs: 15 * 60_000 }, ...limits };
   const publish = input.publish ?? current.publish;
+  const permissions = input.permissions === undefined ? current.permissions : input.permissions;
   const gates: FlowGates = {
     plan: input.plan ?? current.plan,
     completion: input.completion ?? current.completion,
     commit: input.commit ?? current.commit,
     ...(publish && { publish }),
+    ...(permissions && { permissions }),
   };
-  const mode: FlowMode = current.source === 'stored' && current.mode !== 'custom' && sameGates(gates, current) ? current.mode : 'custom';
+  const mode: FlowMode = current.source === 'stored' && current.mode !== 'custom' && sameGates(gates, current) && input.permissions === undefined ? current.mode : 'custom';
   return { mode, ...gates, completionChosen: current.completionChosen || input.completion !== undefined, ...limits };
 }
 
@@ -119,28 +125,23 @@ export class FlowPolicies {
   }
 
   /** Grava a política do projeto (a que `applyFlowInput` calculou). Grava antes de responder: se não gravou, não vale e o erro sobe. */
-  async set(projectId: string, policy: Omit<FlowPolicy, 'source'>, now = new Date()): Promise<FlowPolicy> {
-    const map = await this.load();
-    const had = map.get(projectId);
-    const entry: Stored = {
-      mode: policy.mode,
-      plan: policy.plan,
-      completion: policy.completion,
-      commit: policy.commit,
-      ...(policy.publish && { publish: policy.publish }),
-      ...(policy.taskLimits && { taskLimits: policy.taskLimits }),
-      completionChosen: policy.completionChosen,
-      at: now.toISOString(),
-    };
-    map.set(projectId, entry);
-    try {
-      await this.save(map);
-    } catch (err) {
-      if (had) map.set(projectId, had);
-      else map.delete(projectId);
-      throw err;
-    }
-    return viewOf(entry);
+  set(projectId: string, policy: Omit<FlowPolicy, 'source'>, now = new Date()): Promise<FlowPolicy> {
+    return this.update(projectId, () => policy, now);
+  }
+
+  /** Aplica mudanças em fila à última versão gravada. Leitores só veem a nova política após a escrita. */
+  update(projectId: string, apply: (current: FlowPolicy | null) => Omit<FlowPolicy, 'source'>, now = new Date()): Promise<FlowPolicy> {
+    const run = this.saving.then(async () => {
+      const map = await this.load();
+      const entry: Stored = { ...apply(await this.get(projectId)), at: now.toISOString() };
+      const next = new Map(map).set(projectId, entry);
+      const body = { version: 1, projects: Object.fromEntries(next) };
+      await writeAtomic(this.file, JSON.stringify(body, null, 2) + '\n');
+      this.loading = Promise.resolve(next);
+      return viewOf(entry);
+    });
+    this.saving = run.then(() => {}, () => {});
+    return run;
   }
 
   private load(): Promise<Map<string, Stored>> {
@@ -186,11 +187,4 @@ export class FlowPolicies {
     return map;
   }
 
-  /** Gravações em fila: duas seguidas não se atropelam. */
-  private save(map: Map<string, Stored>): Promise<void> {
-    const body = { version: 1, projects: Object.fromEntries(map) };
-    const run = this.saving.then(() => writeAtomic(this.file, JSON.stringify(body, null, 2) + '\n'));
-    this.saving = run.catch(() => {});
-    return run;
-  }
 }

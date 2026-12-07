@@ -46,14 +46,14 @@ O botão **Inbox** fica no topo do quadro, com um contador. Clique para abrir a 
 | Rótulo | Quando aparece |
 | --- | --- |
 | plano | Tem um plano para você aprovar. |
-| permissão | Pede permissão para uma ação. |
+| permissão | Pede permissão para uma ação. Mostra o que foi pedido e os ícones **✓** (aprovar) e **✕** (negar), com o mesmo efeito do cartão na conversa. Se o erro aparecer no item (por exemplo, sem permissão para responder), o pedido segue esperando. A pergunta com opções não tem os ícones: abra a conversa para responder. |
 | segredo | Recebeu um segredo no chat, com um selo que diz se parece de verdade ou falso positivo (ver abaixo). Botões: **corrigir** (quando o aviso sabe o arquivo), **já troquei** e **não é segredo**. |
 | esperando | Espera sua resposta. |
 | erro | Parou com erro. |
 | rotina | Uma rotina não rodou. |
 | sem dono | Ficou sem dono num reinício. |
 | ação barrada | Uma regra de permissão barrou uma ferramenta numa conversa de tarefa. Mostra a tarefa, a ferramenta, quem barrou e o motivo, com um atalho para destravar e o **×** para ignorar (ver abaixo). |
-| dúvida, parada, bloqueada, não começou | Itens de tarefa: dúvida que espera você, revisão ou ajuste que não anda, tarefa que espera outra parada, cartão esquecido. Cada um traz a ação e abre o cartão da tarefa (ver 04, "A fila se recupera sozinha"). |
+| dúvida, parada, bloqueada, não começou | Itens de tarefa: dúvida que espera você, revisão ou ajuste que não anda, tarefa que espera outra parada, cartão esquecido. Cada um traz a ação e abre o cartão da tarefa (ver 04, "A fila se recupera sozinha"). A **dúvida** se responde no próprio item: escreva no campo (ou marque as opções) e clique no ícone de enviar (**Responder**); a resposta chega à conversa da tarefa e o item some. Se o envio falhar, o erro aparece no item e o que você escreveu continua lá. |
 
 - Pergunta, espera e rotina têm um **×** para tirar o item da caixa. Ao tirar uma pergunta, ela sai sem resposta ("Tira da caixa sem responder agora"). Ao tirar uma espera, ela só sai da caixa até a sessão mudar de status.
 - **Cores dos alertas** (iguais na caixa e no quadro): **vermelho** = erro, segredo, ação barrada; **amarelo** = espera você (pergunta, permissão, plano, follow-up); **laranja** = fila que não anda (dependência, recurso, não começou); **verde** = resolvido, aprovado; **azul** = informativo (rotina, uso, recomendação).
@@ -74,7 +74,7 @@ O botão **Inbox** fica no topo do quadro, com um contador. Clique para abrir a 
 - **por quê?** abre o motivo do palpite (por exemplo, "O host é local ou de desenvolvimento"). O motivo já estava calculado: abrir não faz consulta nenhuma.
 - **Não é segredo** vale só para aquela ocorrência: aquele valor, naquela conversa. Se o mesmo tipo de segredo aparecer com outro valor, o aviso volta. Antes valia para o tipo todo na conversa; as dispensas feitas antes continuam como eram. Em **possível credencial exposta**, use só se tiver certeza de que o valor não é uma credencial de verdade; se for, troque e clique em **já troquei**.
 - O aviso de **erro** (a conversa parou com erro, ou o turno parou no teto de ferramentas ou de minutos) também aparece como balão vermelho na própria conversa, com a mesma frase da caixa. **Ignorar** no balão, ou o **×** do item na caixa, tira o aviso dos dois lados, e ele continua fora depois de recarregar a página (o Claudio’s Club guarda o que você dispensou). Se a conversa parar de novo com outro erro, ou outro turno parar no teto, o aviso volta. Mandar mensagem nova também o tira. Quando a conversa já mostra o aviso no próprio fluxo (o teto), ele não se repete em balão; nesse caso só o **×** da caixa o dispensa, e a linha do teto continua no histórico. O balão só existe na tela: não vai para o modelo.
-- No aviso de **erro de autenticação** ("Erro de autenticação do Claude … o turno não foi entregue"), o balão traz **Tentar novamente** ao lado de **Ignorar**. Entre de novo no motor (`claude` no terminal e `/login`) e clique: o Club manda, nesta mesma conversa, a mensagem "Continue de onde parou: o turno anterior não foi entregue por erro de login. Retome e responda o que ficou em aberto." (no idioma da tela), sem você digitar nada. Os dois botões ficam travados enquanto a mensagem vai, e o aviso some depois do envio. Se o login ainda estiver quebrado, o erro volta como um aviso novo. Os outros erros do balão não têm esse botão.
+- No aviso de **erro de autenticação** ("Erro de autenticação do Claude … o turno não foi entregue"), o balão traz **Tentar novamente** ao lado de **Ignorar**. Entre de novo no motor (`claude` no terminal e `/login`) e clique: o Club manda, nesta mesma conversa, a mensagem "Continue de onde parou: o turno anterior não foi entregue por erro de login. Retome e responda o que ficou em aberto." (no idioma da tela), sem você digitar nada. Os dois botões ficam travados enquanto a mensagem vai, e o aviso some depois do envio. Se o login ainda estiver quebrado, o erro volta como um aviso novo. Os outros erros do balão não têm esse botão. Se o aviso é de um card que foi a Aguardar por erro de login do Claude, você nem precisa clicar: quando o selo do cabeçalho mostra o Claude logado, o Club tira o aviso da caixa e devolve o card à fila do responsável, que o retoma na mesma conversa (uma vez por parada; se a conversa cair de novo por login, a próxima retomada espera 5 e depois 10 minutos, e passadas 3 seguidas só à mão; com o projeto pausado, espera ele voltar).
 - O aviso de **ação barrada** vem de uma ferramenta negada numa conversa de tarefa (a de trabalho ou a de deploy): plano, regra do Club, regras de arquivo, classificador do **Autônomo** ou sandbox do Codex. Conversa livre, de card automático ou de revisão não geram. Há um item por conversa e por turno: as negações do mesmo turno se juntam ("+2 neste turno") e vale a que mais provavelmente trava o trabalho (a checagem de segurança embutida do Claude Code, que o agente costuma contornar, só aparece se for a única). O texto diz a tarefa, a ferramenta, quem barrou e o motivo, no idioma da tela. O atalho depende do que destrava:
 
   | Atalho | Quando | Leva a |
@@ -134,6 +134,7 @@ Quando a conversa de um funcionário cai por um erro passageiro, ela segue sozin
 - Espera 30 s, 2 min e 8 min (com uma variação de até 20%, para várias conversas não voltarem juntas). Se o próprio erro pede uma espera maior, vale a maior, até 15 min; acima disso não é falha passageira e não retoma.
 - Até 3 tentativas por turno (1, quando o processo caiu sem causa conhecida). Então manda uma mensagem pedindo para conferir o que já foi feito antes de seguir.
 - O orçamento de tentativas recomeça quando um turno termina bem ou quando você manda uma mensagem.
+- No **Codex**, se o primeiro turno caiu antes de a conversa ser gravada (sem histórico para retomar), a retomada (esta, o "continue" do limite de uso e a do reinício do servidor) leva junto o **pedido original**, guardado pelo Club. Assim o funcionário não volta numa conversa vazia perguntando qual é a tarefa. Se o Club também não tem o pedido (a conversa já abriu numa retomada), a mensagem avisa que o histórico não está disponível e manda conferir o git, a memória e o quadro.
 
 **O aviso no chat**
 
@@ -187,6 +188,7 @@ Quando a conversa de um funcionário cai por um erro passageiro, ela segue sozin
 ## Outros avisos e botões
 
 - Mensagem com a etiqueta **automática**: aviso da própria plataforma, não foi você que escreveu.
+- Conversa aberta por uma tarefa (trabalho, revisão ou dúvida) começa com o balão automático **Aberta pela tarefa t-xxxx · título**; clique no id para abrir o card no quadro. Conversa sem tarefa não tem o balão. Ele só aparece na tela: o funcionário não o vê.
 - **Copiar**, nas respostas dele: copia a resposta inteira em markdown.
 - Conversa que está aberta fora do Claudio's Club (app do Claude ou terminal): aparecem **Trazer para o Clube dos Claudios** (cria uma cópia independente aqui, com o histórico; a original segue lá) e **Assumir aqui** (a outra aba perde a conexão; pede confirmação).
 
