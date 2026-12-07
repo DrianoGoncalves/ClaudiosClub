@@ -2227,6 +2227,16 @@ export class ChatManager {
     if (chat?.running) chat.addNotice(capText(hit), 'warn');
   }
 
+  /**
+   * O login voltou e a tarefa parada por ele foi retomada sozinha (ver `TaskService.resumeAuthStops`): o aviso de login sai da caixa do dono e a parada guardada em memória também. Só a de
+   * login (`why: 'auth'`): outro motivo guardado na conversa fica como está.
+   */
+  releaseAuthStop(sessionId: string): void {
+    const cap = this.inbox.turnCapOf(sessionId);
+    if (cap?.kind === 'engine' && cap.why === 'auth') this.inbox.setTurnCap(sessionId, null);
+    if (this.engineStops.get(sessionId)?.why === 'auth') this.engineStops.delete(sessionId);
+  }
+
   /** A retomada não vai acontecer e a conversa precisa de você: guarda o motivo (caixa de entrada e tarefa em Aguardar) e avisa na conversa. */
   private holdRetry(sessionId: string, hit: Extract<TurnCapHit, { kind: 'retry' }>): void {
     this.turnCapped(sessionId, hit);

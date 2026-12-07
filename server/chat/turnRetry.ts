@@ -143,18 +143,26 @@ export function errorLine(e: TurnError): string {
 const AUTH_KINDS = /\b(?:authentication_failed|authentication_error|invalid_api_key|unauthorized)\b/i;
 
 /**
- * O turno falhou por autenticação (login expirado, recusado)? Só os campos estruturados do motor contam: o tipo (`kind`), o status HTTP 401 e, no Codex, o JSON do erro (`status`, `error.type`,
- * `error.code`). O texto da mensagem nunca é lido: nenhuma frase solta ("authenticate", "401") vale. Auth não é retomada sozinha e não gasta o orçamento da retomada (ver `ChatManager.turnEnded`).
+ * As frases de conta/login que o motor escreve sem nenhum campo estruturado (o CLI do Claude e o do Codex as dão como texto do erro do turno). Lista enxuta e fechada: frase genérica
+ * ("authenticate", "401", "Unauthorized") não entra, para não tomar outro erro por login.
+ */
+const AUTH_TEXT = /OAuth session expired|could not be refreshed|disabled Claude subscription access|Invalid API key|Please run \/login|\bnot logged in\b/i;
+
+/**
+ * O turno falhou por autenticação ou conta (login expirado, recusado, assinatura bloqueada)? Os campos estruturados do motor (o tipo `kind`, o status HTTP 401 e, no Codex, o JSON do erro:
+ * `status`, `error.type`, `error.code`) e, sem eles, as frases fechadas de `AUTH_TEXT` na mensagem do erro (vale para os dois motores). Auth não é retomada sozinha pela retomada de turno
+ * e não gasta o orçamento dela (ver `ChatManager.turnEnded`); quem a retoma é a volta do login (ver `TaskService.resumeAuthStops`).
  */
 export function isAuthFailure(e: TurnError): boolean {
   if (e.status === 401 || AUTH_KINDS.test(e.kind ?? '')) return true;
   try {
     const outer = asRecord(JSON.parse(e.text));
     const inner = asRecord(outer.error);
-    return outer.status === 401 || AUTH_KINDS.test([asString(inner.type), asString(inner.code), asString(outer.type)].join(' '));
+    if (outer.status === 401 || AUTH_KINDS.test([asString(inner.type), asString(inner.code), asString(outer.type)].join(' '))) return true;
   } catch {
-    return false;
+    // texto simples
   }
+  return AUTH_TEXT.test(unpack(e).text) || AUTH_TEXT.test(e.text);
 }
 
 /** Tentativas que o tipo de falha permite no mesmo turno original. */
