@@ -10,7 +10,7 @@ import { FAILURES_MAX, PROOFS_BUDGET_MS, RELATED_MAX, generateProofs, normalizeC
 import { HeavyAbortedError, withHeavyLock } from '../server/heavyQueue';
 import { readBaseline, putBaseline, recordSuite, suiteKey, tscKey, fileKey } from '../server/proofBaseline';
 import { ensureWorktree } from '../server/staff/worktree';
-import { locateCode, mergeCode, runTests } from '../server/taskCode';
+import { DIRECT_TESTS_MAX, locateCode, mergeCode, runTests } from '../server/taskCode';
 import { TaskService } from '../server/tasks';
 import { removeTemp } from './support/tmp';
 
@@ -131,6 +131,15 @@ describe('descoberta: o que rodar em cada projeto', () => {
     } finally {
       delete process.env.MYCO_FULL_TESTS;
     }
+  });
+
+  it('mais testes diretos que o teto, com CI do GitHub no projeto: "indisponível", ficam para o CI (nada roda)', async () => {
+    const dir = path.join(root, 'testes-ci');
+    await write(dir, 'package.json', JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { test: 'vitest run' } }));
+    await write(dir, '.github/workflows/ci.yml', 'on: push\n');
+    await write(dir, 'src/a.ts', 'export {};\n');
+    for (let i = 0; i < DIRECT_TESTS_MAX + 1; i++) await write(dir, `tests/t${i}.test.ts`, "import '../src/a';\n");
+    expect((await testsPlan(dir, ['src/a.ts'], {})).plan).toEqual({ kind: 'unavailable', reason: `${DIRECT_TESTS_MAX + 1} testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: ficam para o CI do GitHub` });
   });
 
   it('o `test` do projeto que não é o vitest nem o jest simples (flag, `&&`) não vira "relacionados": "não se aplica" com o comando dito', async () => {

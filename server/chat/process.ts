@@ -15,6 +15,7 @@ import { killTree } from './registry';
 import { conversationCommand, conversationScopes, splitScopeMarker } from '../scopeCommand';
 import { scanSecrets, type ClassifiedSecret, type SecretSource } from './secrets';
 import { capText, TurnBudget, type TurnCaps } from './turnCap';
+import { buildExitCause } from './exitCause';
 import type { TurnContext, TurnEnd } from './turnRetry';
 import { isClaudeModelNotFound } from './modelNotFound';
 import { limitFromRateLimitEvent, limitFromText, mergeHits, type LimitHit } from './usageLimit';
@@ -1229,6 +1230,8 @@ export class ChatProcess {
               text: (error ?? this.streamError ?? (exit.signal ? `o claude foi encerrado pelo sinal ${exit.signal} no meio do turno` : `o claude saiu no meio do turno (código ${exit.code ?? '?'})`)).slice(0, 500),
               status: this.apiError?.status ?? null,
               kind: this.apiError?.kind ?? null,
+              // O turno ainda está contado aqui (`endTurnBudget` vem depois): a duração é a dele até a queda.
+              exit: buildExitCause({ code: exit.code, signal: exit.signal, stderr: this.stderr, durationMs: this.budget.active ? this.budget.elapsedMs(this.clock()) : null }),
             },
             ...this.turnContext(),
           }

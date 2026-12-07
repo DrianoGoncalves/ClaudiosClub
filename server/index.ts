@@ -789,6 +789,12 @@ const tasks = new TaskService({
   // Turno que terminou em erro do motor (login recusado, erro que não passa sozinho): vai para Aguardar, não para revisão (ver ChatManager.turnEnded).
   engineStop: (sessionId) => chats.engineStopOf(sessionId),
   holdEngine: (sessionId) => chats.holdEngineStop(sessionId),
+  // O login do Claude voltou (o critério do selo do cabeçalho, com o cache de 5 min): o card parado por login retoma sozinho, com o anti-laço (ver TaskService.resumeAuthStops).
+  claudeAuthOk: async () => {
+    const s = await getAuthStatus();
+    return s.loggedIn && s.subscription;
+  },
+  releaseAuthStop: (sessionId) => chats.releaseAuthStop(sessionId),
   restartCut: (projectId, sessionId) => chats.restartCut(projectId, sessionId),
   setOverride: (sessionId, override) => chats.setOverride(sessionId, override),
   // A conversa de trabalho perdeu o histórico no motor (sem transcript nem rollout, e sem processo vivo)? Então a retomada abre conversa nova com o contexto do card (ver chat/sessionLost.ts).
@@ -2205,6 +2211,13 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     new RegExp(`^/api/projects/${ID}/tasks/${ID}/review-limit$`),
     ({ params: [id, taskId], body, fromBrowser, caller }) => tasks.decideCap(id!, taskId!, caller, fromBrowser, body),
   ],
+  // Impasse de revisão (`Task.impasse`, card em Aguardar): quem pediu o card (o usuário pelo Claudio’s Club, o gestor com o token da conversa dele) decide: `{ decision: 'accept', reason }` (o responsável tem razão:
+  // volta a Revisão aprovado) ou `{ decision: 'return', reason }` (o revisor tem razão: os itens voltam ao responsável). 403 para o responsável e os outros, 409 sem o card em impasse.
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/tasks/${ID}/impasse$`),
+    ({ params: [id, taskId], body, fromBrowser, caller }) => tasks.decideImpasse(id!, taskId!, caller, fromBrowser, body),
+  ],
   // Desligada nas configurações: nem procura o `codex` (nenhum processo é aberto).
   [
     'GET',
@@ -2762,7 +2775,16 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       });
     },
   ],
-  ['GET', /^\/api\/auth$/, ({ url }) => getAuthStatus({ fresh: url.searchParams.has('fresh') })],
+  [
+    'GET',
+    /^\/api\/auth$/,
+    async ({ url }) => {
+      const status = await getAuthStatus({ fresh: url.searchParams.has('fresh') });
+      // O selo diz "logado": o card parado por erro de login do Claude retoma já, sem esperar a rodada do tick (fora da resposta; ver TaskService.authRecovered).
+      if (status.loggedIn && status.subscription) void tasks.authRecovered().catch(() => {});
+      return status;
+    },
+  ],
   [
     'POST',
     /^\/api\/auth\/login$/,
