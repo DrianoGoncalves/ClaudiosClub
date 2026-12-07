@@ -61,7 +61,7 @@ import { legacyLabel, worseVerdict, type ClassifiedSecret, type SecretHint, type
 import { capReason, capText, presumedStop, type TurnCaps } from './turnCap';
 import { gb, idleTaskChats, makeRoom, pickIdleForMemory, stillShort, TASK_CHAT_IDLE_MS, type MemoryReading } from './memoryPressure';
 import type { ConsultStamp, FlowGates, TurnCapHit } from '../../shared/model';
-import { withProjectAllows } from './projectPermissions';
+import { PERMISSION_TIMEOUT_LIMIT, withProjectAllows } from './projectPermissions';
 
 export interface ChatSpawn {
   readOnly?: boolean;
@@ -93,7 +93,8 @@ export interface UsageLimitEvent {
 
 export interface ChatManagerOptions {
   projectPermissions?: (projectId: string) => Promise<FlowGates['permissions']>;
-  countPermissionTimeout?: (sessionId: string) => Promise<boolean>;
+  /** Conta a negação por prazo no card. Null: a conversa não é de trabalho de tarefa (a conta é desta sessão, ver `countSessionPermissionTimeout`). */
+  countPermissionTimeout?: (sessionId: string) => Promise<boolean | null>;
   /** ~/.claude/projects */
   transcriptsDir: string;
   /**
@@ -437,6 +438,8 @@ export class ChatManager {
   private readonly wakeNotices = new Map<string, string>();
   /** Estouros de limite seguidos por conversa, desde o último turno que terminou sem limite (ver `MAX_LIMIT_HITS`). */
   private readonly limitStreak = new Map<string, number>();
+  /** Negações por prazo seguidas por conversa que não é de tarefa (ver `countSessionPermissionTimeout`). Some ao reiniciar o servidor. */
+  private readonly sessionPermissionTimeouts = new Map<string, number>();
   /** Despertadores que dispararam seguidos por conversa, desde a última mensagem que não foi de despertador (ver `WAKE_MAX_STREAK`). */
   private readonly wakeStreak = new Map<string, number>();
   /** Estouros de limite ainda sendo agendados, por conversa (ver `awaitingLimit`). */
@@ -1459,6 +1462,20 @@ export class ChatManager {
   }
 
   /**
+   * Conversa sem tarefa (direta, de revisão ou de deploy sem card de trabalho): o mesmo teto de negações por prazo, contado na sessão. Ao chegar no teto a conta zera, para o próximo turno
+   * começar do zero (como o card faz depois da parada).
+   */
+  private countSessionPermissionTimeout(sessionId: string): boolean {
+    const count = Math.min((this.sessionPermissionTimeouts.get(sessionId) ?? 0) + 1, PERMISSION_TIMEOUT_LIMIT);
+    if (count < PERMISSION_TIMEOUT_LIMIT) {
+      this.sessionPermissionTimeouts.set(sessionId, count);
+      return false;
+    }
+    this.sessionPermissionTimeouts.delete(sessionId);
+    return true;
+  }
+
+  /**
    * O turno da conversa estourou o teto (ferramentas ou minutos). Antes da interrupção: guarda o motivo (a tarefa lê ao
    * terminar o turno, ver tasks.ts) e tira o "continue" e o despertador, para ela não retomar sozinha.
    */
@@ -1871,7 +1888,7 @@ export class ChatManager {
         permissionTimeoutMs: permissions.timeoutMs,
         onPermissionTimeout: async (turn, denied) => {
           void this.noteDenied(spawn.sessionId, turn, denied).catch(() => {});
-          return (await this.opts.countPermissionTimeout?.(spawn.sessionId)) ?? false;
+          return (await this.opts.countPermissionTimeout?.(spawn.sessionId)) ?? this.countSessionPermissionTimeout(spawn.sessionId);
         },
       }),
       onAsk: (requestId, questions) => this.opts.onAsk?.(spawn.sessionId, requestId, questions),
