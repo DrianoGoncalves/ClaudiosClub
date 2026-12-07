@@ -872,7 +872,11 @@ export class ChatManager {
     if (sessionId) await this.opts.beforeTaskMessage?.(sessionId);
     // Mensagem que não é da plataforma abre turno original novo: a retomada em voo (decidindo, ou no meio do envio) deixa de valer já, de forma
     // síncrona. A pendência e o orçamento só saem quando a mensagem entra (abaixo): se a conversa não abrir, a retomada marcada segue valendo.
-    if (!auto && sessionId) this.voidRetry(sessionId);
+    if (!auto && sessionId) {
+      this.voidRetry(sessionId);
+      // O orçamento de tentativas recomeça com a mensagem, mesmo que abrir a conversa ou o começo do turno falhe: com o ledger esgotado, a primeira falha seguinte esgotaria na hora (sem backoff).
+      this.retryLedger.clear(sessionId);
+    }
     if (guard && !guard()) throw new ChatError('a retomada foi cancelada');
     let chat = await this.ensure(projectId, sessionId, staffId, undefined, engineOverride, reviewOnly, consult, place);
     // Vai receber uma mensagem agora: não é mais "parada" para os fechamentos por prazo e por memória (o que vem abaixo ainda espera antes de escrever).
@@ -2164,6 +2168,18 @@ export class ChatManager {
     this.voidRetry(sessionId);
     this.retryLedger.clear(sessionId);
     void this.opts.retries?.cancel(sessionId, by).catch(() => {});
+  }
+
+  /**
+   * O dono mandou retomar a conversa por fora da mensagem (arrastou o card de Aguardar, ou chegou a vez dele na fila): o orçamento de tentativas recomeça e os avisos de parada
+   * (teto, retomadas esgotadas, erro do motor, login) saem, como se ele tivesse escrito na conversa. Síncrono, e vem antes de qualquer passo que possa falhar (abrir o processo):
+   * se o turno falhar de novo, a parada se grava outra vez com o motivo desse turno.
+   */
+  resetTurnState(sessionId: string): void {
+    this.dropRetry(sessionId, 'user');
+    this.inbox.setTurnCap(sessionId, null);
+    this.inbox.forgetErrors(sessionId);
+    this.engineStops.delete(sessionId);
   }
 
   /**
