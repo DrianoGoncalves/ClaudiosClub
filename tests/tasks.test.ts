@@ -15,6 +15,7 @@ import { readRuns } from '../server/taskRuns';
 import { REQUESTER_ASK_INTERVAL_MS, REQUESTER_ASK_MAX_BYTES, RequesterAskLimiter } from '../server/chat/requesterAsk';
 import { isUnverifiedOrigin, staffOrigin } from '../server/chat/origin';
 import { removeTemp } from './support/tmp';
+import { BLOCK } from './support/reviewText';
 
 let root: string;
 beforeAll(async () => {
@@ -1073,7 +1074,7 @@ describe('revisão automática', () => {
     const t = await make('Botão de exportar');
     await svc.start('p', t.id); // s-1
     await svc.onTurnDone('s-1'); // s-2: revisão automática
-    texts.set('s-2', 'REPROVADO\n\nbotao.tsx:12 falta o aria-label');
+    texts.set('s-2', 'REPROVADO\n\nbotao.tsx:12 falta o aria-label' + BLOCK);
     await svc.onTurnDone('s-2');
     const back = await current();
     expect(back).toMatchObject({ status: 'doing', review: { verdict: 'rejected' } });
@@ -1091,7 +1092,7 @@ describe('revisão automática', () => {
     await svc.start('p', a.id); // s-1
     await svc.onTurnDone('s-1'); // A em revisão; o Rui revisa (s-2)
     await svc.start('p', b.id); // a Ana está livre (A em revisão não ocupa): B começa (s-3)
-    texts.set('s-2', 'REPROVADO\n\nfalta o teste da paginação');
+    texts.set('s-2', 'REPROVADO\n\nfalta o teste da paginação' + BLOCK);
     await svc.onTurnDone('s-2');
     const held = (await svc.list('p'))!.find((x) => x.id === a.id)!;
     expect(held).toMatchObject({ status: 'review', held: [expect.objectContaining({ text: expect.stringContaining('falta o teste da paginação') })] });
@@ -1109,7 +1110,7 @@ describe('revisão automática', () => {
     await svc.start('p', t.id); // s-1
     await svc.onTurnDone('s-1'); // rodada 1 (s-2)
     for (const round of [1, 2, 3]) {
-      texts.set(`s-${round + 1}`, `REPROVADO\n\najuste ${round}`);
+      texts.set(`s-${round + 1}`, `REPROVADO\n\najuste ${round}${BLOCK}`);
       await svc.onTurnDone(`s-${round + 1}`); // reprovou: volta para fazendo
       await svc.onTurnDone('s-1'); // ajustou e terminou: vai para revisão (a rodada 3 é a última, s-4)
     }
@@ -1121,7 +1122,7 @@ describe('revisão automática', () => {
       `limite de ${AUTO_REVIEW_ROUNDS} revisões automáticas; o que sobrou vai a quem pediu decidir: aceitar com trade-off, reabrir com instrução nova ou cancelar`,
     );
     // Card do dono (sem `requestedBy`): a decisão é do usuário, e a tarefa segue em revisão com o pedido gravado (ver `Task.capWait`).
-    expect(end.capWait).toMatchObject({ to: 'owner', deliveryAt: end.delivery?.at ?? null, items: [{ id: 'GERAL' }] });
+    expect(end.capWait).toMatchObject({ to: 'owner', deliveryAt: end.delivery?.at ?? null, items: [{ id: 'R1' }] }); // o item é o do bloco válido da última reprovação (sem bloco não há reprovação: ver reviewProtocol.test.ts)
   });
 
   it('o pedido de revisão diz o que vale: com SPEC.md, manda ler o guia; a severidade só reprova com 🔴', async () => {
@@ -1182,7 +1183,7 @@ describe('revisão automática', () => {
     await svc.start('p', t.id); // s-1
     await svc.onTurnDone('s-1');
     await svc.requestReview('p', t.id, 'rev-1', false, { assign: true }); // s-2
-    texts.set('s-2', 'REPROVADO\n\n- 🔴 a.ts:1 quebra o login');
+    texts.set('s-2', 'REPROVADO\n\n- 🔴 a.ts:1 quebra o login' + BLOCK);
     await svc.onTurnDone('s-2');
     expect(await current()).toMatchObject({ status: 'doing', reviewerId: 'rev-1' });
     expect(delivered.at(-1)).toMatchObject({ sessionId: 's-1' });
@@ -1193,7 +1194,7 @@ describe('revisão automática', () => {
     const { svc, texts, current } = reviewFlow('manual-noexec');
     const t = (await svc.create('p', { title: 'Sem executor' }))!;
     expect(await svc.requestReview('p', t.id, 'rev-1', false, { assign: true })).toMatchObject({ status: 'review', reviewerId: 'rev-1' });
-    texts.set('s-1', 'REPROVADO\n\n- 🔴 x');
+    texts.set('s-1', 'REPROVADO\n\n- 🔴 x' + BLOCK);
     await svc.onTurnDone('s-1');
     expect(await current()).toMatchObject({ status: 'review', reviewerId: 'rev-1', review: { verdict: 'rejected' } });
     expect((await current()).history.at(-1)?.note).toBe('reprovada por Rui, mas não tem conversa de trabalho: fica com você');
@@ -1709,7 +1710,7 @@ describe('gestor como revisor (tarefa que ele passou)', () => {
     const t = await make('Tabela');
     await svc.start('p', t.id); // s-1
     await svc.onTurnDone('s-1'); // s-2
-    texts.set('s-2', 'REPROVADO\n\ntabela.tsx:3 falta o aria-label');
+    texts.set('s-2', 'REPROVADO\n\ntabela.tsx:3 falta o aria-label' + BLOCK);
     await svc.onTurnDone('s-2');
     expect(notified).toEqual([]);
     expect(await current()).toMatchObject({ status: 'doing' });
@@ -1724,7 +1725,7 @@ describe('gestor como revisor (tarefa que ele passou)', () => {
     await svc.start('p', t.id); // s-1
     await svc.onTurnDone('s-1'); // rodada 1 (s-2)
     for (const s of ['s-2', 's-3', 's-4']) {
-      texts.set(s, 'REPROVADO\n\najuste');
+      texts.set(s, 'REPROVADO\n\najuste' + BLOCK);
       await svc.onTurnDone(s); // reprovou: volta para fazendo
       await svc.onTurnDone('s-1'); // ajustou e terminou: a rodada 3 (s-4) é a última
     }
@@ -1777,7 +1778,7 @@ describe('gestor como revisor (tarefa que ele passou)', () => {
       await f.svc.start('p', b.id); // s-3
       await f.svc.onTurnDone('s-3'); // rodada 1 (s-4)
       for (const s of ['s-4', 's-5', 's-6']) {
-        f.texts.set(s, 'REPROVADO\n\najuste');
+        f.texts.set(s, 'REPROVADO\n\najuste' + BLOCK);
         await f.svc.onTurnDone(s);
         await f.svc.onTurnDone('s-3');
       }
@@ -1794,7 +1795,7 @@ describe('gestor como revisor (tarefa que ele passou)', () => {
       await approveFlow(f, a.id, 's-1', 's-2');
       await f.svc.start('p', b.id); // s-3
       await f.svc.onTurnDone('s-3'); // s-4
-      f.texts.set('s-4', 'REPROVADO\n\najuste');
+      f.texts.set('s-4', 'REPROVADO\n\najuste' + BLOCK);
       await f.svc.onTurnDone('s-4');
       expect(f.notified).toEqual([]);
       expect(await byId(f, a.id)).toMatchObject({ outcomeHeld: true });
@@ -2328,7 +2329,7 @@ describe('conversas da tarefa (sessions) e retrabalho (reworkRounds)', () => {
       { id: 's-1', role: 'work', staffId: 'ana-1', engine: 'claude' },
       { id: 's-2', role: 'review', staffId: 'rev-1', engine: 'claude' },
     ]);
-    texts.set('s-2', 'REPROVADO\n\nbotao.tsx:12 falta o aria-label');
+    texts.set('s-2', 'REPROVADO\n\nbotao.tsx:12 falta o aria-label' + BLOCK);
     await svc.onTurnDone('s-2'); // reprovou: o ajuste volta para s-1 (retomada, não é conversa nova)
     await svc.onTurnDone('s-1'); // ajustou: revisão de novo (s-3)
     expect((await sessions()).map((s) => s.id)).toEqual(['s-1', 's-2', 's-3']);
@@ -2370,7 +2371,7 @@ describe('conversas da tarefa (sessions) e retrabalho (reworkRounds)', () => {
     const t = await make('Exportar');
     await svc.start('p', t.id); // s-1
     await svc.onTurnDone('s-1'); // revisão automática: s-2
-    texts.set('s-2', 'REPROVADO\n\nfalta o teste');
+    texts.set('s-2', 'REPROVADO\n\nfalta o teste' + BLOCK);
     await svc.onTurnDone('s-2'); // 1ª reprovação
     expect(await current()).toMatchObject({ status: 'doing', reworkRounds: 1, reviewRounds: 1 });
     await svc.onTurnDone('s-1'); // ajustou: revisão 2 (s-3)
@@ -2385,7 +2386,7 @@ describe('conversas da tarefa (sessions) e retrabalho (reworkRounds)', () => {
     await svc.start('p', t.id); // s-1
     await svc.onTurnDone('s-1'); // entregue: em revisão, sem revisor
     await svc.requestReview('p', t.id, 'rev-1', false, { assign: true }); // s-2, delegada à mão
-    texts.set('s-2', 'REPROVADO\n\nfalta o teste da paginação');
+    texts.set('s-2', 'REPROVADO\n\nfalta o teste da paginação' + BLOCK);
     await svc.onTurnDone('s-2');
     const back = await current();
     expect(back).toMatchObject({ status: 'doing', reworkRounds: 1 });
@@ -2563,7 +2564,7 @@ describe('dependências: aviso ao gestor de quem espera e caixa "blocked"', () =
     await svc.start('p', b.id); // s-1
     await svc.onTurnDone('s-1'); // entregou: o Rui revisa (s-2)
     for (const round of [1, 2, 3]) {
-      texts.set(`s-${round + 1}`, `REPROVADO\n\najuste ${round}`);
+      texts.set(`s-${round + 1}`, `REPROVADO\n\najuste ${round}${BLOCK}`);
       await svc.onTurnDone(`s-${round + 1}`); // reprovou: volta para fazendo
       await svc.onTurnDone('s-1'); // ajustou e terminou: a rodada 3 é a última
     }
@@ -2577,15 +2578,15 @@ describe('dependências: aviso ao gestor de quem espera e caixa "blocked"', () =
     await make('Anexo', { blockedBy: [b.id], by: 'gio-1' });
     await svc.start('p', b.id); // s-1
     await svc.onTurnDone('s-1'); // 1ª revisão: o Rui (s-2)
-    texts.set('s-2', 'REPROVADO\n\najuste');
+    texts.set('s-2', 'REPROVADO\n\najuste' + BLOCK);
     await svc.onTurnDone('s-2'); // reprovou: volta para fazendo
     await svc.onTurnDone('s-1'); // ajustou: 2ª revisão (s-3) em curso
-    texts.set('s-3', 'REPROVADO\n\nmais um ajuste');
+    texts.set('s-3', 'REPROVADO\n\nmais um ajuste' + BLOCK);
     await svc.onTurnDone('s-3'); // a 2ª revisão respondeu sem aprovar: volta para fazendo
     await svc.onTurnDone('s-1'); // ajustou: a 3ª revisão (s-4), a última, em curso; reviewRounds já é 3
     expect(await byTitle('Parecer')).toMatchObject({ status: 'review', reviewRounds: AUTO_REVIEW_ROUNDS, review: { sessionId: 's-4' } });
     expect(stuckDependencies(await readTasks(dir))).toEqual([]);
-    texts.set('s-4', 'REPROVADO\n\nainda falta');
+    texts.set('s-4', 'REPROVADO\n\nainda falta' + BLOCK);
     await svc.onTurnDone('s-4'); // a 3ª revisão respondeu sem aprovar: volta para fazendo
     await svc.onTurnDone('s-1'); // ajustou de novo: no limite, a tarefa fica com você
     expect(await byTitle('Parecer')).toMatchObject({ status: 'review', reviewRounds: AUTO_REVIEW_ROUNDS, review: { verdict: 'rejected' } });

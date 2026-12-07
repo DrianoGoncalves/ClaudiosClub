@@ -4,25 +4,51 @@ import { t } from '../i18n';
 import { cardTone } from '../inbox/alertTone';
 import { ActionBar, type BarAction, type MenuItem } from '../lib/ActionBar';
 import type { AskCard, FooterAction, FooterPlan, OwnerAsk } from './detailActions';
+import { coveredCard, type NextAction, type NextGo } from './nextAction';
 
 // Pedaços do painel da tarefa: a faixa "Precisa de você" (o que é decisão do dono, com atalho até o cartão) e o rodapé fixo (as ações,
 // fora da rolagem). A regra de quais ações existem fica em ./detailActions; o desenho da barra, em lib/ActionBar.
 
-/** Faixa do topo: o que espera a SUA decisão, uma linha por motivo; cada uma rola até o cartão. Sem nada, não aparece. */
-export function NeedsYouStrip({ asks, onGo }: { asks: OwnerAsk[]; onGo: (card: AskCard) => void }) {
-  if (!asks.length) return null;
+/**
+ * Faixa do topo: o que espera a SUA decisão. Com `next` (o card espera você, ver `Task.inboxWait`), abre com a "Próxima ação": o que fazer, o motivo, a recomendação e o botão;
+ * abaixo, uma linha por motivo que sobra, e cada uma rola até o cartão. Sem nada, não aparece.
+ */
+export function NeedsYouStrip({ asks, onGo, next = null, onNext }: { asks: OwnerAsk[]; onGo: (card: AskCard) => void; next?: NextAction | null; onNext?: (target: NextGo) => void }) {
+  const covered = coveredCard(next);
+  const rest = next ? asks.filter((a) => a.card !== covered) : asks;
+  if (!next && !rest.length) return null;
+  const title = next ? t('tasks.nextTitle') : t('tasks.asksTitle', { n: rest.length });
   return (
-    <section className={`task-asks ${cardTone('owner')}`} aria-label={t('tasks.asksTitle', { n: asks.length })}>
-      <b>{t('tasks.asksTitle', { n: asks.length })}</b>
-      <ul>
-        {asks.map((a) => (
-          <li key={a.card}>
-            <button type="button" className="link task-asks-go" onClick={() => onGo(a.card)}>
-              {t(a.reason, a.params)}
+    <section className={`task-asks ${cardTone('owner')}`} aria-label={title}>
+      <b>{title}</b>
+      {next && (
+        <div className="task-next" data-kind={next.kind}>
+          <p className="task-next-what">{next.what}</p>
+          <p className="small">
+            <b>{t('tasks.nextWhy')}:</b> {next.why}
+          </p>
+          <p className="small">
+            <b>{t('tasks.nextAdvice')}:</b> {next.advice}
+          </p>
+          {next.go && (
+            <button type="button" className="btn-primary task-next-go" onClick={() => onNext?.(next.go!.target)}>
+              {next.go.label}
             </button>
-          </li>
-        ))}
-      </ul>
+          )}
+        </div>
+      )}
+      {next && rest.length > 0 && <b className="small">{t('tasks.nextAlsoTitle', { n: rest.length })}</b>}
+      {rest.length > 0 && (
+        <ul>
+          {rest.map((a) => (
+            <li key={a.card}>
+              <button type="button" className="link task-asks-go" onClick={() => onGo(a.card)}>
+                {t(a.reason, a.params)}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 }
