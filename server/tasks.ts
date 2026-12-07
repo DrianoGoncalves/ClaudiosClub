@@ -511,6 +511,8 @@ export interface TaskServiceDeps {
   claudeAuthOk?: () => Promise<boolean>;
   /** O card parado por login foi retomado sozinho: o aviso de login da conversa sai da caixa do dono e a parada guardada em memória também (ver ChatManager.releaseAuthStop). */
   releaseAuthStop?: (sessionId: string) => void;
+  /** O dono mandou retomar a conversa (arrastou o card, ou a vez dele chegou): o orçamento de tentativas e os avisos de parada dela recomeçam (ver ChatManager.resetTurnState). Síncrono. */
+  resetTurnState?: (sessionId: string) => void;
   /**
    * Conversa órfã (o servidor caiu no meio do turno): a última ação ficou sem resultado e mexe fora do projeto? Então já fica
    * segura na caixa (ver ChatManager.restartCut) e volta o motivo; a tarefa vai para Aguardar em vez de retomar sozinha.
@@ -1268,6 +1270,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const unqueued = patch.queued === false ? out.status === 'todo' : stays && !!t.unqueued;
       const settled = unqueued ? { ...out, unqueued: true } : out.unqueued ? { ...out, unqueued: undefined } : out;
       const done = acks ? { ...settled, cutAck: true } : settled;
+      // Você levou o card com conversa de volta ao trabalho: a retomada é sua, e o orçamento de tentativas e o aviso de parada guardados (esgotado, erro do motor) recomeçam. Dentro da mutação, no mesmo
+      // bloco síncrono que decide a coluna e antes da gravação: a varredura nunca lê o card em "a fazer"/"fazendo" com o aviso velho (que o levaria de volta a Aguardar com a nota antiga).
+      if (byOwner && t.sessionId && done.status !== t.status && (done.status === 'todo' || done.status === 'planning' || done.status === 'doing')) this.deps.resetTurnState?.(t.sessionId);
       // Conferido de novo na vez da gravação: o card pode ter saído do limite (ou trocado de revisor) entre a leitura e ela.
       handed = !!handoff && swaps(t);
       return handed ? withReviewHandoff(done, handoff!.from, handoff!.to, 0) : done;
@@ -4129,6 +4134,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         return null;
       }
     }
+    // A vez dele é uma mensagem de retomada na conversa: o orçamento de tentativas e o aviso de parada guardados recomeçam antes de qualquer passo que possa falhar (abrir a conversa, o envio).
+    this.deps.resetTurnState?.(sessionId);
     const lost = toPrimary ? null : await this.lostEngine(task, profile);
     const resumeLine = 'A tarefa voltou para "A fazer" e chegou a sua vez: retome-a de onde parou (o que já foi feito vale).';
     // Conversa perdida (o motor não acha mais o histórico): a vez dele abre uma conversa nova com o contexto do card, em vez de retomar a que não existe (ver `replaceLost`).
