@@ -2054,7 +2054,7 @@ describe('dúvida da tarefa ao gestor', () => {
     expect(msg.text).toContain('Qual banco?');
     expect(msg.text).toContain('Postgres | MySQL');
     expect(msg.text).toContain(`POST http://127.0.0.1:4848/api/projects/p/tasks/${antes.id}/answer`);
-    expect(msg.text).toContain('{"questionId": "req-1", "answers": {"<pergunta>": "<opção>"}}');
+    expect(msg.text).toContain('{"questionId": "req-1", "answers": {"<pergunta>": "<opção, ou o texto/número da pergunta livre>"}}');
     expect(msg.text).toContain('"escalate": true');
 
     const depois = await h.task();
