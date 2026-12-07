@@ -41,7 +41,7 @@ const until = async (fn: () => Promise<unknown>, ms = 240_000) => {
 const LINES = Array.from({ length: 10 }, (_, i) => `l${i + 1}`);
 const body = (edits: Record<number, string> = {}) => `${LINES.map((l, i) => edits[i + 1] ?? l).join('\n')}\n`;
 
-async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean; ci?: boolean } = {}) {
+async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean; ci?: boolean; markCi?: boolean } = {}) {
   const dir = path.join(root, name);
   await fs.mkdir(path.join(dir, '.myco'), { recursive: true });
   const test = "node -e \"process.exit(require('fs').readFileSync('ok.txt','utf8').trim()==='sim'?0:1)\"";
@@ -87,6 +87,8 @@ async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean; ci?
       lastText: (session) => texts.get(session) ?? null,
       notify: async () => {},
       flow: policies,
+      // A marca "Usar o CI do GitHub": só com ela os testes grandes demais ficam para o CI (ver `testScope`).
+      githubCi: async () => !!opts.markCi,
     });
   const svc = mk();
   if (opts.policy === 'auto') await svc.setFlowPolicy('p', { mode: 'auto' }, true);
@@ -449,8 +451,8 @@ describe('testes escopados na junção do card', () => {
     expect(await suites(p.dir)).toEqual([]);
   });
 
-  it('mudança que pede a suíte inteira, com CI do GitHub no projeto: junta sem rodar teste e a nota diz que ficam para o CI', async () => {
-    const p = await proj('para-o-ci', { vitest: true, ci: true });
+  it('mudança que pede a suíte inteira, com a marca "Usar o CI do GitHub" e workflows: junta sem rodar teste e a nota diz que ficam para o CI', async () => {
+    const p = await proj('para-o-ci', { vitest: true, ci: true, markCi: true });
     const a = await p.start('ana-1', 'A');
     const ra = await p.deliver(a, { 'tsconfig.json': '{}\n' });
     const before = (await p.get(ra.id)).tests ?? null;

@@ -413,6 +413,20 @@ A suíte completa de testes e o `tsc` do projeto inteiro gastam memória e proce
 - **Em segundo plano não**: no terminal do funcionário, a suíte completa tem de rodar em primeiro plano; em segundo plano o comando é negado.
 - **Onde aparece a espera**: no quadro, uma bolinha laranja no topo de **Fazendo** diz, ao passar o mouse ou tocar, "testes de … esperando a vez (a suíte de … roda agora)", desde que horas e quantos cartões esperam atrás (veja **Estado da fila de cada funcionário**, abaixo). No terminal do funcionário aparece "Esperei N s a vez: outra validação pesada rodava…", e o Club registra `[fila] … esperando a vez` no log do servidor.
 
+### Usar o CI do GitHub (push depois da mescla)
+
+No **detalhe do projeto**, a seção **Usar o CI do GitHub** tem um botão **Ligada/Desligada**, por projeto, **desligado por padrão e só pela tela** (um funcionário não consegue ligar). Fica no computador (`~/.myco/github-ci.json`), fora do repositório. Para um projeto que usa o GitHub Actions e tem a suíte pesada demais para esta máquina.
+
+- **Desligada**: nada vai para o CI. Os testes da entrega e da mescla rodam aqui, como sempre, e o Club nunca faz push sozinho.
+- **Ligada, com `.github/workflows`**: os testes grandes demais para a máquina (mais de 15 testes diretos, ou mudança de configuração que pede a suíte inteira) **não rodam aqui**: a mescla segue e a nota do cartão diz "ficam para o CI do GitHub". Sem workflows, tudo roda aqui mesmo com a marca ligada.
+- **Push depois da mescla** (só com a marca ligada): depois que uma tarefa (ou a pasta de trabalho de um funcionário) é mesclada no branch atual do projeto, o Club empurra esse branch com `git push origin <branch>`, em segundo plano, sem atrasar a fila.
+  - **Nunca com force. Nunca em `main`, `master` nem no branch padrão do GitHub** (nesse caso o aviso diz para publicar por PR).
+  - **Agrupado**: no máximo um push a cada 10 minutos por projeto; as mesclas desse intervalo saem juntas no push seguinte. Falha de rede: tenta três vezes com espera crescente e, se não der, tenta de novo na próxima janela.
+  - **Recusado** (o remoto tem commits que você não tem, falta de credencial, projeto sem `origin` no GitHub): o Club **não insiste** e deixa um **aviso na caixa**. O mesmo motivo só avisa de novo depois de 6 horas.
+- **CI do commit empurrado**: o Club acompanha as checagens daquele commit pelo login do `gh` desta máquina. **Vermelho**: aviso na caixa com o link da checagem que falhou e os **cards mesclados desde o último CI verde**. Verde: nada a avisar (e a lista de cards zera). Sem nenhuma checagem em 15 minutos: aviso de que o branch parece não ter CI. Checagem que não termina em 90 minutos: aviso. Sem login do `gh`, sem acesso ou sem rede: aviso de que não dá para acompanhar o CI daqui.
+- **A tela** mostra, junto do botão, se o `origin` é do GitHub, se há workflows, o último push, se há mescla esperando o próximo push, o commit em acompanhamento e quantos cards entraram desde o último CI verde.
+- Nenhum token aparece em tela, aviso ou log.
+
 ### Estado da fila de cada funcionário
 
 No topo das colunas **Fazendo** e **Revisão**, o quadro mostra uma bolinha por funcionário ocupado, para você ver por que a fila dele não anda sem investigar. Passe o mouse, use o teclado (Tab) ou toque na bolinha para ler a frase; toque fora, `Esc` ou rolar a fecha. Com o filtro por funcionário, só a dele. Atualiza sozinho a cada poucos segundos. Os cartões em **Fazendo** e **Revisão** também mostram o retrato (ou as iniciais) do responsável ao lado do nome; nas outras colunas fica o ícone de pessoa.
