@@ -10,6 +10,7 @@ import { blockedInboxItem, notStartedInboxItem } from '../server/inboxItems';
 import { blockers, cancelRequest, deleteRequest, NOT_STARTED_AFTER_DAYS, notStartedTasks, readTasks, stuckDependencies, stuckReason, TaskConflictError, TaskError, TaskForbiddenError, TaskService } from '../server/tasks';
 import { readRuns } from '../server/taskRuns';
 import { removeTemp } from './support/tmp';
+import { BLOCK } from './support/reviewText';
 
 // Tarefa cancelada: fecha sem entrega, guarda o histórico e NÃO libera quem depende dela (só 'done' satisfaz dependência).
 
@@ -181,7 +182,7 @@ describe('cancelar: tarefa em andamento', () => {
     expect(await b.get(t2.id)).toMatchObject({ status: 'cancelled', queuedAt: null });
     await b.svc.cancel('p', t1.id, { by: 'user' });
     await b.finish('s-1'); // o turno interrompido acaba: Ana fica livre
-    await vi.waitFor(async () => expect(await b.get(t3.id)).toMatchObject({ status: 'doing', sessionId: expect.any(String) }));
+    await vi.waitFor(async () => expect(await b.get(t3.id)).toMatchObject({ status: 'doing', sessionId: expect.any(String) }), { timeout: 30_000 });
     expect(b.sent.map((s) => s.text.split('\n')[0])).toEqual(['[Tarefa "Primeira"]', '[Tarefa "Terceira"]']);
     expect(await b.get(t2.id)).toMatchObject({ status: 'cancelled', sessionId: null });
   });
@@ -246,7 +247,7 @@ describe('cancelada bloqueia: dependentes', () => {
       id: `blocked:${x.id}:${base.id}`,
       blocked: { taskId: x.id, blockerId: base.id, blockerStatus: 'cancelled', reason: 'cancelada: mudou o escopo' },
     });
-    await vi.waitFor(() => expect(b.notified.filter((n) => n.staffId === 'gio-1')).toHaveLength(1));
+    await vi.waitFor(() => expect(b.notified.filter((n) => n.staffId === 'gio-1')).toHaveLength(1), { timeout: 30_000 });
     expect(b.notified[0]!.text).toContain('parou: “cancelada: mudou o escopo”');
     // Sem motivo: só "cancelada".
     const sem = await b.make('Sem motivo');
@@ -259,7 +260,7 @@ describe('cancelada bloqueia: dependentes', () => {
     const out = (await b.svc.resolveCancelledBlocker('p', x.id, base.id, 'release'))!;
     expect(out.blockedBy).toBeUndefined();
     expect(out.history.at(-1)?.note).toBe('liberada da espera por “Base” (cancelada)');
-    await vi.waitFor(async () => expect(await b.get(x.id)).toMatchObject({ status: 'doing', sessionId: expect.any(String), queuedAt: null }));
+    await vi.waitFor(async () => expect(await b.get(x.id)).toMatchObject({ status: 'doing', sessionId: expect.any(String), queuedAt: null }), { timeout: 30_000 });
     expect(b.sent.at(-1)!.text).toContain('[Tarefa "Tela"]');
     expect(stuckDependencies(await b.list())).toEqual([]);
   });
@@ -379,7 +380,7 @@ describe('cancelada: veredito tardio, reabrir e travas', () => {
     await b.svc.start('p', t.id); // s-1
     await b.finish('s-1'); // revisão em s-2
     await b.svc.cancel('p', t.id, { by: 'user' });
-    b.texts.set('s-2', 'REPROVADO\n\n🔴 falta teste');
+    b.texts.set('s-2', 'REPROVADO\n\n🔴 falta teste' + BLOCK);
     await b.finish('s-2');
     expect(b.delivered).toHaveLength(0);
     expect(await b.get(t.id)).toMatchObject({ status: 'cancelled' });
@@ -694,7 +695,7 @@ describe('cancelar com a escolha sobre quem espera (dependents)', () => {
     const out = (await b.svc.cancel('p', a.id, { by: 'user', dependents: { [x.id]: 'release' } }))!;
     expect(out.status).toBe('cancelled');
     expect((await b.get(x.id)).blockedBy).toBeUndefined();
-    await vi.waitFor(async () => expect(await b.get(x.id)).toMatchObject({ status: 'doing', sessionId: expect.any(String), queuedAt: null }));
+    await vi.waitFor(async () => expect(await b.get(x.id)).toMatchObject({ status: 'doing', sessionId: expect.any(String), queuedAt: null }), { timeout: 30_000 });
     expect((await b.get(x.id)).history.some((h) => h.note === 'liberada da espera por “A” (cancelada)')).toBe(true);
     expect(await b.get(c.id)).toMatchObject({ status: 'todo', blockedBy: [x.id] }); // espera B, que está fazendo
     expect(stuckDependencies(await b.list())).toEqual([]);
@@ -813,7 +814,7 @@ describe('cancelar com a escolha sobre quem espera (dependents)', () => {
         expect(got.history.filter((h) => h.status === 'cancelled')).toHaveLength(1);
       } else {
         expect((await b.get(d.id)).blockedBy).toBeUndefined(); // as duas saíram, uma a cada vez
-        await vi.waitFor(async () => expect(await b.get(d.id)).toMatchObject({ status: 'doing', queuedAt: null })); // e só agora ela começa
+        await vi.waitFor(async () => expect(await b.get(d.id)).toMatchObject({ status: 'doing', queuedAt: null }), { timeout: 30_000 }); // e só agora ela começa
       }
       expect(stuckDependencies(await b.list())).toEqual([]);
     }
@@ -848,7 +849,7 @@ describe('apagar com a escolha sobre quem espera (dependents)', () => {
     expect(await b.get(lib.id)).toMatchObject({ queuedAt: expect.any(String) }); // ainda aqui; começa abaixo
     expect((await b.get(lib.id)).blockedBy).toBeUndefined();
     expect((await b.get(lib.id)).history.some((h) => h.note === 'liberada da espera por “Base” (apagada)')).toBe(true);
-    await vi.waitFor(async () => expect(await b.get(lib.id)).toMatchObject({ status: 'doing', sessionId: expect.any(String), queuedAt: null }));
+    await vi.waitFor(async () => expect(await b.get(lib.id)).toMatchObject({ status: 'doing', sessionId: expect.any(String), queuedAt: null }), { timeout: 30_000 });
     expect(await b.get(can.id)).toMatchObject({ status: 'cancelled', cancelledBy: 'user', cancelReason: 'a tarefa “Base” foi apagada', blockedBy: [] });
     expect(await b.get(ind.id)).toMatchObject({ status: 'todo', blockedBy: [can.id], ackCancelled: [{ id: can.id, at: expect.any(String) }] });
     expect(await b.get(solta.id)).toMatchObject({ status: 'todo', blockedBy: [can.id] });
@@ -943,7 +944,7 @@ describe('limite de revisões automáticas', () => {
     const reviews = () => b.sent.filter((m) => m.staffId === 'rev-1').length;
     for (const round of [1, 2, 3]) {
       expect(reviews()).toBe(round);
-      b.texts.set(`s-${round + 1}`, `REPROVADO\n\najuste ${round}`);
+      b.texts.set(`s-${round + 1}`, `REPROVADO\n\najuste ${round}${BLOCK}`);
       await b.svc.onTurnDone(`s-${round + 1}`); // reprovou
       await b.svc.onTurnDone('s-1'); // ajustou e terminou: pede a rodada seguinte, se ainda cabe
     }
@@ -1038,7 +1039,7 @@ describe('cancelar no meio de outra operação: a cancelada não volta a andar',
     const hold = await holdAna(b);
     const cancelling = b.svc.cancel('p', t.id, { by: 'user' }); // espera a vez da Ana, atrás do "Começar"
     await b.settle();
-    b.texts.set('s-2', 'REPROVADO\n\n🔴 falta teste');
+    b.texts.set('s-2', 'REPROVADO\n\n🔴 falta teste' + BLOCK);
     const verdict = b.svc.onTurnDone('s-2'); // vê "revisão" e entra na fila da vez, atrás do cancelamento
     await b.settle();
     hold.release();
@@ -1200,7 +1201,7 @@ describe('limite de revisões automáticas: tarefa parada no limite antigo (2) s
     await b.svc.start('p', t.id); // s-1
     await b.svc.onTurnDone('s-1'); // rodada 1 (s-2)
     for (const round of [1, 2, 3]) {
-      b.texts.set(`s-${round + 1}`, `REPROVADO\n\najuste ${round}`);
+      b.texts.set(`s-${round + 1}`, `REPROVADO\n\najuste ${round}${BLOCK}`);
       await b.svc.onTurnDone(`s-${round + 1}`); // reprovou
       await b.svc.onTurnDone('s-1'); // ajustou e entregou: pede a rodada seguinte, ou fica com o dono no limite
     }

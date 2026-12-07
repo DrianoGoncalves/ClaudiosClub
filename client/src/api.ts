@@ -1,4 +1,5 @@
 import { showAlert } from './lib/dialogStore';
+import { noteOffline, noteOnline, offlineMessageKey } from './serverStatus';
 import type {
   AccountUsage,
   AnyConnection,
@@ -29,6 +30,7 @@ import type {
   Effort,
   Engine,
   FtpConnection,
+  FtpConnectionSaved,
   FtpConnectionInput,
   FollowUpCardResult,
   FollowUpResult,
@@ -78,9 +80,10 @@ import type {
   UserScope,
 } from '../../shared/model';
 import type { FlowGates, FlowPolicy } from '../../shared/model';
+import type { StaffUsage } from '../../shared/staffUsage';
 import type { RoleEntry, RoleTemplate } from '../../shared/roles';
 import type { ReleaseHistory, ReleaseMode, ReleaseView } from '../../shared/release';
-import type { CiStatus, PrCi } from '../../shared/ci';
+import type { CiStatus, GithubCiView, PrCi } from '../../shared/ci';
 import type { DeployEnv, DeployInfo, DeployRecord } from '../../shared/deploy';
 import { locale, t } from './i18n';
 import { askUsageStop } from './chat/usageNotice';
@@ -120,7 +123,10 @@ export interface McpRef {
 /** Leituras tentam de novo só em erro de rede (servidor reiniciando): 3 tentativas no total. */
 const GET_ATTEMPTS = 3;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-const offlineError = () => new ApiError(t('app.serverOffline'), 'offline', null);
+const offlineError = () => {
+  noteOffline();
+  return new ApiError(t(offlineMessageKey()), 'offline', null);
+};
 
 /** GETs iguais em voo ao mesmo tempo (o quadro, a fila e a busca pedindo a mesma lista) dividem uma ida ao servidor. `gen`: ver `writeGen`. */
 const inflight = new Map<string, { gen: number; res: Promise<Response> }>();
@@ -184,6 +190,7 @@ async function get<T>(url: string, stable = false): Promise<T> {
     let res: Response;
     try {
       res = await sharedFetch(url);
+      noteOnline();
     } catch (err) {
       if (!(err instanceof TypeError)) throw err;
       if (attempt >= GET_ATTEMPTS) throw offlineError();
@@ -771,7 +778,7 @@ export const api = {
   // MCPs da conta e dos projetos (Configurações › MCPs). Valores de env/cabeçalho só vão; a lista traz só a chave e `set`.
   mcpServers: (projectId: string | null) =>
     get<{ servers: McpServer[] }>(`/api/mcp-servers${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
-  saveMcpServer: (body: McpSaveBody) => post<{ server: McpServer }>('/api/mcp-servers/save', body),
+  saveMcpServer: (body: McpSaveBody) => post<{ server: McpServer; vaultWarning?: string }>('/api/mcp-servers/save', body),
   deleteMcpServer: (ref: McpRef) => post<{ ok: true }>('/api/mcp-servers/delete', ref),
   testMcpServer: (ref: McpRef) => post<{ ok: boolean; tools: string[]; readOnly?: string[]; error?: string }>('/api/mcp-servers/test', ref),
   serverLog: (projectId: string, staffId: string) => get<ServerAccess[]>(`/api/projects/${projectId}/staff/${staffId}/server-log`),
@@ -782,7 +789,7 @@ export const api = {
     c: { name: string; host: string; port: number; user: string; identityFile: string; remoteRoot: string | null; originalName?: string },
   ) => post<ProjectConnection>(`/api/projects/${projectId}/connections`, c),
   // A senha só vai: a resposta traz `hasPassword`, nunca o valor.
-  saveFtpConnection: (projectId: string, c: FtpConnectionInput) => post<FtpConnection>(`/api/projects/${projectId}/connections/ftp`, c),
+  saveFtpConnection: (projectId: string, c: FtpConnectionInput) => post<FtpConnectionSaved>(`/api/projects/${projectId}/connections/ftp`, c),
   removeConnection: (projectId: string, name: string) => post<{ ok: boolean }>(`/api/projects/${projectId}/connections/${encodeURIComponent(name)}/delete`),
   testConnection: (projectId: string, name: string) =>
     post<{ ok: boolean; message: string }>(`/api/projects/${projectId}/connections/${encodeURIComponent(name)}/test`),
@@ -881,7 +888,7 @@ export const api = {
     },
   ) =>
     /** `held`: guardada até ele terminar outra tarefa (o motivo). */
-    post<{ sessionId: string; held?: string; fallback?: { movedFrom: string | null; engine: Engine; model: string } }>(`/api/projects/${projectId}/chat/send`, body),
+    post<{ sessionId: string; held?: string; fallback?: { movedFrom: string | null; engine: Engine; model: string; reason?: 'engine-off' } }>(`/api/projects/${projectId}/chat/send`, body),
   chatCompact: (projectId: string, sessionId: string, staffId: string | null, force = false) =>
     post<{ ok: boolean }>(`/api/projects/${projectId}/chat/${sessionId}/compact`, { staffId, force }),
   chatAdopt: (sessionId: string) => post<{ ok: boolean }>(`/api/chat/${sessionId}/adopt`),
@@ -969,6 +976,9 @@ export const api = {
   /** Um escritor por vez no checkout principal (a chave `singleWriter` do mesmo `.myco/board.json`). Servidor sem a rota = 404; gravar só pela tela (403 fora dela). */
   boardWriter: (projectId: string) => get<BoardWriterConfig>(`/api/projects/${projectId}/board-writer`),
   saveBoardWriter: (projectId: string, config: BoardWriterConfig) => post<BoardWriterConfig>(`/api/projects/${projectId}/board-writer`, config),
+  /** A marca "Usar o CI do GitHub" do projeto e o estado do push e do CI. Ler é livre; gravar só pela tela (403 fora dela). */
+  githubCi: (projectId: string) => get<GithubCiView>(`/api/projects/${projectId}/github-ci`),
+  setGithubCi: (projectId: string, enabled: boolean) => post<GithubCiView>(`/api/projects/${projectId}/github-ci`, { enabled }),
   /** Criar. A resposta é a tarefa gravada, com `warnings` quando há possível duplicata (só aviso: a tarefa foi criada). */
   createTask: (
     projectId: string,
@@ -984,6 +994,8 @@ export const api = {
   taskRuns: (projectId: string, taskId: string) => get<TaskRunEvent[] | null>(`/api/projects/${projectId}/tasks/${taskId}/runs`),
   /** Custo da tarefa: todas as conversas dela, por papel (fazer, revisar, dúvida), com as voltas de retrabalho. */
   taskCost: (projectId: string, taskId: string) => get<TaskCost>(`/api/projects/${projectId}/tasks/${taskId}/cost`),
+  /** Uso do funcionário (tokens e chamadas por conversa e por tarefa). `null`: o projeto não está no quadro. */
+  staffUsage: (projectId: string, staffId: string) => get<StaffUsage | null>(`/api/projects/${projectId}/staff/${staffId}/usage`),
   /** Custo por tarefa concluída nos últimos `days` dias (null = desde sempre), por executor e por gestor. */
   taskCosts: (days: number | null) => get<TaskCostRanking>(days === null ? '/api/task-costs' : `/api/task-costs?days=${days}`),
   /** Equipe em arquivo: as fichas de `ids` (sem ids = todas as ativas) e as skills da biblioteca que usam. O JSON vira download. */
@@ -1007,6 +1019,9 @@ export const api = {
   /** Cancelar: fecha sem entrega. `dependents`: o que fazer com quem espera (sem entrada, segue esperando e aparece na caixa). */
   cancelTask: (projectId: string, taskId: string, body: { reason?: string; dependents?: DepMap } = {}) =>
     post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/cancel`, body),
+  /** Decidir o plano que o card entregou (`Task.planWait`): aprovar (com nota opcional) ou recusar (com o motivo). 403 para quem não pediu o card; 409 se o plano já foi decidido. */
+  decidePlan: (projectId: string, taskId: string, body: { decision: 'approve'; note?: string } | { decision: 'reject'; reason: string }) =>
+    post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/plan`, body),
   /** Reabrir a cancelada: volta para "a fazer", fora da fila. */
   reopenTask: (projectId: string, taskId: string) => post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/reopen`),
   /** O que fazer com `taskId` (a que espera) agora que `blockerId` foi cancelada: liberar, cancelar junto ou continuar esperando. */
