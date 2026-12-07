@@ -7,7 +7,7 @@ import { ensureCardWorktree } from '../server/cardWorktree';
 import { ensureWorktree } from '../server/staff/worktree';
 import { checkpoint, checkpointOutcome, dropReviewRef, listReviewRefs, reviewRefHolds, reviewRefOf, snapshotDelivery, type CodePlace } from '../server/taskCode';
 import { ownAlerts, parseNoDelivery, parseVerdict, stuckState, TaskService } from '../server/tasks';
-import type { StaffProfile } from '../shared/model';
+import type { StaffProfile, Task } from '../shared/model';
 import { removeTemp } from './support/tmp';
 
 // t-ad0859 (caso t-804828): o revisor de um card com worktree recebe uma referência verificável que contém EXATAMENTE a entrega (um commit de snapshot, lido de qualquer pasta do projeto, com o diff embutido) e
@@ -84,6 +84,7 @@ describe.each(KINDS)('snapshot da entrega: worktree $kind', ({ make }) => {
     expect(snapshot!.diff).toContain('+export const a = 2;');
     expect(snapshot!.diff).not.toContain('other.ts');
     expect(await reviewRefHolds(dir, 't-snap01', snapshot!.sha)).toBe(true);
+    expect(git(dir, 'rev-parse', `${snapshot!.sha}^`)).toBe(headBefore); // o pai do snapshot é o HEAD lido uma vez
 
     // Nada da worktree do funcionário mudou: HEAD, stage e árvore como estavam (a1 e b ainda staged, o resto como estava), nenhum arquivo temporário do índice.
     expect(git(wt.path, 'rev-parse', 'HEAD')).toBe(headBefore);
@@ -177,7 +178,14 @@ describe('snapshot: ref e ciclo de vida', () => {
     git(wt.path, 'push', '--no-verify', '--no-recurse-submodules', '--no-follow-tags', 'origin', `HEAD:refs/heads/${wt.branch.replace('/', '-')}`);
     expect(git(remote, 'for-each-ref', '--format=%(refname)')).not.toContain('refs/myco');
 
-    await dropReviewRef(dir, 't-ref');
+    // Apagar "só se ainda for este commit": um snapshot refeito no meio (card reaberto) é outro commit e fica.
+    const old = git(dir, 'rev-parse', reviewRefOf('t-ref'));
+    await write(wt.path, 'a.ts', 'export const a = 3;\n');
+    await snapshotDelivery(place, 't-ref', ['a.ts'], 'x', 'main');
+    expect(git(dir, 'rev-parse', reviewRefOf('t-ref'))).not.toBe(old);
+    await dropReviewRef(dir, 't-ref', old);
+    expect(await listReviewRefs(dir)).toEqual(['t-ref']);
+    await dropReviewRef(dir, 't-ref', git(dir, 'rev-parse', reviewRefOf('t-ref')));
     expect(await listReviewRefs(dir)).toEqual([]);
     await dropReviewRef(dir, 't-ref'); // de novo: sem erro
   });
@@ -186,8 +194,12 @@ describe('snapshot: ref e ciclo de vida', () => {
 describe('SEM ENTREGA na primeira linha', () => {
   it('só a primeira linha vale, em maiúsculas; o veredito vence', () => {
     expect(parseNoDelivery('SEM ENTREGA: o caminho não abre')).toEqual({ said: 'o caminho não abre' });
-    expect(parseNoDelivery('**SEM ENTREGA** — o ref não existe\ntentei git -C')).toEqual({ said: 'o ref não existe tentei git -C' });
-    expect(parseNoDelivery('\n\n`SEM ENTREGA`')).toEqual({ said: 'sem detalhe' });
+    expect(parseNoDelivery('**SEM ENTREGA:** o ref não existe\ntentei git -C')).toEqual({ said: 'o ref não existe tentei git -C' });
+    expect(parseNoDelivery('\n\n`SEM ENTREGA:`')).toEqual({ said: 'sem detalhe' });
+    // Só a forma exata, com os dois-pontos: outra frase que COMEÇA com "SEM ENTREGA" não é o sinal.
+    expect(parseNoDelivery('SEM ENTREGA DE TESTES: a tarefa não trouxe testes')).toBeNull();
+    expect(parseNoDelivery('SEM ENTREGA — o ref não existe')).toBeNull();
+    expect(parseNoDelivery('SEM ENTREGA')).toBeNull();
     expect(parseNoDelivery('sem entrega: minúsculas não valem')).toBeNull();
     expect(parseNoDelivery('REPROVADO\n\nSEM ENTREGA: no meio')).toBeNull();
     expect(parseNoDelivery('Achei: SEM ENTREGA')).toBeNull();
@@ -215,11 +227,14 @@ async function board(name: string, opts: { worktree: boolean }) {
   const sent: Sent[] = [];
   const told: Array<{ to: string; text: string }> = [];
   const texts = new Map<string, string>();
+  /** `failSend`: a abertura da conversa de revisão falha (reinício, limite de consumo). */
+  const flags = { failSend: false };
   const svc = new TaskService({
     projectPath: async () => dir,
     projectIds: async () => ['p'],
     readProfile: async (_p, id) => people[id] ?? null,
     send: async (_p, staffId, text, _force, _override, _reviewOnly, place) => {
+      if (flags.failSend) throw new Error('a conversa está fechando');
       sent.push({ staffId, text, ...(place && { place }) });
       return `s-${sent.length}`;
     },
@@ -250,7 +265,7 @@ async function board(name: string, opts: { worktree: boolean }) {
     await patch(t.id, { status: 'review', requestedBy: 'ger-1', changedFiles, codeAt: wt.codeAt, delivery: { at: '2026-01-01T00:00:00.000Z', summary: 'feito' }, ...extra });
     return { id: t.id, wt };
   };
-  return { dir, svc, sent, told, texts, patch, card, delivered };
+  return { dir, svc, sent, told, texts, flags, patch, card, delivered };
 }
 
 describe.each(KINDS)('pedido de revisão: worktree $kind', (kind) => {
@@ -410,7 +425,96 @@ describe.each(KINDS)('revisor que não acha a entrega: worktree $kind', (kind) =
   });
 });
 
+describe('SEM ENTREGA: o pedido repetido que não sai não deixa o card sem ninguém olhar', () => {
+  it('a retentativa falha: a marca fica GRAVADA (retryPending), a caixa acusa depois de REVIEW_WAIT_MS e o tick a refaz quando a conversa abre', async () => {
+    const b = await board(`retomavel-${Math.random().toString(36).slice(2, 8)}`, { worktree: true });
+    const { id, wt } = await b.delivered('Filtro de datas', KINDS[0]!, ['a.ts']);
+    await write(wt.path, 'a.ts', 'export const a = 2;\n');
+    await b.svc.requestReview('p', id, 'rev-1', false, { delivery: { at: '2026-01-01T00:00:00.000Z' } });
+    expect(b.sent).toHaveLength(1);
+
+    b.flags.failSend = true; // a conversa do pedido repetido não abre (reinício, limite de consumo)
+    b.texts.set('s-1', 'SEM ENTREGA: não achei');
+    await b.svc.onTurnDone('s-1');
+    const stuck = await b.card(id);
+    expect(b.sent).toHaveLength(1); // nada saiu
+    expect(stuck.reviewMiss).toMatchObject({ times: 1, retryPending: true });
+    expect(stuck.history.filter((h) => /não deu para repetir o pedido de revisão/.test(h.note ?? ''))).toHaveLength(1);
+    // Cobrado: no começo é o Club que resolve; passado o prazo, é do dono (ação "revisão"), com o motivo.
+    expect(stuckState(stuck, Date.parse(stuck.reviewMiss!.at) + 1000)).toMatchObject({ selfHeals: true, humanAction: null });
+    expect(stuckState(stuck, Date.parse(stuck.reviewMiss!.at) + 31 * 60_000)).toMatchObject({ selfHeals: false, humanAction: 'review', reason: expect.stringContaining('falha do Club, não do responsável') });
+
+    // O tick tenta de novo: com a falha seguindo, a nota não se repete; com a conversa abrindo, o pedido sai e a marca some.
+    await b.svc.tick(new Date());
+    expect((await b.card(id)).history.filter((h) => /não deu para repetir o pedido de revisão/.test(h.note ?? ''))).toHaveLength(1);
+    b.flags.failSend = false;
+    await b.svc.tick(new Date());
+    const healed = await b.card(id);
+    expect(b.sent).toHaveLength(2);
+    expect(healed.review?.sessionId).toBe('s-2');
+    expect(healed.reviewMiss?.retryPending).toBeUndefined();
+    expect(healed.reviewMiss?.times).toBe(1);
+    expect(healed.rejections ?? []).toEqual([]);
+    expect(healed.reviewRounds ?? 0).toBe(0);
+  });
+
+  it('o aviso diz o que acontece com a tarefa pelo estado dela: sem revisor marcado ou fora de Revisão, não promete "fica em Revisão" nem repete o pedido', async () => {
+    const semRevisor = await board(`sem-revisor-${Math.random().toString(36).slice(2, 8)}`, { worktree: true });
+    const a = await semRevisor.delivered('Sem revisor', KINDS[0]!, ['a.ts']);
+    await write(a.wt.path, 'a.ts', 'export const a = 2;\n');
+    await semRevisor.svc.requestReview('p', a.id, 'rev-1', false, { delivery: { at: '2026-01-01T00:00:00.000Z' } });
+    await semRevisor.patch(a.id, { reviewerId: null }); // o dono tirou o revisor depois do pedido
+    semRevisor.texts.set('s-1', 'SEM ENTREGA: não achei');
+    await semRevisor.svc.onTurnDone('s-1');
+    expect(semRevisor.sent).toHaveLength(1);
+    expect(semRevisor.told[0]!.text).toContain('não tem este revisor marcado');
+    expect(semRevisor.told[0]!.text).not.toContain('fica em Revisão');
+    expect((await semRevisor.card(a.id)).reviewMiss?.retryPending).toBeUndefined();
+
+    const fora = await board(`fora-${Math.random().toString(36).slice(2, 8)}`, { worktree: true });
+    const c = await fora.delivered('Fora de revisão', KINDS[0]!, ['a.ts']);
+    await write(c.wt.path, 'a.ts', 'export const a = 2;\n');
+    await fora.svc.requestReview('p', c.id, 'rev-1', false, { delivery: { at: '2026-01-01T00:00:00.000Z' } });
+    await fora.patch(c.id, { status: 'doing' }); // a tarefa voltou ao responsável
+    fora.texts.set('s-1', 'SEM ENTREGA: não achei');
+    await fora.svc.onTurnDone('s-1');
+    expect(fora.sent).toHaveLength(1);
+    expect(fora.told[0]!.text).toContain('já não está em Revisão (está em doing)');
+    expect(fora.told[0]!.text).not.toContain('fica em Revisão');
+  });
+
+  it('"SEM ENTREGA DE TESTES" na primeira linha não é o sinal: a revisão segue sem veredito, como sempre (e não vira falha do Club)', async () => {
+    const b = await board(`texto-${Math.random().toString(36).slice(2, 8)}`, { worktree: true });
+    const { id, wt } = await b.delivered('Filtro de datas', KINDS[0]!, ['a.ts']);
+    await write(wt.path, 'a.ts', 'export const a = 2;\n');
+    await b.svc.requestReview('p', id, 'rev-1', false, { delivery: { at: '2026-01-01T00:00:00.000Z' } });
+    b.texts.set('s-1', 'SEM ENTREGA DE TESTES: o card não traz testes');
+    await b.svc.onTurnDone('s-1');
+    const after = await b.card(id);
+    expect(after.reviewMiss).toBeUndefined();
+    expect(b.told).toEqual([]);
+    expect(b.sent).toHaveLength(1);
+  });
+});
+
 describe('varredura dos snapshots', () => {
+  it('quem fecha (pronta, cancelada) ou sai do quadro perde o ref NA GRAVAÇÃO, sem esperar o tick', async () => {
+    const b = await board(`grava-${Math.random().toString(36).slice(2, 8)}`, { worktree: true });
+    const a = await b.delivered('Vai ficar pronta', KINDS[0]!, ['a.ts']);
+    const c = await b.delivered('Vai ser cancelada', KINDS[0]!, ['b.ts']);
+    const d = await b.delivered('Continua aberta', KINDS[0]!, ['c.ts']);
+    await write(a.wt.path, 'a.ts', 'export const a = 2;\n');
+    await write(a.wt.path, 'b.ts', 'export const b = 2;\n');
+    await write(a.wt.path, 'c.ts', 'export const c = 2;\n');
+    for (const t of [a, c, d]) await b.svc.requestReview('p', t.id, 'rev-1');
+    expect((await listReviewRefs(b.dir)).sort()).toEqual([a.id, c.id, d.id].sort());
+
+    const change = (id: string, status: string) => (b.svc as unknown as { change: (p: string, id: string, fn: (t: Task) => Task) => Promise<unknown> }).change('p', id, (t) => ({ ...t, status: status as Task['status'] }));
+    await change(a.id, 'done');
+    await change(c.id, 'cancelled');
+    await vi.waitFor(async () => expect(await listReviewRefs(b.dir)).toEqual([d.id]), { timeout: 15_000 });
+  });
+
   it('o tick apaga o ref de tarefa pronta, cancelada ou que saiu do quadro (arquivada) e mantém o da aberta', async () => {
     const b = await board(`varre-${Math.random().toString(36).slice(2, 8)}`, { worktree: true });
     const aberta = await b.delivered('Aberta', KINDS[0]!, ['a.ts']);

@@ -921,22 +921,26 @@ export async function snapshotDelivery(place: CodePlace, taskId: string, only: r
   const index = path.join(gitDir, `myco-review-${taskId}-${randomUUID().slice(0, 8)}.idx`);
   const env = { ...SNAPSHOT_IDENTITY, GIT_INDEX_FILE: index };
   try {
-    await git(place.path, ['read-tree', 'HEAD'], env);
+    // O HEAD é lido UMA vez: a leitura da árvore, a comparação e o pai do commit são do mesmo commit, mesmo que outra conversa commite na worktree no meio.
+    const head = (await git(place.path, ['rev-parse', 'HEAD'])).trim();
+    await git(place.path, ['read-tree', head], env);
     const literal = (p: string) => `:(literal)${p}`;
     const names = [...new Set(scoped.flatMap((d) => [d.path, ...(d.orig ? [d.orig] : [])]))];
     await git(place.path, ['add', '-A', '--', ...(keep ? names.map(literal) : ['.', ...NOT_MYCO])], env);
     const tree = (await git(place.path, ['write-tree'], env)).trim();
-    if (tree === (await git(place.path, ['rev-parse', 'HEAD^{tree}'])).trim()) return { snapshot: null, outside };
-    const sha = (await git(place.path, ['-c', 'commit.gpgsign=false', 'commit-tree', tree, '-p', 'HEAD', '-m', `Snapshot da entrega para revisão: ${title}`], env)).trim();
+    if (tree === (await git(place.path, ['rev-parse', `${head}^{tree}`])).trim()) return { snapshot: null, outside };
+    const sha = (await git(place.path, ['-c', 'commit.gpgsign=false', 'commit-tree', tree, '-p', head, '-m', `Snapshot da entrega para revisão: ${title}`], env)).trim();
     const ref = reviewRefOf(taskId);
     await git(place.path, ['update-ref', ref, sha]);
     const mb = base ? (await git(place.path, ['merge-base', base, sha]).catch(() => '')).trim() : '';
-    const from = mb || 'HEAD';
+    const from = mb || head;
     const specs = keep ? [...new Set([...only!, ...names])].map(literal) : ['.', ...NOT_MYCO];
     const diff = await git(place.path, ['diff', from, sha, '--', ...specs]).catch(() => '');
     return { snapshot: { sha, ref, from, files: scoped.map((d) => d.path), diff: diff.slice(0, REVIEW_DIFF_MAX), truncated: diff.length > REVIEW_DIFF_MAX }, outside };
   } finally {
+    // O git que morre no meio (timeout, queda) deixa `<índice>.lock` junto do índice temporário.
     await fs.rm(index, { force: true }).catch(() => {});
+    await fs.rm(`${index}.lock`, { force: true }).catch(() => {});
   }
 }
 
@@ -958,16 +962,29 @@ export async function checkpointHolds(place: CodePlace, sha: string): Promise<bo
   return !!(await validEnd(place, sha));
 }
 
-/** Os ids de tarefa que têm snapshot de revisão no repositório. */
-export async function listReviewRefs(projectPath: string): Promise<string[]> {
-  const out = await git(projectPath, ['for-each-ref', '--format=%(refname)', REVIEW_REF]).catch(() => '');
-  return out.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith(REVIEW_REF)).map((l) => l.slice(REVIEW_REF.length));
+/** Os snapshots de revisão do repositório: o id da tarefa e o commit para o qual o ref aponta agora. */
+export async function reviewRefShas(projectPath: string): Promise<Map<string, string>> {
+  const out = await git(projectPath, ['for-each-ref', '--format=%(objectname) %(refname)', REVIEW_REF]).catch(() => '');
+  const found = new Map<string, string>();
+  for (const line of out.split(/\r?\n/)) {
+    const [sha, ref] = line.trim().split(' ');
+    if (sha && ref?.startsWith(REVIEW_REF)) found.set(ref.slice(REVIEW_REF.length), sha);
+  }
+  return found;
 }
 
-/** Apaga o snapshot de `taskId` (o commit solto some no próximo `gc`). Sem ele, nada a fazer. */
-export async function dropReviewRef(projectPath: string, taskId: string): Promise<void> {
+/** Os ids de tarefa que têm snapshot de revisão no repositório. */
+export async function listReviewRefs(projectPath: string): Promise<string[]> {
+  return [...(await reviewRefShas(projectPath)).keys()];
+}
+
+/**
+ * Apaga o snapshot de `taskId` (o commit solto some no próximo `gc`). Sem ele, nada a fazer. `onlyIf`: só apaga se o ref ainda aponta para esse commit (o `update-ref -d` confere): um snapshot refeito
+ * entre a leitura e a limpeza (card reaberto e revisado de novo) é outro commit e fica.
+ */
+export async function dropReviewRef(projectPath: string, taskId: string, onlyIf?: string): Promise<void> {
   if (!TASK_REF_ID.test(taskId)) return;
-  await git(projectPath, ['update-ref', '-d', reviewRefOf(taskId)]).catch(() => {});
+  await git(projectPath, ['update-ref', '-d', reviewRefOf(taskId), ...(onlyIf ? [onlyIf] : [])]).catch(() => {});
 }
 
 /** Arquivos que o `git status` pode listar para `codeTouchedSince` conferir um a um: acima disso não há como provar nada e vale "mexeu". */

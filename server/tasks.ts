@@ -36,7 +36,7 @@ import { backupTasks, BoardCorruptError, type BoardFile, boardFilePath, boardRea
 import { writeAtomic } from './staff/store';
 import { cancelWith, impasseWith, limitWith, tarefaMcpOn, tarefaToolName } from './staff/tarefaText';
 import { assertOwner, ownsProject } from './projectOwner';
-import { abortStaleMerge, checkpointHolds, checkpointOutcome, CodeError, codeTouchedSince, commitExists, commitsToMerge, detectTest, dropReviewRef, formatLimit, headOf, integratedSha, listReviewRefs, locateCode, mergeCode, mergeCollision, readCode, REVIEW_DIFF_MAX, reviewRefHolds, runTests, snapshotDelivery, unresolvedFiles, type CodePlace, type SnapshotResult } from './taskCode';
+import { abortStaleMerge, checkpointHolds, checkpointOutcome, CodeError, codeTouchedSince, commitExists, commitsToMerge, detectTest, dropReviewRef, formatLimit, headOf, integratedSha, locateCode, mergeCode, mergeCollision, readCode, REVIEW_DIFF_MAX, reviewRefHolds, reviewRefShas, runTests, snapshotDelivery, unresolvedFiles, type CodePlace, type SnapshotResult } from './taskCode';
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
 import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
 import { UsageStopError } from './usageStop';
@@ -3076,6 +3076,8 @@ export class TaskService {
       await this.safely(() => this.retryOverlaps(projectId, tasks, now));
       // A revisão (abrir, refazer a que não começou, cobrar o veredito, recuperar a entrega que ficou sem pedido) roda pausado ou não: ver `autoReview`.
       await this.safely(() => this.retryReviews(projectId, tasks, now));
+      // O pedido que o SEM ENTREGA deixou por repetir (a retentativa falhou, ou o Club caiu antes dela): ver `repeatMissedReview`.
+      await this.safely(() => this.retryMisses(projectId, tasks));
       // As provas da entrega que não rodaram (fila da máquina, tempo): o card espera em Revisão e o tick as refaz; só com elas rodadas sai o pedido de revisão (ver `settleProofs`).
       await this.safely(() => this.retryProofs(projectId, tasks, now));
       await this.safely(() => this.chaseReviews(projectId, tasks, now));
@@ -4244,16 +4246,22 @@ export class TaskService {
   private refSweptAt = new Map<string, number>();
 
   /**
-   * Apaga os snapshots de revisão (`refs/myco/review/<tarefa>`, ver `snapshotDelivery`) das tarefas que já não estão abertas: prontas, canceladas ou arquivadas (fora do quadro ativo). Uma vez a cada
-   * REVIEW_REF_SWEEP_MS por projeto. Quadro vazio não varre (leitura que falhou não pode levar todos os snapshots). Nunca lança: o que ficar sai na próxima.
+   * Rede de segurança dos snapshots de revisão (`refs/myco/review/<tarefa>`, ver `snapshotDelivery`): apaga os das tarefas que já não estão abertas (prontas, canceladas, arquivadas ou apagadas). O caminho normal é
+   * a gravação (`mutate` apaga o ref de quem fecha); isto pega o que escapou (queda, ref de antes). Uma vez a cada REVIEW_REF_SWEEP_MS por projeto; quadro vazio não varre (leitura que falhou não pode levar todos).
+   * A ordem evita a corrida com card criado ou reaberto durante o tick: lê os refs PRIMEIRO, depois o quadro de agora (não o do começo do tick), e só apaga o ref que ainda aponta para o commit lido
+   * (`dropReviewRef` com `onlyIf`): um snapshot refeito entre a leitura e a limpeza é outro commit e fica. Nunca lança: o que ficar sai na próxima.
    */
   private async sweepReviewRefs(projectId: string, tasks: Task[], now: Date): Promise<void> {
     if (!tasks.length || now.getTime() - (this.refSweptAt.get(projectId) ?? 0) < REVIEW_REF_SWEEP_MS) return;
     this.refSweptAt.set(projectId, now.getTime());
     const dir = await this.deps.projectPath(projectId);
     if (!dir) return;
-    const open = new Set(tasks.filter((t) => !isClosed(t) && !t.archived).map((t) => t.id));
-    for (const id of await listReviewRefs(dir)) if (!open.has(id)) await dropReviewRef(dir, id);
+    const refs = await reviewRefShas(dir);
+    if (!refs.size) return;
+    const board = (await this.list(projectId)) ?? [];
+    if (!board.length) return;
+    const open = new Set(board.filter((t) => !isClosed(t) && !t.archived).map((t) => t.id));
+    for (const [id, sha] of refs) if (!open.has(id)) await dropReviewRef(dir, id, sha);
   }
 
   /** O tick refaz a limpeza do que ficou pendente (pasta em uso na hora): cards `done`/`cancelled` com `codeAt.cleanup`. Uma de cada vez, sem esperar. */
@@ -4465,7 +4473,7 @@ export class TaskService {
         const note = onClaude ? `revisão pedida a ${reviewer.name} no Claude (o Codex está desligado nas configurações)${sha ? `, entrega ${sha.slice(0, 7)}` : ''}` : `revisão pedida a ${reviewer.name}`;
         const cited = snapShot ? { snapshot: { sha: snapShot.sha, ref: snapShot.ref, files: snapShot.files, ...(outside.length && { outside: outside.slice(0, 30) }) } } : {};
         // Pedido de quem decide (`assign`, a delegação pelo quadro) recomeça a conta do SEM ENTREGA (`reviewMiss`); o pedido do próprio Club após uma falha a mantém.
-        const asked = moved({ ...base, review: { staffId: reviewer.id, sessionId, at, ...ranOn, ...cited }, reviewRetry: undefined, ...(opts.assign && { reviewerId: reviewer.id, reviewMiss: undefined }) }, 'review', 'auto', note);
+        const asked = moved({ ...base, review: { staffId: reviewer.id, sessionId, at, ...ranOn, ...cited }, reviewRetry: undefined, ...(base.reviewMiss?.retryPending && { reviewMiss: { ...base.reviewMiss, retryPending: undefined } }), ...(opts.assign && { reviewerId: reviewer.id, reviewMiss: undefined }) }, 'review', 'auto', note);
         // A tarefa já está em "revisão" no pedido automático (`moved` não anota quem não muda de coluna): a revisão no Claude fica dita no histórico do mesmo jeito.
         return withSession(onClaude && base.status === 'review' ? noted(asked, note) : asked, { id: sessionId, role: 'review', staffId: reviewer.id, engine: onClaude ? 'claude' : reviewer.engine === 'codex' ? 'codex' : 'claude', at });
       });
@@ -5821,7 +5829,9 @@ export class TaskService {
         const prior = (t.delivery?.at ?? null) === t.reviewMiss?.deliveryAt ? t.reviewMiss : undefined;
         const times = (prior?.times ?? 0) + 1;
         const answeredMiss = noteHandoff(t, 'review', `revisão sem entrega (${times}ª vez nesta entrega): o revisor não achou o código`) ?? t;
-        return { ...answeredMiss, reviewMiss: { deliveryAt: t.delivery?.at ?? null, times, at: new Date().toISOString(), said: miss.said, refOk } };
+        // O pedido repetido fica GRAVADO junto (`retryPending`), na mesma escrita: se ele falhar (reinício, limite de consumo) ou o processo cair antes, o tick o refaz (`retryMisses`) e a caixa acusa (`stuckState`).
+        const retryPending = times < REVIEW_MISS_MAX && t.status === 'review' && !!t.reviewerId && t.reviewerId === t.review?.staffId;
+        return { ...answeredMiss, reviewMiss: { deliveryAt: t.delivery?.at ?? null, times, at: new Date().toISOString(), said: miss.said, refOk, ...(retryPending && { retryPending: true as const }) } };
       }
       const answered = noteHandoff(t, 'review', 'revisão respondida', verdict) ?? t;
       return verdict === null ? withReask(answered) : answered;
@@ -5863,23 +5873,59 @@ export class TaskService {
     } catch {
       // O reap fecha depois.
     }
-    const retry = miss.times < REVIEW_MISS_MAX && task.status === 'review' && !!task.reviewerId && task.reviewerId === task.review?.staffId;
+    // O pedido repetido foi gravado junto do SEM ENTREGA (`reviewMiss.retryPending`, ver `onReviewTurn`): só ele diz que há o que repetir.
+    const retry = !!miss.retryPending;
     const reviewer = (task.reviewerId ? await this.nameOf(projectId, task.reviewerId) : null) ?? 'O revisor';
     const ref = miss.refOk === false ? ' O snapshot ou commit que o pedido citava já não existe no repositório: o Club o refaz.' : miss.refOk ? ' A referência citada existe no repositório: o revisor não conseguiu lê-la.' : '';
+    // O que acontece com a tarefa, dito pelo estado dela (não por "fica em Revisão" quando já não está, ou quando não há revisor marcado).
+    const after = retry
+      ? 'O Club vai refazer a referência e repetir o pedido ao mesmo revisor (se não sair agora, o tick o refaz); esta rodada não conta como reprovação.'
+      : task.status !== 'review'
+        ? `A tarefa já não está em Revisão (está em ${task.status}): não há pedido a repetir.`
+        : !task.reviewerId || task.reviewerId !== task.review?.staffId
+          ? 'A tarefa não tem este revisor marcado: o Club não repete o pedido. Delegue a revisão (o pedido refaz a referência) ou confira o código na worktree dela.'
+          : 'A tarefa fica em Revisão: delegue a revisão de novo (o pedido refaz a referência) ou confira o código na worktree dela.';
     await this.tellRequester(
       projectId,
       task,
-      [
-        `[MyCo] Falha do Claudio’s Club, não do responsável: ${oneLine(reviewer, 80)} não achou o código da entrega de “${titleOf(task)}” (id ${task.id}) e não reprovou (${miss.times}ª vez nesta entrega). Ele disse: “${untrustedLine(miss.said, 300)}”.${ref}`,
-        retry ? 'O Club refez a referência e repetiu o pedido ao mesmo revisor; esta rodada não conta como reprovação.' : 'A tarefa fica em Revisão: delegue a revisão de novo (o pedido refaz a referência) ou confira o código na worktree dela.',
-      ].join('\n'),
+      [`[MyCo] Falha do Claudio’s Club, não do responsável: ${oneLine(reviewer, 80)} não achou o código da entrega de “${titleOf(task)}” (id ${task.id}) e não reprovou (${miss.times}ª vez nesta entrega). Ele disse: “${untrustedLine(miss.said, 300)}”.${ref}`, after].join('\n'),
     );
-    if (!retry) return;
+    if (retry) await this.repeatMissedReview(projectId, task.id);
+  }
+
+  /**
+   * O pedido de revisão repetido depois do SEM ENTREGA (`reviewMiss.retryPending`). Roda na hora (`onNoDelivery`) e, se falhar (conversa fechando num reinício, limite de consumo, revisor sem conversa) ou o processo cair
+   * antes, o tick o refaz (`retryMisses`): a marca fica gravada até uma revisão nova abrir (`requestReview` a apaga). Sem entrega ou revisor que valham, a marca sai. A falha deixa uma nota (uma só por motivo).
+   */
+  private async repeatMissedReview(projectId: string, taskId: string): Promise<void> {
+    const key = `review:${projectId}:${taskId}`;
+    if (this.inFlight.has(key)) return;
+    this.inFlight.add(key);
     try {
-      await this.requestReview(projectId, task.id, task.reviewerId!, false, { delivery: { at: miss.deliveryAt } });
+      const t = ((await this.list(projectId)) ?? []).find((x) => x.id === taskId);
+      const miss = t?.reviewMiss;
+      if (!t || !miss?.retryPending) return;
+      if (!onDelivery(t, miss.deliveryAt) || !t.reviewerId || t.reviewerId !== t.review?.staffId) {
+        await this.change(projectId, taskId, (x) => (x.reviewMiss?.retryPending ? { ...x, reviewMiss: { ...x.reviewMiss, retryPending: undefined } } : x));
+        return;
+      }
+      if (await this.checkTaskBudget(projectId, taskId, 'retries')) return;
+      await this.requestReview(projectId, taskId, t.reviewerId, false, { delivery: { at: miss.deliveryAt } });
     } catch (err) {
-      const why = oneLine(err instanceof Error ? err.message : String(err), 200);
-      await this.change(projectId, task.id, (t) => noted(t, `não deu para repetir o pedido de revisão depois do SEM ENTREGA: ${why}`)).catch(() => null);
+      const note = `não deu para repetir o pedido de revisão depois do SEM ENTREGA: ${oneLine(err instanceof Error ? err.message : String(err), 200)}`;
+      await this.change(projectId, taskId, (x) => (x.history.at(-1)?.note === note ? x : noted(x, note))).catch(() => null);
+    } finally {
+      this.inFlight.delete(key);
+    }
+  }
+
+  /** O tick refaz o pedido de revisão que o SEM ENTREGA deixou por repetir (`reviewMiss.retryPending`). No máximo REVIEWS_PER_TICK por rodada. */
+  private async retryMisses(projectId: string, tasks: Task[]): Promise<void> {
+    let n = 0;
+    for (const t of tasks) {
+      if (!t.reviewMiss?.retryPending || n >= REVIEWS_PER_TICK) continue;
+      n++;
+      await this.repeatMissedReview(projectId, t.id);
     }
   }
 
@@ -8620,6 +8666,7 @@ export class TaskService {
     const file = tasksFile(dir);
     const prev = this.queues.get(file) ?? Promise.resolve();
     const finished: string[] = [];
+    const closedIds: string[] = [];
     let freed = false;
     const run = prev.then(async () => {
       // Leitura estrita: arquivo preso ou corrompido lança aqui, e nada é gravado por cima (ver `readTasksForWrite`). `fn` recebe o quadro inteiro (o ativo e o arquivo morto).
@@ -8630,6 +8677,9 @@ export class TaskService {
       // Toda tarefa que ficou pronta por qualquer caminho (a tela, a aprovação da revisão, a mescla) passa por aqui: é o ponto do commit automático (ver `autoCommit`).
       const was = new Map(before.map((t) => [t.id, t.status]));
       for (const t of next) if (t.status === 'done' && was.has(t.id) && was.get(t.id) !== 'done') finished.push(t.id);
+      // O snapshot de revisão (ver `snapshotDelivery`) não serve mais a quem fechou (pronta, cancelada) nem a quem saiu do quadro (apagada): sai com a gravação, por qualquer caminho (arquivar só move o que já fechou).
+      const stillOpen = new Map(next.map((t) => [t.id, !isClosed(t)]));
+      for (const b of before) if (!isClosed(b) && stillOpen.get(b.id) !== true) closedIds.push(b.id);
       // Um card que segurava a vaga de escrita saiu dela (pronto, cancelado, de volta à fila, "sem código"): quem esperava por ela é acordado (ver `wakeSlotWaiters`).
       const now = new Map(next.map((t) => [t.id, t]));
       if (next.some((t) => t.resourceWait?.holder))
@@ -8641,6 +8691,8 @@ export class TaskService {
     });
     this.queues.set(file, run.catch(() => {}));
     await run;
+    // Fora da fila da gravação e sem esperar: um `update-ref -d` que falha não é da tarefa (a varredura do tick pega depois).
+    for (const id of closedIds) void dropReviewRef(dir, id);
     // Depois de gravada, e fora da fila da gravação: o commit (e os hooks dele) pode levar minutos e nada espera por ele.
     const commits = finished.map((id) => this.commitSoon(projectId, id));
     // Depois dos commits deles: as sobras que esses cards travavam (ver `leftoversSoon`).
@@ -9104,17 +9156,17 @@ export function parseVerdict(text: string | null | undefined): 'approved' | 'rej
 }
 
 /**
- * `SEM ENTREGA: <o que tentou>` na primeira linha não vazia (sem markdown): o revisor não achou o código da entrega (ver `NO_DELIVERY_NOTE`). `said`: o que ele disse (a linha e o que vem logo depois, uma linha só,
- * até 400 caracteres). Qualquer outra primeira linha é null; APROVADO e REPROVADO vencem (`parseVerdict` roda antes). Maiúsculas, como o veredito: uma frase que só cita "sem entrega" no meio não vale.
+ * `SEM ENTREGA: <o que tentou>` na primeira linha não vazia: o revisor não achou o código da entrega (ver `NO_DELIVERY_NOTE`). Só a forma exata, com os dois-pontos logo depois de "ENTREGA" (o markdown em volta
+ * é ignorado: `**SEM ENTREGA:** …` vale): "SEM ENTREGA DE TESTES" ou "SEM ENTREGA — …" não casam. `said`: o que ele disse (a linha e o que vem logo depois, uma linha só, até 400 caracteres). Qualquer outra
+ * primeira linha é null; APROVADO e REPROVADO vencem (`parseVerdict` roda antes). Maiúsculas, como o veredito.
  */
 export function parseNoDelivery(text: string | null | undefined): { said: string } | null {
   const lines = (text ?? '').split('\n').map((l) => l.trim());
   const at = lines.findIndex((l) => l.length > 0);
   if (at < 0) return null;
-  const head = lines[at]!.replace(/^[*#_`>\s]+/, '');
-  const m = /^SEM ENTREGA\b[*_`]*[:\s—-]*(.*)$/.exec(head);
+  const m = /^SEM ENTREGA:\s*(.*)$/.exec(lines[at]!.replace(/[*_`#>]/g, '').trim());
   if (!m) return null;
-  const said = oneLine([m[1]!.replace(/[*_`]+$/, ''), ...lines.slice(at + 1)].filter(Boolean).join(' '), 400);
+  const said = oneLine([m[1]!, ...lines.slice(at + 1)].filter(Boolean).join(' '), 400);
   return { said: said || 'sem detalhe' };
 }
 
@@ -9207,6 +9259,11 @@ export function stuckState(t: Task, now = Date.now()): StuckState | null {
   if (t.proofWait) return { reason: `aguardando as provas da entrega (tsc e testes relacionados): ${t.proofWait.reason}`, selfHeals: true, humanAction: null, since: t.proofWait.since };
   // O revisor não achou o código da entrega pela 2ª vez (`SEM ENTREGA`, ver `onNoDelivery`): falha do Club, não do responsável. O Club já refez a referência uma vez; agora quem pediu delega a revisão (que refaz de novo) ou confere o código.
   const miss = t.reviewMiss;
+  // O pedido repetido depois do 1º SEM ENTREGA ainda não saiu (`retryPending`): o tick o refaz; passado REVIEW_WAIT_MS sem sair, é do dono (a mesma regra de "revisão que não começou").
+  if (miss?.retryPending && miss.deliveryAt === (t.delivery?.at ?? null))
+    return now - Date.parse(miss.at) >= REVIEW_WAIT_MS
+      ? { reason: `falha do Club, não do responsável: o revisor não achou o código da entrega e o pedido de revisão repetido não saiu em ${Math.round(REVIEW_WAIT_MS / 60_000)} min: ${untrustedLine(miss.said, 160)}`, selfHeals: false, humanAction: 'review', since: miss.at }
+      : { reason: 'o revisor não achou o código da entrega: o Club repete o pedido de revisão', selfHeals: true, humanAction: null, since: miss.at };
   if (miss && miss.times >= REVIEW_MISS_MAX && miss.deliveryAt === (t.delivery?.at ?? null))
     return { reason: `falha do Club, não do responsável: o revisor não achou o código da entrega (${miss.times}ª vez; ${miss.refOk === false ? 'o snapshot citado não existia' : miss.refOk ? 'a referência citada existia' : 'sem referência para conferir'}): ${untrustedLine(miss.said, 160)}`, selfHeals: false, humanAction: 'review', since: miss.at };
   // Aprovada, e a mescla automática parou (sem testes, sem commit de entrega, principal sujo além do teto…): só o dono mescla pelo card (ver `TaskService.mergeSoon`).
