@@ -1166,6 +1166,12 @@ export interface Task {
   /** A revisão automática não começou (limite de consumo, conversa fechando…): o tick tenta de novo até 30 min, e depois a tarefa é sua (ver `stuckState`). */
   reviewRetry?: RetryState & { deliveryAt: string | null; expired?: boolean };
   /**
+   * O revisor respondeu `SEM ENTREGA` (não achou o código da entrega): falha do Club, não do responsável (não é reprovação, não conta rodada nem contestação). `times`: quantas vezes nesta entrega; na 1ª o Club
+   * refaz o snapshot e repete o pedido, na 2ª a tarefa fica parada para quem pediu (ver `stuckState`). `refOk`: o snapshot que o pedido citava existia no repositório quando o revisor disse que não o achou. `retryPending`: o pedido repetido ainda NÃO saiu (gravado junto do SEM ENTREGA, então retomável: o tick o refaz,
+   * e some quando uma revisão nova abre).
+   */
+  reviewMiss?: { deliveryAt: string | null; times: number; at: string; said: string; refOk: boolean | null; retryPending?: true };
+  /**
    * Na fila do funcionário: começa sozinha quando ele terminar a tarefa atual (uma por vez, na
    * ordem do quadro).
    */
@@ -1974,6 +1980,11 @@ export interface TaskHandoff {
    * commit da entrega (`sha`). Ausente = o motor da ficha.
    */
   ranOn?: { engine: Engine; why: 'codex-off'; sha: string | null };
+  /**
+   * O que o pedido de revisão citou como a entrega quando ela não tinha commit (ou a worktree seguia suja): o commit de snapshot (`refs/myco/review/<tarefa>`, ver `snapshotDelivery`) e os arquivos dele.
+   * `outside`: arquivos sujos fora da lista da tarefa, que ficaram de fora do snapshot. Ausente: o pedido usou o checkpoint da entrega.
+   */
+  snapshot?: { sha: string; ref: string; files: string[]; outside?: string[] };
 }
 
 /** Uma conversa que foi da tarefa: o trabalho, a revisão ou a dúvida ao gestor. `staffId` é quem conversa nela. */
@@ -2349,7 +2360,7 @@ export interface StaffProfile {
    * edita arquivos do projeto (ver `chatSpawn`); vale também ao reabrir. `consult`: conversa aberta pela consulta de um funcionário de outro projeto
    * (ver server/consult/): só leitura da pasta do projeto, sem token, sem MCP; o carimbo diz quem perguntou e de qual projeto.
    */
-  sessions: { id: string; startedAt: string; cwd?: string; model?: string; effort?: CodexEffort; fallback?: { engine: Engine; model: string; effort?: CodexEffort }; readOnly?: boolean; consult?: ConsultStamp }[];
+  sessions: { id: string; startedAt: string; cwd?: string; model?: string; effort?: CodexEffort; fallback?: { engine: Engine; model: string; effort?: CodexEffort }; readOnly?: boolean; readDirs?: string[]; consult?: ConsultStamp }[];
   createdAt: string;
   updatedAt: string;
 }
