@@ -36,6 +36,8 @@ const settle = async () => {
 };
 
 const E529 = 'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}';
+/** O rótulo de uma queda por SIGKILL: a causa no lugar do "caiu sem aviso" (a duração varia, não entra). */
+const KILLED = expect.stringMatching(/^o processo caiu: sinal SIGKILL(?:, |$)/);
 
 describe('classifyTurnError: só o erro do turno, só o que passa', () => {
   const transient = (text: string, extra: { status?: number | null; kind?: string | null } = {}) => classifyTurnError({ text, ...extra });
@@ -253,6 +255,8 @@ function build(opts: Opts = {}, dirIn?: string) {
   const procs: Fake[] = [];
   const state = { enabled: opts.enabled ?? true, listLive: async (): Promise<LiveSession[]> => [] };
   const idle: Array<Promise<boolean>> = [];
+  /** O que o gerente escreveu no server.log. */
+  const logs: string[] = [];
   const mk = (name: string, send: (p: Pending) => Promise<void>, enabled = async () => true) =>
     new AutoContinue({ file: path.join(dir, `${name}.json`), enabled, stopHit: async () => null, knownResets: async () => [], send, now: () => clock.t, spacingMs: 0, log: () => {} });
   const retries = mk('turn-retries', (p) => m.retryChat(p), async () => state.enabled);
@@ -282,7 +286,7 @@ function build(opts: Opts = {}, dirIn?: string) {
       if (reason === 'turn') idle.push(m.awaitingLimit(sid));
       opts.onIdle?.(sid, pid, staffId, reason);
     },
-    log: () => {},
+    log: (l) => void logs.push(l),
   });
   managers.push(m);
   /** Um turno do funcionário `ana` na conversa `s1`. */
@@ -298,7 +302,7 @@ function build(opts: Opts = {}, dirIn?: string) {
     await retries.tick();
     await settle();
   };
-  return { m, retries, wakeups, limit, ledger, procs, clock, state, events, idle, start, dueAt, fire, dir };
+  return { m, retries, wakeups, limit, ledger, procs, clock, state, events, idle, logs, start, dueAt, fire, dir };
 }
 type H = ReturnType<typeof build>;
 
@@ -478,7 +482,7 @@ describe('Claude: o processo morreu no meio do turno', () => {
     const p = await h.start();
     p.proc.emit('exit', null, 'SIGKILL');
     await settle();
-    expect((await h.retries.get('s1'))!.retry).toMatchObject({ attempt: 1, max: 1, kind: 'unknown', error: 'o processo caiu sem aviso' });
+    expect((await h.retries.get('s1'))!.retry).toMatchObject({ attempt: 1, max: 1, kind: 'unknown', error: KILLED });
     expect(await h.dueAt()).toBe(T0 + 30_000);
     expect(await Promise.all(h.idle)).toEqual([]); // processo que cai não é "fim de turno"; a ociosidade é a de saída
     await h.fire();
@@ -490,7 +494,7 @@ describe('Claude: o processo morreu no meio do turno', () => {
     await settle();
     await h.m.settledRetry('s1');
     expect(await h.retries.get('s1')).toBeNull();
-    expect(capOf(h)).toMatchObject({ kind: 'retry', why: 'exhausted', attempts: 1, error: 'o processo caiu sem aviso' });
+    expect(capOf(h)).toMatchObject({ kind: 'retry', why: 'exhausted', attempts: 1, error: expect.stringMatching(/^o processo caiu: código 1(?:, |$)/) });
   });
 
   it('queda sem causa depois de duas retomadas por erro passageiro: sem 1 tentativa sobrando', async () => {
@@ -528,7 +532,7 @@ describe('Claude: o processo morreu no meio do turno', () => {
     await settle();
     await h.m.settledRetry('s1');
     expect(await h.retries.get('s1')).toBeNull();
-    expect(capOf(h)).toEqual({ kind: 'retry', why: 'cut', action: 'git push origin main', error: 'o processo caiu sem aviso' });
+    expect(capOf(h)).toEqual({ kind: 'retry', why: 'cut', action: 'git push origin main', error: KILLED });
     expect(h.m.turnCaps()).toHaveLength(1);
     h.clock.t += 3_600_000;
     await h.retries.tick();
@@ -610,7 +614,7 @@ describe('Claude: queda com agent ou comando em segundo plano', () => {
     });
     await settle();
     await dies(h, p);
-    expect((await h.retries.get('s1'))!.retry).toMatchObject({ attempt: 1, max: 1, kind: 'unknown', error: 'o processo caiu sem aviso' });
+    expect((await h.retries.get('s1'))!.retry).toMatchObject({ attempt: 1, max: 1, kind: 'unknown', error: KILLED });
     expect(capOf(h)).toBeNull();
     expect(await h.m.awaitingLimit('s1')).toBe(true);
     await h.fire();
@@ -639,7 +643,7 @@ describe('Claude: queda com agent ou comando em segundo plano', () => {
     await settle();
     await dies(h, p);
     expect(await h.retries.get('s1')).toBeNull();
-    expect(capOf(h)).toEqual({ kind: 'retry', why: 'cut', action: 'em segundo plano: executor: Deploy da sala', error: 'o processo caiu sem aviso' });
+    expect(capOf(h)).toEqual({ kind: 'retry', why: 'cut', action: 'em segundo plano: executor: Deploy da sala', error: KILLED });
     expect(h.m.turnCaps()).toHaveLength(1);
     h.clock.t += 3_600_000;
     await h.retries.tick();
@@ -683,7 +687,7 @@ describe('Claude: queda com agent ou comando em segundo plano', () => {
     await settle();
     await dies(push, b);
     expect(await push.retries.get('s1')).toBeNull();
-    expect(capOf(push)).toEqual({ kind: 'retry', why: 'cut', action: 'em segundo plano: Full test suite', error: 'o processo caiu sem aviso' });
+    expect(capOf(push)).toEqual({ kind: 'retry', why: 'cut', action: 'em segundo plano: Full test suite', error: KILLED });
 
     const stray = build();
     const c = await stray.start();
@@ -701,7 +705,7 @@ describe('Claude: queda com agent ou comando em segundo plano', () => {
     p.emit(toolUse('t9', 'Bash', { command: 'git push origin main' })); // sem resultado
     await settle();
     await dies(h, p);
-    expect(capOf(h)).toEqual({ kind: 'retry', why: 'cut', action: 'git push origin main', error: 'o processo caiu sem aviso' });
+    expect(capOf(h)).toEqual({ kind: 'retry', why: 'cut', action: 'git push origin main', error: KILLED });
   });
 
   it('Codex: sem transcript de subagent nem formato de comando para conferir, qualquer tarefa em segundo plano segue incerta', async () => {
@@ -1002,7 +1006,7 @@ describe('Claude: reinício, despertador, limite e órfãs', () => {
 const profile = { cwd: '/proj', sessionId: 'sess-1', permissionMode: 'default', secrets: { projectPath: '/proj', home: '/nao-existe', mycoHome: '/nao-existe/.myco' } };
 
 function fakeCodex() {
-  const runs: Array<{ emit: (ev: object) => void; stderr: (t: string) => void; close: (code?: number | null) => void; prompt: () => string }> = [];
+  const runs: Array<{ emit: (ev: object) => void; stderr: (t: string) => void; close: (code?: number | null, signal?: string | null) => void; prompt: () => string }> = [];
   const spawnImpl = () => {
     const stdout = new PassThrough();
     const stderr = new PassThrough();
@@ -1010,7 +1014,7 @@ function fakeCodex() {
     let prompt = '';
     stdin.on('data', (d: Buffer) => void (prompt += d.toString()));
     const child = Object.assign(new EventEmitter(), { stdin, stdout, stderr, pid: 5000 + runs.length });
-    runs.push({ emit: (ev) => void stdout.write(JSON.stringify(ev) + '\n'), stderr: (t) => void stderr.write(t), close: (code = 0) => void child.emit('close', code), prompt: () => prompt });
+    runs.push({ emit: (ev) => void stdout.write(JSON.stringify(ev) + '\n'), stderr: (t) => void stderr.write(t), close: (code = 0, signal = null) => void child.emit('close', code, signal), prompt: () => prompt });
     return child as never;
   };
   return { runs, spawnImpl, last: () => runs.at(-1)! };
@@ -1022,6 +1026,7 @@ function codexBuild() {
   const clock = { t: T0 };
   const retries = new AutoContinue({ file: path.join(dir, 'turn-retries.json'), enabled: async () => true, stopHit: async () => null, knownResets: async () => [], send: (p) => m.retryChat(p), now: () => clock.t, spacingMs: 0, log: () => {} });
   const ledger = new TurnRetryLedger(path.join(dir, 'turn-retry.json'));
+  const logs: string[] = [];
   const m: ChatManager = new ChatManager({
     transcriptsDir: dir,
     usageFile: path.join(dir, 'usage.json'),
@@ -1050,7 +1055,7 @@ function codexBuild() {
     retryLedger: ledger,
     random: () => 0.5,
     now: () => clock.t,
-    log: () => {},
+    log: (l) => void logs.push(l),
   });
   managers.push(m);
   const start = async () => {
@@ -1064,7 +1069,7 @@ function codexBuild() {
     await retries.tick();
     await settle();
   };
-  return { f, m, retries, ledger, clock, start, fire };
+  return { f, m, retries, ledger, clock, logs, start, fire };
 }
 
 describe('Codex: turn.failed, execução que cai e parada', () => {
@@ -1187,6 +1192,181 @@ describe('Codex: turn.failed, execução que cai e parada', () => {
     await settle();
     expect(events).toEqual([]);
     await chat.stopAndWait();
+  });
+});
+
+// ---- a causa da queda do processo: log, RetryInfo e rótulo ----
+
+/** O que um CLI pode escrever no stderr ao cair: cabeçalho, chave, parâmetro de URL e caminho de segredo no meio do texto útil. */
+const STDERR_WITH_SECRETS = [
+  'conectando',
+  'POST https://api.example.test/v1/responses?api_key=k9Xq2LmPzR7vT4wB',
+  'Authorization: Bearer sk-proj-Zk3pQ9vL2mXr8TnB5yWc7HdJ4aFe6UgS',
+  'OPENAI_API_KEY=sk-live-Qm7TnB5yWc7HdJ4aFe6UgSzK3pL2',
+  'lendo C:\\proj\\undefined\\secrets\\pairing.key',
+  'panic: out of memory',
+].join('\n');
+const SECRET_PIECES = ['k9Xq2LmPzR7vT4wB', 'Zk3pQ9vL2mXr8TnB5yWc7HdJ4aFe6UgS', 'Qm7TnB5yWc7HdJ4aFe6UgSzK3pL2', 'pairing.key', 'secrets\\'];
+/** As linhas do log que são uma queda do processo. */
+const drops = (logs: string[]) => logs.filter((l) => l.includes('queda do processo'));
+const noSecret = (text: string) => {
+  for (const piece of SECRET_PIECES) expect(text).not.toContain(piece);
+};
+
+describe('queda do processo: a causa vai para o log e para o RetryInfo (Claude)', () => {
+  it('sinal + stderr com segredo: uma linha no log e o RetryInfo trazem sinal, stderr mascarado e duração; o rótulo diz a causa', async () => {
+    const h = build();
+    const p = await h.start();
+    p.proc.stderr.write(STDERR_WITH_SECRETS);
+    await sleep(10);
+    p.proc.emit('exit', null, 'SIGKILL');
+    await settle();
+
+    const [line, ...more] = drops(h.logs);
+    expect(more).toEqual([]);
+    expect(line).toMatch(/^s1: queda do processo \(claude\): código=nenhum sinal=SIGKILL duração=[\w ]+ stderr=".*panic: out of memory"$/);
+    const retry = (await h.retries.get('s1'))!.retry!;
+    expect(retry).toMatchObject({ kind: 'unknown', error: KILLED, cause: { code: null, signal: 'SIGKILL', stderr: expect.stringContaining('panic: out of memory'), durationMs: expect.any(Number) } });
+    expect(retry.cause!.stderr).toContain('[segredo]');
+    expect(retry.cause!.stderr).toContain('[caminho de segredo]');
+    // Nem o log, nem o RetryInfo, nem o que a conversa mostra levam um pedaço do segredo.
+    noSecret(h.logs.join('\n'));
+    noSecret(JSON.stringify(retry));
+    noSecret(JSON.stringify(await retryNotices(h.m, 's1')));
+  });
+
+  it('código de saída + stderr: o rótulo traz os dois; a 2ª queda (retomada) tem a sua linha, uma por queda', async () => {
+    const h = build();
+    const p = await h.start();
+    p.proc.stderr.write('Error: EPIPE: broken pipe\n');
+    await sleep(10);
+    p.proc.emit('exit', 1);
+    await settle();
+    expect(drops(h.logs)).toHaveLength(1);
+    expect(drops(h.logs)[0]).toContain('código=1 sinal=nenhum');
+    expect((await h.retries.get('s1'))!.retry).toMatchObject({
+      error: expect.stringMatching(/^o processo caiu: código 1, após [^,]+, stderr "Error: EPIPE: broken pipe"$/),
+      cause: { code: 1, signal: null, stderr: 'Error: EPIPE: broken pipe' },
+    });
+
+    await h.fire();
+    h.procs.at(-1)!.proc.emit('exit', 137);
+    await settle();
+    await h.m.settledRetry('s1');
+    expect(drops(h.logs)).toHaveLength(2);
+    expect(drops(h.logs)[1]).toContain('código=137');
+    expect(capOf(h)).toMatchObject({ kind: 'retry', why: 'exhausted', attempts: 1, error: expect.stringMatching(/^o processo caiu: código 137(?:, |$)/) });
+  });
+
+  it('sem nenhum dado (nem código de erro, sinal ou stderr): o rótulo e o RetryInfo seguem como eram; o log registra a queda mesmo assim', async () => {
+    for (const code of [null, 0]) {
+      const h = build();
+      const p = await h.start();
+      p.proc.emit('exit', code);
+      await settle();
+      expect((await h.retries.get('s1'))!.retry).toEqual({ turnId: expect.any(String), attempt: 1, max: 1, kind: 'unknown', error: 'o processo caiu sem aviso' });
+      expect(drops(h.logs)).toHaveLength(1);
+      expect(drops(h.logs)[0]).toContain(`código=${code ?? 'nenhum'} sinal=nenhum`);
+    }
+  });
+
+  it('a retomada desligada não esconde a queda: a linha sai e o resto segue como antes', async () => {
+    const h = build({ enabled: false });
+    const p = await h.start();
+    p.proc.emit('exit', null, 'SIGKILL');
+    await settle();
+    expect(drops(h.logs)).toHaveLength(1);
+    expect(await h.retries.get('s1')).toBeNull();
+    expect(capOf(h)).toBeNull();
+  });
+
+  it('saída com o turno acabado, ou parada nossa, não é queda: nenhuma linha', async () => {
+    const idle = build();
+    const a = await idle.start();
+    a.emit(ok);
+    await settle();
+    a.proc.emit('exit', 1);
+    await settle();
+
+    const stopped = build();
+    const b = await stopped.start();
+    stopped.m.stop('s1');
+    b.proc.emit('exit', 1);
+    await settle();
+    expect(drops(idle.logs)).toEqual([]);
+    expect(drops(stopped.logs)).toEqual([]);
+  });
+});
+
+describe('queda do processo: a causa vai para o log e para o RetryInfo (Codex)', () => {
+  it('sinal + stderr com segredo: mesma linha, mesmo RetryInfo, mesmo rótulo (paridade com o Claude)', async () => {
+    const h = codexBuild();
+    await h.start();
+    h.f.last().stderr(STDERR_WITH_SECRETS);
+    await sleep(10);
+    h.f.last().close(null, 'SIGKILL'); // fechou sem turn.completed nem turn.failed
+    await settle();
+
+    const [line, ...more] = drops(h.logs);
+    expect(more).toEqual([]);
+    expect(line).toMatch(/^cx: queda do processo \(codex\): código=nenhum sinal=SIGKILL duração=[\w ]+ stderr=".*panic: out of memory"$/);
+    const retry = (await h.retries.get('cx'))!.retry!;
+    expect(retry).toMatchObject({ kind: 'unknown', error: KILLED, cause: { code: null, signal: 'SIGKILL', stderr: expect.stringContaining('panic: out of memory'), durationMs: expect.any(Number) } });
+    expect(retry.cause!.stderr).toContain('[segredo]');
+    noSecret(h.logs.join('\n'));
+    noSecret(JSON.stringify(retry));
+    noSecret(JSON.stringify(await retryNotices(h.m, 'cx')));
+  });
+
+  it('código de saída + stderr (o texto de erro do turno continua sendo o do stderr)', async () => {
+    const h = codexBuild();
+    await h.start();
+    h.f.last().stderr('error: model crashed\n');
+    await sleep(10);
+    h.f.last().close(1);
+    await settle();
+    expect(drops(h.logs)).toHaveLength(1);
+    expect(drops(h.logs)[0]).toContain('código=1 sinal=nenhum');
+    expect((await h.retries.get('cx'))!.retry).toMatchObject({
+      error: expect.stringMatching(/^o processo caiu: código 1, após [^,]+, stderr "error: model crashed"$/),
+      cause: { code: 1, signal: null, stderr: 'error: model crashed' },
+    });
+  });
+
+  it('sem nenhum dado: o rótulo de sempre, sem `cause`; com turn.failed (erro do motor), a saída depois dele não é queda', async () => {
+    const h = codexBuild();
+    await h.start();
+    h.f.last().close(0);
+    await settle();
+    expect((await h.retries.get('cx'))!.retry).toEqual({ turnId: expect.any(String), attempt: 1, max: 1, kind: 'unknown', error: 'o processo caiu sem aviso' });
+    expect(drops(h.logs)).toHaveLength(1);
+    expect(drops(h.logs)[0]).toContain('código=0 sinal=nenhum');
+
+    const failedRun = codexBuild();
+    await failedRun.start();
+    failedRun.f.last().emit({ type: 'turn.failed', error: { message: JSON.stringify({ type: 'error', status: 503, error: { type: 'server_error', message: 'Service Unavailable' } }) } });
+    await settle();
+    failedRun.f.last().close(1);
+    await settle();
+    expect(drops(failedRun.logs)).toEqual([]);
+  });
+});
+
+describe('AutoContinue: a causa da queda no arquivo da retomada', () => {
+  it('`cause` volta do disco igual; `cause` estragada some sem derrubar a tentativa', async () => {
+    const file = path.join(root, `cause-${++n}.json`);
+    const pending = (retry: object): Pending => ({ projectId: 'p', sessionId: 's1', staffId: 'ana', at: T0 + 30_000, resetsAt: T0 + 30_000, text: 'continue', retry: retry as RetryInfo });
+    const info: RetryInfo = { turnId: 't1', attempt: 1, max: 1, kind: 'unknown', error: 'o processo caiu: sinal SIGKILL', cause: { code: null, signal: 'SIGKILL', stderr: 'panic: out of memory', durationMs: 4200 } };
+    const mk = () => new AutoContinue({ file, enabled: async () => true, stopHit: async () => null, knownResets: async () => [], send: async () => {}, now: () => T0, spacingMs: 0, log: () => {} });
+
+    await mk().schedule(pending(info));
+    expect((await mk().get('s1'))!.retry).toEqual(info);
+
+    const raw = JSON.parse(await fs.readFile(file, 'utf8')) as { pending: Array<{ retry: { cause?: unknown } }> };
+    raw.pending[0]!.retry.cause = { code: 'x', stderr: 7 };
+    await fs.writeFile(file, JSON.stringify(raw));
+    const { cause: _drop, ...withoutCause } = info;
+    expect((await mk().get('s1'))!.retry).toEqual(withoutCause);
   });
 });
 
