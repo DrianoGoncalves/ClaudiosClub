@@ -121,30 +121,28 @@ export async function typecheckPlan(cwd: string, changed: string[], cfg: ProofCo
   return { kind: 'na', reason: 'o projeto não tem script de tipos (typecheck, type-check, tsc) nem tsconfig com o tsc instalado' };
 }
 
+/** Quem sabe rodar só alguns arquivos de teste neste projeto: o comando com `{files}` de `.myco/proofs.json`, o vitest ou o jest simples. Outro executor: `na` com o motivo. */
+type TestRunner = { related: ((list: string) => string) | null; only: (files: string[]) => string; vitest: boolean };
+
+async function testRunner(cwd: string, custom: string | null): Promise<TestRunner | { na: string }> {
+  // Quem roda: o comando do projeto, se for um que sabe rodar só os relacionados (o vitest e o jest simples); outro executor (phpunit, `&&`, flags) só roda a suíte inteira, na junção.
+  if (custom) return { related: (list) => custom.replace(/\{files\}/g, list), only: (files) => custom.replace(/\{files\}/g, files.join(' ')), vitest: false };
+  const script = (await scriptsOf(cwd)).test;
+  const test = typeof script === 'string' ? script.trim() : '';
+  if (/^vitest(\s+run)?$/.test(test)) return { related: null, only: (files) => `npx vitest run ${files.join(' ')}`, vitest: true };
+  if (/^jest$/.test(test)) return { related: (list) => `npx jest --findRelatedTests --passWithNoTests ${list}`, only: (files) => `npx jest --passWithNoTests ${files.join(' ')}`, vitest: false };
+  const project = await detectTest(cwd);
+  return { na: project ? `o comando de testes do projeto (\`${project}\`) não é o vitest nem o jest simples, que sabem rodar só os relacionados: a suíte inteira não roda na entrega (só na junção da worktree, quando há)` : 'o projeto não tem comando de testes' };
+}
+
 export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig): Promise<TestsPlan> {
   const na = (reason: string): TestsPlan => ({ plan: { kind: 'na', reason }, onlyFiles: null });
   if (cfg.tests === false) return na('desligado em `.myco/proofs.json`');
   const custom = typeof cfg.tests === 'string' ? cfg.tests : null;
   if (custom && !custom.includes('{files}')) return { plan: { kind: 'run', command: custom }, onlyFiles: null };
-  // Quem roda: o comando do projeto, se for um que sabe rodar só os relacionados (o vitest e o jest simples); outro executor (phpunit, `&&`, flags) só roda a suíte inteira, na junção.
-  const script = (await scriptsOf(cwd)).test;
-  const test = typeof script === 'string' ? script.trim() : '';
-  let related: ((list: string) => string) | null = null;
-  let only: ((files: string[]) => string) | null = null;
-  let vitest = false;
-  if (custom) {
-    related = (list) => custom.replace(/\{files\}/g, list);
-    only = (files) => custom.replace(/\{files\}/g, files.join(' '));
-  } else if (/^vitest(\s+run)?$/.test(test)) {
-    vitest = true;
-    only = (files) => `npx vitest run ${files.join(' ')}`;
-  } else if (/^jest$/.test(test)) {
-    related = (list) => `npx jest --findRelatedTests --passWithNoTests ${list}`;
-    only = (files) => `npx jest --passWithNoTests ${files.join(' ')}`;
-  } else {
-    const project = await detectTest(cwd);
-    return na(project ? `o comando de testes do projeto (\`${project}\`) não é o vitest nem o jest simples, que sabem rodar só os relacionados: a suíte inteira não roda na entrega (só na junção da worktree, quando há)` : 'o projeto não tem comando de testes');
-  }
+  const runner = await testRunner(cwd, custom);
+  if ('na' in runner) return na(runner.na);
+  const { related, only, vitest } = runner;
   // Só caminho que cabe na linha de comando sem aspas (ver `testFileOf`) e que existe na entrega (apagado não tem o que testar).
   const files: string[] = [];
   for (const f of changed) if (CODE_FILE.test(f) && testFileOf(f) && (await isFile(path.join(cwd, f)))) files.push(f);
@@ -516,21 +514,102 @@ async function markFlaky(ctx: CompareCtx, tests: { ids: string[]; run: TestRun |
   for (const [id, v] of verdicts) if (v.baseline !== 'base' && passed.has(fileOfId(id, 'tests'))) v.flaky = true;
 }
 
-/** Grava as falhas marcadas na prova: primeiro as que contam, e a lista tem teto (`failuresTotal` diz quantas eram). */
-function applyVerdicts(proof: DeliveryProof, kind: 'tests' | 'typecheck', ids: string[], verdicts: Map<string, Verdict>, baseSha: string | null, baseFrom: DeliveryProof['baseFrom']): void {
-  if (!ids.length || proof.status !== 'ran') return;
+/** As falhas marcadas, primeiro as que contam. */
+function toFailures(kind: 'tests' | 'typecheck', ids: string[], verdicts: Map<string, Verdict>): ProofFailure[] {
   const rank = (f: ProofFailure) => (f.flaky ? 4 : f.baseline === 'new' ? (f.touches ? 0 : 1) : f.baseline === 'unknown' ? (f.touches ? 2 : 3) : 5);
   const all = ids.map((id): ProofFailure => {
     const v = verdicts.get(id) ?? { baseline: 'unknown' as const };
     return { id, file: fileOfId(id, kind), baseline: v.baseline, ...(v.touches && { touches: v.touches }), ...(v.flaky && { flaky: true }) };
   });
-  all.sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
+  return all.sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
+}
+
+/** Grava as falhas marcadas na prova: primeiro as que contam, e a lista tem teto (`failuresTotal` diz quantas eram). */
+function applyVerdicts(proof: DeliveryProof, kind: 'tests' | 'typecheck', ids: string[], verdicts: Map<string, Verdict>, baseSha: string | null, baseFrom: DeliveryProof['baseFrom']): void {
+  if (!ids.length || proof.status !== 'ran') return;
+  const all = toFailures(kind, ids, verdicts);
   proof.failures = all.slice(0, FAILURES_MAX);
   proof.failuresTotal = Math.max(proof.failuresTotal ?? 0, all.length);
   if (baseSha && all.some((f) => f.baseline !== 'unknown')) {
     proof.baseSha = baseSha;
     if (baseFrom) proof.baseFrom = baseFrom;
   }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// A mescla: a mesma régua para os testes que ficaram vermelhos com ela.
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+export interface MergeFailuresInput {
+  /** O checkout principal do projeto (onde `.myco/` mora). */
+  projectDir: string;
+  /** Onde os testes da mescla rodaram: o principal com a mescla, ou a worktree do card com o principal dentro. */
+  cwd: string;
+  /** Os arquivos que a tarefa leva ao principal. */
+  changed: string[];
+  /** O HEAD do principal antes da mescla (a base); null = sem base. */
+  baseSha: string | null;
+  /** A rodada vermelha da mescla. */
+  tests: TestRun;
+}
+
+/** `blocking`: o que barra a mescla; `tolerated`: o resto (a mescla segue com nota); `unclassified`: não deu para ler as falhas, e a mescla barra como antes. */
+export interface MergeFailures {
+  blocking: ProofFailure[];
+  tolerated: ProofFailure[];
+  unclassified?: string;
+}
+
+/** O que barra a mescla: a mesma falha que a revisão conta (`counts`) e, sem base, a que toca a tarefa (conservador: na revisão ela só pede "confira", aqui ninguém confere). */
+export const MERGE_BLOCKS: ReadonlySet<FailureWeight> = new Set<FailureWeight>(['counts', 'unknown-touches']);
+
+/**
+ * Separa as falhas da rodada vermelha da mescla com a régua das provas da entrega (`compareWithBase`: cache, suíte guardada ou um checkout da base com só os arquivos que falharam; e a rodada isolada da
+ * instável). Nunca lança: o que não deu para ler volta em `unclassified`.
+ */
+export async function classifyMergeFailures(input: MergeFailuresInput, deps: ProofDeps): Promise<MergeFailures> {
+  const ids = input.tests.failureIds ?? [];
+  const none = (why: string): MergeFailures => ({ blocking: [], tolerated: [], unclassified: why });
+  if (!ids.length) return none('nenhuma falha de teste lida na saída (o comando quebrou antes de rodar os testes ou a saída não é do vitest)');
+  if (ids.length >= IDS_MAX) return none(`${ids.length} falhas: a lista lida não está completa`);
+  const cfg = await readProofConfig(input.projectDir);
+  const tests = cfg.ok ? cfg.config.tests : false;
+  const runner = tests === false || (typeof tests === 'string' && !tests.includes('{files}')) ? null : await testRunner(input.cwd, tests ?? null);
+  const onlyFiles = runner && !('na' in runner) ? runner.only : null;
+  const budgetMs = deps.budgetMs ?? PROOFS_BUDGET_MS;
+  const baseMs = cfg.ok && cfg.config.timeoutSec ? cfg.config.timeoutSec * 1000 : BASE_TIMEOUT_MS;
+  const changed = normalizeChanged(input.cwd, input.changed);
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), budgetMs);
+  timer.unref?.();
+  const startedAt = Date.now();
+  try {
+    const verdicts = await compareWithBase(
+      { input: { projectDir: input.projectDir, cwd: input.cwd, changed, baseSha: input.baseSha }, changed, git: deps.git ?? runGit, signal: ac.signal, baseMs, left: () => Math.max(1000, budgetMs - (Date.now() - startedAt)), run: deps.run, budgetMs },
+      { typecheck: { ids: [], command: null }, tests: { ids, run: input.tests, plan: { plan: { kind: 'na', reason: 'a rodada da mescla' }, onlyFiles } } },
+    );
+    const all = toFailures('tests', ids, verdicts.tests);
+    return { blocking: all.filter((f) => MERGE_BLOCKS.has(failureWeight(f))), tolerated: all.filter((f) => !MERGE_BLOCKS.has(failureWeight(f))) };
+  } catch (err) {
+    return none(`erro ao comparar com a base: ${err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200)}`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** A nota do card que entrou com testes vermelhos que não são dele: cada falha com o motivo (no máximo 10, o resto em contagem). `clean`: o texto vem da saída dos testes (ver `proofsBlock`). */
+export function toleratedNote(failures: ProofFailure[], clean: (text: string, max?: number) => string): string {
+  const why: Record<FailureWeight, string> = {
+    counts: 'conta contra a tarefa',
+    'unknown-touches': 'sem base, toca a tarefa',
+    preexisting: 'já falhava no principal',
+    flaky: 'instável: passa sozinha',
+    outside: 'nova, mas fora dos arquivos da tarefa',
+    'unknown-outside': 'sem base para comparar, fora dos arquivos da tarefa',
+  };
+  const shown = failures.slice(0, 10).map((f) => `\`${clean(f.id, 160)}\` (${why[failureWeight(f)]})`);
+  const more = failures.length > shown.length ? ` e mais ${failures.length - shown.length}` : '';
+  return `${plural(failures.length, 'teste vermelho que não é da tarefa', 'testes vermelhos que não são da tarefa')} (a mescla seguiu): ${shown.join(', ')}${more}`;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -591,7 +670,7 @@ function proofLines(title: string, kind: 'tests' | 'typecheck', p: DeliveryProof
   return out;
 }
 
-function weightText(f: ProofFailure): string {
+export function weightText(f: ProofFailure): string {
   switch (failureWeight(f)) {
     case 'counts':
       return `NOVA, toca a entrega (${f.touches === f.file ? 'é um arquivo dela' : `importa \`${f.touches}\`, que é dela`}): conta contra a entrega`;

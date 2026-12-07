@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readBaseline } from '../server/proofBaseline';
-import { checkpoint, CodeError, locateCode, mergeCode, readCode } from '../server/taskCode';
+import { checkpoint, CodeError, locateCode, mergeCode, readCode, type MergeJudge } from '../server/taskCode';
 import { ensureWorktree } from '../server/staff/worktree';
 import { removeTemp } from './support/tmp';
 
@@ -174,6 +174,60 @@ describe('código da tarefa', () => {
     expect((err as CodeError).message).not.toContain('falharam');
     expect(await fs.readFile(path.join(dir, 'app.txt'), 'utf8')).toBe('v1\n'); // a mescla foi desfeita
     expect(git('status', '--porcelain').trim()).toBe('');
+  }, 60_000);
+
+  it('vermelho com `judge` (a régua da revisão): falha que não é da tarefa mescla e volta em `tolerated`; a que é da tarefa, o julgamento que não decide ou que quebra desfazem a mescla', async () => {
+    const { dir, git } = await repo('julgada');
+    const before = git('rev-parse', 'HEAD').trim();
+    const wt = await ensureWorktree(dir, 'ana-1');
+    const place = (await locateCode(dir, 'ana-1', true))!;
+    const OLD = { id: 'tests/a.test.ts > velho', file: 'tests/a.test.ts', baseline: 'base' as const };
+    const NEW = { id: 'tests/a.test.ts > novo', file: 'tests/a.test.ts', baseline: 'new' as const, touches: 'ok.txt' };
+    const seen: Array<{ cwd: string; baseSha: string; changed: string[] }> = [];
+    const judge = (verdict: Awaited<ReturnType<MergeJudge>> | Error): MergeJudge => async (ctx) => {
+      seen.push({ cwd: ctx.cwd, baseSha: ctx.baseSha, changed: ctx.changed });
+      expect(ctx.tests.ok).toBe(false);
+      if (verdict instanceof Error) throw verdict;
+      return verdict;
+    };
+
+    await fs.writeFile(path.join(wt.path, 'ok.txt'), 'nao'); // o teste do projeto fica vermelho
+    const sha = (await checkpoint(place, 'Vermelha'))!;
+    for (const verdict of [{ blocking: [NEW], tolerated: [OLD] }, { blocking: [], tolerated: [], unclassified: 'sem ids' }, new Error('quebrou')]) {
+      const err = await mergeCode(dir, place, 'Vermelha', { upTo: sha, judge: judge(verdict) }).catch((e: CodeError) => e);
+      expect(err).toMatchObject({ code: 'tests-failed', tests: { ok: false } });
+      expect((err as CodeError).blocking).toEqual(verdict instanceof Error || 'unclassified' in verdict ? [] : [NEW]);
+      expect(await fs.readFile(path.join(dir, 'ok.txt'), 'utf8')).toBe('sim'); // desfeita
+      expect(git('status', '--porcelain').trim()).toBe('');
+    }
+    const one = (await mergeCode(dir, place, 'x', { upTo: sha, judge: judge({ blocking: [NEW], tolerated: [] }) }).catch((e: Error) => e)) as Error;
+    expect(one.message).toContain('(1 falha que é da tarefa)');
+
+    const merged = await mergeCode(dir, place, 'Vermelha', { upTo: sha, judge: judge({ blocking: [], tolerated: [OLD] }) });
+    expect(merged).toMatchObject({ tests: { ok: false }, tolerated: [OLD] });
+    expect(await fs.readFile(path.join(dir, 'ok.txt'), 'utf8')).toBe('nao'); // entrou
+    expect(git('log', '-1', '--format=%s').trim()).toBe('Merge myco/ana-1: Vermelha');
+    // A base do julgamento é o principal antes da mescla; o que a tarefa leva, os arquivos dela.
+    expect(seen.every((s) => s.cwd === dir && s.baseSha === before && s.changed.join() === 'ok.txt')).toBe(true);
+  }, 120_000);
+
+  it('vermelho com `judge`, mas cortado no tempo-limite: o julgamento nem roda e o erro segue "tempo-limite"', async () => {
+    const { dir, git } = await repo('julgada-lenta');
+    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'node -e "setInterval(() => {}, 1000)"' } }));
+    git('add', '.');
+    git('commit', '-qm', 'testes lentos');
+    const wt = await ensureWorktree(dir, 'ana-1');
+    await fs.writeFile(path.join(wt.path, 'app.txt'), 'v2\n');
+    const place = (await locateCode(dir, 'ana-1', true))!;
+    let judged = 0;
+    const judge: MergeJudge = async () => {
+      judged++;
+      return { blocking: [], tolerated: [] };
+    };
+    const err = await mergeCode(dir, place, 'Lenta', { testTimeoutMs: 3000, wholeBranch: true, judge }).catch((e: CodeError) => e);
+    expect(err).toMatchObject({ code: 'tests-timeout', tests: { timedOut: true } });
+    expect(judged).toBe(0);
+    expect(await fs.readFile(path.join(dir, 'app.txt'), 'utf8')).toBe('v1\n');
   }, 60_000);
 
   it('sem worktree: mostra o que mudou no próprio projeto e não oferece mesclar', async () => {

@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { TaskCode, TaskCodeFile, TestRun } from '../shared/model';
+import type { ProofFailure, TaskCode, TaskCodeFile, TestRun } from '../shared/model';
 import { cleanEnv } from './auth';
 import { HEAVY_HELD_ENV, withHeavyLock, type HeavyWaitFn } from './heavyQueue';
 import { recordSuite } from './proofBaseline';
@@ -27,6 +27,8 @@ export class CodeError extends Error {
     readonly code: 'no-tests' | 'tests-timeout' | 'no-delivery' | 'main-dirty' | 'conflict' | 'tests-failed' | null = null,
     readonly tests: TestRun | null = null,
     readonly files: string[] = [],
+    /** `tests-failed` com `judge` (ver `MergeJudge`): as falhas que barraram a mescla. */
+    readonly blocking: ProofFailure[] = [],
   ) {
     super(message);
   }
@@ -120,8 +122,28 @@ export async function readCode(projectPath: string, place: CodePlace, upTo?: str
   return { where: 'worktree', path: place.path, branch: place.branch, base, files, commits, uncommitted, ...clip(diff), test, canMerge: !whyNot, whyNot };
 }
 
-/** O que a mescla devolve. `ci`: os testes não rodaram na máquina, ficaram para o CI do GitHub (o motivo, ver `testScope`). */
-export type MergeResult = { sha: string; base: string; branch: string; tests: TestRun | null; ci?: string };
+/**
+ * O que a mescla devolve. `ci`: os testes não rodaram na máquina, ficaram para o CI do GitHub (o motivo, ver `testScope`). `tolerated`: a mescla entrou com testes vermelhos que o `judge` disse
+ * não serem da tarefa (já falhavam no principal, instáveis, fora dos arquivos dela, sem base e fora deles).
+ */
+export type MergeResult = { sha: string; base: string; branch: string; tests: TestRun | null; ci?: string; tolerated?: ProofFailure[] };
+
+/**
+ * Julga a rodada vermelha da mescla com a régua das provas da entrega (a mescla automática passa `classifyMergeFailures`, de deliveryProofs.ts; aqui só o tipo, sem importar de lá). `cwd`: onde os testes
+ * rodaram; `baseSha`: o HEAD do principal antes da mescla; `changed`: o que a tarefa leva. Sem `judge`, todo vermelho barra, como sempre.
+ */
+export type MergeJudge = (ctx: { cwd: string; baseSha: string; changed: string[]; tests: TestRun }) => Promise<{ blocking: ProofFailure[]; tolerated: ProofFailure[]; unclassified?: string }>;
+
+/** O vermelho da mescla: `tolerated` (a mescla segue) ou `blocking` (barra; vazio quando não deu para julgar, e aí barra como antes). Erro do `judge` barra. */
+async function judgeRed(judge: MergeJudge | undefined, ctx: Parameters<MergeJudge>[0]): Promise<{ tolerated: ProofFailure[] } | { blocking: ProofFailure[] }> {
+  if (!judge) return { blocking: [] };
+  const v = await judge(ctx).catch(() => null);
+  if (!v || v.unclassified || v.blocking.length) return { blocking: v?.blocking ?? [] };
+  return { tolerated: v.tolerated };
+}
+
+/** Só a contagem: o nome da falha vem da saída dos testes (código do funcionário) e quem o mostra o limpa (ver `CodeError.blocking`). */
+const blockingText = (blocking: ProofFailure[]) => (blocking.length ? ` (${blocking.length} ${blocking.length === 1 ? 'falha que é' : 'falhas que são'} da tarefa)` : '');
 
 /**
  * Mescla a worktree no branch atual do projeto, até `upTo` (o commit da entrega, que tem de ser desta worktree: ancestral do HEAD dela). Sem ele, ou com um que não vale, RECUSA
@@ -134,7 +156,7 @@ export async function mergeCode(
   projectPath: string,
   place: CodePlace,
   title: string,
-  opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number } = {},
+  opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number; judge?: MergeJudge } = {},
 ): Promise<MergeResult> {
   if (place.where !== 'worktree' || !place.branch) throw new CodeError('só dá para mesclar o trabalho de uma worktree');
   if (place.card) return mergeCard(projectPath, place, title, opts);
@@ -168,6 +190,8 @@ export async function mergeCode(
     });
   }
   const message = `Merge ${place.branch}: ${title}`;
+  // A base do julgamento do vermelho (ver `MergeJudge`): o principal antes da mescla.
+  const before = opts.judge ? await headOf(projectPath) : '';
   try {
     await git(projectPath, ['merge', '--no-ff', '--no-commit', end ?? place.branch]);
   } catch (err) {
@@ -184,13 +208,22 @@ export async function mergeCode(
     throw new CodeError(files.length ? `conflito ao mesclar em: ${files.join(', ')}` : `não deu para mesclar: ${firstLine(text)}`, files.length ? 'conflict' : null, null, files);
   }
   let tests: TestRun | null = null;
+  let tolerated: ProofFailure[] | undefined;
   if (test) {
     // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
     tests = await runTests(projectPath, test, opts.testTimeoutMs, 'npm test');
     if (!tests.ok) {
-      await git(projectPath, ['merge', '--abort']).catch(() => {});
-      if (tests.timedOut) throw new CodeError(`os testes passaram do tempo-limite de ${formatLimit(tests.limitMs ?? TEST_TIMEOUT_MS)} com a mescla: nada foi mesclado (não é falha de teste: confira se a máquina está cheia e tente de novo)`, 'tests-timeout', tests);
-      throw new CodeError('os testes falharam com a mescla: nada foi mesclado', 'tests-failed', tests);
+      if (tests.timedOut) {
+        await git(projectPath, ['merge', '--abort']).catch(() => {});
+        throw new CodeError(`os testes passaram do tempo-limite de ${formatLimit(tests.limitMs ?? TEST_TIMEOUT_MS)} com a mescla: nada foi mesclado (não é falha de teste: confira se a máquina está cheia e tente de novo)`, 'tests-timeout', tests);
+      }
+      // Com a mescla ainda no principal: a rodada isolada da instável roda no que foi testado.
+      const red = before ? await judgeRed(opts.judge, { cwd: projectPath, baseSha: before, changed: code.files.map((f) => f.path), tests }) : { blocking: [] };
+      if ('blocking' in red) {
+        await git(projectPath, ['merge', '--abort']).catch(() => {});
+        throw new CodeError(`os testes falharam com a mescla${blockingText(red.blocking)}: nada foi mesclado`, 'tests-failed', tests, [], red.blocking);
+      }
+      tolerated = red.tolerated;
     }
   }
   // Mescla sem mudança nenhuma (a base já tinha tudo): não há o que commitar.
@@ -202,13 +235,14 @@ export async function mergeCode(
   });
   const sha = (await git(projectPath, ['rev-parse', '--short', 'HEAD'])).trim();
   await rememberSuite(projectPath, tests, 'HEAD', code.test);
-  return { sha, base: code.base, branch: place.branch, tests, ...(ci && { ci }) };
+  return { sha, base: code.base, branch: place.branch, tests, ...(ci && { ci }), ...(tolerated?.length && { tolerated }) };
 }
 
 /**
  * Guarda a suíte completa da junção para o baseline das provas da entrega (ver proofBaseline.ts): a árvore testada é a do commit `rev` (o HEAD depois de a junção commitar). Nunca derruba a
  * junção: a memória é só ganho de tempo. Rodada escopada (`scopedTestCommand`: só os testes ligados ao que mudou) não é a suíte: o baseline completo diria "não falhava" de teste que nem rodou,
- * então só vale a rodada do comando inteiro do projeto (`full`).
+ * então só vale a rodada do comando inteiro do projeto (`full`). A mescla que entrou com vermelho tolerado (ver `MergeJudge`) grava as falhas como estão (`recordSuite` guarda os ids, nunca "limpa"):
+ * elas existem mesmo no commit novo, e a entrega seguinte as lê como "já falhava na base"; a instável que desta vez passou não está lá, e se falhar depois a rodada isolada da entrega a pega.
  */
 async function rememberSuite(projectPath: string, tests: TestRun | null, rev: string, full: string | null): Promise<void> {
   if (!tests || tests.command !== full) return;
@@ -357,7 +391,7 @@ async function mergeCard(
   projectPath: string,
   place: CodePlace,
   title: string,
-  opts: { skipTests?: boolean; upTo?: string | null; testTimeoutMs?: number },
+  opts: { skipTests?: boolean; upTo?: string | null; testTimeoutMs?: number; judge?: MergeJudge },
 ): Promise<MergeResult> {
   const branch = place.branch!;
   const end = await validEnd(place, opts.upTo);
@@ -384,7 +418,9 @@ async function mergeCard(
 
   let tests: TestRun | null = null;
   let ci: string | undefined;
+  let tolerated: ProofFailure[] | undefined;
   for (let round = 0; round < CARD_MERGE_ROUNDS; round++) {
+    tolerated = undefined;
     const mainHead = await parse(projectPath, 'HEAD');
     // Barato e antes dos testes: o que o card muda desde onde saiu, e o dono deixou sujo no principal.
     const early = await dirtyOverlap(projectPath, await diffNames(place.path, [`${mainHead}...HEAD`]));
@@ -414,7 +450,10 @@ async function mergeCard(
       tests = 'ci' in scope ? null : await runTests(place.path, scope.command ?? test, opts.testTimeoutMs, 'npm test');
       if (tests && !tests.ok) {
         if (tests.timedOut) throw new CodeError(`os testes passaram do tempo-limite de ${formatLimit(tests.limitMs ?? TEST_TIMEOUT_MS)} no worktree do card: nada foi mesclado (não é falha de teste: confira se a máquina está cheia e tente de novo)`, 'tests-timeout', tests);
-        throw new CodeError('os testes falharam no worktree do card com o principal dentro: nada foi mesclado', 'tests-failed', tests);
+        // A base é o principal que entrou no card; o que a tarefa leva é o que o ff traz (`brought`).
+        const red = await judgeRed(opts.judge, { cwd: place.path, baseSha: mainHead, changed: brought, tests });
+        if ('blocking' in red) throw new CodeError(`os testes falharam no worktree do card com o principal dentro${blockingText(red.blocking)}: nada foi mesclado`, 'tests-failed', tests, [], red.blocking);
+        tolerated = red.tolerated;
       }
     }
 
@@ -433,7 +472,7 @@ async function mergeCard(
     const inMain = await git(projectPath, ['merge-base', '--is-ancestor', tip, mainHead]).then(() => true, () => false);
     if (inMain) {
       await rememberSuite(projectPath, tests, tip, test);
-      return { sha: (await git(projectPath, ['rev-parse', '--short', mainHead])).trim(), base, branch, tests, ...(ci && { ci }) };
+      return { sha: (await git(projectPath, ['rev-parse', '--short', mainHead])).trim(), base, branch, tests, ...(ci && { ci }), ...(tolerated?.length && { tolerated }) };
     }
     const tree = await parse(place.path, `${tip}^{tree}`);
     let joined: string;
@@ -451,7 +490,7 @@ async function mergeCard(
     }
     // A árvore do commit de junção é a da ponta do card (a que os testes viram).
     await rememberSuite(projectPath, tests, joined, test);
-    return { sha: (await git(projectPath, ['rev-parse', '--short', 'HEAD'])).trim(), base, branch, tests, ...(ci && { ci }) };
+    return { sha: (await git(projectPath, ['rev-parse', '--short', 'HEAD'])).trim(), base, branch, tests, ...(ci && { ci }), ...(tolerated?.length && { tolerated }) };
   }
   throw new CodeError('o principal andou durante os testes várias vezes seguidas: a junção tenta de novo');
 }

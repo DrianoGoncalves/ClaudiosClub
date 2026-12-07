@@ -16,7 +16,17 @@ import { BLOCK } from './support/reviewText';
 // Cada teste começa cards (a worktree avança à base, git de verdade) e roda `npm test` na mescla: na máquina cheia passa de 3 min.
 vi.setConfig({ testTimeout: 600_000, hookTimeout: 60_000 });
 
-const probe = vi.hoisted(() => ({ active: 0, max: 0, calls: 0, integrated: 0, pause: 0, fail: null as Error | null, onRun: null as (() => void) | null }));
+const probe = vi.hoisted(() => ({
+  active: 0,
+  max: 0,
+  calls: 0,
+  integrated: 0,
+  pause: 0,
+  fail: null as Error | null,
+  onRun: null as (() => void) | null,
+  /** Troca o julgamento do vermelho que a mescla recebeu (`orig`) por outro. */
+  judge: null as ((orig: unknown) => import('../server/taskCode').MergeJudge) | null,
+}));
 vi.mock('../server/taskCode', async (original) => {
   const actual = await original<typeof import('../server/taskCode')>();
   return {
@@ -34,6 +44,7 @@ vi.mock('../server/taskCode', async (original) => {
         if (probe.pause) await new Promise((r) => setTimeout(r, probe.pause));
         probe.onRun?.();
         if (probe.fail) throw probe.fail;
+        if (probe.judge) args[3] = { ...args[3], judge: probe.judge(args[3]?.judge) };
         return await actual.mergeCode(...args);
       } finally {
         probe.active--;
@@ -416,6 +427,42 @@ describe('mescla automática na aprovação', () => {
     expect(p.head()).toBe(before);
     expect(p.clean()).toBe('');
     expect(await fs.readFile(path.join(p.dir, 'ok.txt'), 'utf8')).toBe('sim');
+  });
+
+  it('vermelho que não é da tarefa (régua da revisão): a mescla segue e o card vai a Finalizado com a nota das falhas; a que é da tarefa devolve com a lista', async () => {
+    const OLD = { id: 'tests/a.test.ts > velho', file: 'tests/a.test.ts', baseline: 'base' as const };
+    const NEW = { id: 'tests/a.test.ts > novo', file: 'tests/a.test.ts', baseline: 'new' as const, touches: 'ok.txt' };
+    let passed = 0;
+    try {
+      // A mescla automática passa o julgamento (`classifyMergeFailures`); aqui ele é trocado pelo veredito do teste.
+      probe.judge = (orig) => {
+        if (orig) passed++;
+        return async () => ({ blocking: [], tolerated: [OLD] });
+      };
+      const p = await proj('vermelho-tolerado', { policy: 'auto' });
+      const a = await p.deliver('ana-1', 'Tarefa A', { 'ok.txt': 'nao' });
+      await p.approve(a);
+      await p.settle();
+      const done = await p.get(a.id);
+      expect(done).toMatchObject({ status: 'done', merged: { branch: 'myco/ana-1' }, tests: { ok: false } });
+      expect(notes(done).some((n) => n.includes('; 1 teste vermelho que não é da tarefa (a mescla seguiu): `tests/a.test.ts > velho` (já falhava no principal)'))).toBe(true);
+      expect(await fs.readFile(path.join(p.dir, 'ok.txt'), 'utf8')).toBe('nao');
+      expect(passed).toBe(1);
+
+      probe.judge = () => async () => ({ blocking: [NEW], tolerated: [OLD] });
+      const q = await proj('vermelho-da-tarefa', { policy: 'auto' });
+      const b = await q.deliver('ana-1', 'Tarefa B', { 'ok.txt': 'nao' });
+      const before = q.head();
+      await q.approve(b);
+      await q.settle();
+      expect(await q.get(b.id)).toMatchObject({ status: 'doing' });
+      const msg = q.sent.find((s) => s.session === b.work && /testes ficaram vermelhos/.test(s.text))!.text;
+      expect(msg).toContain('As falhas que são da sua entrega:\n- `tests/a.test.ts > novo`: NOVA, toca a entrega (importa `ok.txt`, que é dela)');
+      expect(msg).not.toContain('velho');
+      expect(q.head()).toBe(before);
+    } finally {
+      probe.judge = null;
+    }
   });
 
   it('principal sujo num arquivo da mescla: espera sem contar tentativa nem teto, sem tocar o principal nem o quadro, e retoma sozinha no tick quando o dono limpa', async () => {

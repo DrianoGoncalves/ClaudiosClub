@@ -23,7 +23,7 @@ import { RESUME_TEXT } from './chat/items';
 import { isSessionMissingError } from './chat/sessionLost';
 import { BRIEF_RULES, REVIEW_RUBRIC } from './deliveryRules';
 import { failureBlock } from './testFailures';
-import { failureWeight, generateProofs, proofBaseSha, proofsBlock, unavailableProofs } from './deliveryProofs';
+import { classifyMergeFailures, failureWeight, generateProofs, proofBaseSha, proofsBlock, toleratedNote, unavailableProofs, weightText } from './deliveryProofs';
 import { maskSecretQuery } from './chat/secrets';
 import { capReason, presumedStop } from './chat/turnCap';
 import { ChatClosingError } from './chat/manager';
@@ -36,7 +36,7 @@ import { backupTasks, BoardCorruptError, type BoardFile, boardFilePath, boardRea
 import { writeAtomic } from './staff/store';
 import { cancelWith, impasseWith, limitWith, tarefaMcpOn, tarefaToolName } from './staff/tarefaText';
 import { assertOwner, ownsProject } from './projectOwner';
-import { abortStaleMerge, checkpoint, CodeError, codeTouchedSince, commitsToMerge, detectTest, formatLimit, headOf, integratedSha, locateCode, mergeCode, mergeCollision, readCode, runTests, unresolvedFiles, type CodePlace } from './taskCode';
+import { abortStaleMerge, checkpoint, CodeError, codeTouchedSince, commitsToMerge, detectTest, formatLimit, headOf, integratedSha, locateCode, mergeCode, mergeCollision, readCode, runTests, unresolvedFiles, type CodePlace, type MergeJudge, type MergeResult } from './taskCode';
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
 import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
 import { UsageStopError } from './usageStop';
@@ -4275,7 +4275,7 @@ export class TaskService {
    * A mescla entrou no principal: grava, leva a "pronto" e avisa quem esperava e quem pediu (a do dono e a automática terminam aqui). `valid`: só a automática, que não leva a "pronto" uma tarefa que
    * mudou durante a mescla (saiu de "revisão", ou foi entregue de novo): o código entrou, e fica dito no histórico.
    */
-  private async finishMerge(projectId: string, taskId: string, m: { sha: string; base: string; branch: string; tests: TestRun | null; ci?: string }, valid?: (t: Task) => boolean, byOwner = false): Promise<Task | null> {
+  private async finishMerge(projectId: string, taskId: string, m: Pick<MergeResult, 'sha' | 'base' | 'branch' | 'tests' | 'ci' | 'tolerated'>, valid?: (t: Task) => boolean, byOwner = false): Promise<Task | null> {
     let cancelledMeanwhile = false;
     let settled = false;
     const out = await this.change(projectId, taskId, (t) => {
@@ -4290,7 +4290,7 @@ export class TaskService {
         return noted(t, `mesclado em ${m.base} (${m.sha}) depois de cancelada: a tarefa continua cancelada`);
       }
       if (valid && !valid(t)) return noted({ ...t, autoMerge: undefined }, `mesclado em ${m.base} (${m.sha}), mas a tarefa mudou durante a mescla (entrega nova ou fora de revisão): o código entrou e ela segue como está`);
-      return moved({ ...t, tests: m.tests ?? t.tests ?? null, merged: { at: new Date().toISOString(), sha: m.sha, branch: m.branch, base: m.base }, autoMerge: undefined }, 'done', 'auto', `mesclado em ${m.base} (${m.sha})${m.ci ? `; testes: ${m.ci}` : ''}`);
+      return moved({ ...t, tests: m.tests ?? t.tests ?? null, merged: { at: new Date().toISOString(), sha: m.sha, branch: m.branch, base: m.base }, autoMerge: undefined }, 'done', 'auto', `mesclado em ${m.base} (${m.sha})${m.ci ? `; testes: ${m.ci}` : ''}${m.tolerated?.length ? `; ${toleratedNote(m.tolerated, untrustedLine)}` : ''}`);
     }, byOwner ? 'close' : undefined);
     if (settled) return out;
     if (cancelledMeanwhile) throw new TaskConflictError(`a tarefa foi cancelada durante a mescla: o código já entrou em ${m.base} (${m.sha}), mas ela continua cancelada`);
@@ -6373,8 +6373,11 @@ export class TaskService {
     // A espera pelo principal limpo (`waitDirty`) fica gravada durante a tentativa: o motivo e o `since` não somem a cada varredura, e a nota sai uma vez só.
     const marked = await this.change(projectId, taskId, (t) => (valid(t) ? { ...t, autoMerge: { ...t.autoMerge!, merging: new Date().toISOString(), wait: t.autoMerge!.wait?.why === 'main-dirty' ? t.autoMerge!.wait : undefined } } : t));
     if (!marked?.autoMerge?.merging) return;
-    // Os testes são obrigatórios e a mescla automática nunca os pula (sem `skipTests`): sem testes ou com teste vermelho, não entra.
-    const result = await mergeCode(dir, place, task.title, { upTo: sha }).then(
+    // Os testes são obrigatórios e a mescla automática nunca os pula (sem `skipTests`). Vermelho passa pela régua da revisão (`classifyMergeFailures`): só a falha nova que toca a tarefa (ou sem base e toca) barra;
+    // a que já falhava no principal, a instável e a de fora entram com nota (ver `finishMerge`).
+    const runner = this.deps.runTests ?? runTests;
+    const judge: MergeJudge = (ctx) => classifyMergeFailures({ projectDir: dir, ...ctx }, { run: (c, cmd, ms, queueAs, wait, signal) => runner(c, cmd, ms, queueAs, wait, signal) });
+    const result = await mergeCode(dir, place, task.title, { upTo: sha, judge }).then(
       (merged) => ({ merged }),
       (err: unknown) => ({ err }),
     );
@@ -6404,7 +6407,9 @@ export class TaskService {
     }
     if (err instanceof CodeError && err.code === 'tests-failed') {
       const out = tests?.output.trim() ? `\n\n${untrustedBlock(tests.output)}\n\n` : ' ';
-      return this.bounceMerge(projectId, task, am, 'os testes ficaram vermelhos com a mescla', `a mescla automática falhou: os testes ficaram vermelhos com o seu código sobre o principal de agora. Nada foi mesclado. A saída:${out}Corrija (traga o branch principal para a sua worktree, se preciso), rode os testes e entregue de novo.`, tests);
+      // As que barraram (comparadas com o principal: as que já falhavam nele, as instáveis e as de fora não barram).
+      const own = err.blocking.length ? ` As falhas que são da sua entrega:\n${err.blocking.slice(0, 10).map((f) => `- \`${untrustedLine(f.id, 160)}\`: ${weightText(f)}`).join('\n')}${err.blocking.length > 10 ? `\n- … e mais ${err.blocking.length - 10}` : ''}\n` : '';
+      return this.bounceMerge(projectId, task, am, 'os testes ficaram vermelhos com a mescla', `a mescla automática falhou: os testes ficaram vermelhos com o seu código sobre o principal de agora. Nada foi mesclado.${own} A saída:${out}Corrija (traga o branch principal para a sua worktree, se preciso), rode os testes e entregue de novo.`, tests);
     }
     // Recusa que repetir não muda (sem commit de entrega, sem testes no projeto): para na hora, sem tentativas.
     if (err instanceof CodeError && (err.code === 'no-delivery' || err.code === 'no-tests')) return this.stopMerge(projectId, task, am, err.code === 'no-tests' ? `${detail} (a mescla automática exige testes verdes e nunca os pula)` : detail, tests);

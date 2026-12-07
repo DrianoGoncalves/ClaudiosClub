@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { acquire, currentHolder, release } from '../scripts/hooks/heavy-lock.mjs';
 import { isAlive } from '../server/chat/registry';
 import type { DeliveryProofs, Engine, ProofFailure, StaffProfile, TestRun } from '../shared/model';
-import { FAILURES_MAX, PROOFS_BUDGET_MS, RELATED_MAX, generateProofs, normalizeChanged, proofBaseSha, proofsBlock, readProofConfig, testsPlan, typecheckPlan, unavailableProofs, type RunFn } from '../server/deliveryProofs';
+import { FAILURES_MAX, PROOFS_BUDGET_MS, RELATED_MAX, classifyMergeFailures, failureWeight, generateProofs, normalizeChanged, proofBaseSha, proofsBlock, readProofConfig, testsPlan, toleratedNote, typecheckPlan, unavailableProofs, type RunFn } from '../server/deliveryProofs';
 import { HeavyAbortedError, withHeavyLock } from '../server/heavyQueue';
 import { readBaseline, putBaseline, recordSuite, suiteKey, tscKey, fileKey } from '../server/proofBaseline';
 import { ensureWorktree } from '../server/staff/worktree';
@@ -416,6 +416,77 @@ describe('baseline por falha: nova, já falhava na base', () => {
     expect(await proofBaseSha(r.dir, null)).toBe(r.git('rev-parse', 'HEAD')); // no próprio projeto, o HEAD
     expect(await proofBaseSha(path.join(root, 'nao-e-git'), null)).toBeNull();
   }, 60_000);
+});
+
+describe('a mescla usa a régua da revisão (`classifyMergeFailures`)', () => {
+  const OLD = 'tests/lib.test.ts > velho';
+  const NEW = 'tests/lib.test.ts > novo';
+  const FORA = 'tests/outro.test.ts > solto';
+  const ids = (fs_: ProofFailure[]) => fs_.map((f) => f.id).sort();
+
+  it('já falhava no principal (suíte guardada) e nova fora dos arquivos da tarefa: não barram; nova que toca a tarefa barra', async () => {
+    const r = await repo('mescla-suite');
+    await putBaseline(r.dir, { [suiteKey(r.base)]: { at: new Date().toISOString(), ids: [OLD], complete: true } });
+    const red = failing([OLD, FORA]);
+    const { run, calls } = fakeRun({ tests: red });
+    const ok = await classifyMergeFailures({ projectDir: r.dir, cwd: r.dir, changed: ['src/lib.ts'], baseSha: r.base, tests: red }, { run });
+    expect(ok.blocking).toEqual([]);
+    expect(ok.unclassified).toBeUndefined();
+    expect(ok.tolerated.map((f) => [f.id, failureWeight(f)])).toEqual([[FORA, 'outside'], [OLD, 'preexisting']]);
+    expect(calls.some((c) => c.inBase)).toBe(false); // a suíte guardada respondeu
+
+    const red2 = failing([OLD, NEW]);
+    const bad = await classifyMergeFailures({ projectDir: r.dir, cwd: r.dir, changed: ['src/lib.ts'], baseSha: r.base, tests: red2 }, { run: fakeRun({ tests: red2 }).run });
+    expect(bad.blocking.map((f) => [f.id, failureWeight(f)])).toEqual([[NEW, 'counts']]);
+    expect(ids(bad.tolerated)).toEqual([OLD]);
+  }, 60_000);
+
+  it('sem nada guardado: roda só os arquivos que falharam num checkout da base, e o que já falhava lá não barra', async () => {
+    const r = await repo('mescla-checkout');
+    const red = failing([OLD]);
+    const { run, calls } = fakeRun({ tests: red }, { tests: failing([OLD]) });
+    const out = await classifyMergeFailures({ projectDir: r.dir, cwd: r.dir, changed: ['src/lib.ts'], baseSha: r.base, tests: red }, { run });
+    expect(out).toMatchObject({ blocking: [], tolerated: [{ id: OLD, baseline: 'base' }] });
+    expect(calls.filter((c) => c.inBase).map((c) => c.command)).toEqual(['npx vitest run tests/lib.test.ts']);
+    expect(await exists(path.join(r.dir, '.claude', 'worktrees', `myco-base-${r.base.slice(0, 12)}`))).toBe(false);
+  }, 60_000);
+
+  it('sem base (commit que não existe): a que toca a tarefa barra (conservador), a de fora não; a instável não barra', async () => {
+    const r = await repo('mescla-sem-base');
+    const red = failing([NEW, FORA]);
+    const out = await classifyMergeFailures({ projectDir: r.dir, cwd: r.dir, changed: ['src/lib.ts'], baseSha: 'f'.repeat(40), tests: red }, { run: fakeRun({ tests: red }).run });
+    expect(out.blocking.map((f) => [f.id, failureWeight(f)])).toEqual([[NEW, 'unknown-touches']]);
+    expect(out.tolerated.map((f) => [f.id, failureWeight(f)])).toEqual([[FORA, 'unknown-outside']]);
+
+    // A que passa quando só o arquivo dela roda de novo: instável, não barra.
+    const flaky: RunFn = async (cwd, command) => (command.startsWith('npm test --') ? tr({ ok: true, exitCode: 0, command, files: 1 }) : fakeRun({ tests: red }).run(cwd, command, 1000, command));
+    const again = await classifyMergeFailures({ projectDir: r.dir, cwd: r.dir, changed: ['src/lib.ts'], baseSha: 'f'.repeat(40), tests: failing([NEW]) }, { run: flaky });
+    expect(again.blocking).toEqual([]);
+    expect(again.tolerated.map(failureWeight)).toEqual(['flaky']);
+  }, 60_000);
+
+  it('vermelho sem falha lida (comando quebrou) ou com a lista cortada no teto: não dá para julgar (`unclassified`), e a mescla barra como antes', async () => {
+    const r = await repo('mescla-sem-ids');
+    const { run } = fakeRun({});
+    expect((await classifyMergeFailures({ projectDir: r.dir, cwd: r.dir, changed: [], baseSha: r.base, tests: tr({ exitCode: 1 }) }, { run })).unclassified).toMatch(/nenhuma falha/);
+    const many = failing(Array.from({ length: 500 }, (_, i) => `tests/x${i}.test.ts > t`));
+    expect((await classifyMergeFailures({ projectDir: r.dir, cwd: r.dir, changed: [], baseSha: r.base, tests: many }, { run })).unclassified).toMatch(/não está completa/);
+  }, 60_000);
+
+  it('a nota do card: cada falha tolerada com o motivo, o texto limpo por `clean`, e o resto em contagem', () => {
+    const list: ProofFailure[] = [
+      { id: OLD, file: 'tests/lib.test.ts', baseline: 'base' },
+      { id: FORA, file: 'tests/outro.test.ts', baseline: 'new' },
+      { id: NEW, file: 'tests/lib.test.ts', baseline: 'new', touches: 'src/lib.ts', flaky: true },
+      { id: 'tests/z.test.ts > z', file: 'tests/z.test.ts', baseline: 'unknown' },
+    ];
+    const text = toleratedNote(list, (s) => s.toUpperCase());
+    expect(text).toBe(
+      '4 testes vermelhos que não são da tarefa (a mescla seguiu): `TESTS/LIB.TEST.TS > VELHO` (já falhava no principal), `TESTS/OUTRO.TEST.TS > SOLTO` (nova, mas fora dos arquivos da tarefa), `TESTS/LIB.TEST.TS > NOVO` (instável: passa sozinha), `TESTS/Z.TEST.TS > Z` (sem base para comparar, fora dos arquivos da tarefa)',
+    );
+    const long = toleratedNote(Array.from({ length: 12 }, (_, i) => ({ id: `t${i}`, file: 't', baseline: 'base' as const })), (s) => s);
+    expect(long).toMatch(/ e mais 2$/);
+  });
 });
 
 describe('a junção guarda a suíte completa para o baseline', () => {

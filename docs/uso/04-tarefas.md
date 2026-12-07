@@ -459,7 +459,7 @@ Opção do projeto, **ligada por padrão** (só um `false` gravado em `.myco/boa
 | Situação | O que o Club faz |
 |---|---|
 | **Conflito** com o que está no projeto | O projeto não é tocado. O conflito fica aberto na cópia do card, com os marcadores nos arquivos, e o card **volta ao funcionário** (**Fazendo**) com a lista dos arquivos. Ele resolve, commita, roda os testes e entrega de novo. |
-| **Teste vermelho** com o projeto dentro | Nada entra. O card volta ao funcionário (**Fazendo**) com a saída dos testes. |
+| **Teste vermelho** com o projeto dentro | Cada falha é comparada com o projeto de antes da junção, com a mesma régua das provas da revisão. Só barra a falha **nova que toca os arquivos do card** (ou, sem base para comparar, a que toca): nada entra e o card volta ao funcionário (**Fazendo**) com a saída e a lista dessas falhas. Falha que **já falhava no projeto**, **instável** (passa sozinha) ou **fora dos arquivos do card** não segura a fila: a junção entra e o histórico do card lista essas falhas com o motivo. Vermelho que não dá para ler (o comando quebrou) barra como antes. O botão **Mesclar** do card segue barrando qualquer vermelho. |
 | **Testes passaram do tempo-limite** ou falha passageira de git | Não é falha de teste: o Club tenta de novo sozinho, com espera crescente, até um teto. |
 | **Arquivo do card com mudança sua, sem commit, no projeto** | O card **não vai a Finalizado**: fica em **Revisão** com o motivo (os arquivos) e a junção espera, sem teto, até você commitar ou guardar a mudança; ela roda sozinha depois. Mudança sua em arquivo que o card não toca não impede nada. |
 | **Sem testes** ou **sem commit de entrega** | A junção para com o motivo; repetir não resolveria. |
