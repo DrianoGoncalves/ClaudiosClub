@@ -188,7 +188,15 @@ describe.each(['claude', 'codex'] as const)('rodada nova de revisão, revisor no
     await reprovada(b, id, first);
     b.h.gate = new Promise<void>(() => {});
     void b.svc.onTurnDone(work);
-    await vi.waitFor(async () => expect(await b.get(id)).toMatchObject({ status: 'review', review: { superseded: true } }), { timeout: 8_000 });
+    // A entrega nova grava `superseded` e só depois a hora dela (`delivery.at`): espera as duas, senão sob carga a leitura cai na janela entre elas.
+    await vi.waitFor(
+      async () => {
+        const t = await b.get(id);
+        expect(t).toMatchObject({ status: 'review', review: { superseded: true } });
+        expect(Date.parse(t.delivery!.at)).toBeGreaterThan(Date.parse(t.review!.at));
+      },
+      { timeout: 8_000 },
+    );
     // Como estava gravada antes da marca existir: sem `superseded`, só a entrega mais nova que o pedido.
     await b.edit(id, (t) => delete t.review.superseded);
     const before = await b.get(id);
