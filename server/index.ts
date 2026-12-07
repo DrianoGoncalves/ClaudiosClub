@@ -125,6 +125,8 @@ import { ProjectPauses } from './projectPause';
 import { ReleaseError, ReleaseService, type ReleaseDeps } from './release';
 import { createSafeTools, githubRepoOf } from './staff/gitSafe';
 import { CiService } from './ciStatus';
+import { CiPusher } from './ciPush';
+import { GithubCiInput, GithubCiSettings } from './githubCiSetting';
 import { DeployError, DeployService } from './deploy';
 import { parsePrUrl } from '../shared/ci';
 import { FlowPolicies, publishOf } from './flowPolicy';
@@ -491,6 +493,8 @@ async function dismissVersionPause(id: string): Promise<boolean> {
  * projeto (o agente não grava ali); só a rota `flow-policy`, pela tela, a muda.
  */
 const flowPolicies = new FlowPolicies(path.join(MYCO_HOME, 'flow-policies.json'));
+/** A marca "Usar o CI do GitHub" de cada projeto (ver server/githubCiSetting.ts): em `~/.myco`, fora do projeto; só a rota `github-ci`, pela tela, a muda. */
+const githubCiSettings = new GithubCiSettings(path.join(MYCO_HOME, 'github-ci.json'));
 const autoContinue = new AutoContinue({
   file: path.join(MYCO_HOME, 'auto-continue.json'),
   enabled: async () => (await readConfig()).autoContinue,
@@ -834,6 +838,8 @@ const tasks = new TaskService({
   // Versão aberta: só as tarefas dela saem da fila e mesclam (ver server/release.ts). `releases` vem logo abaixo; a pergunta só acontece depois da subida.
   releaseScope: (projectId) => releases.scope(projectId),
   flow: flowPolicies,
+  githubCi: (projectId) => githubCiSettings.enabled(projectId),
+  afterMerge: (projectId, m) => void ciPusher.afterMerge(projectId, m),
   budgets: new TaskBudgets(path.join(MYCO_HOME, 'task-budgets')),
 });
 // Versão com escopo (ver server/release.ts): o git e o gh sem hooks do projeto e com ambiente controlado, como o MCP de git; push e tag só pelos botões do dono.
@@ -864,6 +870,21 @@ async function githubToken(): Promise<string | null> {
 }
 // Status do CI do GitHub (ver server/ciStatus.ts).
 const ci = new CiService({ client: githubCi, repoOf: ciRepoOf, token: githubToken });
+// Projeto marcado para usar o CI do GitHub: depois da mescla, empurra o branch (sem force, nunca main/master) e acompanha o CI do commit; recusa e CI vermelho viram aviso na Caixa (ver server/ciPush.ts).
+const ciPusher = new CiPusher({
+  stateDir: path.join(MYCO_HOME, 'ci-push'),
+  enabled: (projectId) => githubCiSettings.enabled(projectId),
+  projectPath: projectPathOf,
+  repoOf: ciRepoOf,
+  defaultBranch: async (projectId) => {
+    const dir = await projectPathOf(projectId);
+    const head = dir ? (await releaseTools.git(dir, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']).catch(() => '')).trim() : '';
+    return head.replace(/^origin\//, '') || null;
+  },
+  git: releaseTools.git,
+  ci: (projectId, sha) => ci.commit(projectId, sha),
+  notify: (projectId, text) => releases.addNotice(projectId, text),
+});
 const releases: ReleaseService = new ReleaseService({
   // Fora do projeto (o agente não grava ali; a ficha nega a escrita), como a política de fluxo.
   stateDir: path.join(MYCO_HOME, 'releases'),
@@ -1761,7 +1782,10 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       const b = parse(StaffRef.extend({ skipTests: z.boolean().default(false) }), body);
       const { dir, place, profile } = await chatPlace(pid!, b.staffId);
       // A pasta de trabalho inteira, sem tarefa e pelo clique do dono: o único caminho que mescla o branch todo (`wholeBranch`); a mescla de uma tarefa vai até o commit da entrega.
-      return mergeCode(dir, place, `Trabalho de ${profile?.name ?? 'funcionário'}`, { skipTests: b.skipTests, wholeBranch: true });
+      const title = `Trabalho de ${profile?.name ?? 'funcionário'}`;
+      const merged = await mergeCode(dir, place, title, { skipTests: b.skipTests, wholeBranch: true, ci: await githubCiSettings.enabled(pid!) });
+      void ciPusher.afterMerge(pid!, { base: merged.base, sha: merged.sha, taskId: null, title });
+      return merged;
     },
   ],
   // "Voltar até aqui": desfaz as edições de arquivo feitas desde aquela mensagem sua.
@@ -1949,6 +1973,20 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     if (policy) await releases.publishModeChanged(id!, publishOf(policy));
     return policy;
   })],
+  // "Usar o CI do GitHub" (ver server/githubCiSetting.ts e server/ciPush.ts): `{ enabled, github, workflows, pending, lastPushAt, lastGreen, watching, cardsSinceGreen }`. Ler é livre; gravar `{ enabled }` só pela
+  // tela (403 a quem não é ela): ligada, o Club empurra o branch depois da mescla e deixa os testes grandes para o CI. O funcionário nem tem estas rotas na lista de apiPolicy.ts.
+  ['GET', new RegExp(`^/api/projects/${ID}/github-ci$`), ({ params: [id] }) => ciPusher.view(id!)],
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/github-ci$`),
+    async ({ params: [id], body, fromBrowser }) => {
+      if (!fromBrowser) throw new Forbidden('só pelo Claudio’s Club: a marca liga um push com as credenciais do dono');
+      const b = parse(GithubCiInput, body);
+      if (!(await projectPathOf(id!))) throw new BadRequest('projeto não encontrado');
+      await githubCiSettings.set(id!, b.enabled);
+      return ciPusher.view(id!);
+    },
+  ],
   // Um escritor por vez no checkout principal: `{ singleWriter }` (ver server/boardConfig.ts e TaskService.writeSlot). Como o commit automático: ler é livre, gravar só pela tela (o serviço
   // responde 403 a quem não é a tela) e o funcionário nem tem este POST na lista de apiPolicy.ts.
   ['GET', new RegExp(`^/api/projects/${ID}/board-writer$`), ({ params: [id] }) => tasks.boardWriter(id!)],
@@ -3925,6 +3963,8 @@ server.listen(PORT, HOST, () => {
         setInterval(() => void releases.sweep().catch(() => {}), 60_000).unref();
         // Deploy como código: acompanha só os deploys que rodam (uma rodada por vez, ver DeployService.sweep).
         setInterval(() => void deploys.sweep().catch(() => {}), 60_000).unref();
+        // Push do branch depois da mescla (janela de 10 min) e acompanhamento do CI do commit empurrado (uma rodada por vez, ver CiPusher.sweep).
+        setInterval(() => void ciPusher.sweep().catch(() => {}), 60_000).unref();
         // Recolha das árvores de teste de servidor morto (uma rodada por vez, ver sweepTestRuns; no Unix não faz nada).
         setInterval(() => void sweepTestRuns().catch(() => {}), 60_000).unref();
       }).catch((err) => console.error('[retomar] falhou:', err));
