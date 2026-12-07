@@ -160,7 +160,7 @@ const ORPHAN_MS = 2 * 60_000;
 const MAX_QUESTIONS = 3;
 /** Falhas seguidas ao perguntar se há "continue" agendado: com este tanto, a órfã deixa de presumir que há e retoma (ver `orphan`). */
 const AWAITING_FAILS_MAX = 3;
-/** Pedido que o revisor recebe quando respondeu sem o veredito (ver `chaseReviews`). */
+/** Pedido do veredito do plano de IA, re-enviado uma vez à mesma conversa (a revisão da entrega abre conversa nova: ver `reask`). */
 const REASK_TEXT = 'Responda com APROVADO ou REPROVADO na primeira linha, exatamente assim, e depois os achados.';
 /** Pedidos de revisão que o tick faz por rodada e por projeto (ver `retryReviews` e `resumeReviews`): o resto fica para a próxima. */
 const REVIEWS_PER_TICK = 3;
@@ -3298,17 +3298,21 @@ export class TaskService {
     }
   }
 
-  /** O re-pedido do veredito, uma vez. Falha no envio conta como o re-pedido (não repete a cada rodada): em REVIEW_WAIT_MS a tarefa vira sua. */
+  /**
+   * O re-pedido do veredito, uma vez: a revisão abre de novo numa conversa NOVA do revisor, com o pacote completo (`requestReview`, `recover`), e a antiga deixa de valer. Mandar só "responda com
+   * APROVADO ou REPROVADO" à conversa velha levava o revisor, sem o contexto da tarefa, a reprovar às cegas. Falha ao abrir conta como o re-pedido (não repete a cada rodada): em REVIEW_WAIT_MS a tarefa vira sua.
+   */
   private async reask(projectId: string, taskId: string, sessionId: string, now: Date): Promise<void> {
     // Relê: o veredito pode ter chegado, ou a revisão ter sido trocada, enquanto esperava a vez.
     const t = ((await this.list(projectId)) ?? []).find((x) => x.id === taskId);
     const r = t && liveReview(t);
     if (!t || t.status !== 'review' || !r || r.sessionId !== sessionId || r.reasked || r.verdict || !r.reaskAt || !t.reviewerId || t.reviewerId !== r.staffId) return;
     if (await this.checkTaskBudget(projectId, taskId, 'retries')) return;
-    let error: string | null = null;
+    const why = r.doneAt ? 'a resposta anterior não trouxe APROVADO nem REPROVADO na primeira linha' : 'a conversa anterior não respondeu';
+    let error: string;
     try {
-      if (!this.deps.sendTo) throw new TaskError('sem envio para a conversa do revisor');
-      await this.deps.sendTo(projectId, sessionId, r.staffId, REASK_TEXT, []);
+      await this.requestReview(projectId, taskId, r.staffId, false, { delivery: { at: t.delivery?.at ?? null }, recover: { from: sessionId, why, kind: 'no-verdict' } });
+      return;
     } catch (err) {
       // Reiniciando: o re-pedido não saiu e não conta; a próxima rodada tenta.
       if (err instanceof ChatClosingError) return;
@@ -3316,9 +3320,7 @@ export class TaskService {
     }
     const at = now.toISOString();
     await this.change(projectId, taskId, (x) =>
-      liveReview(x)?.sessionId === sessionId && !x.review!.reasked
-        ? noted({ ...x, review: { ...x.review!, reasked: true, reaskAt: at } }, error ? `não deu para pedir o veredito de novo ao revisor: ${error}` : 'revisão sem veredito: pedido de novo ao revisor')
-        : x,
+      x.status === 'review' && liveReview(x)?.sessionId === sessionId && !x.review!.reasked ? noted({ ...x, review: { ...x.review!, reasked: true, reaskAt: at } }, `não deu para pedir o veredito de novo ao revisor: ${error}`) : x,
     );
   }
 
@@ -4308,8 +4310,10 @@ export class TaskService {
    * por tarefa: mudança sem commit que já estava no arquivo antes de a tarefa começar não é separada.
    * `delivery` (só o caminho automático, ver `autoReview`): `at` da entrega que motivou o pedido. Ao gravar, a tarefa tem de continuar em
    * "revisão" e nessa entrega; se mudou enquanto a conversa do revisor abria (cancelada, aprovada, nova entrega), é conflito e nada é gravado.
+   * `recover` (ver `recoverReview` e `reask`): a revisão que não conseguiu revisar (sem veredito, ou REPROVADO sem o bloco de bloqueadores) é pedida DE NOVO, em conversa nova e com o pacote completo, dizendo no topo o
+   * que faltou. Vale só se a conversa `from` ainda é a revisão da tarefa; a nova nasce `reasked` (uma recuperação por entrega), a antiga deixa de valer (`liveReview`) e a rodada não conta (quem conta é `autoReview`).
    */
-  async requestReview(projectId: string, taskId: string, reviewerId: string, force = false, opts: { assign?: boolean; delivery?: { at: string | null } } = {}): Promise<Task | null> {
+  async requestReview(projectId: string, taskId: string, reviewerId: string, force = false, opts: { assign?: boolean; delivery?: { at: string | null }; recover?: ReviewRecovery } = {}): Promise<Task | null> {
     const { dir, task, profile } = await this.context(projectId, taskId);
     if (task.status === 'cancelled') throw new TaskConflictError('a tarefa foi cancelada: reabra antes de pedir revisão');
     if (task.proofWait) throw new TaskConflictError(`a entrega está aguardando as provas (tsc e testes relacionados): ${task.proofWait.reason}. A revisão só é pedida com as provas rodadas; o Claudio’s Club as repete sozinho`);
@@ -4364,6 +4368,7 @@ export class TaskService {
     // Severidade: só 🔴 reprova. Com 🟡 ou 🟢 apenas, a primeira linha é APROVADO e a lista vira observações.
     const text = [
       `[Revisão da tarefa "${task.title}"]`,
+      opts.recover && recoveryNotice(opts.recover),
       `${profile?.name ?? 'Um colega'} terminou a tarefa e ela precisa de revisão.`,
       task.description && `O que foi pedido:\n${task.description}`,
       task.acceptance && `Critério de aceite (confira a entrega contra ele):\n${task.acceptance}`,
@@ -4382,7 +4387,7 @@ export class TaskService {
       this.followUpHint(projectId, task.id),
       // Rodada 2+: o que o revisor pediu antes e o que o executor respondeu, para conferir primeiro (ver `previousRound`).
       previousRound(task),
-      'Responda com APROVADO ou REPROVADO na primeira linha, exatamente assim. Em seguida, os achados, cada um com arquivo:linha, o porquê e a severidade: 🔴 bloqueia, 🟡 importante, 🟢 detalhe. REPROVADO só se houver algum 🔴; só 🟡 ou 🟢 é APROVADO, com a lista depois como observações. Algo inventado (API, arquivo, opção ou resultado que não existe) é 🔴. Não mude o código: só revise.',
+      'Responda com APROVADO ou REPROVADO na primeira linha, exatamente assim. Em seguida, os achados, cada um com arquivo:linha, o porquê e a severidade: 🔴 bloqueia, 🟡 importante, 🟢 detalhe. REPROVADO só se houver algum 🔴; só 🟡 ou 🟢 é APROVADO, com a lista depois como observações. Algo inventado (API, arquivo, opção ou resultado que não existe) é 🔴. Não mude o código: só revise. Se não conseguir revisar (falta contexto, diff ou acesso), escreva SEM CONTEXTO na primeira linha e diga o que faltou: nunca REPROVADO por isso.',
       BLOCKERS_FORMAT,
     ]
       .filter(Boolean)
@@ -4398,16 +4403,24 @@ export class TaskService {
         // Cancelada enquanto a conversa do revisor abria: ela não volta para "revisão" (um APROVADO depois a levaria a pronto).
         if (t.status === 'cancelled') throw new TaskConflictError('a tarefa foi cancelada: reabra antes de pedir revisão');
         if (opts.delivery && !onDelivery(t, opts.delivery.at)) throw new TaskConflictError('a tarefa mudou desde a entrega: a revisão automática não vale mais');
+        // A recuperação troca a revisão que não valeu: se outra já a trocou (callback repetido, varredura junto) ou ela já foi recuperada, esta conversa nova não vale (é silenciada abaixo).
+        if (opts.recover && (liveReview(t)?.sessionId !== opts.recover.from || liveReview(t)!.reasked)) throw new TaskConflictError('a revisão já foi pedida de novo');
         // Delegar (pelo quadro, `assign`) uma tarefa parada no limite de revisões, a outro revisor ou de novo ao mesmo: as rodadas zeram e esta revisão é a 1ª do revisor (ver `withReviewHandoff`).
         // Conferido na vez da gravação, antes de o pedido trocar a revisão da tarefa. Fora do limite, as rodadas ficam como estão.
         const base = prevName !== null && reviewCapped(t) ? withReviewHandoff(t, prevName, reviewer.name, 1) : t;
         // O motor usado fica no card (a sessão e `review.ranOn`, com o commit da entrega) e no histórico: a revisão no Claude é de quem é do Codex, e não pode passar por revisão do Codex.
         const sha = deliveredAt(t);
         const ranOn = onClaude ? { ranOn: { engine: 'claude' as const, why: 'codex-off' as const, sha } } : {};
-        const note = onClaude ? `revisão pedida a ${reviewer.name} no Claude (o Codex está desligado nas configurações)${sha ? `, entrega ${sha.slice(0, 7)}` : ''}` : `revisão pedida a ${reviewer.name}`;
-        const asked = moved({ ...base, review: { staffId: reviewer.id, sessionId, at, ...ranOn }, reviewRetry: undefined, ...(opts.assign && { reviewerId: reviewer.id }) }, 'review', 'auto', note);
-        // A tarefa já está em "revisão" no pedido automático (`moved` não anota quem não muda de coluna): a revisão no Claude fica dita no histórico do mesmo jeito.
-        return withSession(onClaude && base.status === 'review' ? noted(asked, note) : asked, { id: sessionId, role: 'review', staffId: reviewer.id, engine: onClaude ? 'claude' : reviewer.engine === 'codex' ? 'codex' : 'claude', at });
+        const onEngine = onClaude ? ` no Claude (o Codex está desligado nas configurações)${sha ? `, entrega ${sha.slice(0, 7)}` : ''}` : '';
+        const note = opts.recover
+          ? opts.recover.kind === 'no-verdict'
+            ? `revisão sem veredito: pedido de novo ao revisor, em conversa nova${onEngine}`
+            : `revisão pedida de novo a ${reviewer.name}, em conversa nova${onEngine}: ${opts.recover.why}; a resposta anterior não vale como reprovação`
+          : `revisão pedida a ${reviewer.name}${onEngine}`;
+        const marks = opts.recover ? { reasked: true, reaskAt: at } : {};
+        const asked = moved({ ...base, review: { staffId: reviewer.id, sessionId, at, ...marks, ...ranOn }, reviewRetry: undefined, ...(opts.assign && { reviewerId: reviewer.id }) }, 'review', 'auto', note);
+        // A tarefa já está em "revisão" no pedido automático (`moved` não anota quem não muda de coluna): a revisão no Claude, ou a recuperação, fica dita no histórico do mesmo jeito.
+        return withSession((onClaude || opts.recover) && base.status === 'review' ? noted(asked, note) : asked, { id: sessionId, role: 'review', staffId: reviewer.id, engine: onClaude ? 'claude' : reviewer.engine === 'codex' ? 'codex' : 'claude', at });
       });
     } catch (err) {
       // A conversa do revisor já abriu e a tarefa não a guarda: ela não fica revisando por conta de ninguém.
@@ -5745,14 +5758,15 @@ export class TaskService {
     const current = ((await this.list(where.projectId)) ?? []).find((t) => t.id === where.taskId);
     // Conversa de uma rodada anterior (a tarefa foi entregue de novo, ou a revisão é outra): o turno dela não responde ao pedido de agora,
     // então não vira veredito nem marca a revisão atual como respondida (o que ela diz é a entrega velha, que ela já julgou).
-    if (!current || liveReview(current)?.sessionId !== sessionId) return;
+    // A revisão que já deu como "não consegui revisar" (`protocolFail`) está resolvida para o card (parado para o dono): um turno repetido dela não regrava o veredito.
+    if (!current || liveReview(current)?.sessionId !== sessionId || liveReview(current)?.protocolFail) return;
     const reviewText = this.deps.lastText?.(sessionId) ?? null;
     const verdict = parseVerdict(reviewText);
     // Sem veredito, com o revisor marcado: re-pede UMA vez daqui a REASK_AFTER_MS (ver `chaseReviews`). Conferido de novo na gravação:
     // a entrega pode ter chegado entre a leitura e ela.
     let counted = false;
     const task = await this.change(where.projectId, where.taskId, (t) => {
-      if (liveReview(t)?.sessionId !== sessionId) return t;
+      if (liveReview(t)?.sessionId !== sessionId || liveReview(t)?.protocolFail) return t;
       counted = true;
       const answered = noteHandoff(t, 'review', 'revisão respondida', verdict) ?? t;
       return verdict === null ? withReask(answered) : answered;
@@ -5762,7 +5776,7 @@ export class TaskService {
       if (task && task.status === 'review' && task.reviewerId && task.reviewerId === task.review?.staffId) {
         const reviewer = (await this.deps.readProfile(where.projectId, task.reviewerId))?.name ?? 'o revisor';
         if (verdict === 'approved') await this.approve(where.projectId, task.id, reviewer, { sessionId, deliveryAt: task.delivery?.at ?? null }).catch((err) => this.refusedApproval(where.projectId, task.id, reviewer, err));
-        else await this.reject(where.projectId, task.id, reviewer, reviewText ?? '', { sessionId, deliveryAt: task.delivery?.at ?? null });
+        else await this.decideRejection(where.projectId, task.id, reviewer, reviewText ?? '', { sessionId, deliveryAt: task.delivery?.at ?? null });
       }
     } finally {
       // A revisão é de um tiro só: com o veredito gravado (e a decisão tomada), o processo dela não precisa ficar vivo até o reap.
@@ -5804,11 +5818,79 @@ export class TaskService {
         // último não é o veredito gravado), um ajuste sem os 🔴 não manda o executor a lugar nenhum: o card fica com você, com a nota.
         const snap = await (this.deps.snapshot?.(projectId, r.sessionId) ?? Promise.resolve(null)).catch(() => null);
         const text = snap ? oldConversationExtract(snap).lastAssistantText : null;
-        if (text && parseVerdict(text) === 'rejected') await this.reject(projectId, t.id, reviewer, text, verdict);
+        if (text && parseVerdict(text) === 'rejected') await this.decideRejection(projectId, t.id, reviewer, text, verdict);
         else await this.change(projectId, t.id, (x) => (verdictPending(x)?.sessionId === r.sessionId ? noted(x, `reprovada por ${reviewer}, mas o texto da revisão não pôde ser lido: fica com você`) : x));
       } catch {
         // A próxima rodada refaz (o que ela decide vem do estado gravado).
       }
+    }
+  }
+
+  /**
+   * REPROVADO de quem revisa por conversa (IA ou gestor, Claude ou Codex; `onReviewTurn` e `reapplyVerdicts`): com o bloco `[BLOQUEADORES]` válido é reprovação e segue como sempre (`reject`). Sem ele (`absent`
+   * ou `malformed`) é falha de protocolo, não reprovação: não vai ao executor, não conta rodada (`reviewRounds`, `reworkRounds`) nem grava `rejections`; vai para `recoverReview`. O texto do bloco é a única regra
+   * (nada de heurística sobre o conteúdo: citar arquivo ou critério não prova que o revisor viu a entrega). A reprovação do dono pela tela não passa por aqui: é mensagem na conversa de trabalho (`onSent`).
+   */
+  private async decideRejection(projectId: string, taskId: string, reviewer: string, reviewText: string, verdict: Verdict): Promise<void> {
+    const parsed = parseBlockers(reviewText);
+    if (parsed.status === 'ok') return this.reject(projectId, taskId, reviewer, reviewText, verdict);
+    const why = parsed.status === 'absent' ? 'a resposta anterior não trouxe o bloco de bloqueadores' : `a resposta anterior trouxe o bloco de bloqueadores malformado: ${oneLine(parsed.warnings[0], 200)}`;
+    await this.recoverReview(projectId, taskId, reviewer, verdict, why);
+  }
+
+  /**
+   * O REPROVADO sem bloco válido (`decideRejection`) não decide nada: a revisão é pedida DE NOVO, uma vez por entrega, numa conversa nova do revisor com o pacote completo e o motivo no topo (`requestReview`, `recover`);
+   * a antiga deixa de valer (a resposta atrasada dela é ignorada por `liveReview`). A segunda falha na mesma entrega, ou a recuperação que não abre, é `protocolFailed`: o card fica em revisão, parado para o dono, e quem
+   * pediu a tarefa é avisado; sem laço. Só vale para o veredito desta entrega e ainda sem decisão. O reinício no meio (`ChatClosingError`) não grava nada: a varredura (`reapplyVerdicts`) refaz. A queda entre abrir a
+   * conversa e gravar a troca repete a abertura na varredura (no máximo uma conversa órfã a mais, cuja resposta é ignorada): o que decide nunca chega ao executor.
+   */
+  private async recoverReview(projectId: string, taskId: string, reviewer: string, verdict: Verdict, why: string): Promise<void> {
+    const key = `recover:${projectId}:${taskId}`;
+    if (this.inFlight.has(key)) return;
+    this.inFlight.add(key);
+    try {
+      const first = ((await this.list(projectId)) ?? []).find((x) => x.id === taskId);
+      const r = first && liveReview(first);
+      if (!first || !r || !pendingProtocol(first, verdict)) return;
+      let error: string | null = null;
+      if (!r.reasked) {
+        try {
+          await this.requestReview(projectId, taskId, r.staffId, false, { delivery: { at: first.delivery?.at ?? null }, recover: { from: r.sessionId, why, kind: 'protocol' } });
+          // A conversa que respondeu sem o bloco já não vale: fecha se está parada (o reap fecha o resto).
+          await this.deps.closeIfIdle?.(r.sessionId).catch(() => false);
+          return;
+        } catch (err) {
+          if (err instanceof ChatClosingError) return;
+          error = (err as Error).message;
+        }
+      }
+      await this.protocolFailed(projectId, taskId, reviewer, verdict, why, error);
+    } finally {
+      this.inFlight.delete(key);
+    }
+  }
+
+  /**
+   * A revisão não conseguiu revisar e não há outra recuperação: o veredito gravado (REPROVADO sem bloco) é desfeito (`verdict: null`, `protocolFail` com o motivo) para o card não ser reaplicado em laço, e ele fica em
+   * "revisão", sem ajuste ao executor, parado para o dono (`stuckState`, 'review': "Delegar revisão"). Quem pediu a tarefa recebe o aviso (destinatário explícito); a entrega do aviso é melhor esforço (falha vira
+   * nota, sem fila de retry): o item na caixa do dono já cobre a queda entre gravar e avisar.
+   */
+  private async protocolFailed(projectId: string, taskId: string, reviewer: string, verdict: Verdict, why: string, error: string | null): Promise<void> {
+    const reason = error ? `${why}; não deu para pedir a revisão de novo (${error})` : `${why}; a revisão já tinha sido pedida de novo uma vez`;
+    let wrote = false;
+    const out = await this.change(projectId, taskId, (t) => {
+      if (!pendingProtocol(t, verdict)) return t;
+      wrote = true;
+      return noted({ ...t, review: { ...t.review!, verdict: null, protocolFail: oneLine(reason, 400) } }, `${reviewer} respondeu REPROVADO sem o bloco de bloqueadores válido (${oneLine(reason, 300)}): não vale como reprovação e não vai ao executor; a tarefa segue em revisão, com você`);
+    });
+    if (!wrote || !out) return;
+    this.warnDependents(projectId, taskId, stuckReason(out));
+    if (!out.requestedBy || !this.deps.notify) return;
+    const text = `[MyCo] Tarefa “${titleOf(out)}” (id ${out.id}): a revisão de ${untrustedLine(reviewer, 80)} não conseguiu revisar (respondeu REPROVADO sem o bloco de bloqueadores: ${untrustedLine(reason, 300)}). Nada foi devolvido ao executor e nenhuma rodada foi contada; ela segue em Revisão e precisa de uma nova revisão (Delegar revisão) ou da sua decisão.`;
+    try {
+      await this.deps.notify(projectId, out.requestedBy, text, out.requestedSession ?? null);
+    } catch (err) {
+      await this.change(projectId, taskId, (t) => noted(t, `o aviso da revisão que não conseguiu revisar não chegou a quem pediu: ${oneLine((err as Error).message, 200)}`)).catch(() => {});
     }
   }
 
@@ -9085,6 +9167,9 @@ export function stuckState(t: Task, now = Date.now()): StuckState | null {
     return { reason: `a revisão automática não começou${rr.lastError ? `: ${rr.lastError}` : ''}`, selfHeals: false, humanAction: 'review', since: rr.firstAt };
   // O revisor foi re-pedido uma vez e segue sem veredito: respondeu de novo sem ele, ou não respondeu em REVIEW_WAIT_MS.
   const r = liveReview(t);
+  // REPROVADO sem o bloco de bloqueadores, de novo (ou a recuperação não abriu): não é reprovação nem foi ao executor, e o card espera você (ver `TaskService.protocolFailed`).
+  if (t.reviewerId && r && t.reviewerId === r.staffId && r.protocolFail && !r.verdict)
+    return { reason: `a revisão não conseguiu revisar: ${r.protocolFail}`, selfHeals: false, humanAction: 'review', since: r.doneAt ?? r.at };
   if (t.reviewerId && r && t.reviewerId === r.staffId && r.reasked && !r.verdict && r.reaskAt && ((r.doneAt && r.doneAt > r.reaskAt) || now - Date.parse(r.reaskAt) >= REVIEW_WAIT_MS))
     return { reason: 'a revisão automática ficou sem veredito', selfHeals: false, humanAction: 'review', since: r.reaskAt };
   // O limite de revisões com a decisão esperando (`Task.capWait`): quem pediu decide (aceitar com trade-off, reabrir ou cancelar); passado o prazo, ou sem quem pediu, é do usuário e tem item na caixa (ver `ownAlerts`).
@@ -10422,6 +10507,22 @@ interface Verdict {
 }
 const isVerdictOf = (t: Task, v: Verdict): boolean => t.review?.sessionId === v.sessionId && (t.delivery?.at ?? null) === v.deliveryAt;
 
+/** A revisão pedida de novo porque não conseguiu revisar (ver `TaskService.recoverReview` e `reask`): `from` é a conversa que não valeu, `why` o que faltou, `kind` o caso. */
+interface ReviewRecovery {
+  from: string;
+  why: string;
+  kind: 'no-verdict' | 'protocol';
+}
+
+/** O que a conversa nova da recuperação lê no topo: o motivo concreto e o formato exigido, para o revisor que só esqueceu o formato não errar de novo. */
+function recoveryNotice(r: ReviewRecovery): string {
+  if (r.kind === 'no-verdict') return `Atenção: esta revisão é pedida de novo porque ${r.why}. Responda com APROVADO ou REPROVADO na primeira linha, exatamente assim, e depois os achados. Se não conseguir revisar, escreva SEM CONTEXTO na primeira linha e diga o que faltou.`;
+  return `Atenção: esta revisão é pedida de novo porque ${r.why}. REPROVADO só vale com o bloco de bloqueadores; sem ele a resposta é descartada e a tarefa para. Revise a entrega do zero e, se reprovar, feche a resposta neste formato:\n${BLOCKERS_FORMAT}`;
+}
+
+/** O veredito REPROVADO de agora (desta revisão e entrega) ainda não foi decidido nem desfeito como "não consegui revisar" (ver `TaskService.recoverReview`). */
+const pendingProtocol = (t: Task, v: Verdict): boolean => t.status === 'review' && isVerdictOf(t, v) && !decided(t) && t.review?.verdict === 'rejected' && !t.review.protocolFail;
+
 /** A nota que `approve` e `reject` deixam no histórico em toda saída (pronto, falta mesclar ou o dono, ajuste enviado ou guardado, sem conversa de trabalho). */
 const DECISION_NOTE = /^(aprovada|reprovada) por /;
 
@@ -10437,7 +10538,7 @@ const decided = (t: Task): boolean => {
 /** A revisão desta entrega, em "revisão" e com o revisor marcado, deu o veredito e a decisão dele ainda não foi aplicada (ver `reapplyVerdicts`); a conferência é a de `onReviewTurn`. */
 function verdictPending(t: Task): TaskHandoff | undefined {
   const r = liveReview(t);
-  return t.status === 'review' && r?.verdict && t.reviewerId && t.reviewerId === r.staffId && !decided(t) ? r : undefined;
+  return t.status === 'review' && r?.verdict && !r.protocolFail && t.reviewerId && t.reviewerId === r.staffId && !decided(t) ? r : undefined;
 }
 
 /** Os 🔴 do bloco do revisor, um por item, cada campo numa linha só e sem a marca `[MyCo`. `box`: com a caixa de marcar (a lista que o executor confere). */
