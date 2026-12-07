@@ -330,6 +330,8 @@ export function BoardView(props: BoardViewProps) {
     }
     // Seta do cabeçalho: dobra ou abre a sala, sem abrir o painel do projeto.
     if ((event.target as Element).closest('.bn-collapse')) return toggleRoom(n.id);
+    // Selo "precisa de você": abre a caixa filtrada (o próprio botão pede), sem abrir o painel do nó.
+    if ((event.target as Element).closest('.needs-badge.is-button')) return;
     // Chip de tarefas do cabeçalho: abre o quadro de tarefas do projeto.
     if ((event.target as Element).closest('.bn-tasks') && n.id.startsWith('p:')) return props.onOpenTasks(n.id.slice(2));
     // Botão "Retomar projeto" do cabeçalho (só aparece com o projeto pausado): retoma, sem abrir nada.
