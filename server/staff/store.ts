@@ -265,6 +265,8 @@ const ProfileSchema = StaffInputObject.omit({ portraitDataUrl: true, launch: tru
         fallback: FallbackSchema.optional().catch(undefined),
         // Conversa de revisão de tarefa (ver chatSpawn): reabrir não devolve as ferramentas de edição.
         readOnly: z.boolean().optional().catch(undefined),
+        // Conversa de revisão: a worktree do código da entrega, que ela só LÊ (`--add-dir`, ver `chatSpawn`); reabrir mantém. Só dentro de `.claude/worktrees` (conferido ao abrir).
+        readDirs: z.array(z.string()).max(4).optional().catch(undefined),
         // Conversa de consulta de outro projeto (ver server/consult/): reabrir mantém o perfil só leitura. Carimbo estragado NUNCA some (a conversa abriria
         // como uma revisão comum, com Bash e MCP): vira um carimbo vazio e o perfil de consulta segue valendo.
         consult: z.unknown().optional().transform(readConsultStamp),

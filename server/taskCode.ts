@@ -58,14 +58,35 @@ export async function locateCode(projectPath: string, staffId: string | null, ow
  * commit. Fora de worktree, null: no projeto principal o Claudio’s Club não commita por você.
  */
 export async function checkpoint(place: CodePlace, title: string): Promise<string | null> {
-  if (place.where !== 'worktree') return null;
+  return (await checkpointOutcome(place, title)).sha;
+}
+
+/** O resultado do checkpoint: o commit, ou `sha` null e, se o git recusou o `add` ou o `commit`, o motivo em `failed` (conflito aberto e fora de worktree não são falha: `failed` ausente). */
+export interface CheckpointOutcome {
+  sha: string | null;
+  failed?: string;
+}
+
+/**
+ * `checkpoint` com o motivo da falha. O commit que o git recusa (hook, `index.lock`, identidade) NÃO devolve mais o HEAD: com a mudança ainda por commitar, o HEAD é o commit de OUTRA
+ * entrega, e guardá-lo como "a entrega desta tarefa" mandava o revisor atrás de um commit que não tem o trabalho (t-804828). Sem commit, o pedido de revisão usa o snapshot (`snapshotDelivery`).
+ */
+export async function checkpointOutcome(place: CodePlace, title: string): Promise<CheckpointOutcome> {
+  if (place.where !== 'worktree') return { sha: null };
   // Conflito aberto (o merge do principal no worktree do card, ver `mergeCard`): o `add -A` commitaria os marcadores `<<<<<<<`. Sem commit: a entrega fica sem checkpoint e a junção a recusa com o motivo.
-  if ((await unresolvedFiles(place.path)).length) return null;
+  if ((await unresolvedFiles(place.path)).length) return { sha: null };
   if (await dirtyCount(place.path)) {
-    await git(place.path, ['add', '-A', '--', '.', ...NOT_MYCO]);
-    await git(place.path, ['commit', '-m', `${title} (Claudio’s Club)`]).catch(() => {});
+    let failed: string | undefined;
+    try {
+      await git(place.path, ['add', '-A', '--', '.', ...NOT_MYCO]);
+      await git(place.path, ['commit', '-m', `${title} (Claudio’s Club)`]);
+    } catch (err) {
+      failed = firstLine((err as Error).message);
+    }
+    // Recusa que não deixou nada por commitar (ex.: "nothing to commit") não é falha; com sujeira ainda de pé, é.
+    if (failed && (await dirtyCount(place.path))) return { sha: null, failed };
   }
-  return (await git(place.path, ['rev-parse', 'HEAD']).catch(() => '')).trim() || null;
+  return { sha: (await git(place.path, ['rev-parse', 'HEAD']).catch(() => '')).trim() || null };
 }
 
 /** `upTo` só vale se for um commit desta worktree (ancestral do HEAD dela). */
@@ -831,6 +852,141 @@ async function dirtyCount(dir: string): Promise<number> {
   return out.split(/\r?\n/).filter(Boolean).length;
 }
 
+// ---- o snapshot da entrega para o revisor (ver `snapshotDelivery`) ----
+
+const REVIEW_REF = 'refs/myco/review/';
+/** Id de tarefa que vira nome de ref: só o que o git aceita sem surpresa. */
+const TASK_REF_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+/** O diff que o pedido de revisão embute: acima disso o resto fica por conta do revisor, pelo comando. */
+export const REVIEW_DIFF_MAX = 40_000;
+/** Quem assina o commit do snapshot (o `commit-tree` não lê a identidade do usuário do repositório quando ela falta). */
+const SNAPSHOT_IDENTITY = { GIT_AUTHOR_NAME: 'Claudio’s Club', GIT_AUTHOR_EMAIL: 'club@myco.invalid', GIT_COMMITTER_NAME: 'Claudio’s Club', GIT_COMMITTER_EMAIL: 'club@myco.invalid' };
+
+/** O ref do snapshot de revisão de uma tarefa. Vive em `refs/myco/`, fora de `refs/heads` e `refs/tags`: nenhum push de branch (sempre com refspec explícito, ver gitMcp e release) o leva. */
+export const reviewRefOf = (taskId: string): string => `${REVIEW_REF}${taskId}`;
+
+/** O snapshot da entrega: um commit só com o que a tarefa mexeu (sobre o HEAD da worktree), gravado em `ref` no repositório comum (qualquer pasta do projeto o lê). */
+export interface DeliverySnapshot {
+  sha: string;
+  ref: string;
+  /** De onde o diff começa (a base comum com o branch do projeto; o HEAD se não houver). */
+  from: string;
+  /** Os arquivos da tarefa que estavam sujos na worktree e entraram no snapshot. */
+  files: string[];
+  /** O diff de `from` até o snapshot, nos arquivos da tarefa (cortado em REVIEW_DIFF_MAX). */
+  diff: string;
+  truncated: boolean;
+}
+
+/** O que o snapshot achou: o commit (null: nada da tarefa está sujo na worktree) e os arquivos sujos que NÃO estão na lista da tarefa e por isso ficaram de fora. */
+export interface SnapshotResult {
+  snapshot: DeliverySnapshot | null;
+  outside: string[];
+}
+
+const pathKeyOf = (p: string): string => {
+  const n = p.replace(/\\/g, '/').replace(/^\.\//, '');
+  return process.platform === 'win32' ? n.toLowerCase() : n;
+};
+
+/** Os caminhos que o `git status` diz sujos (fora `.myco/`), com o de origem quando é renomeação ou cópia. */
+async function dirtyPaths(dir: string): Promise<Array<{ path: string; orig?: string }>> {
+  const tokens = (await git(dir, ['status', '--porcelain', '-z', '--untracked-files=all', '--', '.', ...NOT_MYCO])).split('\0').filter(Boolean);
+  const out: Array<{ path: string; orig?: string }> = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]!;
+    const xy = t.slice(0, 2);
+    const entry: { path: string; orig?: string } = { path: t.slice(3) };
+    if (/[RC]/.test(xy)) entry.orig = tokens[++i];
+    out.push(entry);
+  }
+  return out;
+}
+
+/**
+ * O trabalho de uma tarefa que está na worktree sem commit (staged ou não, novo ou apagado), como um COMMIT que o revisor consegue citar e ler de qualquer pasta do projeto: o que o `checkpoint`
+ * não conseguiu commitar, ou o que ainda está sujo depois dele. É montado num índice temporário (`GIT_INDEX_FILE`) e gravado com `commit-tree` + `update-ref refs/myco/review/<tarefa>`: o índice, o HEAD e a árvore do
+ * funcionário não mudam, nenhum hook roda, e o commit só leva os arquivos da tarefa (`only`, a lista que o Club registrou na edição; sem lista, a worktree toda). Sujo FORA da lista (edição por shell ou script, ou de
+ * outra tarefa na mesma worktree) não entra, e vem em `outside` para o pedido de revisão dizer. Lança se o git falha; quem chama diz que o snapshot não saiu.
+ */
+export async function snapshotDelivery(place: CodePlace, taskId: string, only: readonly string[] | null, title: string, base: string | null): Promise<SnapshotResult> {
+  if (place.where !== 'worktree' || !TASK_REF_ID.test(taskId)) return { snapshot: null, outside: [] };
+  const keep = only?.length ? new Set(only.map(pathKeyOf)) : null;
+  const dirty = await dirtyPaths(place.path);
+  const listed = (d: { path: string; orig?: string }) => !keep || keep.has(pathKeyOf(d.path)) || (!!d.orig && keep.has(pathKeyOf(d.orig)));
+  const scoped = dirty.filter(listed);
+  const outside = dirty.filter((d) => !listed(d)).map((d) => d.path);
+  if (!scoped.length) return { snapshot: null, outside };
+  const gitDir = (await git(place.path, ['rev-parse', '--absolute-git-dir'])).trim();
+  const index = path.join(gitDir, `myco-review-${taskId}-${randomUUID().slice(0, 8)}.idx`);
+  const env = { ...SNAPSHOT_IDENTITY, GIT_INDEX_FILE: index };
+  try {
+    // O HEAD é lido UMA vez: a leitura da árvore, a comparação e o pai do commit são do mesmo commit, mesmo que outra conversa commite na worktree no meio.
+    const head = (await git(place.path, ['rev-parse', 'HEAD'])).trim();
+    await git(place.path, ['read-tree', head], env);
+    const literal = (p: string) => `:(literal)${p}`;
+    const names = [...new Set(scoped.flatMap((d) => [d.path, ...(d.orig ? [d.orig] : [])]))];
+    await git(place.path, ['add', '-A', '--', ...(keep ? names.map(literal) : ['.', ...NOT_MYCO])], env);
+    const tree = (await git(place.path, ['write-tree'], env)).trim();
+    if (tree === (await git(place.path, ['rev-parse', `${head}^{tree}`])).trim()) return { snapshot: null, outside };
+    const sha = (await git(place.path, ['-c', 'commit.gpgsign=false', 'commit-tree', tree, '-p', head, '-m', `Snapshot da entrega para revisão: ${title}`], env)).trim();
+    const ref = reviewRefOf(taskId);
+    await git(place.path, ['update-ref', ref, sha]);
+    const mb = base ? (await git(place.path, ['merge-base', base, sha]).catch(() => '')).trim() : '';
+    const from = mb || head;
+    const specs = keep ? [...new Set([...only!, ...names])].map(literal) : ['.', ...NOT_MYCO];
+    const diff = await git(place.path, ['diff', from, sha, '--', ...specs]).catch(() => '');
+    return { snapshot: { sha, ref, from, files: scoped.map((d) => d.path), diff: diff.slice(0, REVIEW_DIFF_MAX), truncated: diff.length > REVIEW_DIFF_MAX }, outside };
+  } finally {
+    // O git que morre no meio (timeout, queda) deixa `<índice>.lock` junto do índice temporário.
+    await fs.rm(index, { force: true }).catch(() => {});
+    await fs.rm(`${index}.lock`, { force: true }).catch(() => {});
+  }
+}
+
+/** O ref do snapshot de `taskId` ainda aponta para o commit `sha`? (A conferência do Club quando o revisor diz que não achou a entrega.) */
+export async function reviewRefHolds(projectPath: string, taskId: string, sha: string): Promise<boolean> {
+  if (!TASK_REF_ID.test(taskId)) return false;
+  const at = (await git(projectPath, ['rev-parse', '--verify', '--quiet', `${reviewRefOf(taskId)}^{commit}`]).catch(() => '')).trim();
+  return !!at && at === sha;
+}
+
+/** O commit `sha` existe no repositório do projeto (os objetos das worktrees são os mesmos)? */
+export async function commitExists(projectPath: string, sha: string): Promise<boolean> {
+  if (!/^[0-9a-f]{7,40}$/i.test(sha)) return false;
+  return git(projectPath, ['cat-file', '-e', `${sha}^{commit}`]).then(() => true, () => false);
+}
+
+/** `sha` é um commit desta worktree (ancestral do HEAD dela)? É o "checkpoint válido" da entrega: só então o pedido de revisão dispensa o snapshot (com a worktree limpa). */
+export async function checkpointHolds(place: CodePlace, sha: string): Promise<boolean> {
+  return !!(await validEnd(place, sha));
+}
+
+/** Os snapshots de revisão do repositório: o id da tarefa e o commit para o qual o ref aponta agora. */
+export async function reviewRefShas(projectPath: string): Promise<Map<string, string>> {
+  const out = await git(projectPath, ['for-each-ref', '--format=%(objectname) %(refname)', REVIEW_REF]).catch(() => '');
+  const found = new Map<string, string>();
+  for (const line of out.split(/\r?\n/)) {
+    const [sha, ref] = line.trim().split(' ');
+    if (sha && ref?.startsWith(REVIEW_REF)) found.set(ref.slice(REVIEW_REF.length), sha);
+  }
+  return found;
+}
+
+/** Os ids de tarefa que têm snapshot de revisão no repositório. */
+export async function listReviewRefs(projectPath: string): Promise<string[]> {
+  return [...(await reviewRefShas(projectPath)).keys()];
+}
+
+/**
+ * Apaga o snapshot de `taskId` (o commit solto some no próximo `gc`). Sem ele, nada a fazer. `onlyIf`: só apaga se o ref ainda aponta para esse commit (o `update-ref -d` confere): um snapshot refeito
+ * entre a leitura e a limpeza (card reaberto e revisado de novo) é outro commit e fica.
+ */
+export async function dropReviewRef(projectPath: string, taskId: string, onlyIf?: string): Promise<void> {
+  if (!TASK_REF_ID.test(taskId)) return;
+  await git(projectPath, ['update-ref', '-d', reviewRefOf(taskId), ...(onlyIf ? [onlyIf] : [])]).catch(() => {});
+}
+
 /** Arquivos que o `git status` pode listar para `codeTouchedSince` conferir um a um: acima disso não há como provar nada e vale "mexeu". */
 const TOUCHED_FILES_MAX = 2000;
 
@@ -880,9 +1036,9 @@ async function readJson(file: string): Promise<Record<string, unknown> | null> {
 
 const firstLine = (s: string) => s.split(/\r?\n/).find((l) => l.trim())?.trim() ?? s;
 
-function git(cwd: string, args: string[]): Promise<string> {
+function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile('git', ['-C', cwd, ...args], { env: cleanEnv(), windowsHide: true, timeout: 60_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile('git', ['-C', cwd, ...args], { env: { ...cleanEnv(), ...env }, windowsHide: true, timeout: 60_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) reject(new Error((stderr || stdout || err.message).trim()));
       else resolve(stdout);
     });
