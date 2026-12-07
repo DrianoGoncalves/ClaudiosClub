@@ -103,11 +103,12 @@ async function serve(b: Board) {
       if (req.method !== 'POST' || req.headers['x-myco'] !== '1') return send(400, { error: 'tarefas só pelo Claudio’s Club' });
       const who = resolveCaller(false, req.headers['x-myco-token'], b.tokens);
       if (!who.ok) return send(who.status, { error: who.error });
-      const m = /^\/api\/projects\/([A-Za-z0-9-]+)\/tasks\/([A-Za-z0-9-]+)\/(cancel|cancel-request|cancel-request\/refuse|review-limit)$/.exec(req.url ?? '');
+      const m = /^\/api\/projects\/([A-Za-z0-9-]+)\/tasks\/([A-Za-z0-9-]+)\/(cancel|cancel-request|cancel-request\/refuse|review-limit|impasse)$/.exec(req.url ?? '');
       if (!m) return send(404, { error: 'não encontrado' });
       const [, p, id, route] = m as unknown as [string, string, string, string];
       let out: Task | null;
       if (route === 'review-limit') out = await b.svc.decideCap(p, id, who.caller, false, body);
+      else if (route === 'impasse') out = await b.svc.decideImpasse(p, id, who.caller, false, body);
       else if (route === 'cancel') out = await b.svc.cancelFrom(p, id, who.caller, cancelRequest(body, false).reason);
       else if (route === 'cancel-request') out = await b.svc.requestCancel(p, id, who.caller, reasonRequest(body, 'do pedido de cancelamento'));
       else out = await b.svc.refuseCancel(p, id, who.caller, reasonRequest(body, 'da recusa'));
@@ -218,7 +219,7 @@ describe('o MCP chama as mesmas rotas, com o token da conversa', () => {
     for (const [quem, token] of strangers) {
       const call = mcpOf(srv.api, token);
       for (const tool of TAREFA_TOOLS) {
-        const r = await call(tool, tool === 'tarefa_decidir_limite' ? { tarefa: t.id, decisao: 'aceitar', texto: 'tento' } : { tarefa: t.id, motivo: 'tento' });
+        const r = await call(tool, tool === 'tarefa_decidir_limite' || tool === 'tarefa_decidir_impasse' ? { tarefa: t.id, decisao: 'aceitar', texto: 'tento' } : { tarefa: t.id, motivo: 'tento' });
         expect(r.isError, `${quem} ${tool}`).toBe(true);
         expect(r.text, `${quem} ${tool}`).toMatch(/^403: /);
       }
@@ -362,6 +363,91 @@ describe('a decisão do limite de revisões: tarefa_decidir_limite chama a mesma
   });
 });
 
+/** Põe a tarefa em Aguardar por impasse de revisão (o que `holdContest` grava): reprovada, com a revisão e a entrega, e o impasse dos dois lados. */
+function impasseIt(b: Board, id: string) {
+  const file = path.join(b.dir, '.myco', 'tasks.json');
+  const all = JSON.parse(readFileSync(file, 'utf8')) as Array<Record<string, any>>;
+  const t = all.find((x) => x.id === id)!;
+  const at = new Date().toISOString();
+  t.status = 'waiting';
+  t.waitReason = 'segundo impasse no mesmo item (teste)';
+  t.delivery = { at, summary: 'feito' };
+  t.review = { sessionId: 'rv-1', staffId: 'rev-1', at, doneAt: at, verdict: 'rejected' };
+  t.reviewerId = 'rev-1';
+  t.rejections = [{ round: 1, at, deliveryAt: at, reviewer: { staffId: 'rev-1', name: 'Rui', sessionId: 'rv-1' }, block: 'ok', blockers: [{ id: 'R1', where: 'a.ts:1', problem: 'quebrou', proof: 'rodar o teste' }] }];
+  t.impasse = { at, round: 1, why: 'repeated', reviewer: { staffId: 'rev-1', name: 'Rui' }, items: [{ id: 'R1', where: 'a.ts:1', problem: 'quebrou', answer: 'R1: feito', decision: 'keep', reason: 'ainda quebra' }] };
+  writeFileSync(file, JSON.stringify(all, null, 2));
+}
+
+describe('a decisão do impasse de revisão: tarefa_decidir_impasse chama a mesma rota, com o token da conversa', () => {
+  it('quem pediu aceita ("o responsável tem razão"): a rota recebe o motivo e o card segue a aprovação (aqui, pronto), com a decisão no histórico', async () => {
+    const b = board('impasse-aceita');
+    const srv = await serve(b);
+    const t = await b.started('Exportar CSV');
+    impasseIt(b, t.id);
+    const gio = mcpOf(srv.api, b.tokenOf('gio-1', { session: 'c-gio-1' }));
+    const r = await gio('tarefa_decidir_impasse', { tarefa: t.id, decisao: 'aceitar', texto: 'o responsável provou' });
+    expect(r).toMatchObject({ isError: false, text: `impasse de revisão: o responsável tem razão, aprovação em curso: ${t.id} (status done)` });
+    const call = srv.calls.at(-1)!;
+    expect(call.url).toBe(`/api/projects/p/tasks/${t.id}/impasse`);
+    expect(call.headers['x-myco-token']).toBe(b.tokenOf('gio-1', { session: 'c-gio-1' }));
+    expect(call.body).toEqual({ decision: 'accept', reason: 'o responsável provou' });
+    const done = await b.get(t.id);
+    expect(done.impasse).toBeUndefined();
+    expect(done.history.map((h) => h.note ?? '')).toContain('impasse: Gio decidiu que o responsável tem razão (R1): o responsável provou; a aprovação segue');
+    await srv.close();
+  });
+
+  it('devolver ("o revisor tem razão"): o item vai ao responsável, o card volta a "fazendo" e a rodada conta', async () => {
+    const b = board('impasse-devolve');
+    const srv = await serve(b);
+    const t = await b.started('Exportar CSV');
+    impasseIt(b, t.id);
+    const r = await mcpOf(srv.api, b.tokenOf('gio-1', { session: 'c-gio-1' }))('tarefa_decidir_impasse', { tarefa: t.id, decisao: 'devolver', texto: 'rode o teste' });
+    expect(r).toMatchObject({ isError: false, text: `impasse de revisão: itens devolvidos ao responsável: ${t.id} (status doing)` });
+    expect(srv.calls.at(-1)!.body).toEqual({ decision: 'return', reason: 'rode o teste' });
+    expect(await b.get(t.id)).toMatchObject({ status: 'doing', reworkRounds: 1 });
+    expect((await b.get(t.id)).impasse).toBeUndefined();
+    await srv.close();
+  });
+
+  it('o responsável, o revisor e outros levam 403 e nada muda; sem impasse, 409; id inexistente, 404', async () => {
+    const b = board('impasse-403');
+    const srv = await serve(b);
+    const t = await b.started('Exportar CSV');
+    expect((await mcpOf(srv.api, b.tokenOf('gio-1', { session: 'c-gio-1' }))('tarefa_decidir_impasse', { tarefa: t.id, decisao: 'aceitar', texto: 'x' })).text).toMatch(/^409: a tarefa não está em Aguardar por impasse de revisão/);
+    impasseIt(b, t.id);
+    const waiting = b.raw();
+    for (const [quem, token] of [
+      ['responsável (Ana)', b.workerToken(t)],
+      ['revisor (Rui)', b.tokenOf('rev-1')],
+      ['outro funcionário (Bia)', b.tokenOf('bia-1')],
+      ['de fora (Dev)', b.tokenOf('dev-1')],
+    ] as const) {
+      const r = await mcpOf(srv.api, token)('tarefa_decidir_impasse', { tarefa: t.id, decisao: 'aceitar', texto: 'tento' });
+      expect(r.isError, quem).toBe(true);
+      expect(r.text, quem).toMatch(/^403: /);
+    }
+    expect(b.raw()).toBe(waiting);
+    expect((await mcpOf(srv.api, b.tokenOf('gio-1', { session: 'c-gio-1' }))('tarefa_decidir_impasse', { tarefa: 't-000000', decisao: 'aceitar', texto: 'x' })).text).toMatch(/^404: /);
+    await srv.close();
+  });
+
+  it('decisão fora do formato ou texto vazio, longo ou com controle: recusados antes de chamar a rota', async () => {
+    const never: typeof fetch = () => Promise.reject(new Error('não devia chamar'));
+    const mcp = createTarefaMcp({ api: 'http://127.0.0.1:4848', projectId: 'p', token: () => 'a'.repeat(64), fetchImpl: never });
+    const call = (args: Record<string, unknown>) => mcp.callTool('tarefa_decidir_impasse', args).then((r) => ({ text: r.content[0]!.text, isError: r.isError === true }));
+    for (const decisao of ['approve', 'reabrir', 'cancelar', 'constructor', '__proto__', '', undefined, 5]) {
+      const r = await call({ tarefa: 't-1a2b3c', decisao, texto: 'x' });
+      expect(r.isError, String(decisao)).toBe(true);
+      expect(r.text, String(decisao)).toContain('`decisao`');
+    }
+    for (const texto of ['', '   ', undefined, 7, 'a\u0000b', 'x'.repeat(2001)]) {
+      expect((await call({ tarefa: 't-1a2b3c', decisao: 'devolver', texto })).isError, String(texto)).toBe(true);
+    }
+  });
+});
+
 describe('a entrada: só uma rota, só loopback, nada fora do formato', () => {
   const never: typeof fetch = () => Promise.reject(new Error('não devia chamar'));
   const call = (args: Record<string, unknown>, o: { token?: string } = {}) =>
@@ -428,15 +514,16 @@ describe('a entrada: só uma rota, só loopback, nada fora do formato', () => {
 describe('JSON-RPC: initialize, tools/list e tools/call', () => {
   const server = createTarefaMcp({ api: 'http://127.0.0.1:4848', projectId: 'p', token: () => undefined });
 
-  it('initialize, ping e a lista com as 4 ferramentas (e só elas): as de cancelamento com tarefa e motivo, a do limite com tarefa, decisão e texto', async () => {
+  it('initialize, ping e a lista com as 5 ferramentas (e só elas): as de cancelamento com tarefa e motivo, as do limite e do impasse com tarefa, decisão e texto', async () => {
     const init = (await server.handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })) as { result: { serverInfo: { name: string }; protocolVersion: string } };
     expect(init.result.serverInfo.name).toBe(TAREFA_MCP_NAME);
     expect(init.result.protocolVersion).toBe('2025-06-18');
     expect(await server.handle({ jsonrpc: '2.0', id: 2, method: 'ping' })).toEqual({ jsonrpc: '2.0', id: 2, result: {} });
     const list = (await server.handle({ jsonrpc: '2.0', id: 3, method: 'tools/list' })) as { result: { tools: Array<{ name: string; inputSchema: { required: string[]; properties: Record<string, { enum?: string[] }> } }> } };
-    expect(list.result.tools.map((t) => t.name)).toEqual(['tarefa_cancelar', 'tarefa_pedir_cancelamento', 'tarefa_recusar_cancelamento', 'tarefa_decidir_limite']);
-    for (const t of list.result.tools) expect(t.inputSchema.required).toEqual(t.name === 'tarefa_decidir_limite' ? ['tarefa', 'decisao', 'texto'] : ['tarefa', 'motivo']);
+    expect(list.result.tools.map((t) => t.name)).toEqual(['tarefa_cancelar', 'tarefa_pedir_cancelamento', 'tarefa_recusar_cancelamento', 'tarefa_decidir_limite', 'tarefa_decidir_impasse']);
+    for (const t of list.result.tools) expect(t.inputSchema.required).toEqual(t.name === 'tarefa_decidir_limite' || t.name === 'tarefa_decidir_impasse' ? ['tarefa', 'decisao', 'texto'] : ['tarefa', 'motivo']);
     expect(list.result.tools[3]!.inputSchema.properties.decisao!.enum).toEqual(['aceitar', 'reabrir', 'cancelar']);
+    expect(list.result.tools[4]!.inputSchema.properties.decisao!.enum).toEqual(['aceitar', 'devolver']);
     expect(await server.handle({ jsonrpc: '2.0', method: 'notifications/initialized' })).toBeNull();
   });
 

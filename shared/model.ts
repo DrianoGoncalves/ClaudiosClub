@@ -1137,6 +1137,11 @@ export interface Task {
    */
   contest?: TaskContest;
   /**
+   * O card está em Aguardar por impasse de revisão (o segundo impasse no mesmo item, ou a contestação que o revisor não decidiu): quem pediu a tarefa decide, pela rota `POST .../tasks/:id/impasse`
+   * (ferramenta `tarefa_decidir_impasse` do MCP `myco-tarefa`) ou o dono pelo quadro. Some quando o card sai de Aguardar. Só o servidor grava.
+   */
+  impasse?: TaskImpasse;
+  /**
    * O card foi para Aguardar porque a conversa "parou no meio" de uma ação com efeito fora do projeto (`TurnCapHit` `restart`, ou `retry` com `why: 'cut'`): uma parada PRESUMIDA, lida do
    * transcript. Se o turno da conversa terminar normal depois (a parada era falsa, ou ela seguiu por mensagem), o card sai de Aguardar e o fim do turno decide como em "fazendo": a entrega
    * é gravada e ele vai para revisão. Some quando o card sai de Aguardar. Só o servidor grava.
@@ -1756,6 +1761,18 @@ export interface TaskContest {
   reasked?: true;
 }
 
+/** O impasse de revisão que levou o card a Aguardar (`Task.impasse`): de qual reprovação, quem era o revisor e os dois lados de cada item. */
+export interface TaskImpasse {
+  at: string;
+  /** `Rejection.round` da reprovação contestada. */
+  round: number;
+  /** `repeated`: o responsável contestou de novo, sem editar, o item que o revisor já manteve. `undecided`: o revisor não decidiu a contestação (não respondeu, ou a conversa não abriu). */
+  why: 'repeated' | 'undecided';
+  reviewer: { staffId: string; name: string };
+  /** Os itens em disputa, com o que cada lado disse (texto de funcionário, a tela o mostra como texto puro). */
+  items: TaskContestItem[];
+}
+
 export interface TaskDelivery {
   at: string;
   /** Última mensagem do funcionário; passando de 2500 caracteres, cortada em fim de linha com uma marca de corte no fim. */
@@ -1783,6 +1800,12 @@ export interface HeldMessage {
    * como mensagem comum.
    */
   ask?: { requestId: string; answers: Record<string, string | string[]>; by: 'manager' | 'user' };
+  /**
+   * A decisão de quem pediu sobre o plano do cartão ExitPlanMode (ver `decidePlanCard` em server/tasks.ts), guardada porque o funcionário estava em outro card: responder o cartão reanimaria o processo
+   * parado nele, e dois cards trabalhariam juntos. Na vez dele ela responde o cartão (`requestId`, com `allow`, `executeAs` ou `message`); se o cartão já não está pendente (o servidor reiniciou), `text` segue como
+   * mensagem comum. `sentAt`: a resposta ao cartão já foi dada (ou ia ser), e não se repete.
+   */
+  plan?: { requestId: string; allow: boolean; executeAs?: Autonomy; message?: string; sentAt?: string };
   /** É a resposta à dúvida escalada (texto ou opções): só ela deixa a tarefa parada sem ocupar o funcionário (ver `parked` em server/tasks.ts). */
   doubt?: true;
   /** Veio de um funcionário ou de uma decisão automática (reprovação da revisão, resposta do gestor, mensagem de outro funcionário), não de você: com o projeto pausado ela espera (ver `ProjectPause`); a sua segue. */
@@ -2562,6 +2585,11 @@ export interface FtpConnection {
   /** Pasta onde o funcionário fica preso no servidor; null = sem limite (a pasta de login). */
   remoteRoot: string | null;
   hasPassword: boolean;
+}
+
+/** Resposta de `POST /api/projects/:id/connections/ftp`: a conexão e, se o chaveiro do sistema não serviu e a senha foi para arquivo, o aviso em texto. */
+export interface FtpConnectionSaved extends FtpConnection {
+  vaultWarning?: string;
 }
 
 /** Nome do MCP de FTP na sessão do funcionário: as ferramentas aparecem como `mcp__myco-ftp__ftp_*`. */

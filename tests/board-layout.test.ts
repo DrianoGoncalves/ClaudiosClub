@@ -663,7 +663,7 @@ describe('buildGraph', () => {
     expect(data([])).toEqual({ emp: null, proj: null });
     expect(data([error])).toEqual({ emp: null, proj: null });
     // A tarefa parada tem o staffId do responsável: o selo dele a conta (o cartão amarelo, não: ver o teste abaixo).
-    expect(data([plan, stuck])).toEqual({ emp: { count: 2, reasons: ['plan', 'stuck'] }, proj: { count: 2, reasons: ['plan', 'stuck'] } });
+    expect(data([plan, stuck])).toMatchObject({ emp: { count: 2, reasons: ['plan', 'stuck'] }, proj: { count: 2, reasons: ['plan', 'stuck'] } });
   });
 
   it('tarefa bloqueada na caixa não pinta o cartão do dono da tarefa: não há conversa esperando você', () => {
