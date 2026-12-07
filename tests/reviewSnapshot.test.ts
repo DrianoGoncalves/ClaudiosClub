@@ -417,7 +417,8 @@ describe.each(KINDS)('revisor que não acha a entrega: worktree $kind', (kind) =
     const { id, wt } = await b.delivered('Filtro de datas', kind, ['a.ts']);
     await write(wt.path, 'a.ts', 'export const a = 2;\n');
     await b.svc.requestReview('p', id, 'rev-1', true, { assign: true, delivery: { at: '2026-01-01T00:00:00.000Z' } });
-    b.texts.set('s-1', 'REPROVADO\n\n🔴 a.ts:1 — SEM ENTREGA do que foi pedido');
+    // REPROVADO com o bloco de bloqueadores (o formato que a base exige: sem ele a reprovação é falha de protocolo, ver `recoverReview`).
+    b.texts.set('s-1', 'REPROVADO\n\n🔴 a.ts:1 — SEM ENTREGA do que foi pedido\n\n[BLOQUEADORES]\nR1 | a.ts:1 | falta o que foi pedido | rodar tests/a.test.ts e ficar verde\n[/BLOQUEADORES]');
     await b.svc.onTurnDone('s-1');
     const after = await b.card(id);
     expect(after.reviewMiss).toBeUndefined();
