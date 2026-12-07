@@ -239,7 +239,8 @@ const REMOTE_TOOLS = ['ssh', 'ssh.exe', 'scp', 'scp.exe', 'sftp', 'sftp.exe', 'r
  * Bloqueios que vão para `--disallowedTools`: o Claude Code recusa a ferramenta antes de rodar.
  * Para todos: chaves SSH, a pasta `.vps` (conexões e ssh_config, que só o Claudio’s Club edita), os .env
  * de verdade (não o .env.example) e *.pem/*.key. Para todos, com ou sem servidor: os programas de acesso remoto,
- * no Bash e no PowerShell. Com servidor: qualquer .env.* e os arquivos das chaves das conexões dele.
+ * no Bash e no PowerShell. Com servidor: qualquer .env.* (em "Sem travas", só as cópias e backups: o .env.example fica livre)
+ * e os arquivos das chaves das conexões dele.
  * É uma barreira a mais, não a única: quem tem terminal ainda consegue ler um arquivo por outro
  * comando; por isso a chave deve ter senha (ssh-agent) ou um usuário sem root no servidor.
  * O cofre de senhas (~/.myco/secrets, onde também fica a chave do pareamento do navegador, pairing.key) fica
@@ -355,14 +356,21 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
     .filter((f) => !/\s/.test(f))
     .map((f) => `Read(${f.startsWith('//') ? f : `/${f}`})`);
   const remote = REMOTE_TOOLS.flatMap((t) => [`Bash(${t}:*)`, `PowerShell(${t}:*)`]);
+  // O chaveiro do sistema guarda os segredos do cofre no Linux (server/secretVault.ts): com ele destravado, `secret-tool search` lista tudo. Só o Claudio’s Club o usa.
+  const keyring = ['Bash(secret-tool:*)'];
   // Para todos: os .env de verdade e as chaves privadas. O .env.example (e afins) fica livre, que é o modelo
   // que o dev lê e edita; rodar o app, os testes e as migrações carrega o .env pelo próprio programa, sem o Read.
   const envFiles = ['.env', '.env.local', '.env.*.local', '.env.development', '.env.dev', '.env.staging', '.env.production', '.env.prod'];
   const local = [...envFiles.flatMap((f) => [`Read(**/${f})`, `Edit(**/${f})`]), 'Read(**/*.pem)', 'Read(**/*.key)'];
-  if (!p.servers.length) return [...always, ...local, ...remote, ...keys];
-  // Com servidor, qualquer .env.* (backup, cópia do de produção), mesmo o .env.example.
-  const secrets = ['Read(**/.env.*)', 'Edit(**/.env.*)'];
-  return [...always, ...local, ...secrets, ...keys, ...remote];
+  if (!p.servers.length) return [...always, ...local, ...remote, ...keyring, ...keys];
+  // Com servidor, qualquer .env.* (backup, cópia do de produção), mesmo o .env.example. Em "Sem travas" o modelo
+  // (.env.example e derivados) fica livre para criar as variáveis sem abrir o .env real: no lugar do .env.* vão as cópias e backups.
+  const envCopies = ['.env.bak*', '.env.backup*', '.env.old*', '.env.orig*', '.env.save*', '.env.copy*', '.env.*.bak*', '.env.*.backup*', '.env.*.old*', '.env.*.orig*'];
+  const secrets =
+    p.autonomy === 'bypassPermissions'
+      ? envCopies.flatMap((f) => [`Read(**/${f})`, `Edit(**/${f})`])
+      : ['Read(**/.env.*)', 'Edit(**/.env.*)'];
+  return [...always, ...local, ...secrets, ...keys, ...remote, ...keyring];
 }
 
 const FTP_TOOLS = ['ftp_list', 'ftp_download', 'ftp_upload', 'ftp_delete', 'ftp_rename', 'ftp_mkdir'];
@@ -541,11 +549,36 @@ export const PLAYBOOK_STEPS: Record<Playbook, { title: string; steps: PlaybookSt
       'Só avance quando o revisor aprovar. No resumo final, liste o que ele apontou e como ficou.',
     ],
   },
+  // Inspirado no ponytail (github.com/DietrichGebert/ponytail, MIT), com texto próprio. Sem agents: quem implementa faz tudo nesta conversa.
+  ponytail: {
+    title: 'Ponytail',
+    steps: [
+      'Antes de escrever, leia o código que a mudança toca e liste onde ela precisa chegar (quem chama, testes, fixtures, config) e o que pode quebrar para o usuário.',
+      'Preguiça na solução, nunca na mudança: termine tudo que o pedido pede, sem deixar parte de fora.',
+      'Para cada parte, pegue a primeira opção que resolve por inteiro, nesta ordem: precisa existir? → o que o projeto já tem → biblioteca padrão ou da plataforma → dependência já instalada → uma linha → o mínimo de código que funciona.',
+      'Sem abstração, wrapper, opção, config nem código "para depois". Mantenha a estrutura existente: apagar vale mais que acrescentar.',
+      'Bug: antes de mexer, ache todos os chamadores e corrija a causa uma vez, no código compartilhado, não em cada uso.',
+      'Nunca corte: validação na fronteira de confiança, tratamento de erro que evita perda de dados, segurança, acessibilidade, o critério de pronto e o que o usuário pediu. Código movido ou juntado mantém a validação e o tratamento de erro.',
+      'Lógica não trivial (ramo, laço, parser, dinheiro, segurança) ganha um teste pequeno; mudança trivial não.',
+      'Atalho com limite conhecido leva um comentário de uma linha `ponytail: <o limite>, <quando melhorar>`. Na entrega, liste os `ponytail:` que criou (arquivo:linha): quem revisa decide se vira follow-up.',
+      'Antes de entregar, revise o próprio diff nesta ordem: bug, risco (segurança, perda de dados), escala, teste faltando em lógica arriscada, desempenho, enxugar (apagar, reaproveitar, juntar). Aponte só o que tem um caso concreto de falha.',
+    ],
+  },
 };
 
 function playbookSection(p: StaffProfile, ctx?: FichaContext): string {
   if (!p.playbook) return '';
   const pb = PLAYBOOK_STEPS[p.playbook];
+  if (!PLAYBOOK_AGENTS[p.playbook].length) {
+    // Roteiro sem agents: os passos valem igual nos dois motores, sem o texto de delegação nem o "trabalhe sozinho".
+    return [
+      `## Roteiro: ${pb.title}`,
+      pb.steps.map((s, i) => `${i + 1}. ${stepText(s, false)}`).join('\n'),
+      ctx?.team?.length ? 'Antes de começar: se a tarefa é da área de alguém da sua equipe, ela vai para essa pessoa (veja "Sua equipe").' : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  }
   if (codexOf(p) && ctx?.codexAgents?.available.length) {
     // Os agents do roteiro existem como subagents do Codex: os mesmos passos, na versão do Codex quando a do Claude cita ferramenta ou modelo dele.
     return [
@@ -628,7 +661,7 @@ const CLEAN_MOTIVO: Record<CleanBrowserInfo['motivos'][number], string> = {
   internet: 'a opção "Permitir acesso à internet" está desligada nas Configurações',
   ssh: 'esta conversa tem acesso a servidor, e o navegador seria um canal para o conteúdo dele sair',
   indisponivel: CHROME_MOTIVO.indisponivel,
-  'sem-chrome': 'nem o Google Chrome nem o Microsoft Edge estão instalados neste computador',
+  'sem-chrome': process.platform === 'linux' ? 'nem Chrome, Edge, Chromium nem Brave estão instalados neste computador' : 'nem o Google Chrome nem o Microsoft Edge estão instalados neste computador',
 };
 
 /** O navegador limpo (MCP `myco-navegador`), igual nos dois motores: entrou (o que é e o que faz), ou os motivos. Sem `cleanBrowser`, nada. */

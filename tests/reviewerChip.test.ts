@@ -114,10 +114,10 @@ describe('contadores de funcionário e projeto, com cards em Revisão', () => {
   it('misturado: só o card que espera o dono entra, no funcionário dele e no projeto', () => {
     const items = itemsOf([inReview, notStarted, justAsked]);
     expect(items.map((i) => i.id)).toEqual(['stuck:t-bia:review']);
-    expect(staffNeeds(items, 'p', 'bia', [])).toEqual({ count: 1, reasons: ['stuck'] });
+    expect(staffNeeds(items, 'p', 'bia', [])).toMatchObject({ count: 1, reasons: ['stuck'] });
     expect(staffNeeds(items, 'p', 'ana', [])).toBeNull();
     expect(staffNeeds(items, 'p', 'cai', [])).toBeNull();
-    expect(projectNeeds(items, 'p')).toEqual({ count: 1, reasons: ['stuck'] });
+    expect(projectNeeds(items, 'p')).toMatchObject({ count: 1, reasons: ['stuck'] });
     expect(projectNeeds(items, 'q')).toBeNull();
   });
 

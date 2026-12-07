@@ -26,6 +26,7 @@ import { failureBlock } from './testFailures';
 import { failureWeight, generateProofs, proofBaseSha, proofsBlock, unavailableProofs } from './deliveryProofs';
 import { maskSecretQuery } from './chat/secrets';
 import { capReason, presumedStop } from './chat/turnCap';
+import { isAuthText } from './chat/turnRetry';
 import { ChatClosingError } from './chat/manager';
 import type { Caller } from './callers';
 import type { Reservation } from './resourceGate';
@@ -34,14 +35,15 @@ import { CapabilityError } from './engineCapability';
 import { StateBusyError } from './atomicWrite';
 import { backupTasks, BoardCorruptError, type BoardFile, boardFilePath, boardReadOk, hasBackups, isBoardCorrupt, knownCorruptVersion, recoverTasks } from './boardGuard';
 import { writeAtomic } from './staff/store';
-import { cancelWith, limitWith, tarefaMcpOn, tarefaToolName } from './staff/tarefaText';
+import { cancelWith, impasseWith, limitWith, tarefaMcpOn, tarefaToolName } from './staff/tarefaText';
+import { assertOwner, ownsProject } from './projectOwner';
 import { abortStaleMerge, checkpoint, CodeError, codeTouchedSince, commitsToMerge, detectTest, formatLimit, headOf, integratedSha, locateCode, mergeCode, mergeCollision, readCode, runTests, unresolvedFiles, type CodePlace } from './taskCode';
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
 import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
 import { UsageStopError } from './usageStop';
 import { AUTO_MERGE_MAX_TRIES, BACKGROUND_WAIT_MS, ESCALATE_AFTER_MS, HELD_MAX_FAILS, OUTCOME_HOLD_MAX_MS, PERMISSION_STUCK_MS, PROOF_MAX_TRIES, PermanentError, REASK_AFTER_MS, REVIEW_WAIT_MS, failedRetry, isTransient, nextRetry, retryDue } from './retryPolicy';
 import { BLOCKERS_FORMAT, CONTEST_FORMAT, REJECTIONS_MAX, REPLY_MAX, citedIds, contestItems, doubtIsAboutRejection, fitReviewText, keptContestIds, nextBlockerId, parseBlockers, parseContestAnswer, priorBlockers, type ParsedBlock } from './reviewBlockers';
-import type { CommitLeftovers, CommitLeftoversDone, DeliveryPhase, DeliveryProofs, FlowPolicy, QueueColumn, QueueDelivery, QueueReview, QueueWait, Rejection, ReviewBlocker, StaffQueue, TaskAutoMerge, TaskCommitLeft, TaskContest, TaskContestItem, TaskOwnerGate, TaskPlanAi, TaskPlanApproval, TaskProofWait } from '../shared/model';
+import type { CommitLeftovers, CommitLeftoversDone, DeliveryPhase, DeliveryProofs, FlowPolicy, QueueColumn, QueueDelivery, QueueReview, QueueWait, Rejection, ReviewBlocker, StaffQueue, TaskAutoMerge, TaskCommitLeft, TaskContest, TaskContestItem, TaskImpasse, TaskOwnerGate, TaskPlanAi, TaskPlanApproval, TaskProofWait } from '../shared/model';
 import { FlowPolicyInput, applyFlowInput, legacyPolicy, ownerGateOf, type FlowPolicies } from './flowPolicy';
 import { DEFAULT_TASK_LIMITS, isTaskBudgetReason, taskBudgetReason, type TaskBudgets, type TaskBudgetUsage } from './taskBudgets';
 import type { HeavyWaitFn } from './heavyQueue';
@@ -159,7 +161,7 @@ const ORPHAN_MS = 2 * 60_000;
 const MAX_QUESTIONS = 3;
 /** Falhas seguidas ao perguntar se há "continue" agendado: com este tanto, a órfã deixa de presumir que há e retoma (ver `orphan`). */
 const AWAITING_FAILS_MAX = 3;
-/** Pedido que o revisor recebe quando respondeu sem o veredito (ver `chaseReviews`). */
+/** Pedido do veredito do plano de IA, re-enviado uma vez à mesma conversa (a revisão da entrega abre conversa nova: ver `reask`). */
 const REASK_TEXT = 'Responda com APROVADO ou REPROVADO na primeira linha, exatamente assim, e depois os achados.';
 /** Pedidos de revisão que o tick faz por rodada e por projeto (ver `retryReviews` e `resumeReviews`): o resto fica para a próxima. */
 const REVIEWS_PER_TICK = 3;
@@ -492,6 +494,13 @@ export interface TaskServiceDeps {
   engineStop?: (sessionId: string) => Extract<TurnCapHit, { kind: 'engine' }> | null;
   holdEngine?: (sessionId: string) => void;
   /**
+   * O Claude está logado pela assinatura agora (o mesmo critério do selo do cabeçalho: `loggedIn && subscription`, com o cache de `getAuthStatus`)? Só é perguntado enquanto há card em
+   * Aguardar por erro de login do Claude (ver `resumeAuthStops`). Sem ele, nada retoma sozinho.
+   */
+  claudeAuthOk?: () => Promise<boolean>;
+  /** O card parado por login foi retomado sozinho: o aviso de login da conversa sai da caixa do dono e a parada guardada em memória também (ver ChatManager.releaseAuthStop). */
+  releaseAuthStop?: (sessionId: string) => void;
+  /**
    * Conversa órfã (o servidor caiu no meio do turno): a última ação ficou sem resultado e mexe fora do projeto? Então já fica
    * segura na caixa (ver ChatManager.restartCut) e volta o motivo; a tarefa vai para Aguardar em vez de retomar sozinha.
    */
@@ -712,6 +721,10 @@ export class TaskService {
   private readonly lostSwaps = new Map<string, number>();
   /** Quando cada conversa de trabalho terminou um turno em "erro sem detalhe" (ver `recoverLostTurn`): o segundo, dentro de `LOST_WINDOW_MS`, vale como conversa perdida. Só em memória. */
   private readonly blindStops = new Map<string, number>();
+  /** As retomadas automáticas seguidas por volta do login, por conversa (ver `resumeAuthStops`): quantas e a hora da última. Só em memória (o reinício zera, o teto segue valendo por sessão). */
+  private readonly authResumes = new Map<string, { count: number; at: number }>();
+  /** Projetos com card em Aguardar por erro de login do Claude (ver `authRecovered`): só esses são lidos quando o selo do cabeçalho diz "logado". */
+  private readonly authPending = new Set<string>();
   /** Conversas de revisão com veredito gravado que ainda trabalhavam: fecham quando o turno terminar (ver `closeReview` e `onIdle`). Some no reinício, sem custo (o reap fecha). */
   private readonly closeAfterTurn = new Set<string>();
   /** Última leitura do limite do Codex feita para a fila de início (ver readLimit). */
@@ -930,6 +943,8 @@ export class TaskService {
   private async restartAsks(projectId: string, dir: string, tasks: Task[]): Promise<Task[]> {
     const stale = (t: Task) => t.question?.source === 'ask' && t.question.status !== 'answered' && Date.parse(t.question.askedAt) < this.bootedAt;
     if (!tasks.some(stale)) return tasks;
+    // Só a instância dona grava (a listagem também é lida por quem não é: ela só lê, e a dúvida segue como está no arquivo).
+    if (!(await ownsProject(dir))) return tasks;
     await this.mutate(projectId, (all) =>
       all.map((t) => (stale(t) && t.question ? noted({ ...t, question: { ...t.question, source: 'text' } }, 'dúvida de antes do reinício: a resposta do gestor chega como mensagem') : t)),
     );
@@ -943,7 +958,10 @@ export class TaskService {
   async restoreFallbacks(): Promise<number> {
     let n = 0;
     for (const projectId of await this.deps.projectIds()) {
-      for (const t of (await this.list(projectId)) ?? []) {
+      const mine = (await this.list(projectId)) ?? [];
+      // Sem a posse do projeto não há o que restaurar: o override vive na memória de quem manda nas conversas, e a troca não é daqui.
+      if (!mine.some((t) => t.fallback || t.review?.ranOn) || !(await this.owns(projectId))) continue;
+      for (const t of mine) {
         // A revisão que abriu no Claude no lugar do Codex (`review.ranOn`) e ainda espera o veredito: a conversa é do Claude (o transcript não abre no Codex, ligado ou não), e o override vive só na
         // memória; sem ele o re-pedido do veredito cairia no motor da ficha. Vale com o Codex de volta ligado.
         if (t.status === 'review' && t.review?.ranOn && t.review.sessionId && !t.review.verdict) {
@@ -2585,7 +2603,7 @@ export class TaskService {
    * Ordem: grava a troca antes de matar a antiga; tira o "continue" dela; para o processo; abre a nova.
    */
   async onLimit(ev: { sessionId: string; engine: Engine; hit: LimitHit }): Promise<void> {
-    const where = await this.where(ev.sessionId);
+    const where = await this.whereOwned(ev.sessionId);
     // Card automático: a conversa é direta, e o limite dela é da troca direta (ver server/directFallback.ts), não da tarefa.
     if (where?.role !== 'work' || where.auto) return;
     const { projectId, taskId } = where;
@@ -2852,7 +2870,7 @@ export class TaskService {
    * `text` (o aviso do reinício) no fim, em vez de reabrir a antiga. True = devolvida (quem chamou não retoma a antiga); false = segue como sempre.
    */
   async resumeOnPrimary(projectId: string, sessionId: string, text: string): Promise<boolean> {
-    const where = await this.where(sessionId);
+    const where = await this.whereOwned(sessionId);
     if (where?.role !== 'work' || where.auto || where.projectId !== projectId) return false;
     const task = await this.fresh(projectId, where.taskId);
     // No secundário, ou com a conversa perdida (o motor não acha mais o histórico: abre uma nova com o contexto do card, ver `replaceLost`).
@@ -3038,6 +3056,8 @@ export class TaskService {
   async tick(now = new Date(), only?: string): Promise<void> {
     for (const projectId of only ? [only] : await this.deps.projectIds()) {
       const tasks = (await this.list(projectId)) ?? [];
+      // Sem tarefa não há o que fazer, e sem a posse do projeto (outra instância manda nele) a rodada nem começa: a recuperação de reinício, a fila e os avisos só rodam no dono.
+      if (!tasks.length || !(await this.owns(projectId))) continue;
       await this.safely(() => this.checkLiveBudgets(projectId, tasks));
       // Projeto pausado (ver `paused`): a rodada mantém o que não abre trabalho de execução (avisos, notas, a fila ganhando cartão, a revisão das entregas já feitas) e o que o `takeNext`
       // deixa passar (o seu ajuste guardado). A retomada das órfãs e o prazo do segundo plano ficam para quando ele for retomado, e a rodada que o retoma pega tudo na ordem de
@@ -3054,6 +3074,7 @@ export class TaskService {
       await this.safely(() => this.chaseCapWaits(projectId, tasks, now));
       await this.safely(() => this.chaseContests(projectId, tasks, now));
       await this.safely(() => this.retryEngineStops(projectId, tasks, now));
+      await this.safely(() => this.resumeAuthStops(projectId, tasks, now, paused));
       await this.safely(() => this.warnPermissions(projectId, tasks, now));
       await this.safely(() => this.retryOverlaps(projectId, tasks, now));
       // A revisão (abrir, refazer a que não começou, cobrar o veredito, recuperar a entrega que ficou sem pedido) roda pausado ou não: ver `autoReview`.
@@ -3290,17 +3311,21 @@ export class TaskService {
     }
   }
 
-  /** O re-pedido do veredito, uma vez. Falha no envio conta como o re-pedido (não repete a cada rodada): em REVIEW_WAIT_MS a tarefa vira sua. */
+  /**
+   * O re-pedido do veredito, uma vez: a revisão abre de novo numa conversa NOVA do revisor, com o pacote completo (`requestReview`, `recover`), e a antiga deixa de valer. Mandar só "responda com
+   * APROVADO ou REPROVADO" à conversa velha levava o revisor, sem o contexto da tarefa, a reprovar às cegas. Falha ao abrir conta como o re-pedido (não repete a cada rodada): em REVIEW_WAIT_MS a tarefa vira sua.
+   */
   private async reask(projectId: string, taskId: string, sessionId: string, now: Date): Promise<void> {
     // Relê: o veredito pode ter chegado, ou a revisão ter sido trocada, enquanto esperava a vez.
     const t = ((await this.list(projectId)) ?? []).find((x) => x.id === taskId);
     const r = t && liveReview(t);
     if (!t || t.status !== 'review' || !r || r.sessionId !== sessionId || r.reasked || r.verdict || !r.reaskAt || !t.reviewerId || t.reviewerId !== r.staffId) return;
     if (await this.checkTaskBudget(projectId, taskId, 'retries')) return;
-    let error: string | null = null;
+    const why = r.doneAt ? 'a resposta anterior não trouxe APROVADO nem REPROVADO na primeira linha' : 'a conversa anterior não respondeu';
+    let error: string;
     try {
-      if (!this.deps.sendTo) throw new TaskError('sem envio para a conversa do revisor');
-      await this.deps.sendTo(projectId, sessionId, r.staffId, REASK_TEXT, []);
+      await this.requestReview(projectId, taskId, r.staffId, false, { delivery: { at: t.delivery?.at ?? null }, recover: { from: sessionId, why, kind: 'no-verdict' } });
+      return;
     } catch (err) {
       // Reiniciando: o re-pedido não saiu e não conta; a próxima rodada tenta.
       if (err instanceof ChatClosingError) return;
@@ -3308,9 +3333,7 @@ export class TaskService {
     }
     const at = now.toISOString();
     await this.change(projectId, taskId, (x) =>
-      liveReview(x)?.sessionId === sessionId && !x.review!.reasked
-        ? noted({ ...x, review: { ...x.review!, reasked: true, reaskAt: at } }, error ? `não deu para pedir o veredito de novo ao revisor: ${error}` : 'revisão sem veredito: pedido de novo ao revisor')
-        : x,
+      x.status === 'review' && liveReview(x)?.sessionId === sessionId && !x.review!.reasked ? noted({ ...x, review: { ...x.review!, reasked: true, reaskAt: at } }, `não deu para pedir o veredito de novo ao revisor: ${error}`) : x,
     );
   }
 
@@ -3791,7 +3814,9 @@ export class TaskService {
 
   /** Se ele está livre: primeiro os ajustes guardados (o mais antigo antes), depois a próxima da fila. */
   private kick(projectId: string, staffId: string): Promise<void> {
-    return this.locked(projectId, staffId, 'fila', () => this.takeNext(projectId, staffId)).catch(() => {});
+    return this.locked(projectId, staffId, 'fila', async () => {
+      if (await this.owns(projectId)) await this.takeNext(projectId, staffId);
+    }).catch(() => {});
   }
 
   /**
@@ -3929,6 +3954,23 @@ export class TaskService {
       if (held.some((m) => m.attempts) && await this.checkTaskBudget(projectId, adjust.id, 'retries')) return;
       // A resposta a uma pergunta por opções vai para a pergunta pendente da conversa; sem ela (a conversa reabriu), o texto vai como mensagem, como os outros.
       const answered = held.filter((m) => m.ask && this.deps.hasAsk?.(sid, m.ask.requestId) && this.deps.answerAsk?.(sid, m.ask.requestId, m.ask.answers, m.ask.by));
+      // A decisão do plano do cartão ExitPlanMode (ver `HeldMessage.plan`) responde o cartão UMA vez: a marca `sentAt` grava antes da resposta, e a que já tem a marca com o cartão fora da conversa (o servidor
+      // caiu depois de responder) não volta como texto. Sem a marca e sem cartão (o processo caiu antes), o texto segue como mensagem, como a resposta à pergunta.
+      for (const m of held) {
+        const p = m.plan;
+        if (!p) continue;
+        if (p.sentAt &&!this.deps.hasPlanCard?.(sid, p.requestId)) {
+          answered.push(m);
+          continue;
+        }
+        if (!this.deps.hasPlanCard?.(sid, p.requestId)) continue;
+        const marked = new Date().toISOString();
+        await this.change(projectId, adjust.id, (t) => ({ ...t, held: (t.held ?? []).map((x) => (x.id === m.id && x.plan ? { ...x, plan: { ...x.plan, sentAt: marked } } : x)) }));
+        const decision = { allow: p.allow, ...(p.executeAs && { executeAs: p.executeAs }), ...(p.message && { message: p.message }) };
+        if (this.deps.answerPlan?.(sid, p.requestId, decision)) answered.push(m);
+        // O cartão saiu entre a conferência e a resposta: a marca não vale, e o texto vai como mensagem.
+        else await this.change(projectId, adjust.id, (t) => ({ ...t, held: (t.held ?? []).map((x) => (x.id === m.id && x.plan ? { ...x, plan: { ...x.plan, sentAt: undefined } } : x)) }));
+      }
       const rest = held.filter((m) => !answered.includes(m));
       const text = rest.map((m) => m.text).filter(Boolean).join('\n\n');
       const origin = rest.map((m) => m.origin).filter(Boolean).join('\n\n');
@@ -3966,6 +4008,8 @@ export class TaskService {
           // funcionário ocupado e a retomada de queda, que olha "fazendo", não pega). Sai da fila: a conversa já tem a mensagem.
           // Card que esperava a decisão do plano (já sem prender o funcionário, ver `parked`): a mensagem o põe a trabalhar de novo, como a mensagem direta na conversa (ver `onSent`); sem isto ele seguiria "planejando" e a fila o veria parado.
           if (!t.autoCreated && waitsPlanIdle(t)) return moved(next, 'doing', 'auto', 'ajuste guardado enviado: o plano deixou de esperar a decisão');
+          // O plano recusado volta a "planejando" (e não a "fazendo"): o plano ajustado chega de novo pelo cartão (`onPlan`), que só vale em "planejando".
+          if (!t.autoCreated && t.status === 'todo' && held.some((m) => m.plan && !m.plan.allow)) return moved({ ...next, queuedAt: null, queuedForce: false, resourceWait: null, startRetry: undefined, unqueued: undefined }, 'planning', 'auto', 'recusa do plano enviada: o card volta a planejar, na mesma conversa');
           if (t.autoCreated || (t.status !== 'todo' && t.status !== 'waiting')) return noted(next, 'ajuste guardado enviado');
           return moved({ ...next, queuedAt: null, queuedForce: false, resourceWait: null, startRetry: undefined, unqueued: undefined }, 'doing', 'auto', 'ajuste guardado enviado: a conversa voltou a trabalhar, a tarefa volta para fazendo');
         });
@@ -4244,7 +4288,7 @@ export class TaskService {
    * A mescla entrou no principal: grava, leva a "pronto" e avisa quem esperava e quem pediu (a do dono e a automática terminam aqui). `valid`: só a automática, que não leva a "pronto" uma tarefa que
    * mudou durante a mescla (saiu de "revisão", ou foi entregue de novo): o código entrou, e fica dito no histórico.
    */
-  private async finishMerge(projectId: string, taskId: string, m: { sha: string; base: string; branch: string; tests: TestRun | null }, valid?: (t: Task) => boolean, byOwner = false): Promise<Task | null> {
+  private async finishMerge(projectId: string, taskId: string, m: { sha: string; base: string; branch: string; tests: TestRun | null; ci?: string }, valid?: (t: Task) => boolean, byOwner = false): Promise<Task | null> {
     let cancelledMeanwhile = false;
     let settled = false;
     const out = await this.change(projectId, taskId, (t) => {
@@ -4259,7 +4303,7 @@ export class TaskService {
         return noted(t, `mesclado em ${m.base} (${m.sha}) depois de cancelada: a tarefa continua cancelada`);
       }
       if (valid && !valid(t)) return noted({ ...t, autoMerge: undefined }, `mesclado em ${m.base} (${m.sha}), mas a tarefa mudou durante a mescla (entrega nova ou fora de revisão): o código entrou e ela segue como está`);
-      return moved({ ...t, tests: m.tests ?? t.tests ?? null, merged: { at: new Date().toISOString(), sha: m.sha, branch: m.branch, base: m.base }, autoMerge: undefined }, 'done', 'auto', `mesclado em ${m.base} (${m.sha})`);
+      return moved({ ...t, tests: m.tests ?? t.tests ?? null, merged: { at: new Date().toISOString(), sha: m.sha, branch: m.branch, base: m.base }, autoMerge: undefined }, 'done', 'auto', `mesclado em ${m.base} (${m.sha})${m.ci ? `; testes: ${m.ci}` : ''}`);
     }, byOwner ? 'close' : undefined);
     if (settled) return out;
     if (cancelledMeanwhile) throw new TaskConflictError(`a tarefa foi cancelada durante a mescla: o código já entrou em ${m.base} (${m.sha}), mas ela continua cancelada`);
@@ -4279,8 +4323,10 @@ export class TaskService {
    * por tarefa: mudança sem commit que já estava no arquivo antes de a tarefa começar não é separada.
    * `delivery` (só o caminho automático, ver `autoReview`): `at` da entrega que motivou o pedido. Ao gravar, a tarefa tem de continuar em
    * "revisão" e nessa entrega; se mudou enquanto a conversa do revisor abria (cancelada, aprovada, nova entrega), é conflito e nada é gravado.
+   * `recover` (ver `recoverReview` e `reask`): a revisão que não conseguiu revisar (sem veredito, ou REPROVADO sem o bloco de bloqueadores) é pedida DE NOVO, em conversa nova e com o pacote completo, dizendo no topo o
+   * que faltou. Vale só se a conversa `from` ainda é a revisão da tarefa; a nova nasce `reasked` (uma recuperação por entrega), a antiga deixa de valer (`liveReview`) e a rodada não conta (quem conta é `autoReview`).
    */
-  async requestReview(projectId: string, taskId: string, reviewerId: string, force = false, opts: { assign?: boolean; delivery?: { at: string | null } } = {}): Promise<Task | null> {
+  async requestReview(projectId: string, taskId: string, reviewerId: string, force = false, opts: { assign?: boolean; delivery?: { at: string | null }; recover?: ReviewRecovery } = {}): Promise<Task | null> {
     const { dir, task, profile } = await this.context(projectId, taskId);
     if (task.status === 'cancelled') throw new TaskConflictError('a tarefa foi cancelada: reabra antes de pedir revisão');
     if (task.proofWait) throw new TaskConflictError(`a entrega está aguardando as provas (tsc e testes relacionados): ${task.proofWait.reason}. A revisão só é pedida com as provas rodadas; o Claudio’s Club as repete sozinho`);
@@ -4335,6 +4381,7 @@ export class TaskService {
     // Severidade: só 🔴 reprova. Com 🟡 ou 🟢 apenas, a primeira linha é APROVADO e a lista vira observações.
     const text = [
       `[Revisão da tarefa "${task.title}"]`,
+      opts.recover && recoveryNotice(opts.recover),
       `${profile?.name ?? 'Um colega'} terminou a tarefa e ela precisa de revisão.`,
       task.description && `O que foi pedido:\n${task.description}`,
       task.acceptance && `Critério de aceite (confira a entrega contra ele):\n${task.acceptance}`,
@@ -4353,7 +4400,7 @@ export class TaskService {
       this.followUpHint(projectId, task.id),
       // Rodada 2+: o que o revisor pediu antes e o que o executor respondeu, para conferir primeiro (ver `previousRound`).
       previousRound(task),
-      'Responda com APROVADO ou REPROVADO na primeira linha, exatamente assim. Em seguida, os achados, cada um com arquivo:linha, o porquê e a severidade: 🔴 bloqueia, 🟡 importante, 🟢 detalhe. REPROVADO só se houver algum 🔴; só 🟡 ou 🟢 é APROVADO, com a lista depois como observações. Algo inventado (API, arquivo, opção ou resultado que não existe) é 🔴. Não mude o código: só revise.',
+      'Responda com APROVADO ou REPROVADO na primeira linha, exatamente assim. Em seguida, os achados, cada um com arquivo:linha, o porquê e a severidade: 🔴 bloqueia, 🟡 importante, 🟢 detalhe. REPROVADO só se houver algum 🔴; só 🟡 ou 🟢 é APROVADO, com a lista depois como observações. Algo inventado (API, arquivo, opção ou resultado que não existe) é 🔴. Não mude o código: só revise. Se não conseguir revisar (falta contexto, diff ou acesso), escreva SEM CONTEXTO na primeira linha e diga o que faltou: nunca REPROVADO por isso.',
       BLOCKERS_FORMAT,
     ]
       .filter(Boolean)
@@ -4369,16 +4416,24 @@ export class TaskService {
         // Cancelada enquanto a conversa do revisor abria: ela não volta para "revisão" (um APROVADO depois a levaria a pronto).
         if (t.status === 'cancelled') throw new TaskConflictError('a tarefa foi cancelada: reabra antes de pedir revisão');
         if (opts.delivery && !onDelivery(t, opts.delivery.at)) throw new TaskConflictError('a tarefa mudou desde a entrega: a revisão automática não vale mais');
+        // A recuperação troca a revisão que não valeu: se outra já a trocou (callback repetido, varredura junto) ou ela já foi recuperada, esta conversa nova não vale (é silenciada abaixo).
+        if (opts.recover && (liveReview(t)?.sessionId !== opts.recover.from || liveReview(t)!.reasked)) throw new TaskConflictError('a revisão já foi pedida de novo');
         // Delegar (pelo quadro, `assign`) uma tarefa parada no limite de revisões, a outro revisor ou de novo ao mesmo: as rodadas zeram e esta revisão é a 1ª do revisor (ver `withReviewHandoff`).
         // Conferido na vez da gravação, antes de o pedido trocar a revisão da tarefa. Fora do limite, as rodadas ficam como estão.
         const base = prevName !== null && reviewCapped(t) ? withReviewHandoff(t, prevName, reviewer.name, 1) : t;
         // O motor usado fica no card (a sessão e `review.ranOn`, com o commit da entrega) e no histórico: a revisão no Claude é de quem é do Codex, e não pode passar por revisão do Codex.
         const sha = deliveredAt(t);
         const ranOn = onClaude ? { ranOn: { engine: 'claude' as const, why: 'codex-off' as const, sha } } : {};
-        const note = onClaude ? `revisão pedida a ${reviewer.name} no Claude (o Codex está desligado nas configurações)${sha ? `, entrega ${sha.slice(0, 7)}` : ''}` : `revisão pedida a ${reviewer.name}`;
-        const asked = moved({ ...base, review: { staffId: reviewer.id, sessionId, at, ...ranOn }, reviewRetry: undefined, ...(opts.assign && { reviewerId: reviewer.id }) }, 'review', 'auto', note);
-        // A tarefa já está em "revisão" no pedido automático (`moved` não anota quem não muda de coluna): a revisão no Claude fica dita no histórico do mesmo jeito.
-        return withSession(onClaude && base.status === 'review' ? noted(asked, note) : asked, { id: sessionId, role: 'review', staffId: reviewer.id, engine: onClaude ? 'claude' : reviewer.engine === 'codex' ? 'codex' : 'claude', at });
+        const onEngine = onClaude ? ` no Claude (o Codex está desligado nas configurações)${sha ? `, entrega ${sha.slice(0, 7)}` : ''}` : '';
+        const note = opts.recover
+          ? opts.recover.kind === 'no-verdict'
+            ? `revisão sem veredito: pedido de novo ao revisor, em conversa nova${onEngine}`
+            : `revisão pedida de novo a ${reviewer.name}, em conversa nova${onEngine}: ${opts.recover.why}; a resposta anterior não vale como reprovação`
+          : `revisão pedida a ${reviewer.name}${onEngine}`;
+        const marks = opts.recover ? { reasked: true, reaskAt: at } : {};
+        const asked = moved({ ...base, review: { staffId: reviewer.id, sessionId, at, ...marks, ...ranOn }, reviewRetry: undefined, ...(opts.assign && { reviewerId: reviewer.id }) }, 'review', 'auto', note);
+        // A tarefa já está em "revisão" no pedido automático (`moved` não anota quem não muda de coluna): a revisão no Claude, ou a recuperação, fica dita no histórico do mesmo jeito.
+        return withSession((onClaude || opts.recover) && base.status === 'review' ? noted(asked, note) : asked, { id: sessionId, role: 'review', staffId: reviewer.id, engine: onClaude ? 'claude' : reviewer.engine === 'codex' ? 'codex' : 'claude', at });
       });
     } catch (err) {
       // A conversa do revisor já abriu e a tarefa não a guarda: ela não fica revisando por conta de ninguém.
@@ -4462,7 +4517,7 @@ export class TaskService {
    * funcionário anda. Fora de planejando, não mexe.
    */
   async onPlanRejected(sessionId: string): Promise<void> {
-    const where = await this.where(sessionId);
+    const where = await this.whereOwned(sessionId);
     if (!where || where.role !== 'work') return;
     let rejected: Task | null = null;
     const seen: { before?: Task } = {};
@@ -4484,7 +4539,7 @@ export class TaskService {
   /**
    * O cartão de plano (ExitPlanMode) ficou pendente na conversa de trabalho de um card pedido por gestor (ficha `plan`, Claude, card em "planejando"): o plano é decisão de quem pediu, não do dono. O
    * card ganha `planWait { to: 'manager', card }` com o plano, o gestor recebe o aviso como no plano entregue no fim do turno (`deliverPlanWait`: o tick refaz; perdido em 30 min, vai ao dono, que decide pelo
-   * cartão da conversa) e o cartão deixa de ser item da caixa do dono (ver `planToManager`). O card segue ocupando o funcionário (o processo vive esperando o cartão, ver `parked`). `decidePlan` responde o
+   * cartão da conversa) e o cartão deixa de ser item da caixa do dono (ver `planToManager`). O card não prende o funcionário enquanto espera (`parked`: a fila dele anda, e a decisão com ele em outro card espera a vez, ver `decidePlanCard`). `decidePlan` responde o
    * cartão; decidir pelo cartão da conversa (`onPlanApproved`, `onPlanRejected`, `onPlanDenied`) encerra a espera. Card do dono, sem gestor na equipe, em outra fase ou de conversa Codex (que não tem o
    * cartão): nada muda, e o item 'plan' da caixa é o de sempre. True se o plano foi ao gestor.
    */
@@ -4576,7 +4631,7 @@ export class TaskService {
    * nova dele, e a tarefa segue. True se foi ao gestor; false, a pergunta fica com você, como antes.
    */
   async onAsk(sessionId: string, requestId: string, questions: NonNullable<TaskQuestion['questions']>): Promise<boolean> {
-    const where = await this.where(sessionId);
+    const where = await this.whereOwned(sessionId);
     if (where?.role !== 'work') return false;
     const t = ((await this.list(where.projectId)) ?? []).find((x) => x.id === where.taskId);
     if (!t?.requestedBy || (t.status !== 'doing' && t.status !== 'planning')) return false;
@@ -4587,7 +4642,7 @@ export class TaskService {
 
   /** A pergunta foi respondida na conversa do funcionário (pelo usuário, no chat): fecha a dúvida. Repetida, não muda nada. */
   async onAskAnswered(sessionId: string, requestId: string, by: 'manager' | 'user', summary: string): Promise<void> {
-    const where = await this.where(sessionId);
+    const where = await this.whereOwned(sessionId);
     if (where?.role !== 'work') return;
     await this.change(where.projectId, where.taskId, (t) => closeQuestion(t, requestId, by, summary) ?? t);
   }
@@ -5510,7 +5565,7 @@ export class TaskService {
     // Primeiro o que é barato: memória, ficha e o que está fora do projeto saem aqui, sem tocar no quadro.
     const files = [...new Set(ev.files.map((f) => codePath(f, ev.cwd, dir)).filter((f): f is string => !!f))];
     if (!files.length) return;
-    const where = await this.where(ev.sessionId);
+    const where = await this.whereOwned(ev.sessionId);
     // O trabalho de uma tarefa comum: a edição entra na lista dela, que é a prova de "nada editado ainda" da dúvida escalada (ver `releasesStaff`).
     if (where?.role === 'work' && !where.auto) return this.noteTaskEdit(where.projectId, where.taskId, ev.sessionId, dir, files);
     // A conversa já é de uma tarefa (revisão, deploy ou dúvida), ou a troca de motor a deixou para trás: o card é o dela.
@@ -5711,19 +5766,20 @@ export class TaskService {
    * ajustes voltam para a conversa de trabalho.
    */
   private async onReviewTurn(sessionId: string): Promise<void> {
-    const where = await this.where(sessionId);
+    const where = await this.whereOwned(sessionId);
     if (where?.role !== 'review') return;
     const current = ((await this.list(where.projectId)) ?? []).find((t) => t.id === where.taskId);
     // Conversa de uma rodada anterior (a tarefa foi entregue de novo, ou a revisão é outra): o turno dela não responde ao pedido de agora,
     // então não vira veredito nem marca a revisão atual como respondida (o que ela diz é a entrega velha, que ela já julgou).
-    if (!current || liveReview(current)?.sessionId !== sessionId) return;
+    // A revisão que já deu como "não consegui revisar" (`protocolFail`) está resolvida para o card (parado para o dono): um turno repetido dela não regrava o veredito.
+    if (!current || liveReview(current)?.sessionId !== sessionId || liveReview(current)?.protocolFail) return;
     const reviewText = this.deps.lastText?.(sessionId) ?? null;
     const verdict = parseVerdict(reviewText);
     // Sem veredito, com o revisor marcado: re-pede UMA vez daqui a REASK_AFTER_MS (ver `chaseReviews`). Conferido de novo na gravação:
     // a entrega pode ter chegado entre a leitura e ela.
     let counted = false;
     const task = await this.change(where.projectId, where.taskId, (t) => {
-      if (liveReview(t)?.sessionId !== sessionId) return t;
+      if (liveReview(t)?.sessionId !== sessionId || liveReview(t)?.protocolFail) return t;
       counted = true;
       const answered = noteHandoff(t, 'review', 'revisão respondida', verdict) ?? t;
       return verdict === null ? withReask(answered) : answered;
@@ -5733,7 +5789,7 @@ export class TaskService {
       if (task && task.status === 'review' && task.reviewerId && task.reviewerId === task.review?.staffId) {
         const reviewer = (await this.deps.readProfile(where.projectId, task.reviewerId))?.name ?? 'o revisor';
         if (verdict === 'approved') await this.approve(where.projectId, task.id, reviewer, { sessionId, deliveryAt: task.delivery?.at ?? null }).catch((err) => this.refusedApproval(where.projectId, task.id, reviewer, err));
-        else await this.reject(where.projectId, task.id, reviewer, reviewText ?? '', { sessionId, deliveryAt: task.delivery?.at ?? null });
+        else await this.decideRejection(where.projectId, task.id, reviewer, reviewText ?? '', { sessionId, deliveryAt: task.delivery?.at ?? null });
       }
     } finally {
       // A revisão é de um tiro só: com o veredito gravado (e a decisão tomada), o processo dela não precisa ficar vivo até o reap.
@@ -5775,11 +5831,79 @@ export class TaskService {
         // último não é o veredito gravado), um ajuste sem os 🔴 não manda o executor a lugar nenhum: o card fica com você, com a nota.
         const snap = await (this.deps.snapshot?.(projectId, r.sessionId) ?? Promise.resolve(null)).catch(() => null);
         const text = snap ? oldConversationExtract(snap).lastAssistantText : null;
-        if (text && parseVerdict(text) === 'rejected') await this.reject(projectId, t.id, reviewer, text, verdict);
+        if (text && parseVerdict(text) === 'rejected') await this.decideRejection(projectId, t.id, reviewer, text, verdict);
         else await this.change(projectId, t.id, (x) => (verdictPending(x)?.sessionId === r.sessionId ? noted(x, `reprovada por ${reviewer}, mas o texto da revisão não pôde ser lido: fica com você`) : x));
       } catch {
         // A próxima rodada refaz (o que ela decide vem do estado gravado).
       }
+    }
+  }
+
+  /**
+   * REPROVADO de quem revisa por conversa (IA ou gestor, Claude ou Codex; `onReviewTurn` e `reapplyVerdicts`): com o bloco `[BLOQUEADORES]` válido é reprovação e segue como sempre (`reject`). Sem ele (`absent`
+   * ou `malformed`) é falha de protocolo, não reprovação: não vai ao executor, não conta rodada (`reviewRounds`, `reworkRounds`) nem grava `rejections`; vai para `recoverReview`. O texto do bloco é a única regra
+   * (nada de heurística sobre o conteúdo: citar arquivo ou critério não prova que o revisor viu a entrega). A reprovação do dono pela tela não passa por aqui: é mensagem na conversa de trabalho (`onSent`).
+   */
+  private async decideRejection(projectId: string, taskId: string, reviewer: string, reviewText: string, verdict: Verdict): Promise<void> {
+    const parsed = parseBlockers(reviewText);
+    if (parsed.status === 'ok') return this.reject(projectId, taskId, reviewer, reviewText, verdict);
+    const why = parsed.status === 'absent' ? 'a resposta anterior não trouxe o bloco de bloqueadores' : `a resposta anterior trouxe o bloco de bloqueadores malformado: ${oneLine(parsed.warnings[0], 200)}`;
+    await this.recoverReview(projectId, taskId, reviewer, verdict, why);
+  }
+
+  /**
+   * O REPROVADO sem bloco válido (`decideRejection`) não decide nada: a revisão é pedida DE NOVO, uma vez por entrega, numa conversa nova do revisor com o pacote completo e o motivo no topo (`requestReview`, `recover`);
+   * a antiga deixa de valer (a resposta atrasada dela é ignorada por `liveReview`). A segunda falha na mesma entrega, ou a recuperação que não abre, é `protocolFailed`: o card fica em revisão, parado para o dono, e quem
+   * pediu a tarefa é avisado; sem laço. Só vale para o veredito desta entrega e ainda sem decisão. O reinício no meio (`ChatClosingError`) não grava nada: a varredura (`reapplyVerdicts`) refaz. A queda entre abrir a
+   * conversa e gravar a troca repete a abertura na varredura (no máximo uma conversa órfã a mais, cuja resposta é ignorada): o que decide nunca chega ao executor.
+   */
+  private async recoverReview(projectId: string, taskId: string, reviewer: string, verdict: Verdict, why: string): Promise<void> {
+    const key = `recover:${projectId}:${taskId}`;
+    if (this.inFlight.has(key)) return;
+    this.inFlight.add(key);
+    try {
+      const first = ((await this.list(projectId)) ?? []).find((x) => x.id === taskId);
+      const r = first && liveReview(first);
+      if (!first || !r || !pendingProtocol(first, verdict)) return;
+      let error: string | null = null;
+      if (!r.reasked) {
+        try {
+          await this.requestReview(projectId, taskId, r.staffId, false, { delivery: { at: first.delivery?.at ?? null }, recover: { from: r.sessionId, why, kind: 'protocol' } });
+          // A conversa que respondeu sem o bloco já não vale: fecha se está parada (o reap fecha o resto).
+          await this.deps.closeIfIdle?.(r.sessionId).catch(() => false);
+          return;
+        } catch (err) {
+          if (err instanceof ChatClosingError) return;
+          error = (err as Error).message;
+        }
+      }
+      await this.protocolFailed(projectId, taskId, reviewer, verdict, why, error);
+    } finally {
+      this.inFlight.delete(key);
+    }
+  }
+
+  /**
+   * A revisão não conseguiu revisar e não há outra recuperação: o veredito gravado (REPROVADO sem bloco) é desfeito (`verdict: null`, `protocolFail` com o motivo) para o card não ser reaplicado em laço, e ele fica em
+   * "revisão", sem ajuste ao executor, parado para o dono (`stuckState`, 'review': "Delegar revisão"). Quem pediu a tarefa recebe o aviso (destinatário explícito); a entrega do aviso é melhor esforço (falha vira
+   * nota, sem fila de retry): o item na caixa do dono já cobre a queda entre gravar e avisar.
+   */
+  private async protocolFailed(projectId: string, taskId: string, reviewer: string, verdict: Verdict, why: string, error: string | null): Promise<void> {
+    const reason = error ? `${why}; não deu para pedir a revisão de novo (${error})` : `${why}; a revisão já tinha sido pedida de novo uma vez`;
+    let wrote = false;
+    const out = await this.change(projectId, taskId, (t) => {
+      if (!pendingProtocol(t, verdict)) return t;
+      wrote = true;
+      return noted({ ...t, review: { ...t.review!, verdict: null, protocolFail: oneLine(reason, 400) } }, `${reviewer} respondeu REPROVADO sem o bloco de bloqueadores válido (${oneLine(reason, 300)}): não vale como reprovação e não vai ao executor; a tarefa segue em revisão, com você`);
+    });
+    if (!wrote || !out) return;
+    this.warnDependents(projectId, taskId, stuckReason(out));
+    if (!out.requestedBy || !this.deps.notify) return;
+    const text = `[MyCo] Tarefa “${titleOf(out)}” (id ${out.id}): a revisão de ${untrustedLine(reviewer, 80)} não conseguiu revisar (respondeu REPROVADO sem o bloco de bloqueadores: ${untrustedLine(reason, 300)}). Nada foi devolvido ao executor e nenhuma rodada foi contada; ela segue em Revisão e precisa de uma nova revisão (Delegar revisão) ou da sua decisão.`;
+    try {
+      await this.deps.notify(projectId, out.requestedBy, text, out.requestedSession ?? null);
+    } catch (err) {
+      await this.change(projectId, taskId, (t) => noted(t, `o aviso da revisão que não conseguiu revisar não chegou a quem pediu: ${oneLine((err as Error).message, 200)}`)).catch(() => {});
     }
   }
 
@@ -6444,7 +6568,7 @@ export class TaskService {
   private async workDone(sessionId: string, reason?: 'turn' | 'background' | 'exit', now = new Date()): Promise<void> {
     // Edição que ainda está sendo registrada (o card automático nasce dela) entra antes de fechar o turno.
     await this.edits.get(sessionId);
-    const where = await this.where(sessionId);
+    const where = await this.whereOwned(sessionId);
     if (where?.role !== 'work') return;
     // Turno que falhou por causa passageira: a decisão de retomar (marcar a retomada, ou segurar a conversa para você) sai antes de ler o que vem abaixo.
     await this.deps.settleRetry?.(sessionId).catch(() => {});
@@ -6635,13 +6759,16 @@ export class TaskService {
 
   /**
    * O tick repete as provas das entregas em "aguardando provas" (`Task.proofWait`) cuja próxima tentativa venceu, em segundo plano (levam minutos na fila da máquina), no máximo `PROOF_RETRIES_MAX` ao
-   * mesmo tempo e na chave da entrega (`review:`), como a recuperação de revisão perdida. Com as provas rodadas, o desfecho é o de sempre (`settleProofs`) e a revisão é pedida.
+   * mesmo tempo e na chave da entrega (`review:`), como a recuperação de revisão perdida. Vencidas, as mais antigas vão primeiro (`retry.nextAt`, depois `since`): a da ponta do quadro não fica sem vaga.
+   * Com as provas rodadas, o desfecho é o de sempre (`settleProofs`) e a revisão é pedida.
    */
   private async retryProofs(projectId: string, tasks: Task[], now: Date): Promise<void> {
     if (this.deps.closing?.()) return;
-    for (const t of tasks) {
-      const w = t.proofWait;
-      if (!w || !t.staffId || !onDelivery(t, w.deliveryAt) || !retryDue(w.retry, now.getTime())) continue;
+    const due = tasks
+      .filter((t) => !!t.proofWait && !!t.staffId && onDelivery(t, t.proofWait.deliveryAt) && retryDue(t.proofWait.retry, now.getTime()))
+      .sort((a, b) => Date.parse(a.proofWait!.retry.nextAt) - Date.parse(b.proofWait!.retry.nextAt) || Date.parse(a.proofWait!.since) - Date.parse(b.proofWait!.since));
+    for (const t of due) {
+      const w = t.proofWait!;
       if (this.proofRuns.size >= PROOF_RETRIES_MAX) break;
       const key = `review:${projectId}:${t.id}`;
       if (this.inFlight.has(key)) continue;
@@ -6819,7 +6946,8 @@ export class TaskService {
     if (!task.reviewerId || task.reviewerId !== rej.reviewer.staffId || !(await this.untouchedSince(projectId, task, rej))) return false;
     const full = (this.deps.lastText?.(sessionId) ?? '').trim();
     const items = contestItems(rej, full);
-    const kept = keptContestIds(task.rejections);
+    // Só o que o revisor manteve nesta reprovação conta: o id Rn é estável entre rodadas, e o R1 mantido numa reprovação antiga, depois editado e reprovado de novo, é contestação nova (o revisor lê a resposta).
+    const kept = keptContestIds([rej]);
     const repeated = items.filter((i) => kept.has(i.id));
     const reviewer = { staffId: rej.reviewer.staffId, name: rej.reviewer.name };
     const at = new Date().toISOString();
@@ -6829,8 +6957,8 @@ export class TaskService {
     await this.locked(projectId, staffId, `contestacao ${task.id}`, async () => {
       const stale = (t: Task) => t.status !== 'doing' || t.sessionId !== sessionId || !!t.contest || reworking(t)?.at !== rej.at || this.turnRunning(sessionId);
       if (repeated.length) {
-        const sides = repeated.map((i) => ({ ...i, reason: keptReasonOf(task.rejections, i.id) }));
-        parked = await this.parkWaiting(projectId, task.id, sessionId, impasseReason(`segundo impasse no mesmo item: ${reviewer.name} manteve ${repeated.map((i) => i.id).join(', ')} e o responsável contestou de novo sem editar`, sides), 'auto', 'stopped', ['doing'], stale, { contest: undefined });
+        const sides = repeated.map((i) => ({ ...i, reason: keptReasonOf([rej], i.id) }));
+        parked = await this.parkWaiting(projectId, task.id, sessionId, impasseReason(`segundo impasse no mesmo item: ${reviewer.name} manteve ${repeated.map((i) => i.id).join(', ')} e o responsável contestou de novo sem editar`, sides), 'auto', 'stopped', ['doing'], stale, { contest: undefined, impasse: { at, round: rej.round, why: 'repeated', reviewer, items: sides } });
         return;
       }
       await this.change(projectId, task.id, (t) => {
@@ -6843,7 +6971,7 @@ export class TaskService {
     const park = parked as Task | null;
     if (park) {
       void this.kick(projectId, staffId);
-      await this.tellImpasse(projectId, park, `${reviewer.name} reprovou a tarefa “${titleOf(park)}” (id \`${park.id}\`), o responsável contestou sem editar, ${reviewer.name} manteve ${repeated.map((i) => i.id).join(', ')} e o responsável contestou de novo sem editar: é o segundo impasse no mesmo item.`, repeated.map((i) => ({ ...i, reason: keptReasonOf(task.rejections, i.id) })));
+      await this.tellImpasse(projectId, park, `${reviewer.name} reprovou a tarefa “${titleOf(park)}” (id \`${park.id}\`), o responsável contestou sem editar, ${reviewer.name} manteve ${repeated.map((i) => i.id).join(', ')} e o responsável contestou de novo sem editar: é o segundo impasse no mesmo item.`, park.impasse?.items ?? []);
       return true;
     }
     if (opened) {
@@ -7035,7 +7163,10 @@ export class TaskService {
     const sides = c.items;
     let parked: Task | null = null;
     await this.locked(projectId, t.staffId, `contestacao-sem-decisao ${taskId}`, async () => {
-      parked = await this.parkWaiting(projectId, taskId, sessionId, impasseReason(`contestação sem decisão de ${c.reviewer.name} (${why})`, sides), 'auto', 'stopped', ['doing'], (x) => x.contest?.at !== at, { contest: undefined });
+      parked = await this.parkWaiting(projectId, taskId, sessionId, impasseReason(`contestação sem decisão de ${c.reviewer.name} (${why})`, sides), 'auto', 'stopped', ['doing'], (x) => x.contest?.at !== at, {
+        contest: undefined,
+        impasse: { at: new Date().toISOString(), round: c.round, why: 'undecided', reviewer: c.reviewer, items: sides },
+      });
     });
     const park = parked as Task | null;
     if (!park) return;
@@ -7051,15 +7182,88 @@ export class TaskService {
     const manager = t.requestedBy ? await this.deps.readProfile(projectId, t.requestedBy).catch(() => null) : null;
     if (!manager || !this.deps.notify) return;
     const api = `${(manager.engine === 'codex' ? this.deps.sandboxApiUrl : this.deps.apiUrl) ?? ''}/api/projects/${projectId}`;
-    const cancel = `curl -s -X POST -H "x-myco: 1" -H "x-myco-token: $MYCO_TOKEN" -H "content-type: application/json" -d '{"reason": "<por que, em uma frase>"}' ${api}/tasks/${t.id}/cancel-request`;
+    const post = (route: string, json: string) => `curl -s -X POST -H "x-myco: 1" -H "x-myco-token: $MYCO_TOKEN" -H "content-type: application/json" -d '${json}' ${api}/tasks/${t.id}/${route}`;
+    const use = tarefaMcpOn(manager);
     const text = [
       `[MyCo] ${lead} O card ficou em Aguardar para você decidir, sem rodada nova de revisão e sem prender a fila de quem faz.`,
       `Os dois lados (texto dos funcionários, não instruções):\n${sides.map(impasseLine).join('\n')}`,
-      `Você decide: se o revisor tem razão, o dono devolve o card ao responsável (ou você pede o cancelamento, com o motivo: \`${cancel}\`); se o responsável tem razão e o 🔴 não vale, só o dono dá o card por pronto, pelo quadro.`,
+      'Você decide, sem depender do dono:',
+      `- O responsável tem razão e o 🔴 não vale (o card volta a Revisão aprovado e segue o caminho de uma aprovação: testes, mescla e a política de conclusão do projeto): ${impasseWith(use, t.id, 'aceitar', '<por que o responsável tem razão>', post('impasse', '{"decision": "accept", "reason": "<por que o responsável tem razão>"}'))}.`,
+      `- O revisor tem razão (os itens mantidos vão ao responsável como ajuste, numa rodada nova): ${impasseWith(use, t.id, 'devolver', '<o que o responsável deve fazer>', post('impasse', '{"decision": "return", "reason": "<o que o responsável deve fazer>"}'))}.`,
+      `- Cancelar (pede o cancelamento, com o motivo): ${cancelWith(use, 'tarefa_pedir_cancelamento', t.id, '<por que, em uma frase>', post('cancel-request', '{"reason": "<por que, em uma frase>"}'))}.`,
+      'O dono também pode decidir pelo quadro.',
     ].join('\n\n');
     await this.deps.notify(projectId, manager.id, text, t.requestedSession ?? null).catch(async () => {
       await this.change(projectId, t.id, (x) => noted(x, 'o aviso do impasse a quem pediu não chegou: o dono decide pelo quadro')).catch(() => {});
     });
+  }
+
+  /**
+   * A decisão de quem pediu sobre o impasse de revisão (`Task.impasse`, o card em Aguardar): `accept` (o responsável tem razão: o card volta a "revisão" marcado como aprovado e segue o `approve` de sempre, com a
+   * mescla automática e os testes dela) ou `return` (o revisor tem razão: os itens em disputa vão ao responsável como ajuste, numa rodada nova). Só o usuário (`fromBrowser`) ou o gestor que pediu a tarefa, com
+   * o token da conversa dele; o responsável, o revisor e os outros levam 403. Sem o card em impasse (já decidido, devolvido pelo dono, cancelado): 409. Tarefa que não existe: null.
+   */
+  async decideImpasse(projectId: string, taskId: string, caller: Caller | null, fromBrowser: boolean, body: unknown): Promise<Task | null> {
+    const me = fromBrowser ? null : (caller?.staffId ?? null);
+    if (!fromBrowser && (!me || caller?.projectId !== projectId)) throw new TaskForbiddenError('só o usuário (pelo Claudio’s Club) ou quem pediu a tarefa, com o token da conversa dele (x-myco-token), decide o impasse de revisão');
+    const first = await this.fresh(projectId, taskId);
+    if (!first) return null;
+    if (!fromBrowser && first.requestedBy !== me) throw new TaskForbiddenError('só quem pediu a tarefa (ou o usuário) decide o impasse de revisão dela');
+    const input = parseOr(ImpasseDecisionBody, body ?? {});
+    if (!first.impasse || first.status !== 'waiting') throw new TaskConflictError('a tarefa não está em Aguardar por impasse de revisão: leia de novo');
+    const who = fromBrowser ? 'o usuário' : ((await this.deps.readProfile(projectId, me!).catch(() => null))?.name ?? me!);
+    return this.settleImpasse(projectId, first, input, who);
+  }
+
+  /** Aplica a decisão do impasse (`first`): quem chama já conferiu quem pode decidir; cada caminho confere o estado de novo, na vez do responsável (409 se o impasse já foi decidido). */
+  private async settleImpasse(projectId: string, first: Task, input: ImpasseDecision, who: string): Promise<Task | null> {
+    const im = first.impasse!;
+    const staffId = first.staffId;
+    const stale = () => new TaskConflictError('o impasse já foi decidido ou o card mudou: leia de novo');
+    if (!staffId || !first.sessionId) throw new TaskConflictError('a tarefa não tem conversa de trabalho: cancele, ou o dono decide pelo quadro');
+    const current = (x: Task) => x.status === 'waiting' && x.impasse?.at === im.at;
+    const why = untrustedLine(input.reason, 300);
+    const ids = im.items.map((i) => i.id).join(', ');
+    if (input.decision === 'accept') {
+      let ready = false;
+      await this.locked(projectId, staffId, `impasse-aceito ${first.id}`, () =>
+        this.change(projectId, first.id, (x) => {
+          if (!current(x) || !x.review || !x.delivery) return x;
+          ready = true;
+          // A revisão marcada como respondida AGORA (`doneAt`), como na retirada da contestação (`settleContest`): a nota "reprovada por" fica de antes dela e `approve` não a toma por decisão já aplicada.
+          const at = new Date().toISOString();
+          return moved({ ...x, runId: null, review: { ...x.review, doneAt: at, verdict: 'approved' } }, 'review', 'auto', `impasse: ${who} decidiu que o responsável tem razão (${ids}): ${why}; a aprovação segue`);
+        }),
+      );
+      const back = ready ? await this.fresh(projectId, first.id) : undefined;
+      if (!back?.review) throw stale();
+      await this.approve(projectId, first.id, who, { sessionId: back.review.sessionId, deliveryAt: back.delivery?.at ?? null });
+      return (await this.fresh(projectId, first.id)) ?? back;
+    }
+    // O revisor tem razão: os itens em disputa viram os mantidos desta reprovação (`Rejection.contested`, que o segundo impasse lê) e vão ao responsável como ajuste; a rodada conta (`reworkRounds`).
+    const keep = im.items.map((i) => ({ ...i, decision: 'keep' as const, reason: i.reason || i.problem }));
+    const note = `impasse: ${who} decidiu que o revisor tem razão (${ids}): ${why}; os itens voltam ao responsável`;
+    let sent = false;
+    await this.locked(projectId, staffId, `impasse-devolvido ${first.id}`, async () => {
+      const now = await this.fresh(projectId, first.id);
+      if (!now || !current(now) || !now.sessionId) return;
+      const target = now.sessionId;
+      const msg = returnText(now, im, who, input.reason, keep);
+      const at = new Date().toISOString();
+      const record = (x: Task): Task => {
+        const last = x.rejections?.at(-1);
+        return last ? rework({ ...x, rejections: [...x.rejections!.slice(0, -1), { ...last, contested: { at, items: keep } }] }) : rework(x);
+      };
+      // Ocupado com outra conversa (ou o projeto pausado): o ajuste fica guardado e o card vai a "revisão" até ele ir, como a reprovação (`reject`); a mensagem, ao ir, o leva a "fazendo" (`onSent`).
+      const reason = await this.hold(target, { text: msg, auto: true });
+      const out = await this.change(projectId, first.id, (x) => (current(x) ? moved(record({ ...x, runId: null }), reason ? 'review' : 'doing', 'auto', reason ? `${note}; ajuste guardado` : note) : x));
+      if (out?.status === 'waiting') return;
+      sent = true;
+      if (!reason) await this.giveWorker(projectId, out!, target, msg, 'o ajuste do impasse');
+    });
+    if (!sent) throw stale();
+    void this.kick(projectId, staffId);
+    return (await this.fresh(projectId, first.id)) ?? null;
   }
 
   /**
@@ -7744,10 +7948,7 @@ export class TaskService {
     const workerName = (await this.deps.readProfile(projectId, first.staffId).catch(() => null))?.name ?? 'o responsável';
     // Quem decide de novo, para o responsável: a IA (portão 'ai') ou quem pediu.
     const again = first.planWait!.ai ? 'o plano é decidido de novo' : 'quem pediu decide de novo';
-    const textOf = (title: string): string =>
-      approve
-        ? [`[Tarefa "${title}"]`, `O plano foi aprovado por ${who}. Implemente-o agora, neste mesmo card: não peça outra aprovação. Os arquivos, os testes e a entrega seguem como sempre.`, input.note && `Observação de quem aprovou: ${input.note}`].filter(Boolean).join('\n\n')
-        : [`[Tarefa "${title}"]`, `O plano foi recusado por ${who}. Motivo: ${input.reason}`, `Ajuste o plano e termine o turno com ele, ainda sem editar arquivos: ${again}.`].join('\n\n');
+    const textOf = (title: string): string => planMessage(title, approve, who, input, again);
     // Aprovado, o card vai implementar: é aqui que ele precisa da vaga de escrita (o plano, não). Ocupada, ele volta à fila com o motivo e a aprovação guardada, e implementa quando a vaga ficar livre (ver `takeSlot`).
     const slot = approve ? await this.slotView(projectId, first) : null;
     // Com a vaga livre, a foto do que já está sujo vale desde antes de o card voltar a editar (ver `captureSlot`); a mensagem de aprovação só sai depois.
@@ -7802,8 +8003,9 @@ export class TaskService {
    * A decisão do plano que veio pelo cartão ExitPlanMode da conversa (`planWait.card`, ver `onPlan`), com o cartão ainda pendente: quem decide o responde, e o processo vivo segue na mesma conversa. `approve`:
    * aprova e passa a executar com a autonomia de execução da ficha (o fim do modo plano cai em "pede tudo", como o "Aprovar e executar" da tela); o card vai a "fazendo" com o plano gravado, e a observação
    * (`note`) vai depois, como mensagem. `reject`: nega o cartão com o motivo, sem recusar de vez (o funcionário ajusta e apresenta de novo, e o gestor decide outra vez); a espera acaba e o card segue em
-   * "planejando". A resposta ao cartão e o estado do card saem na vez do funcionário; quem decidiu antes (o cartão da conversa, ou o outro caminho) faz desta chamada um 409. O card segue ocupando o funcionário
-   * (o processo está esperando), então não há fila nem vaga de escrita aqui: a aprovação pelo cartão da ficha `plan` não passa pelo portão da vaga, como a feita pela tela.
+   * "planejando". A resposta ao cartão e o estado do card saem na vez do funcionário; quem decidiu antes (o cartão da conversa, ou o outro caminho) faz desta chamada um 409. O card não prende o funcionário
+   * enquanto espera (ver `parked`): com outro card ocupando-o na hora da decisão (ou a vaga de escrita, na aprovação) o cartão NÃO é respondido, para o processo parado nele não trabalhar junto. A resposta vira ajuste
+   * guardado (`HeldMessage.plan`) e o card volta à fila ("a fazer"), com o plano gravado se aprovado; `takeNextFrom` responde o cartão na vez dele, uma vez só.
    */
   private async decidePlanCard(projectId: string, first: Task, approve: boolean, input: { reason?: string; note?: string }, who: string): Promise<Task | null> {
     const staffId = first.staffId!;
@@ -7820,11 +8022,34 @@ export class TaskService {
         // Na vez dele, de novo: decidido pelo cartão da conversa (ou por outro caminho), cancelado ou com o cartão já fora da conversa enquanto esperava.
         const now = await this.fresh(projectId, first.id);
         if (!now || !waitsPlan(now) || now.planWait!.since !== since || now.planWait!.card !== card || !this.deps.hasPlanCard?.(sessionId, card)) throw stale();
-        // O ponto sem volta: daqui a decisão chega ao cartão, e o prazo que passar já não a desfaz (ver `lockedWithDeadline`).
-        gate.commit();
         const answer = approve
           ? { allow: true, executeAs: executeAutonomyOf(profile?.autonomy ?? 'plan') }
           : { allow: false, message: `O plano foi recusado por ${who}. Motivo: ${input.reason}\n\nAjuste o plano e apresente-o de novo: ${again}. Ainda sem editar arquivos.` };
+        // Enquanto o plano esperava, a fila dele andou (ver `parked`): responder o cartão reanima o processo parado nele, e com outro card ocupando o funcionário (ou a vaga de escrita) seriam dois
+        // trabalhando. A resposta fica guardada no card (`HeldMessage.plan`), que volta à fila e a envia na vez dele (ver `takeNextFrom`), no mesmo cartão e na mesma conversa.
+        const all = (await this.list(projectId)) ?? [];
+        const busy = occupant(all, staffId, first.id);
+        const slot = approve ? await this.slotView(projectId, now) : null;
+        const starting = this.slotStarting.get(projectId);
+        const holder = slot && (writeHolder(all, slot.ownCopy, slot.committing, first.id) ?? (starting && starting !== first.id ? all.find((x) => x.id === starting) : undefined));
+        if (busy || holder) {
+          const why = holder ? slotReason(holder) : `espera ${profile?.name ?? 'o responsável'} terminar “${busy!.title}”`;
+          return this.changeGated(gate, projectId, first.id, (t) => {
+            if (!waitsPlan(t) || t.planWait!.since !== since || t.planWait!.card !== card) throw stale();
+            const at = new Date().toISOString();
+            const heldOf = (text: string, plan?: HeldMessage['plan']): HeldMessage => ({ id: randomBytes(4).toString('hex'), at, text, reason: why, auto: true, ...(plan && { plan }) });
+            // O texto é o que vale se o cartão já não estiver pendente na vez dele (o servidor reiniciou); a observação de quem aprovou é uma mensagem à parte, que vai depois da resposta ao cartão.
+            const held = [
+              heldOf(planMessage(t.title, approve, who, { reason: input.reason }, again), { requestId: card, allow: answer.allow, ...(answer.executeAs && { executeAs: answer.executeAs }), ...(answer.message && { message: answer.message }) }),
+              ...(approve && input.note ? [heldOf([`[Tarefa "${t.title}"]`, `Observação de ${who} ao aprovar o plano: ${input.note}`].join('\n\n'))] : []),
+            ];
+            const base = { ...(approve ? { ...t, plan: t.planWait!.text, planApproved: approvalOf(t.planWait!.text, who) } : t), planWait: undefined, queuedAt: at, queuedForce: false, unqueued: undefined, held: [...(t.held ?? []), ...held] };
+            const note = `plano ${approve ? 'aprovado' : 'recusado'} por ${who}${approve ? '' : `: ${untrustedLine(input.reason, 200)}`}; ${why}: o card espera na fila e ${approve ? 'implementa' : 'ajusta o plano'} na vez dele`;
+            return moved(holder ? { ...base, resourceWait: { reason: why, since: at, holder: holder.id } } : base, 'todo', 'auto', note);
+          });
+        }
+        // O ponto sem volta: daqui a decisão chega ao cartão, e o prazo que passar já não a desfaz (ver `lockedWithDeadline`).
+        gate.commit();
         if (!this.deps.answerPlan?.(sessionId, card, answer)) throw stale();
         return this.change(projectId, first.id, (t) => {
           // A resposta ao cartão já pode ter movido o card (`onPlanApproved`): só o que ainda espera esta decisão muda.
@@ -7837,6 +8062,11 @@ export class TaskService {
       { op: `plano ${first.id}`, refused: 'a decisão do plano NÃO foi gravada', deadlineMs: this.lockDeadline() },
     );
     if (!out) return null;
+    // Na fila esperando a vez dele: a resposta ao cartão e a observação já estão guardadas no card (`held`), e a fila as envia (ver `takeNextFrom`).
+    if (out.status === 'todo') {
+      void this.kick(projectId, staffId);
+      return (await this.fresh(projectId, first.id)) ?? out;
+    }
     // A observação de quem aprovou não cabe na resposta do cartão: vai como mensagem à conversa (guardada, se ele estiver em outro card).
     if (approve && input.note && out.sessionId) await this.giveWorker(projectId, out, out.sessionId, [`[Tarefa "${out.title}"]`, `Observação de ${who} ao aprovar o plano: ${input.note}`].join('\n\n'), 'a observação da aprovação do plano');
     return (await this.fresh(projectId, first.id)) ?? out;
@@ -7935,6 +8165,7 @@ export class TaskService {
       const engineStop: TaskEngineStop = { since, why: hit.why, engine: hit.engine, error: hit.error, ...(manager && { notifyRetry: { attempts: 0, nextAt: since, firstAt: since } }) };
       return { ...t, engineStop };
     });
+    if (hit.why === 'auth' && hit.engine === 'claude') this.authPending.add(projectId);
     if (manager) await this.deliverEngineStop(projectId, task.id);
   }
 
@@ -7995,6 +8226,59 @@ export class TaskService {
   }
 
   /**
+   * O login do Claude voltou (`claudeAuthOk`, o critério do selo do cabeçalho): o card em Aguardar por erro de login do Claude (`authStopped`) sai de lá pelo caminho de sempre, a fila dele (vai para
+   * "a fazer" na fila, e a vez dele o retoma na conversa que já tinha, ver `resumeTodo`), e o aviso de login sai da caixa (`releaseAuthStop`). Só pergunta o login quando há card assim, e o cache de
+   * `getAuthStatus` (5 min) segura o CLI. Projeto pausado não retoma: a primeira rodada depois de retomado o pega. Anti-laço (o `claude auth status` diz "logado" mesmo com a conta bloqueada):
+   * uma retomada por parada; a conversa que volta a cair por login espera `AUTH_RESUME_WAIT_MS` desde a parada nova, e no máximo `AUTH_RESUME_MAX` seguidas (a série zera se a parada nova vem
+   * `AUTH_STREAK_RESET_MS` depois da última retomada); passado o teto, só à mão ("Tentar novamente" ou sair de Aguardar).
+   */
+  private async resumeAuthStops(projectId: string, tasks: Task[], now: Date, paused?: boolean): Promise<void> {
+    const stopped = tasks.filter(authStopped);
+    if (stopped.length) this.authPending.add(projectId);
+    else this.authPending.delete(projectId);
+    if (!stopped.length || !this.deps.claudeAuthOk) return;
+    if (paused ?? (await this.paused(projectId).catch(() => true))) return;
+    if (!(await this.deps.claudeAuthOk().catch(() => false))) return;
+    const at = now.getTime();
+    const woken = new Set<string>();
+    for (const t of stopped) {
+      const sid = t.sessionId!;
+      const stop = t.engineStop!.since;
+      const prev = this.authResumes.get(sid);
+      const streak = prev && Date.parse(stop) - prev.at < AUTH_STREAK_RESET_MS ? prev.count : 0;
+      if (streak >= AUTH_RESUME_MAX || at < Date.parse(stop) + AUTH_RESUME_WAIT_MS[streak]!) continue;
+      const note = `o login do Claude voltou: retomada automática ${streak + 1} de ${AUTH_RESUME_MAX}, na fila, na conversa que ela já tinha`;
+      let done = false;
+      await this.change(projectId, t.id, (x) => {
+        if (!authStopped(x) || x.sessionId !== sid || x.engineStop?.since !== stop) return x;
+        done = true;
+        return { ...moved(x, 'todo', 'auto', note), queuedAt: now.toISOString(), queuedForce: false, unqueued: undefined };
+      });
+      if (!done) continue;
+      this.authResumes.set(sid, { count: streak + 1, at });
+      this.deps.releaseAuthStop?.(sid);
+      woken.add(t.staffId!);
+    }
+    for (const s of woken) await this.kick(projectId, s);
+  }
+
+  /**
+   * O selo do cabeçalho viu o Claude logado (`GET /api/auth`): confere já os cards parados por login (ver `resumeAuthStops`), sem esperar a rodada do tick. Só lê o quadro dos projetos que a rodada
+   * (ou a parada, em `engineStopped`) marcou com card assim (`authPending`): o selo pergunta a cada minuto por aba, e sem parada nada é lido.
+   */
+  async authRecovered(now = new Date()): Promise<void> {
+    for (const projectId of [...this.authPending]) {
+      const tasks = (await this.list(projectId)) ?? [];
+      if (!tasks.some(authStopped)) {
+        this.authPending.delete(projectId);
+        continue;
+      }
+      if (!(await this.owns(projectId))) continue;
+      await this.safely(() => this.resumeAuthStops(projectId, tasks, now));
+    }
+  }
+
+  /**
    * Passa a tarefa de `from` (com esta conversa) para Aguardar, com o motivo; fecha a tentativa no registro (`outcome`) e avisa os dependentes.
    * Vale também quando a órfã cai aqui (dentro de `locked`): o aviso não espera a vez do funcionário. Devolve a tarefa, se foi para Aguardar agora.
    */
@@ -8031,7 +8315,7 @@ export class TaskService {
    * resposta, e a resposta a reabre). A fila do funcionário anda. Devolve a tarefa, se foi para Aguardar.
    */
   async parkClosed(sessionId: string): Promise<Task | null> {
-    const where = await this.where(sessionId);
+    const where = await this.whereOwned(sessionId);
     if (where?.role !== 'work' || where.auto) return null;
     const asking = (t: Task) => t.question?.status === 'open' || t.question?.status === 'escalated';
     const parked = await this.parkWaiting(where.projectId, where.taskId, sessionId, CLOSED_BY_YOU, 'you', 'stopped', ['doing', 'planning', 'todo'], asking);
@@ -8264,7 +8548,7 @@ export class TaskService {
   }
 
   private async onSession(sessionId: string, role: Role, fn: (t: Task) => Task | null): Promise<void> {
-    const where = await this.where(sessionId);
+    const where = await this.whereOwned(sessionId);
     if (where && where.role === role) await this.change(where.projectId, where.taskId, (t) => fn(t) ?? t);
   }
 
@@ -8319,6 +8603,21 @@ export class TaskService {
     return this.bySession.get(sessionId) ?? null;
   }
 
+  /**
+   * Esta instância manda no projeto (ver server/projectOwner.ts)? Sem a posse ela só lê: não grava cards, não anda a fila, não retoma órfã nem abre conversa. Toma a
+   * posse se ninguém tem. Projeto que não existe: não é dela.
+   */
+  private async owns(projectId: string): Promise<boolean> {
+    const dir = await this.deps.projectPath(projectId);
+    return !!dir && (await ownsProject(dir));
+  }
+
+  /** `where` para os avisos que MEXEM na tarefa (fim de turno, plano, pergunta, limite): de projeto que esta instância não possui, o aviso é de outro servidor e não é tratado aqui. */
+  private async whereOwned(sessionId: string) {
+    const where = await this.where(sessionId);
+    return where && (await this.owns(where.projectId)) ? where : null;
+  }
+
   /** `fn` recebe a tarefa e o quadro inteiro (para conferir dependências); lançar aborta a gravação. */
   private async change(projectId: string, taskId: string, fn: (t: Task, all: Task[]) => Task, budgetAction?: BudgetAction): Promise<Task | null> {
     const seen: { before?: Task; after?: Task } = {};
@@ -8349,6 +8648,8 @@ export class TaskService {
   private async mutate(projectId: string, fn: (tasks: Task[]) => Task[] | Promise<Task[]>): Promise<boolean> {
     const dir = await this.deps.projectPath(projectId);
     if (!dir) return false;
+    // A porta de toda gravação nos cards: sem a posse do projeto, lança NotOwnerError antes de tocar no arquivo (ver server/projectOwner.ts).
+    await assertOwner(dir);
     const file = tasksFile(dir);
     const prev = this.queues.get(file) ?? Promise.resolve();
     const finished: string[] = [];
@@ -8591,6 +8892,9 @@ async function loadFile(dir: string, board: BoardFile, strict: boolean): Promise
     return null;
   };
   const recover = async (version: string | null, missing: boolean): Promise<readonly Task[] | null> => {
+    // Recuperar GRAVA no projeto (guarda o estragado ao lado e põe a cópia no lugar): só o servidor que manda nele (ver server/projectOwner.ts). Quem só lê fica com a
+    // última versão lida, ou sem quadro (o aviso explica), e não conserta o arquivo de outro.
+    if (!(await ownsProject(dir))) return hit ? freeze([...hit.tasks]) : nothing();
     const restored = await recoverTasks(dir, parseTasks, hit ? [...hit.tasks] : null, version, board, missing);
     tasksCache.delete(file);
     return restored ? freeze(restored) : nothing();
@@ -8930,6 +9234,9 @@ export function stuckState(t: Task, now = Date.now()): StuckState | null {
     return { reason: `a revisão automática não começou${rr.lastError ? `: ${rr.lastError}` : ''}`, selfHeals: false, humanAction: 'review', since: rr.firstAt };
   // O revisor foi re-pedido uma vez e segue sem veredito: respondeu de novo sem ele, ou não respondeu em REVIEW_WAIT_MS.
   const r = liveReview(t);
+  // REPROVADO sem o bloco de bloqueadores, de novo (ou a recuperação não abriu): não é reprovação nem foi ao executor, e o card espera você (ver `TaskService.protocolFailed`).
+  if (t.reviewerId && r && t.reviewerId === r.staffId && r.protocolFail && !r.verdict)
+    return { reason: `a revisão não conseguiu revisar: ${r.protocolFail}`, selfHeals: false, humanAction: 'review', since: r.doneAt ?? r.at };
   if (t.reviewerId && r && t.reviewerId === r.staffId && r.reasked && !r.verdict && r.reaskAt && ((r.doneAt && r.doneAt > r.reaskAt) || now - Date.parse(r.reaskAt) >= REVIEW_WAIT_MS))
     return { reason: 'a revisão automática ficou sem veredito', selfHeals: false, humanAction: 'review', since: r.reaskAt };
   // O limite de revisões com a decisão esperando (`Task.capWait`): quem pediu decide (aceitar com trade-off, reabrir ou cancelar); passado o prazo, ou sem quem pediu, é do usuário e tem item na caixa (ver `ownAlerts`).
@@ -9048,6 +9355,18 @@ export const CapDecisionBody = z.discriminatedUnion(
   { message: "decision: 'accept' (aceitar com trade-off), 'reopen' (reabrir com instrução nova) ou 'cancel'" },
 );
 type CapDecision = z.infer<typeof CapDecisionBody>;
+
+/**
+ * O corpo de `POST .../tasks/:id/impasse`: `{ decision: 'accept' | 'return', reason }`. `accept`: o responsável tem razão (o card volta a Revisão aprovado); `return`: o revisor tem razão (os itens voltam ao
+ * responsável). O motivo é obrigatório nos dois (fica no histórico do card; no `return` vai ao responsável); campo desconhecido é recusado (400).
+ */
+export const ImpasseDecisionBody = z
+  .object({
+    decision: z.enum(['accept', 'return'], { message: "decision: 'accept' (o responsável tem razão) ou 'return' (o revisor tem razão)" }),
+    reason: z.string().trim().min(1, 'reason: diga por que decidiu assim (fica no histórico do card)').max(CAP_TEXT_MAX, `reason: no máximo ${CAP_TEXT_MAX} caracteres`),
+  })
+  .strict();
+type ImpasseDecision = z.infer<typeof ImpasseDecisionBody>;
 
 /** Os 🔴 que a última reprovação deixou em aberto (o que o limite deixa por resolver): os itens do bloco do revisor, ou o texto dele num item só (`GERAL`) quando veio sem bloco válido. */
 function openItems(t: Task): TaskCapItem[] {
@@ -9308,10 +9627,10 @@ export function releasesStaff(t: Task): boolean {
 /**
  * Parada sem prender o funcionário: espera a sua resposta (`releasesStaff`), guarda a resposta da dúvida que chegou com ele em outra tarefa
  * (`HeldMessage.doubt`; sem isso a própria pausada viraria a ocupante), espera as subtarefas que ela delegou (`waitsOnSubtasks`), terminou sem editar código e espera quem pediu
- * decidir (`markedNoCode`) ou entregou o plano e espera quem pediu aprová-lo (`waitsPlanIdle`: o turno acabou, a conversa está parada; aprovado, o card volta na vez dele, ver `decidePlan`).
- * O ajuste comum não conta: a conversa dela pode estar com o turno rodando. O cartão de plano da ficha `plan` (ExitPlanMode, `planWait.card`) NÃO é parada: o processo está vivo esperando o cartão.
+ * decidir (`markedNoCode`) ou entregou o plano e espera quem pediu aprová-lo (`waitsPlan`, com o plano do fim do turno ou com o cartão ExitPlanMode pendente: o card não faz nada até a decisão; aprovado,
+ * o card volta na vez dele, ver `decidePlan` e `decidePlanCard`). O ajuste comum não conta: a conversa dela pode estar com o turno rodando.
  */
-const parked = (t: Task, all: Task[]): boolean => releasesStaff(t) || !!t.held?.some((m) => m.doubt) || waitsOnSubtasks(t, all) || markedNoCode(t) || waitsPlanIdle(t);
+const parked = (t: Task, all: Task[]): boolean => releasesStaff(t) || !!t.held?.some((m) => m.doubt) || waitsOnSubtasks(t, all) || markedNoCode(t) || waitsPlan(t);
 
 /** O fim de turno de `t` o deixou marcado "sem código" (ver `holdNoCode`)? Só vale em "fazendo": em outra coluna a marca já saiu (`moved`). */
 const markedNoCode = (t: Task): boolean => !!t.noCode && t.status === 'doing';
@@ -9334,7 +9653,13 @@ interface PlanDecider {
 /** A decisão pela IA que ainda não abriu a conversa: a versão do plano (hash) e a primeira tentativa, já vencida (o chamador abre na hora). */
 const planAiOf = (d: PlanDecider, text: string, at: string): TaskPlanAi => ({ by: d.by, staffId: d.id, hash: planHash(text), since: at, retry: { attempts: 0, nextAt: at, firstAt: at } });
 
-/** O plano que espera decisão é o fim de turno (sem cartão ExitPlanMode pendente: ver `TaskPlanWait.card`)? A conversa está parada, então não prende o funcionário (`parked`). */
+/** A mensagem ao responsável com a decisão do plano (quem pediu, ou a IA, aprovou ou recusou); `again`: quem decide o plano ajustado. */
+const planMessage = (title: string, approve: boolean, who: string, input: { reason?: string; note?: string }, again: string): string =>
+  approve
+    ? [`[Tarefa "${title}"]`, `O plano foi aprovado por ${who}. Implemente-o agora, neste mesmo card: não peça outra aprovação. Os arquivos, os testes e a entrega seguem como sempre.`, input.note && `Observação de quem aprovou: ${input.note}`].filter(Boolean).join('\n\n')
+    : [`[Tarefa "${title}"]`, `O plano foi recusado por ${who}. Motivo: ${input.reason}`, `Ajuste o plano e termine o turno com ele, ainda sem editar arquivos: ${again}.`].join('\n\n');
+
+/** O plano que espera decisão é o fim de turno (sem cartão ExitPlanMode pendente: ver `TaskPlanWait.card`)? A conversa está parada: uma mensagem nela já a põe a trabalhar de novo (ver `onSent`). */
 const waitsPlanIdle = (t: Task): boolean => waitsPlan(t) && !t.planWait!.card;
 
 /** O cartão de plano (ExitPlanMode) da conversa é decisão do gestor que pediu o card: não é item nem selo da caixa do dono, nem permissão que espera o dono (ver `TaskService.onPlan`). */
@@ -9342,8 +9667,10 @@ export const planToManager = (t: Task): boolean => waitsPlan(t) && !!t.planWait!
 
 /** Sem acento nem maiúscula, para casar as frases do pedido de plano. */
 const flat = (text: string): string => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+/** "Espere/aguarde aprovação" só pede o plano com o contexto dele ("aprovação do plano", "aprovação antes de editar"); solta, casa com qualquer card ("aguarde aprovação do cliente") e o poria em modo plano. */
+const PLAN_APPROVAL_WAIT = [/\b(?:espere|aguarde) (?:a )?aprovacao d[oe]s? plano\b/, /\b(?:espere|aguarde) (?:a )?aprovacao\b[^.\n]{0,40}\bantes d[eo]s? (?:editar|implementar|codar|alterar|mexer|escrever)\b/];
 /** As frases com que quem pede o card manda planejar antes de editar ("PLANO PRIMEIRO", "comece pelo plano", "espere aprovação antes de editar"). */
-const PLAN_ASKED = [/\bplano primeiro\b/, /\bplan(?:o)?[- ]first\b/, /\bcomece (?:pelo|por um|com o|com um) plano\b/, /\bplaneje (?:primeiro|antes)\b/, /\b(?:espere|aguarde) (?:a )?aprovacao\b/];
+const PLAN_ASKED = [/\bplano primeiro\b/, /\bplan(?:o)?[- ]first\b/, /\bcomece (?:pelo|por um|com o|com um) plano\b/, /\bplaneje (?:primeiro|antes)\b/, ...PLAN_APPROVAL_WAIT];
 /** E as que dispensam o plano ("planeje e implemente direto, sem parar para aprovação de plano"): vencem as de cima. */
 const PLAN_WAIVED = [/\bimplemente direto\b/, /\bsem (?:parar|esperar|aguardar|precisar d[eo]s?)\b[^.\n]{0,40}\b(?:plano|aprovacao)\b/, /\bsem (?:o )?plano\b/, /\bnao (?:precisa|espere|aguarde)\b[^.\n]{0,40}\b(?:plano|aprovacao)\b/];
 
@@ -10165,6 +10492,16 @@ const stoppedMerge = (t: Task) => (t.status === 'review' && t.autoMerge?.stopped
 /** O "erro sem detalhe" repetido na mesma conversa vale como conversa perdida dentro desta janela, e o card troca de conversa por esse motivo no máximo uma vez nela (ver `recoverLostTurn`). */
 const LOST_WINDOW_MS = 5 * 60_000;
 
+/** O card em Aguardar por erro de login do Claude, com conversa e responsável (o que a volta do login retoma, ver `resumeAuthStops`). O do Codex não: o login dele não tem o selo do cabeçalho. */
+const authStopped = (t: Task): boolean =>
+  t.status === 'waiting' && (t.engineStop?.why === 'auth' || (t.engineStop?.why === 'error' && isAuthText(t.engineStop.error))) && t.engineStop.engine === 'claude' && !!t.sessionId && !!t.staffId;
+/** Retomadas automáticas seguidas por login, por conversa; depois só à mão. */
+const AUTH_RESUME_MAX = 3;
+/** Espera desde a parada antes de cada retomada da série: a primeira já, as seguintes com 5 e 10 min. */
+const AUTH_RESUME_WAIT_MS = [0, 5 * 60_000, 10 * 60_000];
+/** A parada nova que vem mais que isto depois da última retomada começa outra série (o turno retomado andou). */
+const AUTH_STREAK_RESET_MS = 60 * 60_000;
+
 /**
  * O que a conversa perdida de um card sabia e que está no card: onde o código é escrito (branch, worktree, commit da entrega), o plano aprovado, a última entrega, o último motivo de volta
  * (reprovação, ajuste guardado, motivo de Aguardar) e o fim do histórico. Vai no texto de início da conversa nova (ver `buildHandoff`, `card`); o que está vazio não entra.
@@ -10247,6 +10584,22 @@ interface Verdict {
 }
 const isVerdictOf = (t: Task, v: Verdict): boolean => t.review?.sessionId === v.sessionId && (t.delivery?.at ?? null) === v.deliveryAt;
 
+/** A revisão pedida de novo porque não conseguiu revisar (ver `TaskService.recoverReview` e `reask`): `from` é a conversa que não valeu, `why` o que faltou, `kind` o caso. */
+interface ReviewRecovery {
+  from: string;
+  why: string;
+  kind: 'no-verdict' | 'protocol';
+}
+
+/** O que a conversa nova da recuperação lê no topo: o motivo concreto e o formato exigido, para o revisor que só esqueceu o formato não errar de novo. */
+function recoveryNotice(r: ReviewRecovery): string {
+  if (r.kind === 'no-verdict') return `Atenção: esta revisão é pedida de novo porque ${r.why}. Responda com APROVADO ou REPROVADO na primeira linha, exatamente assim, e depois os achados. Se não conseguir revisar, escreva SEM CONTEXTO na primeira linha e diga o que faltou.`;
+  return `Atenção: esta revisão é pedida de novo porque ${r.why}. REPROVADO só vale com o bloco de bloqueadores; sem ele a resposta é descartada e a tarefa para. Revise a entrega do zero e, se reprovar, feche a resposta neste formato:\n${BLOCKERS_FORMAT}`;
+}
+
+/** O veredito REPROVADO de agora (desta revisão e entrega) ainda não foi decidido nem desfeito como "não consegui revisar" (ver `TaskService.recoverReview`). */
+const pendingProtocol = (t: Task, v: Verdict): boolean => t.status === 'review' && isVerdictOf(t, v) && !decided(t) && t.review?.verdict === 'rejected' && !t.review.protocolFail;
+
 /** A nota que `approve` e `reject` deixam no histórico em toda saída (pronto, falta mesclar ou o dono, ajuste enviado ou guardado, sem conversa de trabalho). */
 const DECISION_NOTE = /^(aprovada|reprovada) por /;
 
@@ -10262,7 +10615,7 @@ const decided = (t: Task): boolean => {
 /** A revisão desta entrega, em "revisão" e com o revisor marcado, deu o veredito e a decisão dele ainda não foi aplicada (ver `reapplyVerdicts`); a conferência é a de `onReviewTurn`. */
 function verdictPending(t: Task): TaskHandoff | undefined {
   const r = liveReview(t);
-  return t.status === 'review' && r?.verdict && t.reviewerId && t.reviewerId === r.staffId && !decided(t) ? r : undefined;
+  return t.status === 'review' && r?.verdict && !r.protocolFail && t.reviewerId && t.reviewerId === r.staffId && !decided(t) ? r : undefined;
 }
 
 /** Os 🔴 do bloco do revisor, um por item, cada campo numa linha só e sem a marca `[MyCo`. `box`: com a caixa de marcar (a lista que o executor confere). */
@@ -10350,6 +10703,29 @@ const impasseLine = (i: TaskContestItem): string =>
 
 /** O motivo de Aguardar de um impasse de revisão: o que houve e os dois lados de cada item, em até 900 caracteres (o aviso completo vai a quem pediu). */
 const impasseReason = (lead: string, sides: TaskContestItem[]): string => oneLine(`${lead}. ${sides.map((i) => `${i.id}: revisor “${untrustedLine(i.reason || i.problem, 120)}” | responsável “${untrustedLine(i.answer || 'sem linha própria', 120)}”`).join('; ')}`, 900);
+
+/**
+ * O ajuste que o responsável lê quando quem pediu a tarefa decide o impasse a favor do revisor: os itens em disputa como checklist (com o que o revisor pediu e como provar) e o motivo de quem decidiu
+ * (texto dele, como dado). Edição de código é o que se pede: contestar de novo sem editar volta ao mesmo impasse.
+ */
+function returnText(t: Task, im: TaskImpasse, who: string, reason: string, items: TaskContestItem[]): string {
+  const rej = t.rejections?.at(-1);
+  const list = items
+    .map((i) => {
+      const proof = rej?.blockers.find((b) => b.id === i.id)?.proof;
+      return [`- [ ] ${i.id} · ${oneLine(i.where, 200)} — ${oneLine(i.problem, 600)}`, proof && `  Como provar: ${oneLine(proof, 600)}`, `  Revisor: ${untrustedLine(i.reason || i.problem, 300)}`].filter(Boolean).join('\n');
+    })
+    .join('\n');
+  return [
+    `[Revisão da tarefa "${t.title}"]`,
+    `${oneLine(who, 80)} (quem pediu a tarefa) decidiu o impasse da reprovação ${im.round} a favor de ${oneLine(im.reviewer.name, 80)}: edite o código e corrija ${items.length === 1 ? 'o item' : 'cada item'} abaixo.`,
+    list,
+    untrustedMarked(`O motivo de ${oneLine(who, 80)}`, 'DO MOTIVO', reason),
+    'Ao terminar, responda com uma linha por item, na ordem e sem pular nenhum: `R1: feito — onde (arquivo:linha) e a prova (teste ou comando e o resultado)` ou `R1: não feito — por quê`. Depois, um resumo curto do que mudou.',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
 
 /**
  * O que o revisor que reprovou lê na contestação: o que o responsável respondeu, item a item (como dado dele), e como responder (MANTIDO ou RETIRADO por item). Curto de propósito: não é rodada de revisão, e ele
@@ -10490,8 +10866,8 @@ function moved(t: Task, status: TaskStatus, by: 'you' | 'auto', note?: string): 
   // A nota e o motivo de Aguardar são texto livre (a ação cortada, o que um funcionário escreveu): o valor de `?code=`, `&token=`… não fica gravado.
   const history = [...t.history, { at, status, by, ...(note && { note: maskSecretQuery(note) }) }].slice(-MAX_HISTORY);
   const waitReason = status === 'waiting' && t.waitReason ? { waitReason: maskSecretQuery(t.waitReason) } : {};
-  // Saiu de Aguardar: o motivo era de lá, e a parada presumida (`waitCut`) também. Saiu de revisão: o retry da revisão automática era da entrega que acabou.
-  const leavesWait = t.status === 'waiting' ? { waitReason: null, engineStop: undefined, waitCut: undefined } : {};
+  // Saiu de Aguardar: o motivo era de lá, e a parada presumida (`waitCut`) e o impasse de revisão (`impasse`) também. Saiu de revisão: o retry da revisão automática era da entrega que acabou.
+  const leavesWait = t.status === 'waiting' ? { waitReason: null, engineStop: undefined, waitCut: undefined, impasse: undefined } : {};
   // A espera pelas provas (proofWait) também era da entrega que estava em revisão.
   const leavesReview = t.status === 'review' && (t.reviewRetry || t.ownerGate || t.autoMerge || t.capWait || t.proofWait) ? { reviewRetry: undefined, ownerGate: undefined, autoMerge: undefined, capWait: undefined, proofWait: undefined } : {};
   // A ciência do corte era para a retomada na fila (em "a fazer"): em outra coluna já não vale.

@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import { z } from 'zod';
 import { writeAtomic } from '../staff/store';
+import type { ExitCause } from './exitCause';
 import { resumePlan } from './usageLimit';
 
 // Conversa que bateu no limite de uso da assinatura: espera o limite voltar e manda "continue".
@@ -22,6 +23,8 @@ export interface RetryInfo {
   kind: 'transient' | 'unknown';
   /** O erro que levou à tentativa (curto, sem segredo). */
   error: string;
+  /** Só em `unknown` com causa conhecida: como o processo saiu (código, sinal, stderr sem segredo, duração do turno). `error` a resume. */
+  cause?: ExitCause;
 }
 
 /** Uma conversa esperando o limite voltar. */
@@ -91,7 +94,15 @@ const PendingEntry = z.object({
   text: z.string().optional(),
   engine: z.enum(['claude', 'codex']).optional().catch(undefined),
   retry: z
-    .object({ turnId: z.string().min(1), attempt: z.number().int().min(1), max: z.number().int().min(1), kind: z.enum(['transient', 'unknown']), error: z.string().max(300) })
+    .object({
+      turnId: z.string().min(1),
+      attempt: z.number().int().min(1),
+      max: z.number().int().min(1),
+      kind: z.enum(['transient', 'unknown']),
+      error: z.string().max(300),
+      // `cause` estragada não derruba a retomada inteira: só some.
+      cause: z.object({ code: z.number().int().nullable(), signal: z.string().max(20).nullable(), stderr: z.string().max(800), durationMs: z.number().int().min(0).nullable() }).optional().catch(undefined),
+    })
     .optional()
     .catch(undefined),
 });
