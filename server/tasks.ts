@@ -26,6 +26,7 @@ import { failureBlock } from './testFailures';
 import { failureWeight, generateProofs, proofBaseSha, proofsBlock, unavailableProofs } from './deliveryProofs';
 import { maskSecretQuery } from './chat/secrets';
 import { capReason, presumedStop } from './chat/turnCap';
+import { isAuthText } from './chat/turnRetry';
 import { ChatClosingError } from './chat/manager';
 import type { Caller } from './callers';
 import type { Reservation } from './resourceGate';
@@ -503,6 +504,13 @@ export interface TaskServiceDeps {
   engineStop?: (sessionId: string) => Extract<TurnCapHit, { kind: 'engine' }> | null;
   holdEngine?: (sessionId: string) => void;
   /**
+   * O Claude está logado pela assinatura agora (o mesmo critério do selo do cabeçalho: `loggedIn && subscription`, com o cache de `getAuthStatus`)? Só é perguntado enquanto há card em
+   * Aguardar por erro de login do Claude (ver `resumeAuthStops`). Sem ele, nada retoma sozinho.
+   */
+  claudeAuthOk?: () => Promise<boolean>;
+  /** O card parado por login foi retomado sozinho: o aviso de login da conversa sai da caixa do dono e a parada guardada em memória também (ver ChatManager.releaseAuthStop). */
+  releaseAuthStop?: (sessionId: string) => void;
+  /**
    * Conversa órfã (o servidor caiu no meio do turno): a última ação ficou sem resultado e mexe fora do projeto? Então já fica
    * segura na caixa (ver ChatManager.restartCut) e volta o motivo; a tarefa vai para Aguardar em vez de retomar sozinha.
    */
@@ -723,6 +731,10 @@ export class TaskService {
   private readonly lostSwaps = new Map<string, number>();
   /** Quando cada conversa de trabalho terminou um turno em "erro sem detalhe" (ver `recoverLostTurn`): o segundo, dentro de `LOST_WINDOW_MS`, vale como conversa perdida. Só em memória. */
   private readonly blindStops = new Map<string, number>();
+  /** As retomadas automáticas seguidas por volta do login, por conversa (ver `resumeAuthStops`): quantas e a hora da última. Só em memória (o reinício zera, o teto segue valendo por sessão). */
+  private readonly authResumes = new Map<string, { count: number; at: number }>();
+  /** Projetos com card em Aguardar por erro de login do Claude (ver `authRecovered`): só esses são lidos quando o selo do cabeçalho diz "logado". */
+  private readonly authPending = new Set<string>();
   /** Conversas de revisão com veredito gravado que ainda trabalhavam: fecham quando o turno terminar (ver `closeReview` e `onIdle`). Some no reinício, sem custo (o reap fecha). */
   private readonly closeAfterTurn = new Set<string>();
   /** Última leitura do limite do Codex feita para a fila de início (ver readLimit). */
@@ -3073,6 +3085,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       await this.safely(() => this.chaseCapWaits(projectId, tasks, now));
       await this.safely(() => this.chaseContests(projectId, tasks, now));
       await this.safely(() => this.retryEngineStops(projectId, tasks, now));
+      await this.safely(() => this.resumeAuthStops(projectId, tasks, now, paused));
       await this.safely(() => this.warnPermissions(projectId, tasks, now));
       await this.safely(() => this.retryOverlaps(projectId, tasks, now));
       // A revisão (abrir, refazer a que não começou, cobrar o veredito, recuperar a entrega que ficou sem pedido) roda pausado ou não: ver `autoReview`.
@@ -8312,6 +8325,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const engineStop: TaskEngineStop = { since, why: hit.why, engine: hit.engine, error: hit.error, ...(manager && { notifyRetry: { attempts: 0, nextAt: since, firstAt: since } }) };
       return { ...t, engineStop };
     });
+    if (hit.why === 'auth' && hit.engine === 'claude') this.authPending.add(projectId);
     if (manager) await this.deliverEngineStop(projectId, task.id);
   }
 
@@ -8369,6 +8383,59 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   private async retryEngineStops(projectId: string, tasks: Task[], now: Date): Promise<void> {
     const at = now.getTime();
     for (const t of tasks) if (t.status === 'waiting' && t.engineStop?.notifyRetry && retryDue(t.engineStop.notifyRetry, at)) await this.deliverEngineStop(projectId, t.id).catch(() => {});
+  }
+
+  /**
+   * O login do Claude voltou (`claudeAuthOk`, o critério do selo do cabeçalho): o card em Aguardar por erro de login do Claude (`authStopped`) sai de lá pelo caminho de sempre, a fila dele (vai para
+   * "a fazer" na fila, e a vez dele o retoma na conversa que já tinha, ver `resumeTodo`), e o aviso de login sai da caixa (`releaseAuthStop`). Só pergunta o login quando há card assim, e o cache de
+   * `getAuthStatus` (5 min) segura o CLI. Projeto pausado não retoma: a primeira rodada depois de retomado o pega. Anti-laço (o `claude auth status` diz "logado" mesmo com a conta bloqueada):
+   * uma retomada por parada; a conversa que volta a cair por login espera `AUTH_RESUME_WAIT_MS` desde a parada nova, e no máximo `AUTH_RESUME_MAX` seguidas (a série zera se a parada nova vem
+   * `AUTH_STREAK_RESET_MS` depois da última retomada); passado o teto, só à mão ("Tentar novamente" ou sair de Aguardar).
+   */
+  private async resumeAuthStops(projectId: string, tasks: Task[], now: Date, paused?: boolean): Promise<void> {
+    const stopped = tasks.filter(authStopped);
+    if (stopped.length) this.authPending.add(projectId);
+    else this.authPending.delete(projectId);
+    if (!stopped.length || !this.deps.claudeAuthOk) return;
+    if (paused ?? (await this.paused(projectId).catch(() => true))) return;
+    if (!(await this.deps.claudeAuthOk().catch(() => false))) return;
+    const at = now.getTime();
+    const woken = new Set<string>();
+    for (const t of stopped) {
+      const sid = t.sessionId!;
+      const stop = t.engineStop!.since;
+      const prev = this.authResumes.get(sid);
+      const streak = prev && Date.parse(stop) - prev.at < AUTH_STREAK_RESET_MS ? prev.count : 0;
+      if (streak >= AUTH_RESUME_MAX || at < Date.parse(stop) + AUTH_RESUME_WAIT_MS[streak]!) continue;
+      const note = `o login do Claude voltou: retomada automática ${streak + 1} de ${AUTH_RESUME_MAX}, na fila, na conversa que ela já tinha`;
+      let done = false;
+      await this.change(projectId, t.id, (x) => {
+        if (!authStopped(x) || x.sessionId !== sid || x.engineStop?.since !== stop) return x;
+        done = true;
+        return { ...moved(x, 'todo', 'auto', note), queuedAt: now.toISOString(), queuedForce: false, unqueued: undefined };
+      });
+      if (!done) continue;
+      this.authResumes.set(sid, { count: streak + 1, at });
+      this.deps.releaseAuthStop?.(sid);
+      woken.add(t.staffId!);
+    }
+    for (const s of woken) await this.kick(projectId, s);
+  }
+
+  /**
+   * O selo do cabeçalho viu o Claude logado (`GET /api/auth`): confere já os cards parados por login (ver `resumeAuthStops`), sem esperar a rodada do tick. Só lê o quadro dos projetos que a rodada
+   * (ou a parada, em `engineStopped`) marcou com card assim (`authPending`): o selo pergunta a cada minuto por aba, e sem parada nada é lido.
+   */
+  async authRecovered(now = new Date()): Promise<void> {
+    for (const projectId of [...this.authPending]) {
+      const tasks = (await this.list(projectId)) ?? [];
+      if (!tasks.some(authStopped)) {
+        this.authPending.delete(projectId);
+        continue;
+      }
+      if (!(await this.owns(projectId))) continue;
+      await this.safely(() => this.resumeAuthStops(projectId, tasks, now));
+    }
   }
 
   /**
@@ -10617,6 +10684,16 @@ const stoppedMerge = (t: Task) => (t.status === 'review' && t.autoMerge?.stopped
 
 /** O "erro sem detalhe" repetido na mesma conversa vale como conversa perdida dentro desta janela, e o card troca de conversa por esse motivo no máximo uma vez nela (ver `recoverLostTurn`). */
 const LOST_WINDOW_MS = 5 * 60_000;
+
+/** O card em Aguardar por erro de login do Claude, com conversa e responsável (o que a volta do login retoma, ver `resumeAuthStops`). O do Codex não: o login dele não tem o selo do cabeçalho. */
+const authStopped = (t: Task): boolean =>
+  t.status === 'waiting' && (t.engineStop?.why === 'auth' || (t.engineStop?.why === 'error' && isAuthText(t.engineStop.error))) && t.engineStop.engine === 'claude' && !!t.sessionId && !!t.staffId;
+/** Retomadas automáticas seguidas por login, por conversa; depois só à mão. */
+const AUTH_RESUME_MAX = 3;
+/** Espera desde a parada antes de cada retomada da série: a primeira já, as seguintes com 5 e 10 min. */
+const AUTH_RESUME_WAIT_MS = [0, 5 * 60_000, 10 * 60_000];
+/** A parada nova que vem mais que isto depois da última retomada começa outra série (o turno retomado andou). */
+const AUTH_STREAK_RESET_MS = 60 * 60_000;
 
 /**
  * O que a conversa perdida de um card sabia e que está no card: onde o código é escrito (branch, worktree, commit da entrega), o plano aprovado, a última entrega, o último motivo de volta
