@@ -10,7 +10,7 @@ import { claudeEditedFile, claudeToolCommand, claudeToolFile } from './codeEdits
 import { classifyDenial, denialNotice } from './denial';
 import { claudeDenied, type DeniedInfo } from './denied';
 import { hasCheckpoint, inputText, resultText, stripCheckpoint, toolSummary } from './items';
-import { ASK_TOOL, cleanAnswers, parseQuestions } from './questions';
+import { ASK_TOOL, cleanAnswers, forManager, parseQuestions } from './questions';
 import { PERMISSION_TIMEOUT_LIMIT } from './projectPermissions';
 import { killTree } from './registry';
 import { conversationCommand, conversationScopes, splitScopeMarker } from '../scopeCommand';
@@ -1144,10 +1144,8 @@ export class ChatProcess {
           ...(typeof plan === 'string' && { plan }),
           ...(questions && { questions }),
         });
-        // Só perguntas de escolha vão ao gestor: o formato dele não tem texto livre nem número (ficam com você).
-        if (questions?.every((q) => q.kind === 'choice')) {
-          this.opts.onAsk?.(requestId, questions.map((q) => ({ question: q.question, options: q.options.map((o) => o.label), ...(q.multiSelect && { multiSelect: true }) })));
-        }
+        // Quem ouve (`TaskService.onAsk`) decide pela política de fluxo do projeto para onde vai: pergunta de escolha ao gestor (política padrão); texto livre ou número só com dúvidas 'ai'.
+        if (questions) this.opts.onAsk?.(requestId, questions.map(forManager));
         // O plano da tarefa de um gestor vai a ele (a conversa segue esperando o cartão; quem decide responde por `ChatManager.answer`).
         if (typeof plan === 'string') this.opts.onPlan?.(requestId, plan);
         return;
