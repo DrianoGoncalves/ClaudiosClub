@@ -8829,10 +8829,10 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     return task ? { taskId: task.id, title: task.title } : null;
   }
 
-  /** Conta no card, mesmo se a conversa reabrir entre as negações. O teto reinicia depois da parada. */
-  async countPermissionTimeout(sessionId: string): Promise<boolean> {
+  /** Conta no card, mesmo se a conversa reabrir entre as negações. O teto reinicia depois da parada. Null: não é conversa de trabalho de tarefa (o chat conta na sessão). */
+  async countPermissionTimeout(sessionId: string): Promise<boolean | null> {
     const where = await this.where(sessionId);
-    if (where?.role !== 'work' || where.auto) return false;
+    if (where?.role !== 'work' || where.auto) return null;
     let reached = false;
     await this.change(where.projectId, where.taskId, (t) => {
       if (t.sessionId !== sessionId || !['doing', 'todo', 'planning'].includes(t.status)) return t;
