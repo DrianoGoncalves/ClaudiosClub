@@ -958,10 +958,18 @@ export type TaskStatus = (typeof TASK_STATUSES)[number];
 export const isClosed = (t: { status: TaskStatus }): boolean => t.status === 'done' || t.status === 'cancelled';
 
 /**
- * A tarefa cumpre a dependência de quem espera por ela? Só a pronta ('done'): a cancelada fecha sem entrega e CONTINUA bloqueando
- * (o dono decide: liberar, cancelar junto ou seguir esperando; ver `TaskService.resolveCancelledBlocker`).
+ * A tarefa está pronta, mas o código dela ainda não foi juntado ao projeto principal? Ela escreveu numa worktree (`codeAt.where === 'worktree'`, a do funcionário ou a do card) e a junção
+ * não foi gravada (`merged`): o trabalho está só no branch dela. Chegar a 'done' assim é possível (o dono leva o card a "Pronto" à mão, ou a aprovação não achou a worktree). Tarefa feita no
+ * projeto principal, ou anterior a `codeAt`, não entra aqui: não há o que juntar.
  */
-export const satisfiesDependency = (t: { status: TaskStatus }): boolean => t.status === 'done';
+export const awaitsMerge = (t: { status: TaskStatus } & Pick<Task, 'codeAt' | 'merged'>): boolean => t.status === 'done' && t.codeAt?.where === 'worktree' && !t.merged;
+
+/**
+ * A tarefa cumpre a dependência de quem espera por ela? Só a pronta ('done') E, se o código dela vive numa worktree, já juntada ao projeto (`awaitsMerge`): quem começa antes disso
+ * parte de uma base sem o trabalho de que depende. A cancelada fecha sem entrega e CONTINUA bloqueando (o dono decide: liberar, cancelar junto ou seguir esperando; ver
+ * `TaskService.resolveCancelledBlocker`).
+ */
+export const satisfiesDependency = (t: { status: TaskStatus } & Pick<Task, 'codeAt' | 'merged'>): boolean => t.status === 'done' && !awaitsMerge(t);
 
 /**
  * Tarefa de um projeto (`<projeto>/.myco/tasks.json`), entregue a um funcionário. Guarda o que se

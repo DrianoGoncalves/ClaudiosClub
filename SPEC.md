@@ -132,10 +132,10 @@ Ex.: 2026-11-06: toda rota que grava confere o cabeçalho x-myco.
 - 2026-11-25: classificar mensagem por origem (quem enviou), nunca só pelo texto: o que decide o balão (usuário × plataforma) é uma marca posta pelo servidor (`[MyCo]`, `platformTaskText` em `server/chat/items.ts`), e o mesmo texto digitado pelo usuário tem que seguir como dele (teste com os dois casos).
 - 2026-11-27: no Windows, PID não identifica processo: o `ParentProcessId` aponta para o PID do pai mesmo depois que ele morre, e esse PID pode ser reutilizado. Antes de matar um processo achado pela lista (filho, neto, raiz registrada), conferir a data de criação: o filho nasceu depois do pai, e a raiz é a mesma (data igual). Sem a data, não mata.
 
-- 2026-11-25: classificar mensagem por origem (quem enviou), nunca só pelo texto: o que decide o balão (usuário × plataforma) é uma marca posta pelo servidor (`[MyCo]`, `platformTaskText` em `server/chat/items.ts`), e o mesmo texto digitado pelo usuário tem que seguir como dele (teste com os dois casos).
 - 2026-11-27: trava de dono (posse de projeto, `server/projectOwner.ts`) nunca deixa "quem chegar primeiro" registrar o que ainda não tem dono: o ambiente de teste roda o mesmo código e chega antes; só a casa padrão (`~/.myco`) registra, e a prova cobre a ordem teste → principal, não só principal → teste.
 - 2026-11-27: o que a tela diz sobre um estado (servidor reiniciando × parou) sai da mesma fonte (`client/src/serverStatus.ts`) em todo lugar: aviso, erros das ações e modais; teste com o limite vencido, não só o aviso.
 - 2026-11-27: aviso que explica um estado ("por que parou") se prova no fluxo inteiro do usuário: onde nasce, em que tela aparece naquele momento (a subida que o produz é a que redireciona) e quando some (parada de propósito, cópia velha em cache); teste a página rodando (`tests/startPageExit.test.ts`), não só o texto renderizado.
+- 2026-12-07: um fim de turno ou erro que chega por mais de um caminho (vigia, processo, despertador) não se conta por tempo: a janela trata o aviso repetido do mesmo turno como um 2º erro. O erro do motor é objeto novo a cada turno, então a decisão deduplica pelo objeto (`handledStops` em `server/tasks.ts`), e a prova chama o mesmo aviso duas vezes sem turno novo (`tests/lostSession.test.ts`).
 
 ## Desempenho: regras que não podem voltar atrás
 
