@@ -155,7 +155,7 @@ export async function mergeCode(
   projectPath: string,
   place: CodePlace,
   title: string,
-  opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number } = {},
+  opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number; ci?: boolean } = {},
 ): Promise<MergeResult> {
   if (place.where !== 'worktree' || !place.branch) throw new CodeError('só dá para mesclar o trabalho de uma worktree');
   if (place.card) return mergeCard(projectPath, place, title, opts);
@@ -177,7 +177,7 @@ export async function mergeCode(
   // Mescla em andamento no principal (a do dono, na mão): `git merge` recusa, e o `--abort` que segue a uma falha desfaria o trabalho dele.
   if (await mergeInProgress(projectPath)) throw new CodeError(MERGING_MESSAGE, 'main-dirty');
   // Os testes ligados ao que a mescla traz (ver `testScope`); a suíte inteira fica no CI do PR. Grande demais para a máquina, com CI: nada roda aqui (`ci`).
-  const scope = code.test ? await testScope(projectPath, code.files.map((f) => f.path)) : { command: null };
+  const scope = code.test ? await testScope(projectPath, code.files.map((f) => f.path), { ci: opts.ci }) : { command: null };
   const ci = 'ci' in scope ? scope.ci : undefined;
   const test = 'command' in scope ? scope.command : null;
   if (!test && !ci && !opts.skipTests) throw new CodeError('não achei testes neste projeto (npm test, composer test ou phpunit)', 'no-tests');
@@ -378,7 +378,7 @@ async function mergeCard(
   projectPath: string,
   place: CodePlace,
   title: string,
-  opts: { skipTests?: boolean; upTo?: string | null; testTimeoutMs?: number },
+  opts: { skipTests?: boolean; upTo?: string | null; testTimeoutMs?: number; ci?: boolean },
 ): Promise<MergeResult> {
   const branch = place.branch!;
   const end = await validEnd(place, opts.upTo);
@@ -429,7 +429,7 @@ async function mergeCard(
     if (test) {
       // O que o ff leva ao principal, já com ele dentro do card: os testes ligados a isso (ver `testScope`); a suíte inteira fica no CI do PR. Grande demais para a máquina, com CI: nada roda aqui.
       const brought = (await git(place.path, ['diff', '--name-only', '-z', mainHead, 'HEAD']).catch(() => '')).split('\0').filter(Boolean);
-      const scope = await testScope(place.path, brought);
+      const scope = await testScope(place.path, brought, { ci: opts.ci });
       ci = 'ci' in scope ? scope.ci : undefined;
       // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
       tests = 'ci' in scope ? null : await runTests(place.path, scope.command ?? test, opts.testTimeoutMs, 'npm test');
@@ -513,12 +513,13 @@ export const DIRECT_TESTS_MAX = 15;
 
 /**
  * O que a entrega e a mescla testam na máquina: `{ command }` (o de `scopedTestCommand`) ou `{ ci }` (o motivo: nada roda localmente, fica para o CI do GitHub). Fica para o CI só
- * se o projeto tem `.github/workflows/*.yml|yaml` e o comando seria `vitest run` com mais de `DIRECT_TESTS_MAX` testes ou a suíte inteira por configuração mudada, lista longa
- * demais ou teste com nome fora do padrão. O `vitest related` (sem teste direto) segue sem teto. Sem CI, ou com `MYCO_FULL_TESTS=1`: o comando de sempre (SPEC "Desempenho" 9).
+ * se o projeto está marcado para usar o CI do GitHub (`opts.ci`, a marca "Usar o CI do GitHub" do projeto, ver server/githubCiSetting.ts; sem ela nada vai para o CI), tem
+ * `.github/workflows/*.yml|yaml` e o comando seria `vitest run` com mais de `DIRECT_TESTS_MAX` testes ou a suíte inteira por configuração mudada, lista longa
+ * demais ou teste com nome fora do padrão. O `vitest related` (sem teste direto) segue sem teto. Sem a marca, sem workflows, ou com `MYCO_FULL_TESTS=1`: o comando de sempre (SPEC "Desempenho" 9).
  */
-export async function testScope(dir: string, files: readonly string[] | null | undefined): Promise<{ command: string | null } | { ci: string }> {
+export async function testScope(dir: string, files: readonly string[] | null | undefined, opts: { ci?: boolean } = {}): Promise<{ command: string | null } | { ci: string }> {
   const r = await scopedTests(dir, files);
-  if (r.big && (await hasGithubCi(dir))) return { ci: r.big };
+  if (opts.ci && r.big && (await hasGithubCi(dir))) return { ci: r.big };
   return { command: r.command };
 }
 

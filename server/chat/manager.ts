@@ -60,9 +60,11 @@ import { externalBackground, externalCutWithAgents, subagentsDirOf } from './cut
 import { legacyLabel, worseVerdict, type ClassifiedSecret, type SecretHint, type SecretKind, type SecretReason, type SecretSource, type SecretVerdict } from './secrets';
 import { capReason, capText, presumedStop, type TurnCaps } from './turnCap';
 import { gb, idleTaskChats, makeRoom, pickIdleForMemory, stillShort, TASK_CHAT_IDLE_MS, type MemoryReading } from './memoryPressure';
-import type { ConsultStamp, TurnCapHit } from '../../shared/model';
+import type { ConsultStamp, FlowGates, TurnCapHit } from '../../shared/model';
+import { withProjectAllows } from './projectPermissions';
 
 export interface ChatSpawn {
+  readOnly?: boolean;
   sessionId: string;
   cwd: string;
   /** Conversa de consulta de outro projeto (server/consult/): o carimbo de quem perguntou. Ela abre sem token, nega todo pedido de permissão e não conta como trabalho do funcionário. */
@@ -90,6 +92,8 @@ export interface UsageLimitEvent {
 }
 
 export interface ChatManagerOptions {
+  projectPermissions?: (projectId: string) => Promise<FlowGates['permissions']>;
+  countPermissionTimeout?: (sessionId: string) => Promise<boolean>;
   /** ~/.claude/projects */
   transcriptsDir: string;
   /**
@@ -420,8 +424,8 @@ export class ChatManager {
   private readonly requesterRedirects = new Map<string, string>();
   /** Modelo e esforço com que cada processo abriu (para onde a folga de cota volta). */
   private readonly launched = new WeakMap<ChatProcess, { model: string | null; effort: string | null }>();
-  /** Folga de cota em cada processo: ligada, ou você trocou o modelo/esforço à mão (vale a sua escolha). */
-  private readonly boosts = new WeakMap<ChatProcess, 'on' | 'manual'>();
+  /** Folga de cota em cada processo: o nível ligado (xhigh ou max), ou você trocou o modelo/esforço à mão (vale a sua escolha). */
+  private readonly boosts = new WeakMap<ChatProcess, QuotaBoost['level'] | 'manual'>();
   /** Último consumo (5h/7d) visto nas conversas, por janela: a hora de voltar quando o stream não diz. */
   private readonly knownLimits = new Map<string, UsageLimit>();
   /**
@@ -922,33 +926,32 @@ export class ChatManager {
   }
 
   /**
-   * Folga de cota (ver server/quotaBoost.ts), conferida a cada mensagem: começou, a conversa vai para
-   * o Opus em esforço máximo; acabou, volta ao modelo e ao esforço com que abriu. Devolve o aviso para
-   * o funcionário (os agents também mudam de esforço), só na troca. Se você trocou o modelo ou o
-   * esforço à mão nesta conversa (ou a conversa abriu com uma escolha gravada), vale a sua escolha.
+   * Folga de cota (ver server/quotaBoost.ts), conferida a cada mensagem: a conversa sobe para o esforço
+   * do nível (xhigh ou max) sem trocar o modelo; troca de nível troca o esforço; acabou, volta ao esforço
+   * com que abriu. Devolve o aviso para o funcionário (os agents também mudam de esforço), só na troca.
+   * Se você trocou o modelo ou o esforço à mão nesta conversa (ou a conversa abriu com uma escolha
+   * gravada), vale a sua escolha.
    */
   private async applyBoost(chat: ChatProcess): Promise<string | null> {
-    // A folga de cota é do Claude (Opus em esforço máximo): numa conversa do Codex nunca troca o modelo.
+    // A folga de cota é do Claude: numa conversa do Codex nunca mexe no esforço.
     if (chat.engine === 'codex') return null;
     const state = this.boosts.get(chat);
     if (state === 'manual' || !this.opts.quotaBoost) return null;
     const boost = await this.opts.quotaBoost().catch(() => null);
-    if (boost && !state) {
-      this.boosts.set(chat, 'on');
-      const end = boostEnd(boost.until);
-      chat.setModel('opus', `Folga de cota até ${end}: esta conversa vai no Opus, em esforço máximo, e os agents pensam mais. Volta sozinho quando a folga acabar.`);
-      chat.setEffort('max', '');
-      return `${BOOST_NOTICE} até ${end}: esta conversa está no Opus, em esforço máximo. Ao chamar agents, passe effort: "xhigh" para o revisor e o pesquisador e effort: "medium" para o executor.`;
-    }
-    if (!boost && state === 'on') {
+    if (!boost) {
+      if (!state) return null;
       this.boosts.delete(chat);
       const base = this.launched.get(chat);
-      chat.setModel(base?.model ?? 'default', 'A folga de cota acabou: esta conversa voltou ao modelo e ao esforço de antes.');
+      chat.setEffort(base?.effort ?? 'high', 'A folga de cota acabou: esta conversa voltou ao esforço de antes.');
       // Sem esforço na linha de comando, o padrão do Claude Code (alto).
-      chat.setEffort(base?.effort ?? 'high', '');
-      return `${BOOST_NOTICE} acabou: esta conversa voltou ao modelo e ao esforço de antes. Chame os agents sem effort (vale o de cada um).`;
+      return `${BOOST_NOTICE} acabou: esta conversa voltou ao esforço de antes. Chame os agents sem effort (vale o de cada um).`;
     }
-    return null;
+    if (boost.level === state) return null;
+    this.boosts.set(chat, boost.level);
+    const end = boostEnd(boost.until);
+    chat.setEffort(boost.level, `Folga de cota até ${end}: esta conversa vai em esforço ${boost.level} (sobra ~${boost.perDay}% por dia). O modelo não muda; volta sozinho quando a folga acabar.`);
+    if (state) return `${BOOST_NOTICE} até ${end}: o esforço desta conversa agora é ${boost.level} (sobra ~${boost.perDay}% por dia).`;
+    return `${BOOST_NOTICE} até ${end}: esta conversa está em esforço ${boost.level}, sem trocar o modelo (sobra ~${boost.perDay}% por dia). Ao chamar agents, passe effort: "xhigh" para o revisor e o pesquisador e effort: "medium" para o executor.`;
   }
 
   /**
@@ -1323,13 +1326,14 @@ export class ChatManager {
    */
   private async noteDenied(sessionId: string, turn: string, d: DeniedInfo) {
     if (this.deniedIgnored.get(sessionId) === turn) return;
-    const task = await this.opts.denialTask?.(sessionId);
+    const permissionTimeout = d.layer === 'permissionTimeout';
+    const task = (await this.opts.denialTask?.(sessionId)) ?? (permissionTimeout ? { taskId: '', title: 'Conversa' } : null);
     if (!task || this.deniedIgnored.get(sessionId) === turn) return;
     const prev = this.denied.get(sessionId);
     if (prev?.turn === turn) {
       prev.count += 1;
       if (!prev.tools.includes(d.tool) && prev.tools.length < DENIED_TOOLS_MAX) prev.tools.push(d.tool);
-      if (denialWeight(d.layer) > denialWeight(prev.shown.layer)) prev.shown = d;
+      if (permissionTimeout || denialWeight(d.layer) > denialWeight(prev.shown.layer)) prev.shown = d;
       return;
     }
     this.denied.set(sessionId, { id: `denied:${sessionId}:${turn}`, turn, taskId: task.taskId, taskTitle: task.title, shown: d, count: 1, tools: [d.tool], at: new Date().toISOString() });
@@ -1460,7 +1464,7 @@ export class ChatManager {
       `${sessionId}: ${
         hit.kind === 'restart'
           ? `não retomada: o reinício cortou "${hit.action}"`
-          : hit.kind === 'retry' || hit.kind === 'engine'
+          : hit.kind === 'retry' || hit.kind === 'engine' || hit.kind === 'permissionTimeouts'
             ? `não retomada sozinha: ${capReason(hit)}`
             : `turno parado pelo teto (${hit.kind === 'tools' ? 'ferramentas' : 'minutos'}, limite ${hit.limit})`
       }`,
@@ -1822,6 +1826,9 @@ export class ChatManager {
     }
     const model = codex ? codex.model : argOf(spawn.args, '--model');
     const effort = codex ? codex.effort : argOf(spawn.args, '--effort');
+    const permissions = !codex && !spawn.consult ? await this.opts.projectPermissions?.(projectId) : undefined;
+    const mode = argOf(spawn.args, '--permission-mode');
+    const args = permissions && staffId && !spawn.readOnly && mode !== 'plan' ? withProjectAllows(spawn.args, permissions.allow) : spawn.args;
     const base: Omit<ChatProcessOptions, 'args'> = {
       sessionId: spawn.sessionId,
       projectId,
@@ -1856,6 +1863,13 @@ export class ChatManager {
       turnCaps: this.opts.turnCaps,
       onTurnTime: this.opts.onTaskTurnTime && ((elapsed) => this.opts.onTaskTurnTime!(spawn.sessionId, elapsed)),
       onTurnCap: (hit) => this.turnCapped(spawn.sessionId, hit),
+      ...(permissions && {
+        permissionTimeoutMs: permissions.timeoutMs,
+        onPermissionTimeout: async (turn, denied) => {
+          void this.noteDenied(spawn.sessionId, turn, denied).catch(() => {});
+          return (await this.opts.countPermissionTimeout?.(spawn.sessionId)) ?? false;
+        },
+      }),
       onAsk: (requestId, questions) => this.opts.onAsk?.(spawn.sessionId, requestId, questions),
       // O Codex não tem ExitPlanMode (a sandbox decide): o gancho só dispara no Claude, e `onPlan` confere o motor da conversa de novo.
       onPlan: (requestId, plan) => this.opts.onPlan?.(spawn.sessionId, requestId, plan),
@@ -1916,7 +1930,7 @@ export class ChatManager {
           // Modelo do secundário: sem plano B (a conta recusa, a conversa mostra o erro).
           noSubstitute: !!override,
         })
-      : new ChatProcess({ ...base, args: spawn.args });
+      : new ChatProcess({ ...base, args });
     // Defesa (sem `await` daqui até o `set`): se outra abertura da mesma conversa já deixou um processo vivo no mapa, ele sai em vez de ficar solto (dois `--resume` na mesma sessão).
     const racing = this.chats.get(spawn.sessionId);
     if (racing?.running) {

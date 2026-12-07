@@ -133,13 +133,14 @@ describe('descoberta: o que rodar em cada projeto', () => {
     }
   });
 
-  it('mais testes diretos que o teto, com CI do GitHub no projeto: "indisponível", ficam para o CI (nada roda)', async () => {
+  it('mais testes diretos que o teto, com a marca "Usar o CI do GitHub" e workflows: "indisponível", ficam para o CI (nada roda); sem a marca, roda local', async () => {
     const dir = path.join(root, 'testes-ci');
     await write(dir, 'package.json', JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { test: 'vitest run' } }));
     await write(dir, '.github/workflows/ci.yml', 'on: push\n');
     await write(dir, 'src/a.ts', 'export {};\n');
     for (let i = 0; i < DIRECT_TESTS_MAX + 1; i++) await write(dir, `tests/t${i}.test.ts`, "import '../src/a';\n");
-    expect((await testsPlan(dir, ['src/a.ts'], {})).plan).toEqual({ kind: 'unavailable', reason: `${DIRECT_TESTS_MAX + 1} testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: ficam para o CI do GitHub` });
+    expect((await testsPlan(dir, ['src/a.ts'], {}, true)).plan).toEqual({ kind: 'unavailable', reason: `${DIRECT_TESTS_MAX + 1} testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: ficam para o CI do GitHub` });
+    expect((await testsPlan(dir, ['src/a.ts'], {})).plan).toMatchObject({ kind: 'run' });
   });
 
   it('o `test` do projeto que não é o vitest nem o jest simples (flag, `&&`) não vira "relacionados": "não se aplica" com o comando dito', async () => {
