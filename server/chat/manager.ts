@@ -420,8 +420,8 @@ export class ChatManager {
   private readonly requesterRedirects = new Map<string, string>();
   /** Modelo e esforço com que cada processo abriu (para onde a folga de cota volta). */
   private readonly launched = new WeakMap<ChatProcess, { model: string | null; effort: string | null }>();
-  /** Folga de cota em cada processo: ligada, ou você trocou o modelo/esforço à mão (vale a sua escolha). */
-  private readonly boosts = new WeakMap<ChatProcess, 'on' | 'manual'>();
+  /** Folga de cota em cada processo: o nível ligado (xhigh ou max), ou você trocou o modelo/esforço à mão (vale a sua escolha). */
+  private readonly boosts = new WeakMap<ChatProcess, QuotaBoost['level'] | 'manual'>();
   /** Último consumo (5h/7d) visto nas conversas, por janela: a hora de voltar quando o stream não diz. */
   private readonly knownLimits = new Map<string, UsageLimit>();
   /**
@@ -922,33 +922,32 @@ export class ChatManager {
   }
 
   /**
-   * Folga de cota (ver server/quotaBoost.ts), conferida a cada mensagem: começou, a conversa vai para
-   * o Opus em esforço máximo; acabou, volta ao modelo e ao esforço com que abriu. Devolve o aviso para
-   * o funcionário (os agents também mudam de esforço), só na troca. Se você trocou o modelo ou o
-   * esforço à mão nesta conversa (ou a conversa abriu com uma escolha gravada), vale a sua escolha.
+   * Folga de cota (ver server/quotaBoost.ts), conferida a cada mensagem: a conversa sobe para o esforço
+   * do nível (xhigh ou max) sem trocar o modelo; troca de nível troca o esforço; acabou, volta ao esforço
+   * com que abriu. Devolve o aviso para o funcionário (os agents também mudam de esforço), só na troca.
+   * Se você trocou o modelo ou o esforço à mão nesta conversa (ou a conversa abriu com uma escolha
+   * gravada), vale a sua escolha.
    */
   private async applyBoost(chat: ChatProcess): Promise<string | null> {
-    // A folga de cota é do Claude (Opus em esforço máximo): numa conversa do Codex nunca troca o modelo.
+    // A folga de cota é do Claude: numa conversa do Codex nunca mexe no esforço.
     if (chat.engine === 'codex') return null;
     const state = this.boosts.get(chat);
     if (state === 'manual' || !this.opts.quotaBoost) return null;
     const boost = await this.opts.quotaBoost().catch(() => null);
-    if (boost && !state) {
-      this.boosts.set(chat, 'on');
-      const end = boostEnd(boost.until);
-      chat.setModel('opus', `Folga de cota até ${end}: esta conversa vai no Opus, em esforço máximo, e os agents pensam mais. Volta sozinho quando a folga acabar.`);
-      chat.setEffort('max', '');
-      return `${BOOST_NOTICE} até ${end}: esta conversa está no Opus, em esforço máximo. Ao chamar agents, passe effort: "xhigh" para o revisor e o pesquisador e effort: "medium" para o executor.`;
-    }
-    if (!boost && state === 'on') {
+    if (!boost) {
+      if (!state) return null;
       this.boosts.delete(chat);
       const base = this.launched.get(chat);
-      chat.setModel(base?.model ?? 'default', 'A folga de cota acabou: esta conversa voltou ao modelo e ao esforço de antes.');
+      chat.setEffort(base?.effort ?? 'high', 'A folga de cota acabou: esta conversa voltou ao esforço de antes.');
       // Sem esforço na linha de comando, o padrão do Claude Code (alto).
-      chat.setEffort(base?.effort ?? 'high', '');
-      return `${BOOST_NOTICE} acabou: esta conversa voltou ao modelo e ao esforço de antes. Chame os agents sem effort (vale o de cada um).`;
+      return `${BOOST_NOTICE} acabou: esta conversa voltou ao esforço de antes. Chame os agents sem effort (vale o de cada um).`;
     }
-    return null;
+    if (boost.level === state) return null;
+    this.boosts.set(chat, boost.level);
+    const end = boostEnd(boost.until);
+    chat.setEffort(boost.level, `Folga de cota até ${end}: esta conversa vai em esforço ${boost.level} (sobra ~${boost.perDay}% por dia). O modelo não muda; volta sozinho quando a folga acabar.`);
+    if (state) return `${BOOST_NOTICE} até ${end}: o esforço desta conversa agora é ${boost.level} (sobra ~${boost.perDay}% por dia).`;
+    return `${BOOST_NOTICE} até ${end}: esta conversa está em esforço ${boost.level}, sem trocar o modelo (sobra ~${boost.perDay}% por dia). Ao chamar agents, passe effort: "xhigh" para o revisor e o pesquisador e effort: "medium" para o executor.`;
   }
 
   /**

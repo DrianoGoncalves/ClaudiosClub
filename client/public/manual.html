@@ -2598,7 +2598,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <ul>
           <li>Linha <b>Claude</b>: barras <b class="ui">5h</b> e <b class="ui">7d</b>, com a porcentagem e o tempo até reiniciar.</li>
           <li>Passe o mouse para ver “reinicia em {tempo}” (ou “reiniciou”) e “lido {tempo atrás}”. O link abre o uso do Claude numa nova aba.</li>
-          <li>Sinal <b>+</b> no ícone do Claude: a <b class="ui">Otimizar assinatura</b> está ativa (<a href="#travas">ver tabela abaixo</a>).</li>
+          <li>Sinal <b>+</b> no ícone do Claude: a <b class="ui">Otimizar assinatura</b> está ativa, em esforço extra alto; <b>++</b> quando está em esforço máximo (<a href="#travas">ver tabela abaixo</a>).</li>
           <li>Linha <b>Codex</b>: as mesmas barras 5h e 7d. Só aparece com <b class="ui">Usar o Codex (GPT)</b> ligado.</li>
         </ul>
         <p><b>Cores:</b></p>
@@ -2637,7 +2637,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <tbody>
         <tr><td data-label="Item">Trava de consumo: 5 horas e Trava de consumo: 7 dias</td><td data-label="O que faz">Passando da porcentagem definida, o Club <b>pergunta antes</b> de conversar ou abrir sessão. Vazio = sem trava. Cada ficha pode ter a sua.</td></tr>
         <tr><td data-label="Item">Continuar sozinho quando o limite de uso voltar</td><td data-label="O que faz">Se o limite acabar no meio de uma conversa, ela manda “continue” assim que o limite voltar.</td></tr>
-        <tr><td data-label="Item">Otimizar assinatura</td><td data-label="O que faz">Nas 72 h antes do reset da cota de 7 dias, se no seu ritmo ia sobrar cota (30% faltando 3 dias, caindo até 10% no último dia), as conversas vão para o Opus em esforço máximo e os agents pensam mais, até a folga acabar. Espera se o limite de 5 h passar de 50%. As respostas ficam mais lentas.</td></tr>
+        <tr><td data-label="Item">Otimizar assinatura</td><td data-label="O que faz">Até o reset da cota de 7 dias, se a sobra passa de 14,2% da cota por dia (o que resta, dividido pelos dias que faltam), as conversas sobem para o esforço extra alto; passando de 28,4% por dia, para o máximo. O modelo não muda, e os agents pensam mais. Volta sozinho quando a folga acaba. Espera se o limite de 5 h passar de 50%. As respostas ficam mais lentas.</td></tr>
         <tr><td data-label="Item">Orçamento por projeto</td><td data-label="O que faz">Porcentagem da cota de 7 dias que cada projeto pode usar. Passando dela, o Club pergunta antes de conversar nesse projeto. Vazio = sem orçamento.</td></tr>
       </tbody>
     </table></div>
