@@ -49,7 +49,7 @@ import { isAlive, killTree, type ChatRegistry } from './registry';
 import { confirmProcess, startedBeforeBoot, type ProcLister } from '../procIdentity';
 import { CONTINUE_TEXT, type AutoContinue, type AutoContinueEvent, type CancelBy, type Pending, type RetryInfo } from './autoContinue';
 import { causeKnown, causeLabel, causeLogLine } from './exitCause';
-import { attemptsAllowed, backoffMs, classifyTurnError, errorLine, isAuthFailure, retryField, retryNotice, TurnRetryLedger, type Transient, type TurnEnd, type TurnError } from './turnRetry';
+import { attemptsAllowed, backoffMs, classifyTurnError, errorLine, isAuthFailure, isAuthText, retryField, retryNotice, TurnRetryLedger, type Transient, type TurnEnd, type TurnError } from './turnRetry';
 import { limitNotice, MAX_LIMIT_HITS, resumePlan, type LimitHit, type ResumePlan } from './usageLimit';
 import { codexLimitHit } from '../codexUsage';
 import { WAKE_MAX_STREAK, WakeStreakError, wakeNotice, type WakeInput } from './wake';
@@ -2267,6 +2267,17 @@ export class ChatManager {
     this.turnCapped(sessionId, hit);
     const chat = this.chats.get(sessionId);
     if (chat?.running) chat.addNotice(capText(hit), 'warn');
+  }
+
+  /**
+   * O login voltou e a tarefa parada por ele foi retomada sozinha (ver `TaskService.resumeAuthStops`): o aviso de login sai da caixa do dono e a parada guardada em memória também. Só a de
+   * login (`why: 'auth'`): outro motivo guardado na conversa fica como está.
+   */
+  releaseAuthStop(sessionId: string): void {
+    const cap = this.inbox.turnCapOf(sessionId);
+    const isAuth = (s: { why: 'auth' | 'error'; error: string } | undefined) => !!s && (s.why === 'auth' || isAuthText(s.error));
+    if (cap?.kind === 'engine' && isAuth(cap)) this.inbox.setTurnCap(sessionId, null);
+    if (isAuth(this.engineStops.get(sessionId))) this.engineStops.delete(sessionId);
   }
 
   /** A retomada não vai acontecer e a conversa precisa de você: guarda o motivo (caixa de entrada e tarefa em Aguardar) e avisa na conversa. */
