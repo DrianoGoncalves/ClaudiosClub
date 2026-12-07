@@ -26,6 +26,7 @@ import { failureBlock } from './testFailures';
 import { failureWeight, generateProofs, proofBaseSha, proofsBlock, unavailableProofs } from './deliveryProofs';
 import { maskSecretQuery } from './chat/secrets';
 import { capReason, presumedStop } from './chat/turnCap';
+import { isAuthText } from './chat/turnRetry';
 import { ChatClosingError } from './chat/manager';
 import type { Caller } from './callers';
 import type { Reservation } from './resourceGate';
@@ -10492,7 +10493,8 @@ const stoppedMerge = (t: Task) => (t.status === 'review' && t.autoMerge?.stopped
 const LOST_WINDOW_MS = 5 * 60_000;
 
 /** O card em Aguardar por erro de login do Claude, com conversa e responsável (o que a volta do login retoma, ver `resumeAuthStops`). O do Codex não: o login dele não tem o selo do cabeçalho. */
-const authStopped = (t: Task): boolean => t.status === 'waiting' && t.engineStop?.why === 'auth' && t.engineStop.engine === 'claude' && !!t.sessionId && !!t.staffId;
+const authStopped = (t: Task): boolean =>
+  t.status === 'waiting' && (t.engineStop?.why === 'auth' || (t.engineStop?.why === 'error' && isAuthText(t.engineStop.error))) && t.engineStop.engine === 'claude' && !!t.sessionId && !!t.staffId;
 /** Retomadas automáticas seguidas por login, por conversa; depois só à mão. */
 const AUTH_RESUME_MAX = 3;
 /** Espera desde a parada antes de cada retomada da série: a primeira já, as seguintes com 5 e 10 min. */

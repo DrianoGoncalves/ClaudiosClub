@@ -148,6 +148,9 @@ const AUTH_KINDS = /\b(?:authentication_failed|authentication_error|invalid_api_
  */
 const AUTH_TEXT = /OAuth session expired|could not be refreshed|disabled Claude subscription access|Invalid API key|Please run \/login|\bnot logged in\b/i;
 
+/** A linha de erro gravada (`engineStop.error`, aviso da caixa) é de conta/login? Para a parada gravada como `error` antes de `AUTH_TEXT` existir (ver `TaskService.resumeAuthStops`). */
+export const isAuthText = (text: string | undefined): boolean => !!text && AUTH_TEXT.test(text);
+
 /**
  * O turno falhou por autenticação ou conta (login expirado, recusado, assinatura bloqueada)? Os campos estruturados do motor (o tipo `kind`, o status HTTP 401 e, no Codex, o JSON do erro:
  * `status`, `error.type`, `error.code`) e, sem eles, as frases fechadas de `AUTH_TEXT` na mensagem do erro (vale para os dois motores). Auth não é retomada sozinha pela retomada de turno

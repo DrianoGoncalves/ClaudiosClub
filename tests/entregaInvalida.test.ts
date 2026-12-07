@@ -727,6 +727,19 @@ describe('o login do Claude voltou: o card parado por login retoma sozinho', () 
     expect((await c.get(other.id)).status).toBe('waiting');
     expect(c.h.authAsks).toBe(0);
   });
+
+  it('a parada gravada como erro comum antes da lista de frases, com texto de conta, também retoma', async () => {
+    const b = await club('volta-legado');
+    b.h.authOk = true;
+    const { id, work } = await b.begin();
+    b.h.stop = { kind: 'engine', why: 'error', engine: 'claude', error: 'Your organization has disabled Claude subscription access for Claude Code' };
+    await b.endTurn(work);
+    b.h.stop = null;
+    expect(await b.get(id)).toMatchObject({ status: 'waiting', engineStop: { why: 'error' } });
+    await b.svc.tick(new Date(Date.now() + MIN));
+    expect((await b.get(id)).status).toBe('doing');
+    expect(b.h.released).toEqual([work]);
+  });
 });
 
 describe('ChatManager.releaseAuthStop', () => {
