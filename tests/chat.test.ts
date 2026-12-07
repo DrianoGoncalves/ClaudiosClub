@@ -1269,9 +1269,9 @@ describe('arquivos editados pelo Claudio’s Club', () => {
 });
 
 describe('ChatManager: folga de cota', () => {
-  it('liga Opus no máximo enquanto dura, avisa o funcionário uma vez e volta ao da ficha; a sua escolha vale', async () => {
+  it('sobe o esforço do nível sem trocar o modelo, avisa uma vez, troca de nível troca o esforço e volta ao da abertura; a sua escolha vale', async () => {
     const f = fakeClaude();
-    let boost: { until: string; projected: number } | null = { until: '2026-10-31T17:00:00.000Z', projected: 45 };
+    let boost: { until: string; level: 'xhigh' | 'max'; perDay: number } | null = { until: '2026-10-31T17:00:00.000Z', level: 'max', perDay: 35 };
     const m = new ChatManager({
       transcriptsDir: root,
       usageFile: path.join(root, 'usage-boost.json'),
@@ -1288,7 +1288,8 @@ describe('ChatManager: folga de cota', () => {
     const sid = await m.send('p', null, 'bia', 'oi');
     await tick();
     let w = sent();
-    expect(controls(w)).toEqual([{ subtype: 'set_model', model: 'opus' }, { subtype: 'apply_flag_settings', settings: { effortLevel: 'max' } }]);
+    expect(controls(w)).toEqual([{ subtype: 'apply_flag_settings', settings: { effortLevel: 'max' } }]);
+    expect(notice(w)).toMatch(/esforço max, sem trocar o modelo/);
     expect(notice(w)).toMatch(/effort: "xhigh" para o revisor e o pesquisador e effort: "medium" para o executor/);
 
     // Ainda na folga: nada muda, nada repete.
@@ -1298,17 +1299,25 @@ describe('ChatManager: folga de cota', () => {
     expect(controls(w)).toEqual([]);
     expect(notice(w)).toBeUndefined();
 
-    // Acabou: volta ao modelo e ao esforço com que a conversa abriu.
+    // Caiu para xhigh: troca só o esforço, e avisa a troca.
+    boost = { until: '2026-10-31T17:00:00.000Z', level: 'xhigh', perDay: 20 };
+    await m.send('p', sid, 'bia', 'mais');
+    await tick();
+    w = sent();
+    expect(controls(w)).toEqual([{ subtype: 'apply_flag_settings', settings: { effortLevel: 'xhigh' } }]);
+    expect(notice(w)).toMatch(/o esforço desta conversa agora é xhigh/);
+
+    // Acabou: volta ao esforço com que a conversa abriu; o modelo nunca mudou.
     boost = null;
     await m.send('p', sid, 'bia', 'continua');
     await tick();
     w = sent();
-    expect(controls(w)).toEqual([{ subtype: 'set_model', model: 'sonnet' }, { subtype: 'apply_flag_settings', settings: { effortLevel: 'medium' } }]);
+    expect(controls(w)).toEqual([{ subtype: 'apply_flag_settings', settings: { effortLevel: 'medium' } }]);
     expect(notice(w)).toMatch(/acabou/);
 
     // Você trocou o modelo à mão: a folga não mexe mais nesta conversa.
     await m.settings('p', sid, 'bia', { model: 'haiku' });
-    boost = { until: '2026-10-31T17:00:00.000Z', projected: 40 };
+    boost = { until: '2026-10-31T17:00:00.000Z', level: 'max', perDay: 40 };
     await m.send('p', sid, 'bia', 'mais uma');
     await tick();
     w = sent();
@@ -1361,8 +1370,8 @@ describe('ChatManager: modelo e esforço escolhidos no chat vão para a ficha', 
     expect(lines.some((l) => l.includes('disco cheio'))).toBe(true);
   });
 
-  it('a folga de cota troca o modelo sozinha e não grava nada; a sua escolha depois, sim', async () => {
-    let boost: { until: string; projected: number } | null = { until: '2026-10-31T17:00:00.000Z', projected: 45 };
+  it('a folga de cota sobe o esforço sem trocar o modelo e não grava nada; a sua escolha depois, sim', async () => {
+    let boost: { until: string; level: 'xhigh' | 'max'; perDay: number } | null = { until: '2026-10-31T17:00:00.000Z', level: 'xhigh', perDay: 20 };
     const saved: Choice[] = [];
     const { f, m } = setup({
       quotaBoost: async () => boost,
@@ -1370,11 +1379,12 @@ describe('ChatManager: modelo e esforço escolhidos no chat vão para a ficha', 
     });
     const sid = await m.send('p', null, 'bia', 'oi');
     await tick();
-    expect(controls(f)[0]).toEqual({ subtype: 'set_model', model: 'opus' });
+    expect(controls(f)[0]).toEqual({ subtype: 'apply_flag_settings', settings: { effortLevel: 'xhigh' } });
     boost = null;
     await m.send('p', sid, 'bia', 'continua');
     await tick();
-    expect(controls(f)).toContainEqual({ subtype: 'set_model', model: 'sonnet' }); // voltou ao de antes
+    expect(controls(f)).toContainEqual({ subtype: 'apply_flag_settings', settings: { effortLevel: 'medium' } }); // voltou ao de antes
+    expect(controls(f)).not.toContainEqual(expect.objectContaining({ subtype: 'set_model' })); // o modelo não mudou em nenhuma hora
     expect(saved).toEqual([]);
 
     await m.settings('p', sid, 'bia', { model: 'haiku' });
@@ -1440,7 +1450,7 @@ describe('ChatManager: abrir com modelo e esforço já gravados', () => {
   };
   type Msg = { type: string; request?: Record<string, unknown> };
   const controls = (f: ReturnType<typeof fakeClaude>) => (f.written as Msg[]).filter((x) => x.type === 'control_request').map((x) => x.request);
-  const boost = async () => ({ until: '2026-10-31T17:00:00.000Z', projected: 45 });
+  const boost = async () => ({ until: '2026-10-31T17:00:00.000Z', level: 'max' as const, perDay: 45 });
 
   it('o estado do processo já traz o modelo e o esforço dos argumentos, antes do primeiro turno', async () => {
     const { m } = open(['--model', 'sonnet', '--effort', 'high']);
@@ -1460,7 +1470,7 @@ describe('ChatManager: abrir com modelo e esforço já gravados', () => {
     expect((await m.snapshot('p', 's-o')).live!.state).toMatchObject({ model: 'claude-sonnet-4-5', effort: 'high' });
   });
 
-  it('com escolha gravada (chosen) a folga de cota não troca nem desfaz; sem escolha, troca como antes', async () => {
+  it('com escolha gravada (chosen) a folga de cota não troca nem desfaz; sem escolha, sobe só o esforço', async () => {
     const chosen = open(['--model', 'haiku', '--effort', 'low'], { quotaBoost: boost }, true);
     await chosen.m.send('p', null, 'bia', 'oi');
     await tick();
@@ -1471,7 +1481,7 @@ describe('ChatManager: abrir com modelo e esforço já gravados', () => {
     const plain = open(['--model', 'haiku', '--effort', 'low'], { quotaBoost: boost });
     await plain.m.send('p', null, 'bia', 'oi');
     await tick();
-    expect(controls(plain.f)).toEqual([{ subtype: 'set_model', model: 'opus' }, { subtype: 'apply_flag_settings', settings: { effortLevel: 'max' } }]);
+    expect(controls(plain.f)).toEqual([{ subtype: 'apply_flag_settings', settings: { effortLevel: 'max' } }]);
   });
 });
 

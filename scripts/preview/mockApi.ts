@@ -46,11 +46,14 @@ export function route(method: string, path: string): { status: number; body: unk
     if (!project) return { status: 404, body: { error: 'projeto não existe na prévia' } };
     return { status: 200, body: { ...fx.board.inventories[project.id], project, sessions: fx.board.sessions[project.id] ?? [] } };
   }
-  m = /^\/api\/projects\/([^/]+)\/(tasks|mcp|servers|git\/uncommitted|pause)$/.exec(p);
+  m = /^\/api\/projects\/([^/]+)\/(tasks|mcp|servers|connections|git\/uncommitted|pause|github-ci)$/.exec(p);
   if (m) {
     const id = decodeURIComponent(m[1]!);
     const what = m[2]!;
     if (what === 'tasks') return { status: 200, body: fx.tasks[id] ?? [] };
+    if (what === 'github-ci') {
+      return { status: 200, body: { enabled: true, github: true, workflows: true, pending: true, lastPushAt: '2026-12-07T10:00:00.000Z', lastGreen: 'a'.repeat(40), watching: { sha: 'b'.repeat(40), branch: 'release/1.5.0' }, cardsSinceGreen: 3 } };
+    }
     if (what === 'pause') return { status: 200, body: { paused: null } };
     if (what === 'git/uncommitted') return { status: 200, body: { total: 0, recentDays: 3, conversations: [], unowned: [] } };
     return { status: 200, body: [] };

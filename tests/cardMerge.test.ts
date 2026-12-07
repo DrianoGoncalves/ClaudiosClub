@@ -41,7 +41,7 @@ const until = async (fn: () => Promise<unknown>, ms = 240_000) => {
 const LINES = Array.from({ length: 10 }, (_, i) => `l${i + 1}`);
 const body = (edits: Record<number, string> = {}) => `${LINES.map((l, i) => edits[i + 1] ?? l).join('\n')}\n`;
 
-async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean } = {}) {
+async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean; ci?: boolean; markCi?: boolean } = {}) {
   const dir = path.join(root, name);
   await fs.mkdir(path.join(dir, '.myco'), { recursive: true });
   const test = "node -e \"process.exit(require('fs').readFileSync('ok.txt','utf8').trim()==='sim'?0:1)\"";
@@ -54,6 +54,10 @@ async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean } = 
     await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'vitest'), '#!/usr/bin/env node\n');
     await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'vitest.cmd'), '@node "%~dp0vitest" %*\r\n');
     await fs.writeFile(path.join(dir, 'src.ts'), 'export const x = 1;\n');
+  }
+  if (opts.ci) {
+    await fs.mkdir(path.join(dir, '.github', 'workflows'), { recursive: true });
+    await fs.writeFile(path.join(dir, '.github', 'workflows', 'ci.yml'), 'on: push\n');
   }
   await fs.writeFile(path.join(dir, 'app.txt'), body());
   await fs.writeFile(path.join(dir, '.gitignore'), '.claude/\n');
@@ -83,6 +87,8 @@ async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean } = 
       lastText: (session) => texts.get(session) ?? null,
       notify: async () => {},
       flow: policies,
+      // A marca "Usar o CI do GitHub": só com ela os testes grandes demais ficam para o CI (ver `testScope`).
+      githubCi: async () => !!opts.markCi,
     });
   const svc = mk();
   if (opts.policy === 'auto') await svc.setFlowPolicy('p', { mode: 'auto' }, true);
@@ -443,6 +449,19 @@ describe('testes escopados na junção do card', () => {
     expect((await p.approveByOwner(ra.id))?.status).toBe('done');
     expect((await p.get(ra.id)).tests).toMatchObject({ ok: true, command: 'npx vitest related app.txt --run --passWithNoTests --maxWorkers=2' });
     expect(await suites(p.dir)).toEqual([]);
+  });
+
+  it('mudança que pede a suíte inteira, com a marca "Usar o CI do GitHub" e workflows: junta sem rodar teste e a nota diz que ficam para o CI', async () => {
+    const p = await proj('para-o-ci', { vitest: true, ci: true, markCi: true });
+    const a = await p.start('ana-1', 'A');
+    const ra = await p.deliver(a, { 'tsconfig.json': '{}\n' });
+    const before = (await p.get(ra.id)).tests ?? null;
+
+    const done = await p.approveByOwner(ra.id);
+    expect(done?.status).toBe('done');
+    expect((await p.get(ra.id)).tests ?? null).toEqual(before);
+    expect(done!.history.some((h) => h.note === 'mesclado em main (' + done!.merged!.sha + '); testes: mudança que pede a suíte inteira (configuração mudada): a suíte fica para o CI do GitHub')).toBe(true);
+    expect(await fs.readFile(path.join(p.dir, 'tsconfig.json'), 'utf8')).toBe('{}\n');
   });
 });
 
