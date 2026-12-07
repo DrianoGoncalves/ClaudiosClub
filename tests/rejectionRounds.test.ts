@@ -168,46 +168,52 @@ describe.each(['claude', 'codex'] as const)('reprovação com itens, revisor no 
     ]);
   });
 
-  it('sem bloco: o texto cru vai sem corte silencioso, e um 🔴 depois do caractere 4000 chega; o corte, se houver, é de trecho sem 🔴 e a mensagem avisa', async () => {
+  it('sem bloco: não é reprovação (falha de protocolo): o executor não recebe nada, nenhuma rodada conta, e a revisão abre de novo em conversa nova dizendo o motivo e o formato', async () => {
     const b = await club(`cru-${engine}`, engine);
     const { id, work } = await begin(b);
     const { review } = await deliver(b, id, work, 'Fiz a tela.');
     const filler = `🟢 ${'x'.repeat(4600)}`;
-    const text = `REPROVADO\n\n${filler}\n\n🔴 z.ts:9 vaza segredo no log\n\n🟡 y.ts:2 nome ruim`;
-    expect(text.indexOf('🔴 z.ts:9')).toBeGreaterThan(4000);
-    await verdict(b, review, text);
+    await verdict(b, review, `REPROVADO\n\n${filler}\n\n🔴 z.ts:9 vaza segredo no log\n\n🟡 y.ts:2 nome ruim`);
 
-    const msg = adjustment(b, work);
-    expect(msg).toContain('não trouxe o bloco de bloqueadores: segue como ele escreveu, e os 🔴 são os que aparecem nele');
-    expect(msg).toContain('🔴 z.ts:9 vaza segredo no log'); // o corte antigo (slice 4000) o perdia
-    expect(msg).toContain('🟡 y.ts:2 nome ruim');
-    expect(msg).not.toContain('xxxxxxxxxx');
-    expect(msg).toContain('Cortei 4603 caracteres do texto dele para caber (só trechos sem 🔴; nenhum 🔴 foi cortado)');
-    expect(msg).toContain('uma linha por 🔴 do texto, citando o arquivo:linha dele');
-    expect(msg).toContain('`DÚVIDA: 🔴 — …`');
-    expect(msg).not.toContain('- [ ]');
-    expect((await b.get(id)).rejections![0]).toMatchObject({ block: 'absent', blockers: [], raw: expect.stringContaining('🔴 z.ts:9 vaza segredo no log') });
+    expect(adjustment(b, work)).toBe(''); // nada à conversa do executor
+    const t = await b.get(id);
+    expect(t.status).toBe('review');
+    expect(t.rejections).toBeUndefined();
+    expect(t.reworkRounds).toBeUndefined();
+    expect(t.reviewRounds).toBe(1);
+    // A conversa nova leva o pacote completo, o motivo concreto no topo e o formato do bloco.
+    const asks = b.h.sent.filter((s) => s.staffId === 'rev-1' && s.reviewOnly);
+    expect(asks).toHaveLength(2);
+    const again = asks[1]!;
+    expect(again.session).not.toBe(review);
+    expect(again.text).toMatch(/^\[Revisão da tarefa "Tela"\]\n\nAtenção: esta revisão é pedida de novo porque a resposta anterior não trouxe o bloco de bloqueadores\./);
+    expect(again.text).toContain('R1 | arquivo:linha | o problema, em uma frase | como provar');
+    expect(again.text).toContain('Mostrar o card'); // o pedido, não só o formato
+    expect(t.review).toMatchObject({ sessionId: again.session, reasked: true });
+    expect(t.history.some((h) => /^reprovada por /.test(h.note ?? ''))).toBe(false);
 
-    // Cabendo, nada é cortado e nada é avisado.
+    // Cabendo ou não, um REPROVADO curto sem bloco também não chega ao executor.
     const c = await club(`cru-curto-${engine}`, engine);
     const short = await begin(c);
     const r = await deliver(c, short.id, short.work, 'Fiz a tela.');
     await verdict(c, r.review, 'REPROVADO\n🔴 a.ts:1 quebrou');
-    expect(adjustment(c, short.work)).toContain('🔴 a.ts:1 quebrou');
-    expect(adjustment(c, short.work)).not.toContain('Cortei');
+    expect(adjustment(c, short.work)).toBe('');
+    expect((await c.get(short.id)).rejections).toBeUndefined();
   });
 
-  it('bloco malformado: o texto cru vai inteiro, com o motivo, e o card guarda `malformed` sem itens', async () => {
+  it('bloco malformado: também é falha de protocolo; o motivo (o aviso do parser) vai no topo da conversa nova e nada chega ao executor', async () => {
     const b = await club(`malformado-${engine}`, engine);
     const { id, work } = await begin(b);
     const { review } = await deliver(b, id, work, 'Fiz a tela.');
     await verdict(b, review, `REPROVADO\n🔴 a.ts:1 quebrou\n[BLOQUEADORES]\n${R1}`); // sem o fechamento (resposta cortada?)
-    const msg = adjustment(b, work);
-    expect(msg).toContain('trouxe o bloco de bloqueadores malformado (bloco de bloqueadores sem abertura ou sem fechamento)');
-    expect(msg).toContain('🔴 a.ts:1 quebrou');
-    expect(msg).toContain(R1); // o que ele escreveu não se perde
-    expect(msg).not.toContain('- [ ]');
-    expect((await b.get(id)).rejections![0]).toMatchObject({ block: 'malformed', blockers: [], warnings: [expect.stringContaining('sem abertura ou sem fechamento')] });
+    expect(adjustment(b, work)).toBe('');
+    const t = await b.get(id);
+    expect(t).toMatchObject({ status: 'review', review: { reasked: true } });
+    expect(t.rejections).toBeUndefined();
+    expect(t.reworkRounds).toBeUndefined();
+    const again = b.h.sent.filter((s) => s.staffId === 'rev-1' && s.reviewOnly).at(-1)!;
+    expect(again.session).toBe(t.review!.sessionId);
+    expect(again.text).toContain('a resposta anterior trouxe o bloco de bloqueadores malformado: bloco de bloqueadores sem abertura ou sem fechamento');
   });
 
   it('rodada 2 leva os 🔴 anteriores e a resposta do executor, e a regra de quando um 🔴 novo vale; a rodada 1 não leva', async () => {

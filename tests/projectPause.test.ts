@@ -10,6 +10,7 @@ import { ProjectPauses } from '../server/projectPause';
 import { RoutineScheduler } from '../server/routines';
 import { TaskForbiddenError, TaskService } from '../server/tasks';
 import type { Engine, StaffProfile } from '../shared/model';
+import { BLOCK } from './support/reviewText';
 
 // Pausar o projeto (t-8224a4): pausado, nada de execução começa sozinho (fila, início que não é do dono, retomada das órfãs, ajuste da reprovação, troca de motor, rotinas,
 // despertador/"continue"/retomada de turno e retomada do reinício); o que já roda termina o turno; as ações do dono seguem; o estado sobrevive ao reinício.
@@ -312,7 +313,7 @@ describe.each<Engine>(['claude', 'codex'])('com o projeto pausado (funcionário 
     await c.turnEnds((await c.get(t.id)).sessionId!);
     expect(c.reviews()).toHaveLength(1);
 
-    c.h.lastText = 'REPROVADO\n🔴 faltou validar a entrada';
+    c.h.lastText = 'REPROVADO\n🔴 faltou validar a entrada' + BLOCK;
     await c.svc.onTurnDone(c.reviews()[0]!.session);
     const held = await c.get(t.id);
     expect(held).toMatchObject({ status: 'review', review: { verdict: 'rejected' } });
@@ -374,9 +375,15 @@ describe.each<Engine>(['claude', 'codex'])('com o projeto pausado (funcionário 
     await c.svc.tick(new Date(Date.now() + 3 * MIN)); // a conversa dele parou sem resposta: marca a hora de cobrar
     expect((await c.get(t.id)).review?.reaskAt).toBeDefined();
     await c.svc.tick(new Date(Date.now() + 14 * MIN));
-    expect(c.h.sentTo).toHaveLength(1);
-    expect(c.h.sentTo[0]).toMatchObject({ session: review, staffId: 'rev-1' });
-    expect(c.h.sentTo[0]!.text).toContain('APROVADO ou REPROVADO');
+    // O re-pedido é uma conversa NOVA com o pacote completo (a velha não recebe nada) e só uma vez, mesmo pausado.
+    expect(c.h.sentTo).toEqual([]);
+    expect(c.reviews()).toHaveLength(2);
+    const again = c.reviews()[1]!;
+    expect(again).toMatchObject({ reviewOnly: true, session: expect.not.stringMatching(new RegExp(`^${review}$`)) });
+    expect(again.text).toContain('[Revisão da tarefa "Tela"]');
+    expect(again.text).toContain('a conversa anterior não respondeu');
+    expect(again.text).toContain('APROVADO ou REPROVADO');
+    expect(await c.get(t.id)).toMatchObject({ status: 'review', review: { sessionId: again.session, reasked: true } });
   });
 
   it('retomada da órfã: a conversa que morreu no meio do turno só é retomada depois de retomar o projeto', async () => {
@@ -406,7 +413,7 @@ describe.each<Engine>(['claude', 'codex'])('com o projeto pausado (funcionário 
     const reviewSession = c.reviews()[0]!.session;
 
     await c.svc.setPaused('p', true, true);
-    c.h.lastText = 'REPROVADO\n🔴 faltou validar a entrada';
+    c.h.lastText = 'REPROVADO\n🔴 faltou validar a entrada' + BLOCK;
     await c.svc.onTurnDone(reviewSession);
     const held = await c.get(t.id);
     expect(held.status).toBe('review');

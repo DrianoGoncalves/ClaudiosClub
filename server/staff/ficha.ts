@@ -290,6 +290,9 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
   const releases = ruleDirOf(path.join(MYCO_HOME, 'releases'));
   // O registro dos deploys (server/deploy.ts): só o Club grava; um registro forjado mostraria "no ar" o que não foi.
   const deploys = ruleDirOf(path.join(MYCO_HOME, 'deploys'));
+  // A marca "Usar o CI do GitHub" (server/githubCiSetting.ts) liga o push do Club com as credenciais do dono, e o estado do push e do CI (server/ciPush.ts) decide o que é empurrado e avisado: só o Club grava.
+  const githubCi = ruleDirOf(path.join(MYCO_HOME, 'github-ci.json'));
+  const ciPush = ruleDirOf(path.join(MYCO_HOME, 'ci-push'));
   // Um ~/.claude.json fora da home (MYCO_CLAUDE_CONFIG) entra com o caminho dele; com espaço, a regra sairia quebrada (como as outras).
   const claudeConfig = defaultLocations().configFile;
   const claudeConfigRule = ruleDirOf(claudeConfig);
@@ -338,6 +341,10 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
     `Write(${releases}/**)`,
     `Edit(${deploys}/**)`,
     `Write(${deploys}/**)`,
+    `Edit(${githubCi}*)`,
+    `Write(${githubCi}*)`,
+    `Edit(${ciPush}/**)`,
+    `Write(${ciPush}/**)`,
     // Pasta de lançamento: o mcp.json das sessões (com a config dos MCPs do usuário e do projeto) não é lido. Sem Read da pasta toda:
     // as skills do plugin da sessão (run/<sessão>/myco-plugin) são lidas pelo agente.
     `Read(${run}/**/mcp.json)`,
@@ -549,11 +556,36 @@ export const PLAYBOOK_STEPS: Record<Playbook, { title: string; steps: PlaybookSt
       'Só avance quando o revisor aprovar. No resumo final, liste o que ele apontou e como ficou.',
     ],
   },
+  // Inspirado no ponytail (github.com/DietrichGebert/ponytail, MIT), com texto próprio. Sem agents: quem implementa faz tudo nesta conversa.
+  ponytail: {
+    title: 'Ponytail',
+    steps: [
+      'Antes de escrever, leia o código que a mudança toca e liste onde ela precisa chegar (quem chama, testes, fixtures, config) e o que pode quebrar para o usuário.',
+      'Preguiça na solução, nunca na mudança: termine tudo que o pedido pede, sem deixar parte de fora.',
+      'Para cada parte, pegue a primeira opção que resolve por inteiro, nesta ordem: precisa existir? → o que o projeto já tem → biblioteca padrão ou da plataforma → dependência já instalada → uma linha → o mínimo de código que funciona.',
+      'Sem abstração, wrapper, opção, config nem código "para depois". Mantenha a estrutura existente: apagar vale mais que acrescentar.',
+      'Bug: antes de mexer, ache todos os chamadores e corrija a causa uma vez, no código compartilhado, não em cada uso.',
+      'Nunca corte: validação na fronteira de confiança, tratamento de erro que evita perda de dados, segurança, acessibilidade, o critério de pronto e o que o usuário pediu. Código movido ou juntado mantém a validação e o tratamento de erro.',
+      'Lógica não trivial (ramo, laço, parser, dinheiro, segurança) ganha um teste pequeno; mudança trivial não.',
+      'Atalho com limite conhecido leva um comentário de uma linha `ponytail: <o limite>, <quando melhorar>`. Na entrega, liste os `ponytail:` que criou (arquivo:linha): quem revisa decide se vira follow-up.',
+      'Antes de entregar, revise o próprio diff nesta ordem: bug, risco (segurança, perda de dados), escala, teste faltando em lógica arriscada, desempenho, enxugar (apagar, reaproveitar, juntar). Aponte só o que tem um caso concreto de falha.',
+    ],
+  },
 };
 
 function playbookSection(p: StaffProfile, ctx?: FichaContext): string {
   if (!p.playbook) return '';
   const pb = PLAYBOOK_STEPS[p.playbook];
+  if (!PLAYBOOK_AGENTS[p.playbook].length) {
+    // Roteiro sem agents: os passos valem igual nos dois motores, sem o texto de delegação nem o "trabalhe sozinho".
+    return [
+      `## Roteiro: ${pb.title}`,
+      pb.steps.map((s, i) => `${i + 1}. ${stepText(s, false)}`).join('\n'),
+      ctx?.team?.length ? 'Antes de começar: se a tarefa é da área de alguém da sua equipe, ela vai para essa pessoa (veja "Sua equipe").' : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  }
   if (codexOf(p) && ctx?.codexAgents?.available.length) {
     // Os agents do roteiro existem como subagents do Codex: os mesmos passos, na versão do Codex quando a do Claude cita ferramenta ou modelo dele.
     return [

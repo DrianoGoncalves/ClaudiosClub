@@ -211,9 +211,10 @@ describe('dúvida ao revisor sem resposta: vai a quem pediu, não ao usuário', 
     const c = await club('other-quem-pediu-revisao');
     const r = await inReview(c);
     await silent(c);
+    const open = (await c.get(r.id)).review!.sessionId; // a conversa de agora (o re-pedido do veredito abre conversa nova, ver `silent`)
     await expect(c.svc.forwardReviewer('p', r.id, caller('gio-1', 'gio-1-s'), false, { action: 'other', reviewerId: 'gio-1' })).rejects.toThrow(/quem pediu a tarefa não pode ser o revisor/);
     const t = await c.get(r.id);
-    expect(t).toMatchObject({ reviewerId: 'rev-1', review: { staffId: 'rev-1', sessionId: r.review }, reviewerWait: { to: 'manager' } });
+    expect(t).toMatchObject({ reviewerId: 'rev-1', review: { staffId: 'rev-1', sessionId: open }, reviewerWait: { to: 'manager' } });
     expect(reviewsTo(c, 'gio-1')).toEqual([]);
   });
 
@@ -390,16 +391,19 @@ describe('revisão sem veredito: vai a quem pediu, não ao usuário', () => {
 
   it('encaminhar `again`: a revisão é pedida de novo ao mesmo revisor (conversa nova), a antiga não vale e o veredito da nova move a tarefa', async () => {
     const b = await club('revisao-again');
-    const { id, review } = await inReview(b);
+    const { id } = await inReview(b);
     await silent(b);
+    const open = (await b.get(id)).review!.sessionId; // a conversa sem veredito de agora (o re-pedido abre conversa nova)
+    const before = reviewsTo(b).length;
     const out = await b.svc.forwardReviewer('p', id, caller('gio-1', 'gio-1-s'), false, { action: 'again' });
-    expect(reviewsTo(b)).toHaveLength(2);
-    const fresh = reviewsTo(b)[1]!;
+    expect(reviewsTo(b)).toHaveLength(before + 1);
+    const fresh = reviewsTo(b).at(-1)!;
+    expect(fresh.session).not.toBe(open);
     expect(out).toMatchObject({ status: 'review', reviewerForwards: 1, review: { staffId: 'rev-1', sessionId: fresh.session } });
     expect(out!.reviewerWait).toBeUndefined();
-    expect(b.h.stopped).toContain(review);
-    b.h.said.set(review, 'REPROVADO\n\n🔴 a.ts:1 tarde');
-    await b.svc.onTurnDone(review);
+    expect(b.h.stopped).toContain(open);
+    b.h.said.set(open, 'REPROVADO\n\n🔴 a.ts:1 tarde');
+    await b.svc.onTurnDone(open);
     expect((await b.get(id)).status).toBe('review'); // a conversa antiga não decide
     b.h.said.set(fresh.session, 'APROVADO\n\nTudo certo.');
     await b.svc.onTurnDone(fresh.session);
@@ -419,10 +423,11 @@ describe('revisão sem veredito: vai a quem pediu, não ao usuário', () => {
 
   it('o veredito do revisor, mesmo tardio, fecha a espera: nada escala depois', async () => {
     const b = await club('revisao-tardia');
-    const { id, review } = await inReview(b);
+    const { id } = await inReview(b);
     await silent(b);
     expect((await b.get(id)).reviewerWait).toBeDefined();
-    b.h.said.set(review, 'REPROVADO\n\n🔴 a.ts:1 quebra com lista vazia\n\n' + block(R1));
+    const review = (await b.get(id)).review!.sessionId; // a conversa sem veredito de agora (o re-pedido abre conversa nova)
+    b.h.said.set(review,'REPROVADO\n\n🔴 a.ts:1 quebra com lista vazia\n\n' + block(R1));
     await b.svc.onTurnDone(review);
     await b.svc.tick(later(SILENT_AT + FIFTY * 2));
     const t = await b.get(id);

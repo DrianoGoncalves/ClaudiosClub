@@ -43,7 +43,8 @@ export function liveReviewerWait(t: Task, review: TaskHandoff | undefined): Task
  * respondeu em `REVIEW_WAIT_MS`: é a condição de `stuckState`); ou a conversa dele no Claude não abriu em `ESCALATE_AFTER_MS` (`TaskHandoff.drop`, ver `ReviewerDrop`).
  */
 export function silentReview(t: Task, review: TaskHandoff | undefined, now: number): string | null {
-  if (t.status !== 'review' || !review || !t.reviewerId || t.reviewerId !== review.staffId || review.verdict) return null;
+  // `protocolFail`: a revisão respondeu sem conseguir revisar (REPROVADO sem o bloco, de novo): o card espera o usuário (ver `stuckState`), não é revisor sem resposta.
+  if (t.status !== 'review' || !review || !t.reviewerId || t.reviewerId !== review.staffId || review.verdict || review.protocolFail) return null;
   if (review.drop && now - Date.parse(review.drop.retry.firstAt) >= ESCALATE_AFTER_MS) return `o Claude não abriu a conversa do revisor em ${ESCALATE_AFTER_MS / 60_000} min (${review.drop.retry.lastError ?? 'sem detalhe'})`;
   if (review.reasked && review.reaskAt && ((review.doneAt && review.doneAt > review.reaskAt) || now - Date.parse(review.reaskAt) >= REVIEW_WAIT_MS)) return 'o revisor não deu o veredito (APROVADO ou REPROVADO), nem depois de pedido de novo';
   return null;

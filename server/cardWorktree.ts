@@ -127,6 +127,18 @@ async function create(projectPath: string, taskId: string, git: GitRun): Promise
   return { ...wt, base: await head(wt.path), linked: await linkDeps(projectPath, wt.path, git) };
 }
 
+/**
+ * No Windows a junção é vista como diretório, e `node_modules/` no .gitignore a cobre. No Linux/macOS o link é um symlink (arquivo para o git) e essa regra
+ * não o cobre: apareceria como `?? node_modules` e o `add -A` da entrega o commitaria. Por isso a regra sem a barra final vai para o info/exclude do
+ * repositório (compartilhado com as worktrees). Se não der para gravar, lança e o link fica de fora (ver `linkDeps`).
+ */
+async function ignoreLinkName(projectPath: string, name: string, git: GitRun): Promise<void> {
+  const file = path.resolve(projectPath, (await git(projectPath, ['rev-parse', '--git-path', 'info/exclude'])).trim());
+  const rule = `/${name}`;
+  const current = await fs.readFile(file, 'utf8').catch(() => '');
+  if (!current.split(/\r?\n/).includes(rule)) await fs.appendFile(file, `${current && !current.endsWith('\n') ? '\n' : ''}${rule}\n`);
+}
+
 /** Liga por junção as dependências que o projeto tem e o git ignora. O que falhar fica de fora (o card instala por conta própria): nunca derruba a criação. Devolve os nomes ligados. */
 export async function linkDeps(projectPath: string, wtPath: string, git: GitRun): Promise<string[]> {
   const linked: string[] = [];
@@ -142,6 +154,7 @@ export async function linkDeps(projectPath: string, wtPath: string, git: GitRun)
       }
       // Só se o git ignora: o link não pode aparecer como mudança do card (e entrar no commit da entrega).
       await git(projectPath, ['check-ignore', '-q', name]);
+      await ignoreLinkName(projectPath, name, git);
       await fs.symlink(src, dest, 'junction');
       linked.push(name);
     } catch {

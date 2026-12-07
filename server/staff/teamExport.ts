@@ -35,7 +35,7 @@ const MAX_FILES_PER_SKILL = 50;
 const REF = /^[A-Za-z0-9]{1,12}$/;
 // A mesma regra do ModelSchema do store (o modelo vai para a linha de comando).
 const MODEL = /^[\w.[\]-]{1,60}$/;
-const PLAYBOOKS = ['plan-big-execute-small', 'scout-then-build', 'review-gate'] as const;
+const PLAYBOOKS = ['plan-big-execute-small', 'scout-then-build', 'review-gate', 'ponytail'] as const;
 // Ordem do AUTONOMY (store.ts): plan, manual, acceptEdits, auto, bypassPermissions. Acima de acceptEdits não entra na importação.
 const AUTONOMIA_ACIMA_DO_ACCEPT_EDITS = new Set<string>(['auto', 'bypassPermissions']);
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;

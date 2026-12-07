@@ -451,6 +451,8 @@ describe('pedido de revisão ao revisor do Codex cuja conversa caiu: passa ao me
     await c.svc.tick(later(ESCALATE_AFTER_MS / MIN + 20));
     await c.svc.tick(later(ESCALATE_AFTER_MS / MIN + 40));
     expect(c.h.failClaude).toBe(left);
-    expect(reviewsTo(c)).toHaveLength(1);
+    // Nenhuma conversa do Claude abriu. Só a recuperação de sempre (revisão sem veredito: um novo pedido, em conversa nova, no motor da ficha) pode ter saído, uma vez.
+    expect(reviewsTo(c).filter((s) => s.override)).toEqual([]);
+    expect(reviewsTo(c).length).toBeLessThanOrEqual(2);
   });
 });

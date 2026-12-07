@@ -83,7 +83,7 @@ import type { FlowGates, FlowPolicy } from '../../shared/model';
 import type { StaffUsage } from '../../shared/staffUsage';
 import type { RoleEntry, RoleTemplate } from '../../shared/roles';
 import type { ReleaseHistory, ReleaseMode, ReleaseView } from '../../shared/release';
-import type { CiStatus, PrCi } from '../../shared/ci';
+import type { CiStatus, GithubCiView, PrCi } from '../../shared/ci';
 import type { DeployEnv, DeployInfo, DeployRecord } from '../../shared/deploy';
 import { locale, t } from './i18n';
 import { askUsageStop } from './chat/usageNotice';
@@ -976,6 +976,9 @@ export const api = {
   /** Um escritor por vez no checkout principal (a chave `singleWriter` do mesmo `.myco/board.json`). Servidor sem a rota = 404; gravar só pela tela (403 fora dela). */
   boardWriter: (projectId: string) => get<BoardWriterConfig>(`/api/projects/${projectId}/board-writer`),
   saveBoardWriter: (projectId: string, config: BoardWriterConfig) => post<BoardWriterConfig>(`/api/projects/${projectId}/board-writer`, config),
+  /** A marca "Usar o CI do GitHub" do projeto e o estado do push e do CI. Ler é livre; gravar só pela tela (403 fora dela). */
+  githubCi: (projectId: string) => get<GithubCiView>(`/api/projects/${projectId}/github-ci`),
+  setGithubCi: (projectId: string, enabled: boolean) => post<GithubCiView>(`/api/projects/${projectId}/github-ci`, { enabled }),
   /** Criar. A resposta é a tarefa gravada, com `warnings` quando há possível duplicata (só aviso: a tarefa foi criada). */
   createTask: (
     projectId: string,

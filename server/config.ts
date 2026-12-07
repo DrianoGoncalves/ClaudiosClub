@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { CONTEXT_SWITCHES, HEX_COLOR, PROJECT_COLORS, type AppConfig, type ProjectColor, type Workspace } from '../shared/model';
 import { pathKey } from './adapters/claude/paths';
 import { writeAtomic } from './atomicWrite';
+import { EFFORTS } from './staff/gptMcpMeta';
 
 // Configuração do próprio Claudio’s Club, fora do ~/.claude: ~/.myco/config.json.
 
@@ -39,6 +40,8 @@ const DEFAULTS: AppConfig = {
   codexReview: false,
   // Vazio: o modelo padrão do Codex (com plano B pelo catálogo quando a conta recusa o escolhido).
   codexModel: '',
+  // Vazio: o esforço padrão do perguntar_gpt (high; ver DEFAULT_EFFORT em gptMcpMeta.ts).
+  codexEffort: '',
   // Ligada: funcionários (Claude e Codex) e o perguntar_gpt podem pesquisar na web (WebSearch/WebFetch; no Codex, web_search). Não mexe no terminal: o do Codex segue sem rede pela sandbox, o do Claude não tem sandbox de rede.
   internetAccess: true,
   // Desligada: o GPT (Codex) usar o Chrome com os logins do usuário é escolha sua.
@@ -77,6 +80,8 @@ const CODEX_MODEL = z
   .trim()
   .max(100, 'nome de modelo grande demais')
   .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$|^$/, 'nome de modelo inválido');
+/** Esforço do GPT: um dos níveis do `perguntar_gpt`; vazio = o padrão. Valor estranho no arquivo vira vazio (ver ConfigFile). */
+const CODEX_EFFORT = z.union([z.enum(EFFORTS, { error: `esforço: ${EFFORTS.join(', ')}` }), z.literal('')]);
 const FREELA_DAYS = z.number().int('use um número inteiro de dias').min(0, 'mínimo 0 (nunca)').max(90, 'máximo de 90 dias');
 /** Retenção de conversas (arquivar e apagar): 0 desliga. O par é conferido à parte (ver retentionPairOk). */
 const RETENTION_DAYS = z.number().int('use um número inteiro de dias').min(0, 'mínimo 0 (desligado)').max(365, 'máximo de 365 dias');
@@ -143,6 +148,7 @@ const ConfigFile = z
     showUserScope: z.boolean().optional().catch(undefined),
     codexReview: z.boolean().optional().catch(undefined),
     codexModel: CODEX_MODEL.optional().catch(undefined),
+    codexEffort: CODEX_EFFORT.optional().catch(undefined),
     internetAccess: z.boolean().optional().catch(undefined),
     codexBrowser: z.boolean().optional().catch(undefined),
     clubGuard: z.boolean().optional().catch(undefined),
@@ -201,6 +207,8 @@ export const ConfigPatch = z.object({
   codexReview: z.boolean().optional(),
   /** Modelo do Codex para o `perguntar_gpt`; vazio volta ao padrão do Codex. */
   codexModel: CODEX_MODEL.optional(),
+  /** Esforço padrão do perguntar_gpt (ver AppConfig); vazio volta ao padrão. */
+  codexEffort: CODEX_EFFORT.optional(),
   /** "Permitir acesso à internet": funcionários (Claude e Codex) e o perguntar_gpt pesquisam na web. */
   internetAccess: z.boolean().optional(),
   /** "Permitir que o GPT use meu Chrome": o funcionário no Codex usa o Chrome do usuário (ver AppConfig). */
@@ -290,6 +298,7 @@ export async function readConfig(file = CONFIG_FILE): Promise<AppConfig> {
     showUserScope: d.showUserScope ?? DEFAULTS.showUserScope,
     codexReview: d.codexReview ?? DEFAULTS.codexReview,
     codexModel: d.codexModel ?? DEFAULTS.codexModel,
+    codexEffort: d.codexEffort ?? DEFAULTS.codexEffort,
     internetAccess: d.internetAccess ?? DEFAULTS.internetAccess,
     codexBrowser: d.codexBrowser ?? DEFAULTS.codexBrowser,
     clubGuard: d.clubGuard ?? DEFAULTS.clubGuard,

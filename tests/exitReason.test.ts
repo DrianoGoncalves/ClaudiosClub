@@ -256,8 +256,12 @@ describe('parada limpa: o aviso "Por que parou" de uma saída anterior some (que
   let dir = '';
   beforeEach(async () => {
     dir = await fs.mkdtemp(path.join(os.tmpdir(), 'myco-clean-'));
+    // O relatório vale 24 h a partir de `detectedAt` (27/11, fixo): `writeLogSnapshot` compara com o relógio, então o relógio fica na hora do teste.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(T('09:50'));
   });
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllEnvs();
     vi.resetModules();
     return removeTemp(dir);
