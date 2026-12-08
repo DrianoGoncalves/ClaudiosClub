@@ -1867,10 +1867,11 @@ export interface ProjectPause {
  * O que a fila de um funcionário faz agora (`GET /api/projects/:id/queues`, ver `TaskService.queueStates`). Na ordem em que vale quando mais de um é verdade: `paused` (o projeto
  * está pausado), `busy` (ele trabalha num card ou numa conversa), `resource-wait` (o gate de recursos segurou a partida), `usage-limit` (a trava de consumo barra o motor dele),
  * `delivering` (uma entrega dele ainda está sendo processada), `heavy-wait` (essa entrega espera a vez da suíte de testes: outra validação pesada roda na máquina) e `free`.
+ * `engine-login` (o login do motor do próximo card caiu: disjuntor aberto, ver server/engineBreaker.ts) vem antes de `usage-limit`; a tela ainda não tem texto próprio para ele.
  * `delivering` e `heavy-wait` só aparecem com ele sem card em andamento: se ele já pegou o próximo, o estado é `busy` e a entrega segue em `deliveries`.
  * `busy` sem `taskId` é um turno rodando numa conversa sem card; conversa aberta sem turno (só segundo plano, ou parada) não é `busy` (ver `StaffQueue.column` para onde cai no quadro).
  */
-export type QueueState = 'free' | 'busy' | 'delivering' | 'heavy-wait' | 'resource-wait' | 'usage-limit' | 'paused';
+export type QueueState = 'free' | 'busy' | 'delivering' | 'heavy-wait' | 'resource-wait' | 'engine-login' | 'usage-limit' | 'paused';
 
 /**
  * O que a entrega de uma tarefa faz agora, depois de o card ir para revisão: `saving` (resumo e commit, ainda na vez do funcionário: a fila dele espera), `tests` (rodando a suíte), `heavy-wait`

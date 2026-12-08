@@ -368,7 +368,9 @@ A fila não precisa de você para andar. Quando uma entrega falha por um motivo 
 | **Aviso ao gestor** (quando ele passou várias tarefas e espera todas fecharem) | Tarefa parada não segura o aviso. Ele sai no máximo 2 horas depois, e o que falhar no envio é reenviado. | Nunca. |
 | **Conversa esperando o limite de consumo, e a leitura do limite falha** | Depois de 3 falhas seguidas, deixa de esperar e retoma. | Nunca. |
 
-Tarefa **em Aguardar** nunca anda sozinha: se outra depende dela, o item pede que você decida.
+Tarefa **em Aguardar** nunca anda sozinha: se outra depende dela, o item pede que você decida. A exceção é a que parou por **erro de login** do motor.
+
+**Login do motor caiu.** No primeiro erro de login (sessão expirada, assinatura bloqueada, "Please run /login"), o Club para de começar e de retomar tarefas naquele motor (Claude e Codex têm cada um a sua trava; as do outro motor seguem), em vez de deixar a fila inteira falhar uma atrás da outra. A fila mostra "login do Claude caiu: aguardando o login voltar". Enquanto isso, ele confere sozinho se o login voltou: 1, 2, 4, 8 e depois a cada 15 minutos. Quando a conferência passa, **uma** tarefa parada por login volta primeiro, como teste. Se ela passa do login, as demais voltam pela fila normal (uma por pessoa), cada uma retomando a conversa dela, como se você a tivesse levado para **A fazer**. Se ela falhar de novo, a espera continua. Basta você entrar de novo no motor: não precisa mexer em cartão nenhum.
 
 ### Motor secundário: ida e volta
 

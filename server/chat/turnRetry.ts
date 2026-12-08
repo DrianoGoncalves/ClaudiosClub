@@ -59,7 +59,7 @@ export interface Transient {
 // Tudo que não vale tentar de novo: autenticação, permissão, cobrança e cota, pedido ou modelo inválido, conteúdo, limite de uso da
 // assinatura (que tem o fluxo próprio, ver usageLimit.ts) e o que é do próprio turno (máximo de turnos, de orçamento, de saída).
 const NOT_TRANSIENT =
-  /unauthori[sz]ed|authenticat|invalid[ _-]?api[ _-]?key|\b40[1-4]\b|forbidden|permission|credit balance|billing|insufficient[ _]quota|quota|usage[ _]limit|(?<!rate[ _-])limit reached|hit your (?:\w+ )?limit|\bresets? (?:at|in)\b|weekly|invalid[ _]request|prompt is too long|context[ _](?:length|window)|content[ _]policy|refus|model[ _]not[ _]found|max[ _](?:output|turns|budget)/i;
+  /unauthori[sz]ed|authenticat|oauth|could not be refreshed|subscription access|run \/login|invalid[ _-]?api[ _-]?key|\b40[1-4]\b|forbidden|permission|credit balance|billing|insufficient[ _]quota|quota|usage[ _]limit|(?<!rate[ _-])limit reached|hit your (?:\w+ )?limit|\bresets? (?:at|in)\b|weekly|invalid[ _]request|prompt is too long|context[ _](?:length|window)|content[ _]policy|refus|model[ _]not[ _]found|max[ _](?:output|turns|budget)/i;
 const TRANSIENT_STATUS = new Set([408, 429, 500, 502, 503, 504, 529]);
 const TRANSIENT_KIND = /\b(?:server_error|overloaded(?:_error)?|api_error|timeout(?:_error)?|rate_limit(?:_error)?)\b/i;
 const TRANSIENT_TEXT =
@@ -143,18 +143,39 @@ export function errorLine(e: TurnError): string {
 const AUTH_KINDS = /\b(?:authentication_failed|authentication_error|invalid_api_key|unauthorized)\b/i;
 
 /**
- * O turno falhou por autenticação (login expirado, recusado)? Só os campos estruturados do motor contam: o tipo (`kind`), o status HTTP 401 e, no Codex, o JSON do erro (`status`, `error.type`,
- * `error.code`). O texto da mensagem nunca é lido: nenhuma frase solta ("authenticate", "401") vale. Auth não é retomada sozinha e não gasta o orçamento da retomada (ver `ChatManager.turnEnded`).
+ * As frases com que a própria CLI recusa o login ou a conta (vistas em 06/12 e 07/12: a assinatura bloqueada não vem com tipo nem status). Só valem abrindo o erro
+ * (depois, no máximo, de "API Error: 401", "Error:" ou "Your organization has"): é o formato da mensagem da CLI, não o de um texto que a cite.
  */
-export function isAuthFailure(e: TurnError): boolean {
+const AUTH_TEXT =
+  /^(?:(?:API )?Error:?\s*(?:\d{3}\b)?\s*[:·-]?\s*)?(?:Your organization has )?(?:OAuth session expired|could not be refreshed|Failed to authenticate|disabled Claude subscription access|Invalid API key|Please run \/login)/i;
+/** O tamanho máximo do erro: a mensagem da CLI é curta. */
+const AUTH_TEXT_MAX = 400;
+
+/**
+ * O texto de erro que a CLI devolveu (nunca o do assistente nem a saída de ferramenta) é de login/conta recusada? Só com a frase abrindo um erro curto: um texto
+ * que cite "Please run /login" no meio não conta. Também lê o erro gravado das tarefas antigas (`Task.waitReason`, ver `loginStopOf` em tasks.ts).
+ */
+export function isAuthText(text: string): boolean {
+  const t = text.trim();
+  return !!t && t.length <= AUTH_TEXT_MAX && AUTH_TEXT.test(t);
+}
+
+/**
+ * O turno falhou por autenticação (login expirado, recusado, assinatura bloqueada)? Os campos estruturados do motor contam sempre: o tipo (`kind`), o status HTTP 401 e, no Codex, o JSON do
+ * erro (`status`, `error.type`, `error.code`). O texto só conta com `fromResult` (o turno terminou com o erro da CLI: Claude `result` com `is_error`, Codex `turn.failed`), e só as frases de
+ * `isAuthText` no início de um erro curto: o texto do assistente nunca chega aqui (o `result` de erro é a mensagem da CLI), e a queda do processo (`lost`, stderr) não lê o texto. Auth não é
+ * retomada sozinha e não gasta o orçamento da retomada (ver `ChatManager.turnEnded`); abre o disjuntor do motor (ver server/engineBreaker.ts).
+ */
+export function isAuthFailure(e: TurnError, fromResult = false): boolean {
   if (e.status === 401 || AUTH_KINDS.test(e.kind ?? '')) return true;
   try {
     const outer = asRecord(JSON.parse(e.text));
     const inner = asRecord(outer.error);
-    return outer.status === 401 || AUTH_KINDS.test([asString(inner.type), asString(inner.code), asString(outer.type)].join(' '));
+    if (outer.status === 401 || AUTH_KINDS.test([asString(inner.type), asString(inner.code), asString(outer.type)].join(' '))) return true;
   } catch {
-    return false;
+    // texto simples
   }
+  return fromResult && isAuthText(unpack(e).text);
 }
 
 /** Tentativas que o tipo de falha permite no mesmo turno original. */

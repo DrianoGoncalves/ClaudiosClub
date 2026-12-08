@@ -72,6 +72,7 @@ import { blockedInboxItem, codexSandboxInboxItem, commitInboxItem, deniedInboxIt
 import { InboxResolver, resolvedLast, settleWithin } from './inboxResolved';
 import { capText } from './chat/turnCap';
 import { TurnRetryLedger } from './chat/turnRetry';
+import { EngineBreaker } from './engineBreaker';
 import { InboxState } from './inboxState';
 import { readServerLog } from './staff/serverLog';
 import { LIBRARY_DIR, readLibrarySkill, SkillError } from './skillLibrary';
@@ -530,6 +531,16 @@ const turnRetries = new AutoContinue({
   log: (line) => console.log(`[retomada] ${line}`),
 });
 const turnLedger = new TurnRetryLedger(path.join(MYCO_HOME, 'turn-retry.json'));
+/**
+ * Disjuntor de login por motor (ver server/engineBreaker.ts): o primeiro erro de login trava a fila daquele motor, a sonda pergunta à CLI (sem cache) se o login voltou e a
+ * meia-abertura testa com UMA tarefa parada antes de devolver as outras à fila. `tasks` e `codex` são declarados mais abaixo: só são lidos nas chamadas.
+ */
+const engineBreaker: EngineBreaker = new EngineBreaker({
+  probe: async (engine) => (engine === 'codex' ? (await codex.check(true)).available : (await getAuthStatus({ fresh: true })).loggedIn),
+  resumeOne: async (engine, mark) => (await tasks.resumeLoginStops(engine, 1, mark))[0] ?? null,
+  resumeAll: async (engine) => (await tasks.resumeLoginStops(engine)).length,
+  trialRunning: (ref) => tasks.isTaskWorking(ref.projectId, ref.taskId),
+});
 
 const chats: ChatManager = new ChatManager({
   // Abrir (ou reabrir) um processo de conversa é do servidor que manda no projeto: a instância que só lê recusa (NotOwnerError, 423 na rota).
@@ -559,6 +570,7 @@ const chats: ChatManager = new ChatManager({
   wakeups,
   retries: turnRetries,
   retryLedger: turnLedger,
+  engineBreaker,
   beforeTaskMessage: (sessionId, retry) => tasks.beforeTaskMessage(sessionId, retry),
   onTaskTurnTime: (sessionId, elapsed) => tasks.taskTurnTime(sessionId, elapsed),
   inbox: inboxState,
@@ -789,6 +801,8 @@ const tasks = new TaskService({
   // Turno que terminou em erro do motor (login recusado, erro que não passa sozinho): vai para Aguardar, não para revisão (ver ChatManager.turnEnded).
   engineStop: (sessionId) => chats.engineStopOf(sessionId),
   holdEngine: (sessionId) => chats.holdEngineStop(sessionId),
+  // Login do motor caído (disjuntor aberto): a fila não começa nem retoma tarefa nele.
+  engineGate: (engine, taskId) => engineBreaker.gate(engine, taskId),
   restartCut: (projectId, sessionId) => chats.restartCut(projectId, sessionId),
   setOverride: (sessionId, override) => chats.setOverride(sessionId, override),
   // A conversa de trabalho perdeu o histórico no motor (sem transcript nem rollout, e sem processo vivo)? Então a retomada abre conversa nova com o contexto do card (ver chat/sessionLost.ts).
@@ -3879,6 +3893,13 @@ server.listen(PORT, HOST, () => {
         autoContinue.start();
         wakeups.start();
         turnRetries.start();
+        // Tarefas paradas por erro de login antes do reinício (o disjuntor vive só na memória): abre e sonda já, para elas voltarem quando o login estiver ok.
+        for (const engine of ['claude', 'codex'] as const) {
+          void tasks
+            .hasLoginStops(engine)
+            .then((has) => has && engineBreaker.recheck(engine, 'tarefas paradas por erro de login antes do reinício'))
+            .catch(() => {});
+        }
         // Fila de tarefas: quem ficou com tarefa ou ajuste esperando. Reiniciando, a fila espera o boot (ver tasks.ts).
         // A coleta de CPU do gate começa aqui (a média vale depois de ~2 min).
       resourceGate.start();

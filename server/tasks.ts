@@ -26,6 +26,7 @@ import { failureBlock } from './testFailures';
 import { failureWeight, generateProofs, proofBaseSha, proofsBlock, unavailableProofs } from './deliveryProofs';
 import { maskSecretQuery } from './chat/secrets';
 import { capReason, presumedStop } from './chat/turnCap';
+import { isAuthText } from './chat/turnRetry';
 import { ChatClosingError } from './chat/manager';
 import type { Caller } from './callers';
 import type { Reservation } from './resourceGate';
@@ -492,6 +493,11 @@ export interface TaskServiceDeps {
    */
   engineStop?: (sessionId: string) => Extract<TurnCapHit, { kind: 'engine' }> | null;
   holdEngine?: (sessionId: string) => void;
+  /**
+   * O motor está sem login (disjuntor aberto, ver server/engineBreaker.ts)? A fila não começa nem retoma tarefa nele; a tarefa de teste da meia-abertura (`taskId`) passa.
+   * Null: livre. Sem ela, nunca trava.
+   */
+  engineGate?: (engine: Engine, taskId?: string) => { since: string; reason: string } | null;
   /**
    * Conversa órfã (o servidor caiu no meio do turno): a última ação ficou sem resultado e mexe fora do projeto? Então já fica
    * segura na caixa (ver ChatManager.restartCut) e volta o motivo; a tarefa vai para Aguardar em vez de retomar sozinha.
@@ -3756,8 +3762,11 @@ export class TaskService {
     // O card que o `takeNext` começaria agora: o limite de consumo só barra a partida dele (o que você pôs na fila com "forçar" passa por cima).
     const now = Date.now();
     const next = queue.find((t) => !heldFirst(t) && !blockers(t, tasks).length && (!t.startRetry || retryDue(t.startRetry, now)));
+    const profile = next ? await this.deps.readProfile(projectId, staffId).catch(() => null) : null;
+    // O login do motor caiu (disjuntor aberto): nem o "forçar" passa, entrar de novo é o que destrava.
+    const down = next && profile ? (this.deps.engineGate?.(next.fallback?.engine ?? primaryEngine(profile), next.id) ?? null) : null;
+    if (next && down) return { ...base, column: 'todo', state: 'engine-login', taskId: next.id, since: down.since, detail: down.reason };
     if (next && !next.queuedForce) {
-      const profile = await this.deps.readProfile(projectId, staffId).catch(() => null);
       const hit = profile ? await this.deps.stopHit?.(projectId, staffId, next.fallback?.engine ?? primaryEngine(profile)).catch(() => null) : null;
       if (hit) return { ...base, column: 'todo', state: 'usage-limit', taskId: next.id, since: next.queuedAt ?? undefined, detail: new UsageStopError(hit).message };
     }
@@ -4022,6 +4031,8 @@ export class TaskService {
     for (const next of ready) {
       // A anterior pode ter aberto a conversa mesmo falhando (erro depois do envio): não abre outra por cima.
       if (next !== ready[0] && this.staffBusy(projectId, tasks, staffId)) return;
+      // O login do motor dela caiu (disjuntor aberto, ver server/engineBreaker.ts): não começa nem retoma (falharia igual e soltaria a vaga para a seguinte); a de outro motor segue.
+      if (this.deps.engineGate?.(next.fallback?.engine ?? primaryEngine(profile), next.id)) continue;
       // A vaga de escrita (ver `takeSlot`) vem antes do gate de recursos e da conversa: ocupada, a tarefa fica na fila com o motivo e a próxima da fila segue (como a bloqueada), sem erro e sem consumo.
       const slot = await this.takeSlot(projectId, next, profile);
       if ('holder' in slot) {
@@ -8156,6 +8167,59 @@ export class TaskService {
   }
 
   /**
+   * Devolve à fila as tarefas paradas em Aguardar por erro de login deste motor (`loginStopOf`): até `limit` (a meia-abertura do disjuntor pede 1), das que pararam
+   * antes primeiro. É o caminho do "A fazer" pela tela (o card vai para "a fazer", na fila do responsável, e a vez dele retoma a conversa, ver `resumeTodo`), só que
+   * automático: sem a ciência do corte do dono (`cutAck`), a checagem de ação cortada vale. Cada responsável começa uma por vez, como sempre. Devolve as que voltaram.
+   */
+  async resumeLoginStops(engine: Engine, limit = Infinity, onPick?: (ref: { projectId: string; taskId: string }) => void): Promise<Array<{ projectId: string; taskId: string }>> {
+    const out: Array<{ projectId: string; taskId: string }> = [];
+    const found: Array<{ projectId: string; task: Task; at: string }> = [];
+    for (const projectId of await this.deps.projectIds()) {
+      const tasks = (await this.list(projectId).catch(() => null)) ?? [];
+      if (!tasks.some((t) => loginStopOf(t) === engine) || !(await this.owns(projectId).catch(() => false))) continue;
+      for (const t of tasks) if (loginStopOf(t) === engine && t.staffId) found.push({ projectId, task: t, at: t.engineStop?.since ?? t.updatedAt });
+    }
+    found.sort((a, b) => a.at.localeCompare(b.at));
+    const kicks = new Set<string>();
+    for (const { projectId, task } of found) {
+      if (out.length >= limit) break;
+      const name = engine === 'codex' ? 'Codex' : 'Claude';
+      // A hora em que ela parou vira a da fila: o trabalho interrompido volta antes do que entrou depois (`queueCmp`).
+      const queuedAt = task.engineStop?.since ?? task.updatedAt;
+      const back = await this.change(projectId, task.id, (t) =>
+        loginStopOf(t) === engine && t.staffId === task.staffId
+          ? { ...moved(t, 'todo', 'auto', `o login do ${name} voltou: a tarefa parada por erro de login volta para a fila e retoma de onde parou`), queuedAt, queuedForce: false, unqueued: undefined }
+          : t,
+      ).catch(() => null);
+      if (back?.status !== 'todo' || back.queuedAt !== queuedAt) continue;
+      out.push({ projectId, taskId: task.id });
+      // Antes de acordar a fila: a tarefa de teste do disjuntor já tem passagem quando a fila a olhar.
+      onPick?.({ projectId, taskId: task.id });
+      kicks.add(`${projectId}\n${task.staffId}`);
+    }
+    for (const k of kicks) {
+      const [projectId, staffId] = k.split('\n') as [string, string];
+      void this.kick(projectId, staffId);
+    }
+    return out;
+  }
+
+  /** Há tarefa parada por erro de login deste motor em algum projeto deste servidor? (O boot reabre o disjuntor para elas voltarem quando o login estiver ok.) */
+  async hasLoginStops(engine: Engine): Promise<boolean> {
+    for (const projectId of await this.deps.projectIds()) {
+      const tasks = (await this.list(projectId).catch(() => null)) ?? [];
+      if (tasks.some((t) => loginStopOf(t) === engine) && (await this.owns(projectId).catch(() => false))) return true;
+    }
+    return false;
+  }
+
+  /** A tarefa está trabalhando (fazendo ou planejando)? Para a tarefa de teste do disjuntor de login. */
+  async isTaskWorking(projectId: string, taskId: string): Promise<boolean> {
+    const t = await this.fresh(projectId, taskId).catch(() => null);
+    return !!t && (t.status === 'doing' || t.status === 'planning');
+  }
+
+  /**
    * Leva o aviso do erro do motor (`Task.engineStop` com `notifyRetry`) ao gestor que pediu o card, na conversa em que pediu (`notify`: a dele, ou a mais recente se aquela não existe
    * mais). Como o card sem código (`deliverNoCode`): chegou, grava `deliveredAt`; falhou, nova tentativa com backoff, e passados `ESCALATE_AFTER_MS` desde a primeira desiste, com a nota
    * (o dono não depende dele: a caixa já mostra o erro). Um por vez por card.
@@ -9664,6 +9728,26 @@ function withSubtasks(t: Task, kids: Map<string, Task[]>): Task {
  */
 function idleTodo(t: Task, all: Task[]): boolean {
   return t.status === 'todo' && !!t.staffId && !t.queuedAt && !t.unqueued && !heldFirst(t) && !blockers(t, all).length && !(t.question && t.question.status !== 'answered');
+}
+
+/** O motivo de Aguardar que `capReason` gravava antes do campo estruturado: "erro de autenticação do X (…)" ou "o X terminou o turno com erro (<erro da CLI>): sem entrega". */
+const LEGACY_AUTH_REASON = /^erro de autenticação do (Claude|Codex) \(/;
+const LEGACY_ENGINE_REASON = /^o (Claude|Codex) terminou o turno com erro \((.*)\): sem entrega$/s;
+
+/**
+ * A tarefa está em Aguardar por erro de login deste motor? Qual motor (null: não). O sinal é o campo estruturado (`Task.engineStop.why === 'auth'`, gravado por `engineStopped`); o erro
+ * genérico cujo texto da CLI é de login (`isAuthText`) também conta. Tarefa antiga, só com o motivo em texto (`waitReason` de `capReason`), é lida pelo começo do motivo, que é o modelo
+ * do servidor; o trecho entre parênteses é o erro da CLI, nunca texto do assistente.
+ */
+export function loginStopOf(t: Task): Engine | null {
+  if (t.status !== 'waiting' || isClosed(t)) return null;
+  const s = t.engineStop;
+  if (s) return s.why === 'auth' || isAuthText(s.error) ? s.engine : null;
+  const r = t.waitReason ?? '';
+  const auth = LEGACY_AUTH_REASON.exec(r);
+  if (auth) return auth[1] === 'Codex' ? 'codex' : 'claude';
+  const generic = LEGACY_ENGINE_REASON.exec(r);
+  return generic && isAuthText(generic[2]!) ? (generic[1] === 'Codex' ? 'codex' : 'claude') : null;
 }
 
 /** Card com conversa e ajuste guardado: quem retoma a conversa é o ajuste (ver `takeNext`), não a vez da fila, que mandaria a retomada por cima dele. */

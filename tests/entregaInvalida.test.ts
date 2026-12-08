@@ -203,7 +203,7 @@ describe('Claude: o turno que termina em erro do motor não é entrega', () => {
     expect(stopOf(h.m, 's1')).toMatchObject({ why: 'auth' });
   });
 
-  it('status 401 sem o tipo também é auth; a frase de login sem nenhum sinal estruturado é só "erro" (o texto não decide)', async () => {
+  it('status 401 sem o tipo também é auth; a frase de login da CLI no erro do turno, sem sinal estruturado, também (disjuntor de login, ver engineBreaker.test.ts)', async () => {
     const a = claudeBuild();
     const pa = await a.start();
     pa.emit(failed('Invalid bearer token', 401));
@@ -214,8 +214,14 @@ describe('Claude: o turno que termina em erro do motor não é entrega', () => {
     const pb = await b.start();
     pb.emit(failed(AUTH_TEXT));
     await settle();
-    expect(stopOf(b.m, 's1')).toMatchObject({ why: 'error', error: expect.stringContaining('Failed to authenticate') });
+    expect(stopOf(b.m, 's1')).toMatchObject({ why: 'auth', error: expect.stringContaining('Failed to authenticate') });
     expect(b.ledger.get('s1')).toBeNull();
+    // Frase solta, que não abre o erro, segue "erro".
+    const c = claudeBuild();
+    const pc = await c.start();
+    pc.emit(failed(`O teste falhou porque a tela mostra ${AUTH_TEXT}`));
+    await settle();
+    expect(stopOf(c.m, 's1')).toMatchObject({ why: 'error' });
   });
 
   it('o processo que sai logo depois da mensagem de login recusado (queda) também é auth', async () => {
