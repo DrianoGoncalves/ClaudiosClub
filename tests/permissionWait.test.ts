@@ -384,6 +384,26 @@ describe('ChatManager.permissionWaitOf (Claude)', () => {
     }
   });
 
+  it('conversa sem tarefa conta a negação na sessão e interrompe o turno no teto, sem mover tarefa', async () => {
+    const { m, procs } = manager({ projectPermissions: async () => ({ allow: [], timeoutMs: 1_000 }) });
+    await m.send('p', 'sx', 'ana', 'rode');
+    const f = procs[0]!;
+    try {
+      for (let requestNo = 1; requestNo <= PERMISSION_TIMEOUT_LIMIT; requestNo++) {
+        vi.useFakeTimers();
+        request(f, `r${requestNo}`, 'Write');
+        await vi.advanceTimersByTimeAsync(1_000);
+        vi.useRealTimers();
+        await vi.waitFor(() => expect(f.writes.filter((w) => w.type === 'control_response')).toHaveLength(requestNo));
+      }
+      expect(f.writes).toContainEqual(expect.objectContaining({ request: { subtype: 'interrupt' } }));
+      expect(m.turnCapOf('sx')).toEqual(expect.objectContaining({ kind: 'permissionTimeouts' }));
+    } finally {
+      vi.useRealTimers();
+      await m.stopAll();
+    }
+  });
+
   it('devolve a ferramenta e a hora do pedido pendente; respondido (permitir ou negar), some', async () => {
     const { m, procs } = manager();
     await m.send('p', 'sx', 'ana', 'rode');

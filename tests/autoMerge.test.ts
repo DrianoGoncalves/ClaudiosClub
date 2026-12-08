@@ -431,7 +431,7 @@ describe('mescla automática na aprovação', () => {
     expect(card).toMatchObject({ status: 'review', autoMerge: { wait: { why: 'main-dirty' } } });
     expect(card.autoMerge?.retry).toBeUndefined();
     expect(card.autoMerge?.merging).toBeUndefined();
-    expect(notes(card).at(-1)).toMatch(/^junção em espera: o principal tem mudança não commitada em arquivo que a mescla altera: `a\.txt` \(sem card aberto\)/);
+    expect(notes(card).at(-1)).toMatch(/^junção em espera: o principal tem mudança não commitada em arquivo que a mescla altera: `a\.txt` \(edição fora de card no principal\)/);
     expect(await p.svc.list('p').then((l) => ownAlerts(l!))).toEqual([]);
 
     // Muitas rodadas, bem além das 5 tentativas de antes: nada para, nada é gasto, e o quadro nem é regravado (a espera só grava quando o motivo muda).
@@ -502,7 +502,7 @@ describe('mescla automática na aprovação', () => {
     expect(card.autoMerge?.wait?.why).toBe('main-dirty');
     expect(detail).toMatch(/em arquivos que a mescla altera: /);
     expect(detail).toContain(`\`a.txt\` (card “Docs do Belchior”, id ${other.id})`);
-    expect(detail).toContain('`b.txt` (sem card aberto)');
+    expect(detail).toContain('`b.txt` (edição fora de card no principal)');
     expect(detail).not.toContain('fora.txt'); // o que a mescla não toca nem entra na conta
     expect(detail).not.toMatch(/arquivos? alterados? sem commit/);
     expect(p.head()).toBe(before);
@@ -512,6 +512,32 @@ describe('mescla automática na aprovação', () => {
     expect(err).toBeInstanceOf(CodeError);
     expect(err).toMatchObject({ code: 'main-dirty', files: ['a.txt', 'b.txt'] });
     expect(err!.message).toContain(`card “Docs do Belchior”, id ${other.id}`);
+    expect(p.head()).toBe(before);
+  });
+
+  it('dono do arquivo sujo: nunca o card que espera, nem card com o arquivo só na própria cópia (do card ou da ficha); sem dono, "edição fora de card no principal"', async () => {
+    const p = await proj('sujo-dono-certo', { policy: 'auto' });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
+    // O próprio card que espera lista o arquivo no changedFiles (a worktree dele) e não é dono.
+    await p.patch(a.id, { changedFiles: ['a.txt'] });
+    // Um card com worktree de card (`codeAt.card`) tem o arquivo só na cópia dele.
+    const copy = (await p.svc.create('p', { title: 'Card em cópia', staffId: 'gio-1' }))!;
+    await p.patch(copy.id, { changedFiles: ['a.txt'], codeAt: { where: 'worktree', branch: 'myco-card/x', card: true } });
+    // Um card da Bia, com worktree própria na ficha (a pasta existe), também só mexeu na cópia dela.
+    await ensureWorktree(p.dir, 'bia-1');
+    const own = (await p.svc.create('p', { title: 'Card da worktree da Bia', staffId: 'bia-1' }))!;
+    await p.patch(own.id, { changedFiles: ['a.txt'] });
+    await fs.writeFile(path.join(p.dir, 'a.txt'), 'edição solta\n');
+    const before = p.head();
+
+    await p.approve(a);
+    await p.settle();
+
+    const detail = (await p.get(a.id)).autoMerge?.wait?.detail ?? '';
+    expect(detail).toContain('`a.txt` (edição fora de card no principal)');
+    expect(detail).not.toContain(a.id);
+    expect(detail).not.toContain(copy.id);
+    expect(detail).not.toContain(own.id);
     expect(p.head()).toBe(before);
   });
 
