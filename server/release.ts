@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
@@ -165,6 +166,8 @@ const assertCanOpen = (fromBrowser: boolean): void => {
 };
 /** Fazendo na tela (planejando e fazendo) e Revisão: o que a versão pega com `from: in-flight`. */
 const IN_FLIGHT: ReadonlySet<string> = new Set(['planning', 'doing', 'review']);
+/** A chave do aviso de tarefa presa: o id e um resumo de 16 letras do motivo, sem os números (mudam a cada minuto). Tamanho fixo: o motivo pode ser longo (o detalhe do git) e o arquivo da versão tem que passar no schema ao ser lido, senão vai para `.bad` no reinício. */
+const waitKey = (id: string, reason: string): string => `${id}|${createHash('sha256').update(reason.replace(/\d+/g, '#')).digest('hex').slice(0, 16)}`;
 
 export class ReleaseService {
   /** O que cada projeto já lido guarda (versão aberta e avisos). Só este serviço grava o arquivo. */
@@ -785,7 +788,7 @@ export class ReleaseService {
       const cur = s.release;
       if (!cur || cur.prepared || cur.prepareError) return;
       const waits = releaseProgress(tasks, cur, this.waitingFn(cur)).tasks.filter((t) => !!t.waiting);
-      const keys = waits.map((t) => `${t.id}|${t.waiting!.replace(/\d+/g, '#')}`);
+      const keys = waits.map((t) => waitKey(t.id, t.waiting!));
       const was = new Set(cur.waitNoticed ?? []);
       if (keys.length === was.size && keys.every((k) => was.has(k))) return;
       const now = this.now().getTime();

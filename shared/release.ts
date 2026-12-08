@@ -42,7 +42,7 @@ export interface ReleaseState {
   /** Um funcionário pediu a tag (modo staff-pr): espera o seu ok. */
   tagRequest: { at: string; by: { staffId: string; name: string } } | null;
   log: ReleaseLogEntry[];
-  /** Os avisos de tarefa presa já dados (`id|motivo`, sem números): não repetem na rotina; a tarefa que sai do motivo sai da lista. */
+  /** Os avisos de tarefa presa já dados (`id|resumo do motivo`, tamanho fixo): não repetem na rotina; a tarefa que sai do motivo sai da lista. */
   waitNoticed?: string[];
 }
 

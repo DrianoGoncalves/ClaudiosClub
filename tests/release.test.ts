@@ -563,7 +563,7 @@ describe('ReleaseService', () => {
     c.deps.waitingOf = (t) => (t.id === 't-rev2' ? null : waiting(t));
     await c.svc.sweep();
     await c.svc.settled('p');
-    expect((await c.svc.state('p'))!.waitNoticed).toEqual(['t-dep3|depende de tarefa cancelada']);
+    expect((await c.svc.state('p'))!.waitNoticed).toEqual([expect.stringMatching(/^t-dep3\|[0-9a-f]{16}$/)]);
     c.deps.waitingOf = waiting;
     await c.svc.sweep();
     await c.svc.settled('p');
@@ -581,5 +581,19 @@ describe('ReleaseService', () => {
     expect((await c.svc.state('p'))!.prepared?.sha).toBe('a'.repeat(40));
     expect(c.h.lifted).toEqual(['p']);
     expect(await notices()).toHaveLength(3);
+  });
+
+  it('motivo longo (mescla parada com o detalhe do git): o aviso não quebra o arquivo; recarregado do disco, a versão segue aberta e nada vai para .bad', async () => {
+    const longo = `aprovada, mas a mescla automática parou: desisti depois de 3 tentativas: ${'erro do git, linha longa '.repeat(20)}`;
+    expect(longo.length).toBeGreaterThan(400);
+    const c = await setup({ tasks: [task('t-doing1', 'review')], waiting: (t) => (t.id === 't-doing1' ? longo : null) });
+    await c.svc.open('p', { version: '1.5.2', taskIds: ['t-doing1'] }, true);
+    await c.svc.sweep();
+    await c.svc.settled('p');
+    // O reinício do Club: outra instância lê o arquivo do disco.
+    const depois = new ReleaseService(c.deps);
+    expect(await depois.state('p')).toMatchObject({ version: '1.5.2', waitNoticed: [expect.stringMatching(/^t-doing1\|[0-9a-f]{16}$/)] });
+    await expect(fs.access(`${c.file}.bad`)).rejects.toThrow();
+    expect((await depois.inboxItems(['p'], () => 'Club')).map((i) => i.summary)).toEqual([expect.stringContaining('espera t-doing1')]);
   });
 });
