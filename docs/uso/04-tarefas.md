@@ -475,7 +475,7 @@ Opção do projeto, **ligada por padrão** (só um `false` gravado em `.myco/boa
 | **Conflito** com o que está no projeto | O projeto não é tocado. O conflito fica aberto na cópia do card, com os marcadores nos arquivos, e o card **volta ao funcionário** (**Fazendo**) com a lista dos arquivos. Ele resolve, commita, roda os testes e entrega de novo. |
 | **Teste vermelho** com o projeto dentro | Nada entra. O card volta ao funcionário (**Fazendo**) com a saída dos testes. |
 | **Testes passaram do tempo-limite** ou falha passageira de git | Não é falha de teste: o Club tenta de novo sozinho, com espera crescente, até um teto. |
-| **Arquivo do card com mudança sua, sem commit, no projeto** | O card **não vai a Finalizado**: fica em **Revisão** com o motivo (os arquivos) e a junção espera, sem teto, até você commitar ou guardar a mudança; ela roda sozinha depois. Mudança sua em arquivo que o card não toca não impede nada. |
+| **Arquivo do card com mudança sua, sem commit, no projeto** | O card **não vai a Finalizado**: fica em **Revisão** com o motivo (os arquivos) e a junção espera, sem teto, até você commitar ou guardar a mudança; ela roda sozinha depois. Passada **1 h** de espera, a caixa avisa: o card aparece como parado, sem botão, com o motivo (os arquivos e de quem são) e quantos cards esperam por ele. O aviso some sozinho quando a junção entra ou o principal fica limpo. Mudança sua em arquivo que o card não toca não impede nada. |
 | **Sem testes** ou **sem commit de entrega** | A junção para com o motivo; repetir não resolveria. |
 
 - **Card sem mudança de código** (análise, pesquisa): não há o que juntar. A aprovação o leva direto a **Finalizado** e a cópia é apagada.
