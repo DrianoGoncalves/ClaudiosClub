@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   mayUseSession,
@@ -7,6 +9,7 @@ import {
   type ReachCaller,
   type ReachSource,
   type ReachTarget,
+  type ReachTask,
   SESSION_ROUTES,
   type SessionRoute,
 } from '../server/chat/reach';
@@ -25,9 +28,12 @@ const staff = [
 ];
 
 // gil pediu a tarefa à ada (a conversa de trabalho é s-ada-tarefa); cris pediu a tarefa ao bob (sem linha direta entre eles).
-const tasks = [
-  { requestedBy: 'gil-1', requestedSession: 's-gil', staffId: 'ada-1', sessionId: 's-ada-tarefa' },
-  { requestedBy: 'cris-1', requestedSession: 's-cris', staffId: 'bob-1', sessionId: 's-bob-tarefa' },
+const DAY = 24 * 60 * 60 * 1000;
+const daysAgo = (n: number) => new Date(Date.now() - n * DAY).toISOString();
+
+const tasks: ReachTask[] = [
+  { requestedBy: 'gil-1', requestedSession: 's-gil', staffId: 'ada-1', sessionId: 's-ada-tarefa', status: 'doing', updatedAt: daysAgo(1) },
+  { requestedBy: 'cris-1', requestedSession: 's-cris', staffId: 'bob-1', sessionId: 's-bob-tarefa', status: 'doing', updatedAt: daysAgo(1) },
 ];
 
 const source: ReachSource = { staff: async () => staff, tasks: async () => tasks };
@@ -158,5 +164,76 @@ describe('resposta a quem mandou com carimbo', () => {
     for (let i = 0; i <= REPLY_LIMIT; i++) replies.remember(PROJECT, 's-ada', `s-x${i}`, 'x-1');
     expect(replies.allows(PROJECT, 's-ada', 's-x0', null)).toBe(false);
     expect(replies.allows(PROJECT, 's-ada', `s-x${REPLY_LIMIT}`, null)).toBe(true);
+  });
+});
+
+// cris e bob não têm linha direta: só a tarefa liga as duas conversas.
+const withTasks = (list: ReachTask[]): ReachSource => ({ staff: async () => staff, tasks: async () => list });
+const crisTask = (status: ReachTask['status'], updatedAt: string): ReachTask[] => [
+  { requestedBy: 'cris-1', requestedSession: 's-cris', staffId: 'bob-1', sessionId: 's-bob-tarefa', status, updatedAt },
+];
+const viaTask = (list: ReachTask[]) => ({
+  askingUp: run('chat/send', who('s-cris', 'cris-1'), aim('s-bob-tarefa', 'bob-1'), new ReplyLedger(), withTasks(list)),
+  answering: run('chat/send', who('s-bob-tarefa', 'bob-1'), aim('s-cris', 'cris-1'), new ReplyLedger(), withTasks(list)),
+});
+
+describe('a tarefa liga as conversas só enquanto vale (aberta, ou fechada há até 7 dias)', () => {
+  it('aberta, mesmo parada há um ano: vale nos dois sentidos', async () => {
+    const r = viaTask(crisTask('doing', daysAgo(365)));
+    expect(await r.askingUp).toBe(true);
+    expect(await r.answering).toBe(true);
+  });
+
+  it('pronta há 6 dias: ainda vale', async () => {
+    const r = viaTask(crisTask('done', daysAgo(6)));
+    expect(await r.askingUp).toBe(true);
+    expect(await r.answering).toBe(true);
+  });
+
+  it('pronta há 8 dias: não vale mais, nos dois sentidos', async () => {
+    const r = viaTask(crisTask('done', daysAgo(8)));
+    expect(await r.askingUp).toBe(false);
+    expect(await r.answering).toBe(false);
+  });
+
+  it('cancelada há 8 dias: não vale', async () => {
+    const r = viaTask(crisTask('cancelled', daysAgo(8)));
+    expect(await r.askingUp).toBe(false);
+    expect(await r.answering).toBe(false);
+  });
+
+  it('fechada com data inválida: não vale (não dá para provar que é recente)', async () => {
+    const r = viaTask(crisTask('done', 'sem-data'));
+    expect(await r.askingUp).toBe(false);
+  });
+
+  it('a linha direta não depende da tarefa: gestor → conversa da tarefa da subordinada, pronta há 8 dias, continua', async () => {
+    const adaDone: ReachTask[] = [
+      { requestedBy: 'gil-1', requestedSession: 's-gil', staffId: 'ada-1', sessionId: 's-ada-tarefa', status: 'done', updatedAt: daysAgo(8) },
+    ];
+    expect(await run('chat/send', who('s-gil', 'gil-1'), aim('s-ada-tarefa', 'ada-1'), new ReplyLedger(), withTasks(adaDone))).toBe(true);
+  });
+});
+
+describe('server/index.ts: cada rota por sessão chama checkReach com o próprio rótulo', () => {
+  it('o rótulo de cada rota bate com SESSION_ROUTES, e nenhum rótulo fica sem uso', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.ts'), 'utf8');
+    // Cada rota começa no seu caminho; o checkReach dela é o primeiro depois, antes da próxima rota.
+    const starts = [...src.matchAll(/new RegExp\(`\^\/api\/projects\/\$\{ID\}\/([^`]*)`\)/g)];
+    const labels: Record<string, string> = {};
+    starts.forEach((m, i) => {
+      const body = src.slice(m.index!, starts[i + 1]?.index ?? src.length);
+      const call = /checkReach\(caller, pid!, [^\n]*'([^']+)'\)/.exec(body);
+      if (m[1]!.startsWith('chat/') && call) labels[m[1]!] = call[1]!;
+    });
+    expect(labels).toEqual({
+      'chat/${ID}$': 'chat/get',
+      'chat/send$': 'chat/send',
+      'chat/${ID}/wake$': 'chat/wake',
+      'chat/${ID}/wake/cancel$': 'chat/wake/cancel',
+      'chat/${ID}/changes$': 'chat/changes',
+      'chat/${ID}/mcp$': 'chat/mcp',
+    });
+    expect(Object.values(labels).sort()).toEqual([...ROUTES].sort());
   });
 });
