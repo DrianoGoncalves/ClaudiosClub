@@ -283,6 +283,8 @@ export interface CodexMcpServer {
   cwd?: string;
   /** Ferramentas que a conversa vê (acesso da ficha, ver server/staff/mcpAccess.ts): `enabled_tools`. Ausente = todas as do MCP. */
   enabledTools?: string[];
+  /** Nomes de variáveis do ambiente do Codex que o MCP herda (`env_vars`: só o nome, o valor não vai para a config). */
+  envVars?: string[];
 }
 
 /** Nome do MCP de SSH na configuração do Codex (`mcp_servers.<nome>`). É o mesmo do Claude (`SSH_MCP_NAME`, em server/staff/sshMcp.ts). */
@@ -416,6 +418,7 @@ function codexMcpArgs(name: string, s: CodexMcpServer | null | undefined, enable
     ...(s.cwd ? ['-c', `${key}.cwd=${tomlString(s.cwd.replace(/\\/g, '/'))}`] : []),
     '-c', `${key}.default_tools_approval_mode=${tomlString('approve')}`,
     ...(enabled ? ['-c', `${key}.enabled_tools=[${enabled.map((t) => tomlString(t)).join(',')}]`] : []),
+    ...(s.envVars?.length ? ['-c', `${key}.env_vars=[${s.envVars.map((v) => tomlString(v)).join(',')}]`] : []),
   ];
 }
 
