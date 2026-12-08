@@ -1725,7 +1725,7 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     'POST',
     new RegExp(`^/api/projects/${ID}/chat/${ID}/wake/cancel$`),
     async ({ params: [pid, sid], caller }) => {
-      await checkReach(caller, pid!, { sessionId: sid!, staffId: null }, 'chat/wake');
+      await checkReach(caller, pid!, { sessionId: sid!, staffId: null }, 'chat/wake/cancel');
       const done = await chats.cancelWake(pid!, sid!, 'staff');
       return done === null ? null : { ok: done };
     },

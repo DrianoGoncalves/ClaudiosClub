@@ -2,6 +2,8 @@
 // relação que o servidor prova pelos próprios registros (ficha, tarefa, carimbo entregue), nunca pelo corpo do pedido. A tela (sem token) não passa
 // por aqui: ela já manda o projeto certo e tem o cookie do pareamento (ver server/index.ts `checkReach`).
 
+import { isClosed, type TaskStatus } from '../../shared/model';
+
 /**
  * O que cada rota por sessão exige do token. `own`: só a própria conversa. `reach`: a própria, a linha direta (gestor ↔ subordinado direto), a tarefa
  * que liga as duas conversas, ou quem mandou mensagem a esta conversa com o carimbo (a resposta ao remetente).
@@ -43,12 +45,14 @@ export interface ReachStaff {
   sessions: string[];
 }
 
-/** Uma tarefa, só com quem pediu, quem faz e as duas conversas (a de trabalho e a de quem pediu). */
+/** Uma tarefa, só com quem pediu, quem faz, as duas conversas (a de trabalho e a de quem pediu) e o que o prazo de vínculo usa. */
 export interface ReachTask {
   requestedBy?: string | null;
   requestedSession?: string | null;
   staffId?: string | null;
   sessionId?: string | null;
+  status: TaskStatus;
+  updatedAt: string;
 }
 
 /** Os dados da relação, lidos do disco só quando a regra precisa deles. */
@@ -112,17 +116,28 @@ function inDirectLine(caller: ReachCaller, target: ReachTarget, staff: ReachStaf
   return !!person && line(person);
 }
 
+/** Prazo em que uma tarefa fechada ainda liga as conversas: o mesmo em que o quadro arquiva o Pronto (7 dias sem mudança). */
+export const TASK_LINK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** A tarefa ainda liga as conversas: aberta, ou fechada com mudança dentro do prazo. Data inválida não liga. */
+function linksSessions(task: ReachTask, now: number): boolean {
+  return !isClosed(task) || now - Date.parse(task.updatedAt) <= TASK_LINK_TTL_MS;
+}
+
 /**
  * A tarefa liga as duas conversas: quem pediu com a conversa de quem faz, e quem faz com a de quem pediu (a dúvida ao solicitante). Vale mesmo
- * que as fichas não estejam em linha direta (o pedido já foi feito com essa relação).
+ * que as fichas não estejam em linha direta (o pedido já foi feito com essa relação), e só enquanto a tarefa está aberta ou fechada há pouco:
+ * tarefa antiga não dá acesso permanente.
  */
 function onTaskWith(caller: ReachCaller, target: ReachTarget, tasks: ReachTask[]): boolean {
   const sessionId = target.sessionId;
   if (!caller.staffId || !sessionId) return false;
+  const now = Date.now();
   return tasks.some(
     (t) =>
-      (t.sessionId === sessionId && t.requestedBy === caller.staffId && (!target.staffId || target.staffId === t.staffId)) ||
-      (t.requestedSession === sessionId && t.staffId === caller.staffId && (!target.staffId || target.staffId === t.requestedBy)),
+      linksSessions(t, now) &&
+      ((t.sessionId === sessionId && t.requestedBy === caller.staffId && (!target.staffId || target.staffId === t.staffId)) ||
+        (t.requestedSession === sessionId && t.staffId === caller.staffId && (!target.staffId || target.staffId === t.requestedBy))),
   );
 }
 
