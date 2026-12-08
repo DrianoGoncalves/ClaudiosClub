@@ -10,7 +10,7 @@ import { heavyLockDir } from '../heavyQueue';
 import { lazyNavegadorCommand } from '../navegadorMcp';
 import { ROOT } from '../root';
 import { memoryMeasure, memoryOver } from '../../scripts/hooks/memory-cap.mjs';
-import { consultDenyRules, consultSystemPrompt, isClaudeRoot, renderFicha, systemPrompt, type CleanBrowserInfo, type CodexChromeInfo, type FichaContext, type GitInfo, type MemoriaInfo, type SshInfo, type TarefaInfo, type TeamMember } from './ficha';
+import { consultDenyRules, consultSystemPrompt, isClaudeRoot, renderFicha, systemPrompt, type CleanBrowserInfo, type CodexChromeInfo, type FichaContext, type GitInfo, type MemoriaInfo, type PersonalSection, type SshInfo, type TarefaInfo, type TeamMember } from './ficha';
 import { FTP_MCP_NAME, GIT_MCP_NAME, GIT_READ_TOOLS, GPT_MCP_NAME, MEMORIA_MCP_NAME, TAREFA_MCP_NAME } from '../../shared/model';
 import { GIT_MCP_BUNDLE, gitBundleExists, gitGrant, gitMcpServer, writeGitPolicy } from './gitMcp';
 import { DEFAULT_SECRETS_DIR } from '../secretVault';
@@ -32,6 +32,23 @@ import { hasGuide } from '../projectGuide';
 import { readConsultGuide } from './consultGuide';
 import { ensureMemory, fichaFile, historyDir, memoryFile, profileFile, staffDir, writeAtomic } from './store';
 import { readPersonMemory } from './personalMemory';
+import type { PersonalAccess } from './ficha';
+
+/**
+ * A memória pessoal para o prompt: o texto da pessoa (sem personId, ainda não tem: vazia) e se a conversa pode gravar. Só a conversa
+ * que não é de consulta chama isto (a consulta usa o próprio prompt, sem memória pessoal).
+ */
+async function personalOf(profile: Pick<StaffProfile, 'personId'>, access: PersonalAccess): Promise<PersonalSection> {
+  const text = profile.personId ? (await readPersonMemory(profile.personId)).text : null;
+  return { text, access };
+}
+
+/** Como a conversa grava a pessoal: plan pelo MCP (se ele entrou); fora do plan, pela API com o token; na revisão ou sem o Club, só leitura. */
+function personalAccessOf(readOnly: boolean, mcp: boolean, mycoUrl: string | undefined): PersonalAccess {
+  if (readOnly) return 'read';
+  if (mcp) return 'mcp';
+  return mycoUrl ? 'api' : 'read';
+}
 import type { Worktree } from './worktree';
 
 export interface LaunchContext {
@@ -42,6 +59,8 @@ export interface LaunchContext {
   projectPath: string;
   managerNames: string[];
   mycoUrl: string;
+  /** O Club pelo loopback 127.0.0.1, para os MCP que rodam fora da sandbox (o do Codex também). No Codex, `mycoUrl` é o da sandbox (127.0.0.2): o MCP não o alcança como API. */
+  loopbackUrl?: string;
   /** Onde ficam os arquivos de lançamento (fora do projeto: a config de MCP pode ter segredos). */
   runDir: string;
   claudeConfigFile: string;
@@ -174,8 +193,8 @@ export async function prepareRun(profile: StaffProfile, ctx: LaunchContext, sess
   const fichaCtx = await writeFicha(profile, await withCwdSkills(ctx, cwd, away), away, { ssh: ssh.info, cleanBrowser: clean.info, memoria: memoria.info, git: git.info, tarefa: tarefa.info });
   const systemPromptFile = path.join(dir, 'system.md');
   // Memória pessoal: só no system.md desta execução (fora do .md da ficha, que vai para o git do projeto).
-  const personal = profile.personId ? await readPersonMemory(profile.personId) : null;
-  await writeAtomic(systemPromptFile, systemPrompt(profile, fichaCtx, renderFicha(profile, fichaCtx), personal?.text ?? null));
+  const personal = await personalOf(profile, personalAccessOf(readOnly, memoria.server !== null, ctx.mycoUrl));
+  await writeAtomic(systemPromptFile, systemPrompt(profile, fichaCtx, renderFicha(profile, fichaCtx), personal));
   // FTP: as conexões da ficha que existem e têm senha (ctx.servers já vem filtrado assim).
   const ftpServers = ftpServersOf(profile, ctx.servers);
   let mcpConfigPath: string | null = null;
@@ -493,15 +512,19 @@ export function sshServersOf(profile: Pick<StaffProfile, 'servers'>, servers: Se
  * (undefined: não é plan). O MCP só leva o projeto e a ficha dona; o que ele grava está limitado em memoriaMcp.ts.
  */
 export function memoriaLaunchOf(
-  profile: Pick<StaffProfile, 'id' | 'autonomy' | 'mcpAccess'>,
-  ctx: Pick<LaunchContext, 'projectPath'>,
+  profile: Pick<StaffProfile, 'id' | 'autonomy' | 'mcpAccess' | 'projectId'>,
+  ctx: Pick<LaunchContext, 'projectPath'> & Partial<Pick<LaunchContext, 'mycoUrl' | 'loopbackUrl'>>,
   readOnly = false,
 ): { info?: MemoriaInfo; server: { command: string; args: string[] } | null } {
   // A conversa de revisão (`readOnly`) também não edita arquivo: a memória dela segue o mesmo caminho do plan, mesmo com a ficha em outra autonomia.
   if (profile.autonomy !== 'plan' && !readOnly) return { server: null };
   const review = readOnly && profile.autonomy !== 'plan';
   if (!codexMcpAccess(profile.mcpAccess, MEMORIA_MCP_NAME, [], null).attached) return { info: { mcp: false, ...(review && { review }) }, server: null };
-  return { info: { mcp: true, ...(review && { review }) }, server: memoriaMcpServer({ projectPath: ctx.projectPath, staffId: profile.id }) };
+  // A memória pessoal entra junto (ver memoriaMcp.ts): o MCP sai da sandbox, então usa o loopback do Club (127.0.0.1), não o da sandbox do Codex;
+  // na revisão, só leitura.
+  const api = ctx.loopbackUrl ?? ctx.mycoUrl;
+  const pessoal = api ? { api, projectId: profile.projectId, readOnly } : undefined;
+  return { info: { mcp: true, ...(review && { review }) }, server: memoriaMcpServer({ projectPath: ctx.projectPath, staffId: profile.id, pessoal }) };
 }
 
 /**
@@ -637,7 +660,8 @@ export async function prepareCodexRun(profile: StaffProfile, ctx: LaunchContext,
   if (ssh.server) sshMcp = { ...ssh.server, cwd: ROOT, ...(ssh.enabledTools ? { enabledTools: ssh.enabledTools } : {}) };
   // Memória da própria ficha: em plan (e na revisão) a sandbox é de só leitura e não aceita exceção por caminho, então o MCP (fora dela) é a porta de escrita.
   const memoria = memoriaLaunchOf(profile, ctx, readOnly);
-  const memoriaMcp: CodexMcpServer | null = memoria.server ? { ...memoria.server, cwd: ROOT } : null;
+  // O token da conversa chega ao MCP pelo nome da variável (MYCO_TOKEN herdada do Codex), nunca pelo valor na configuração.
+  const memoriaMcp: CodexMcpServer | null = memoria.server ? { ...memoria.server, cwd: ROOT, envVars: ['MYCO_TOKEN'] } : null;
   // Git: na sandbox o `.git` é só leitura e não há rede, então commit, push e PR vão por este MCP, fora dela (ver gitLaunchOf). A cópia do pacote e a política ficam em run/<sessão>.
   const git = await gitLaunchOf(profile, ctx, cwd, path.join(ctx.runDir, sessionId), readOnly);
   const gitMcp: CodexMcpServer | null = git.server ? { ...git.server, cwd: ROOT, ...(git.enabledTools ? { enabledTools: git.enabledTools } : {}) } : null;
@@ -710,7 +734,7 @@ export async function prepareCodexRun(profile: StaffProfile, ctx: LaunchContext,
       return null;
     });
   return {
-    instructions: systemPrompt(profile, fichaCtx, renderFicha(profile, fichaCtx)),
+    instructions: systemPrompt(profile, fichaCtx, renderFicha(profile, fichaCtx), await personalOf(profile, personalAccessOf(readOnly, memoria.server !== null, ctx.mycoUrl))),
     writableRoots: away ? [staffDir(ctx.projectPath)] : [],
     readOnlyPaths: [
       profileFile(ctx.projectPath, profile.id),
