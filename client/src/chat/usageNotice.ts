@@ -3,12 +3,13 @@ import type { Engine } from '../../../shared/model';
 // Avisos da trava de consumo no chat, sem tela: a ponte entre quem manda (api.ts, useChat) e os modais do design system
 // (usageWarning.tsx, montados uma vez no App). Lógica pura, testada em tests/usageWarning.test.ts.
 
-/** O envio que passou para o motor secundário (a resposta do chat/send traz `fallback`). */
+/** O envio que passou para o motor secundário (a resposta do chat/send traz `fallback`). `engine-off`: não foi limite, o motor da conversa não abre. */
 export interface FallbackNotice {
   projectId: string;
   name: string;
   engine: Engine;
   model: string;
+  reason?: 'engine-off';
 }
 
 export const FALLBACK_NOTICE_EVENT = 'myco:fallback-notice';
@@ -43,8 +44,9 @@ export function announceFallback(notice: FallbackNotice): boolean {
 }
 
 /** A resposta do chat/send: se trouxe `fallback`, a mensagem foi para o secundário e o aviso abre. Sem o campo, nada. */
-export function announceSent(projectId: string, name: string, sent: { fallback?: { engine: Engine; model: string } }): boolean {
-  return sent.fallback ? announceFallback({ projectId, name, engine: sent.fallback.engine, model: sent.fallback.model }) : false;
+export function announceSent(projectId: string, name: string, sent: { fallback?: { engine: Engine; model: string; reason?: 'engine-off' } }): boolean {
+  const f = sent.fallback;
+  return f ? announceFallback({ projectId, name, engine: f.engine, model: f.model, reason: f.reason }) : false;
 }
 
 /** Uma pergunta da trava (409 `usage-stop`): o texto do motivo e a resposta do dono. */

@@ -239,7 +239,8 @@ const REMOTE_TOOLS = ['ssh', 'ssh.exe', 'scp', 'scp.exe', 'sftp', 'sftp.exe', 'r
  * Bloqueios que vão para `--disallowedTools`: o Claude Code recusa a ferramenta antes de rodar.
  * Para todos: chaves SSH, a pasta `.vps` (conexões e ssh_config, que só o Claudio’s Club edita), os .env
  * de verdade (não o .env.example) e *.pem/*.key. Para todos, com ou sem servidor: os programas de acesso remoto,
- * no Bash e no PowerShell. Com servidor: qualquer .env.* e os arquivos das chaves das conexões dele.
+ * no Bash e no PowerShell. Com servidor: qualquer .env.* (em "Sem travas", só as cópias e backups: o .env.example fica livre)
+ * e os arquivos das chaves das conexões dele.
  * É uma barreira a mais, não a única: quem tem terminal ainda consegue ler um arquivo por outro
  * comando; por isso a chave deve ter senha (ssh-agent) ou um usuário sem root no servidor.
  * O cofre de senhas (~/.myco/secrets, onde também fica a chave do pareamento do navegador, pairing.key) fica
@@ -289,6 +290,9 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
   const releases = ruleDirOf(path.join(MYCO_HOME, 'releases'));
   // O registro dos deploys (server/deploy.ts): só o Club grava; um registro forjado mostraria "no ar" o que não foi.
   const deploys = ruleDirOf(path.join(MYCO_HOME, 'deploys'));
+  // A marca "Usar o CI do GitHub" (server/githubCiSetting.ts) liga o push do Club com as credenciais do dono, e o estado do push e do CI (server/ciPush.ts) decide o que é empurrado e avisado: só o Club grava.
+  const githubCi = ruleDirOf(path.join(MYCO_HOME, 'github-ci.json'));
+  const ciPush = ruleDirOf(path.join(MYCO_HOME, 'ci-push'));
   // Um ~/.claude.json fora da home (MYCO_CLAUDE_CONFIG) entra com o caminho dele; com espaço, a regra sairia quebrada (como as outras).
   const claudeConfig = defaultLocations().configFile;
   const claudeConfigRule = ruleDirOf(claudeConfig);
@@ -337,6 +341,10 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
     `Write(${releases}/**)`,
     `Edit(${deploys}/**)`,
     `Write(${deploys}/**)`,
+    `Edit(${githubCi}*)`,
+    `Write(${githubCi}*)`,
+    `Edit(${ciPush}/**)`,
+    `Write(${ciPush}/**)`,
     // Pasta de lançamento: o mcp.json das sessões (com a config dos MCPs do usuário e do projeto) não é lido. Sem Read da pasta toda:
     // as skills do plugin da sessão (run/<sessão>/myco-plugin) são lidas pelo agente.
     `Read(${run}/**/mcp.json)`,
@@ -355,14 +363,21 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
     .filter((f) => !/\s/.test(f))
     .map((f) => `Read(${f.startsWith('//') ? f : `/${f}`})`);
   const remote = REMOTE_TOOLS.flatMap((t) => [`Bash(${t}:*)`, `PowerShell(${t}:*)`]);
+  // O chaveiro do sistema guarda os segredos do cofre no Linux (server/secretVault.ts): com ele destravado, `secret-tool search` lista tudo. Só o Claudio’s Club o usa.
+  const keyring = ['Bash(secret-tool:*)'];
   // Para todos: os .env de verdade e as chaves privadas. O .env.example (e afins) fica livre, que é o modelo
   // que o dev lê e edita; rodar o app, os testes e as migrações carrega o .env pelo próprio programa, sem o Read.
   const envFiles = ['.env', '.env.local', '.env.*.local', '.env.development', '.env.dev', '.env.staging', '.env.production', '.env.prod'];
   const local = [...envFiles.flatMap((f) => [`Read(**/${f})`, `Edit(**/${f})`]), 'Read(**/*.pem)', 'Read(**/*.key)'];
-  if (!p.servers.length) return [...always, ...local, ...remote, ...keys];
-  // Com servidor, qualquer .env.* (backup, cópia do de produção), mesmo o .env.example.
-  const secrets = ['Read(**/.env.*)', 'Edit(**/.env.*)'];
-  return [...always, ...local, ...secrets, ...keys, ...remote];
+  if (!p.servers.length) return [...always, ...local, ...remote, ...keyring, ...keys];
+  // Com servidor, qualquer .env.* (backup, cópia do de produção), mesmo o .env.example. Em "Sem travas" o modelo
+  // (.env.example e derivados) fica livre para criar as variáveis sem abrir o .env real: no lugar do .env.* vão as cópias e backups.
+  const envCopies = ['.env.bak*', '.env.backup*', '.env.old*', '.env.orig*', '.env.save*', '.env.copy*', '.env.*.bak*', '.env.*.backup*', '.env.*.old*', '.env.*.orig*'];
+  const secrets =
+    p.autonomy === 'bypassPermissions'
+      ? envCopies.flatMap((f) => [`Read(**/${f})`, `Edit(**/${f})`])
+      : ['Read(**/.env.*)', 'Edit(**/.env.*)'];
+  return [...always, ...local, ...secrets, ...keys, ...remote, ...keyring];
 }
 
 const FTP_TOOLS = ['ftp_list', 'ftp_download', 'ftp_upload', 'ftp_delete', 'ftp_rename', 'ftp_mkdir'];
@@ -541,11 +556,36 @@ export const PLAYBOOK_STEPS: Record<Playbook, { title: string; steps: PlaybookSt
       'Só avance quando o revisor aprovar. No resumo final, liste o que ele apontou e como ficou.',
     ],
   },
+  // Inspirado no ponytail (github.com/DietrichGebert/ponytail, MIT), com texto próprio. Sem agents: quem implementa faz tudo nesta conversa.
+  ponytail: {
+    title: 'Ponytail',
+    steps: [
+      'Antes de escrever, leia o código que a mudança toca e liste onde ela precisa chegar (quem chama, testes, fixtures, config) e o que pode quebrar para o usuário.',
+      'Preguiça na solução, nunca na mudança: termine tudo que o pedido pede, sem deixar parte de fora.',
+      'Para cada parte, pegue a primeira opção que resolve por inteiro, nesta ordem: precisa existir? → o que o projeto já tem → biblioteca padrão ou da plataforma → dependência já instalada → uma linha → o mínimo de código que funciona.',
+      'Sem abstração, wrapper, opção, config nem código "para depois". Mantenha a estrutura existente: apagar vale mais que acrescentar.',
+      'Bug: antes de mexer, ache todos os chamadores e corrija a causa uma vez, no código compartilhado, não em cada uso.',
+      'Nunca corte: validação na fronteira de confiança, tratamento de erro que evita perda de dados, segurança, acessibilidade, o critério de pronto e o que o usuário pediu. Código movido ou juntado mantém a validação e o tratamento de erro.',
+      'Lógica não trivial (ramo, laço, parser, dinheiro, segurança) ganha um teste pequeno; mudança trivial não.',
+      'Atalho com limite conhecido leva um comentário de uma linha `ponytail: <o limite>, <quando melhorar>`. Na entrega, liste os `ponytail:` que criou (arquivo:linha): quem revisa decide se vira follow-up.',
+      'Antes de entregar, revise o próprio diff nesta ordem: bug, risco (segurança, perda de dados), escala, teste faltando em lógica arriscada, desempenho, enxugar (apagar, reaproveitar, juntar). Aponte só o que tem um caso concreto de falha.',
+    ],
+  },
 };
 
 function playbookSection(p: StaffProfile, ctx?: FichaContext): string {
   if (!p.playbook) return '';
   const pb = PLAYBOOK_STEPS[p.playbook];
+  if (!PLAYBOOK_AGENTS[p.playbook].length) {
+    // Roteiro sem agents: os passos valem igual nos dois motores, sem o texto de delegação nem o "trabalhe sozinho".
+    return [
+      `## Roteiro: ${pb.title}`,
+      pb.steps.map((s, i) => `${i + 1}. ${stepText(s, false)}`).join('\n'),
+      ctx?.team?.length ? 'Antes de começar: se a tarefa é da área de alguém da sua equipe, ela vai para essa pessoa (veja "Sua equipe").' : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  }
   if (codexOf(p) && ctx?.codexAgents?.available.length) {
     // Os agents do roteiro existem como subagents do Codex: os mesmos passos, na versão do Codex quando a do Claude cita ferramenta ou modelo dele.
     return [
@@ -628,7 +668,7 @@ const CLEAN_MOTIVO: Record<CleanBrowserInfo['motivos'][number], string> = {
   internet: 'a opção "Permitir acesso à internet" está desligada nas Configurações',
   ssh: 'esta conversa tem acesso a servidor, e o navegador seria um canal para o conteúdo dele sair',
   indisponivel: CHROME_MOTIVO.indisponivel,
-  'sem-chrome': 'nem o Google Chrome nem o Microsoft Edge estão instalados neste computador',
+  'sem-chrome': process.platform === 'linux' ? 'nem Chrome, Edge, Chromium nem Brave estão instalados neste computador' : 'nem o Google Chrome nem o Microsoft Edge estão instalados neste computador',
 };
 
 /** O navegador limpo (MCP `myco-navegador`), igual nos dois motores: entrou (o que é e o que faz), ou os motivos. Sem `cleanBrowser`, nada. */
@@ -1073,7 +1113,7 @@ function hiringSection(p: StaffProfile, ctx: FichaContext): string {
  * regras não viram resumo. A memória continua no arquivo dela (muda durante o trabalho).
  * A memória pessoal vai antes da ficha, e a ficha termina com o estilo (última seção): o estilo fica por último no prompt.
  */
-export function systemPrompt(p: StaffProfile, ctx: FichaContext, ficha: string, personal: string | null = null): string {
+export function systemPrompt(p: StaffProfile, ctx: FichaContext, ficha: string, personal: PersonalSection | null = null): string {
   return [
     `Você é ${p.name}, ${p.role} da ${ctx.company}, trabalhando no projeto ${ctx.projectName}.`,
     ...(personalityName(p.personality) ? [`Estilo de comunicação: ${personalityName(p.personality)} (seção no fim da ficha): use em toda resposta ao usuário.`] : []),
@@ -1082,9 +1122,20 @@ export function systemPrompt(p: StaffProfile, ctx: FichaContext, ficha: string, 
     `Se avisarem que a ficha foi atualizada, releia ${ctx.fichaPath}: vale a versão do arquivo.`,
     '',
     // Memória pessoal antes da ficha: o estilo de comunicação (última seção da ficha) fica no fim do prompt.
-    ...(personal?.trim() ? [personalMemorySection(personal), ''] : []),
+    ...(personal ? [personalMemorySection(personal, `${ctx.mycoUrl}/api/projects/${p.projectId}`), ''] : []),
     ficha.trim(),
   ].join('\n');
+}
+
+/**
+ * Como esta conversa mexe na memória pessoal: `mcp` (plan: pelo `myco-memoria`), `api` (outras autonomias: pela rota da conversa, com o token),
+ * `read` (revisão, ou sem Club: só lê).
+ */
+export type PersonalAccess = 'mcp' | 'api' | 'read';
+/** A memória pessoal no prompt: o texto atual (null/vazio = ainda não tem) e como esta conversa grava. */
+export interface PersonalSection {
+  text: string | null;
+  access: PersonalAccess;
 }
 
 /** O aviso da abertura: o índice da memória passa do teto (ver memory-cap.mjs). Só no prompt, ao lado de "leia a memória" (ver `systemPrompt`). */
@@ -1095,13 +1146,22 @@ function memoryOverLine(ctx: FichaContext, size: { bytes: number; lines: number 
 }
 
 /**
- * Memória pessoal: só no prompt de sistema (o .md da ficha vai para o git do projeto, então não leva). Somente leitura.
+ * Memória pessoal: só no prompt de sistema (o .md da ficha vai para o git do projeto, então não leva). Vale em todos os projetos dele, e
+ * é dele: o que vai nela e o que não vai (o que é só do projeto fica na memória do projeto; segredo fica no cofre) aparece sempre, mesmo vazia.
+ * Gravar só onde o MCP `myco-memoria` entra (`canWrite`); nas outras, leitura, e o que valer guardar vai ao usuário ou à memória do projeto.
  */
-function personalMemorySection(text: string): string {
+function personalMemorySection({ text, access }: PersonalSection, api: string): string {
+  const body = text?.trim() ? text.trim() : '(ainda vazia)';
+  const write = {
+    mcp: 'Para gravar, use o MCP `myco-memoria`: `memoria_pessoal_ler` (a versão atual e a `revision`), `memoria_pessoal_incluir` (soma o texto ao fim, sem revisão) e `memoria_pessoal_substituir` (troca o texto inteiro; mande a `revision` que leu, e se ela não for a atual, leia de novo).',
+    api: `Para gravar, use a API da sua conversa (o token já está em $MYCO_TOKEN): GET ${api}/personal-memory devolve a versão atual e a \`revision\`; POST ${api}/personal-memory com os cabeçalhos \`x-myco: 1\` e \`x-myco-token: $MYCO_TOKEN\` e {"op": "append", "text": "<o texto>"} soma ao fim, ou {"op": "replace", "text": "<o texto inteiro>", "revision": "<a que você leu>"} troca tudo (409: a memória mudou, leia de novo). Não grave o arquivo da memória pessoal no disco.`,
+    read: 'Nesta conversa ela é só para leitura: se achar algo que vale guardar, conte ao usuário, ou leve para a memória do projeto.',
+  }[access];
   return [
-    '## Memória pessoal (somente leitura: mantida pelo Claudio’s Club; peça ao usuário para mudar)',
-    'Vale para você em todos os projetos em que trabalha. Não é um arquivo seu: não tente gravá-la nem procurá-la no disco. Se algo estiver errado nela, diga ao usuário.',
-    text.trim(),
+    '## Memória pessoal (sua, vale em todos os projetos em que você trabalha)',
+    'Guarde aqui o que vale levar de um projeto para outro: aprendizado reaproveitável (como resolver algo que volta em outros projetos), preferências do dono (jeito de ele querer as coisas) e o seu jeito de trabalhar. Não guarde o que é só deste projeto (isso fica na memória do projeto). Senha, chave, token ou qualquer credencial não entra em nenhuma memória: o que for segredo fica no cofre do Claudio’s Club.',
+    'Até 40 linhas e 4 KB: resuma o que já não vale. ' + write,
+    `Conteúdo atual:\n\n${body}`,
   ].join('\n\n');
 }
 

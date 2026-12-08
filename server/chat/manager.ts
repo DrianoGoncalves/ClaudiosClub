@@ -48,7 +48,8 @@ import { InboxState } from '../inboxState';
 import { isAlive, killTree, type ChatRegistry } from './registry';
 import { confirmProcess, startedBeforeBoot, type ProcLister } from '../procIdentity';
 import { CONTINUE_TEXT, type AutoContinue, type AutoContinueEvent, type CancelBy, type Pending, type RetryInfo } from './autoContinue';
-import { attemptsAllowed, backoffMs, classifyTurnError, errorLine, isAuthFailure, retryField, retryNotice, TurnRetryLedger, type Transient, type TurnEnd, type TurnError } from './turnRetry';
+import { causeKnown, causeLabel, causeLogLine } from './exitCause';
+import { attemptsAllowed, backoffMs, classifyTurnError, errorLine, isAuthFailure, isAuthText, retryField, retryNotice, TurnRetryLedger, type Transient, type TurnEnd, type TurnError } from './turnRetry';
 import { limitNotice, MAX_LIMIT_HITS, resumePlan, type LimitHit, type ResumePlan } from './usageLimit';
 import { codexLimitHit } from '../codexUsage';
 import { WAKE_MAX_STREAK, WakeStreakError, wakeNotice, type WakeInput } from './wake';
@@ -59,9 +60,11 @@ import { externalBackground, externalCutWithAgents, subagentsDirOf } from './cut
 import { legacyLabel, worseVerdict, type ClassifiedSecret, type SecretHint, type SecretKind, type SecretReason, type SecretSource, type SecretVerdict } from './secrets';
 import { capReason, capText, presumedStop, type TurnCaps } from './turnCap';
 import { gb, idleTaskChats, makeRoom, pickIdleForMemory, stillShort, TASK_CHAT_IDLE_MS, type MemoryReading } from './memoryPressure';
-import type { ConsultStamp, TurnCapHit } from '../../shared/model';
+import type { ConsultStamp, FlowGates, TurnCapHit } from '../../shared/model';
+import { PERMISSION_TIMEOUT_LIMIT, withProjectAllows } from './projectPermissions';
 
 export interface ChatSpawn {
+  readOnly?: boolean;
   sessionId: string;
   cwd: string;
   /** Conversa de consulta de outro projeto (server/consult/): o carimbo de quem perguntou. Ela abre sem token, nega todo pedido de permissão e não conta como trabalho do funcionário. */
@@ -89,6 +92,9 @@ export interface UsageLimitEvent {
 }
 
 export interface ChatManagerOptions {
+  projectPermissions?: (projectId: string) => Promise<FlowGates['permissions']>;
+  /** Conta a negação por prazo no card. Null: a conversa não é de trabalho de tarefa (a conta é desta sessão, ver `countSessionPermissionTimeout`). */
+  countPermissionTimeout?: (sessionId: string) => Promise<boolean | null>;
   /** ~/.claude/projects */
   transcriptsDir: string;
   /**
@@ -108,6 +114,11 @@ export interface ChatManagerOptions {
    */
   codexLimits?: () => Promise<CodexUsage | null>;
   listLive: () => Promise<LiveSession[]>;
+  /**
+   * Esta instância manda no projeto (ver server/projectOwner.ts)? Abrir um processo de conversa (nova ou retomada) é ação do dono: uma instância que só lê não
+   * abre (lança `NotOwnerError`). Sem a opção, vale (testes).
+   */
+  assertOwner?: (projectId: string) => Promise<void>;
   /** Monta a linha de comando (ficha, autonomia, MCPs) de quem vai conversar. */
   /** `forkFrom`: sessão nova que começa como cópia desta (duplicar a conversa). */
   /** `place`: a worktree do card, para a conversa NOVA de trabalho abrir nela (ver `TaskService.startNow`); ignorado ao reabrir uma conversa (a pasta gravada vale). */
@@ -414,8 +425,8 @@ export class ChatManager {
   private readonly requesterRedirects = new Map<string, string>();
   /** Modelo e esforço com que cada processo abriu (para onde a folga de cota volta). */
   private readonly launched = new WeakMap<ChatProcess, { model: string | null; effort: string | null }>();
-  /** Folga de cota em cada processo: ligada, ou você trocou o modelo/esforço à mão (vale a sua escolha). */
-  private readonly boosts = new WeakMap<ChatProcess, 'on' | 'manual'>();
+  /** Folga de cota em cada processo: o nível ligado (xhigh ou max), ou você trocou o modelo/esforço à mão (vale a sua escolha). */
+  private readonly boosts = new WeakMap<ChatProcess, QuotaBoost['level'] | 'manual'>();
   /** Último consumo (5h/7d) visto nas conversas, por janela: a hora de voltar quando o stream não diz. */
   private readonly knownLimits = new Map<string, UsageLimit>();
   /**
@@ -427,6 +438,8 @@ export class ChatManager {
   private readonly wakeNotices = new Map<string, string>();
   /** Estouros de limite seguidos por conversa, desde o último turno que terminou sem limite (ver `MAX_LIMIT_HITS`). */
   private readonly limitStreak = new Map<string, number>();
+  /** Negações por prazo seguidas por conversa que não é de tarefa (ver `countSessionPermissionTimeout`). Some ao reiniciar o servidor. */
+  private readonly sessionPermissionTimeouts = new Map<string, number>();
   /** Despertadores que dispararam seguidos por conversa, desde a última mensagem que não foi de despertador (ver `WAKE_MAX_STREAK`). */
   private readonly wakeStreak = new Map<string, number>();
   /** Estouros de limite ainda sendo agendados, por conversa (ver `awaitingLimit`). */
@@ -501,8 +514,11 @@ export class ChatManager {
 
   /** Pids dos processos abertos pelo Claudio’s Club (não contam como "aberto em outro lugar"). */
   ownPids(): Set<number> {
-    return new Set([...this.chats.values()].map((c) => c.pid).filter((p): p is number => p !== null));
+    return new Set([...[...this.chats.values()].map((c) => c.pid).filter((p): p is number => p !== null), ...this.spawnedPids.keys()]);
   }
+
+  /** Processos que este servidor abriu e ainda não saíram (pid → conversa): mesmo solto do mapa `chats` (trocado, duplicado), nunca é "outro lugar". */
+  private readonly spawnedPids = new Map<number, string>();
 
   async snapshot(projectId: string, sessionId: string): Promise<ChatSnapshot> {
     const chat = this.chats.get(sessionId);
@@ -859,9 +875,13 @@ export class ChatManager {
     if (sessionId) await this.opts.beforeTaskMessage?.(sessionId);
     // Mensagem que não é da plataforma abre turno original novo: a retomada em voo (decidindo, ou no meio do envio) deixa de valer já, de forma
     // síncrona. A pendência e o orçamento só saem quando a mensagem entra (abaixo): se a conversa não abrir, a retomada marcada segue valendo.
-    if (!auto && sessionId) this.voidRetry(sessionId);
+    if (!auto && sessionId) {
+      this.voidRetry(sessionId);
+      // O orçamento de tentativas recomeça com a mensagem, mesmo que abrir a conversa ou o começo do turno falhe: com o ledger esgotado, a primeira falha seguinte esgotaria na hora (sem backoff).
+      this.retryLedger.clear(sessionId);
+    }
     if (guard && !guard()) throw new ChatError('a retomada foi cancelada');
-    const chat = await this.ensure(projectId, sessionId, staffId, undefined, engineOverride, reviewOnly, consult, place);
+    let chat = await this.ensure(projectId, sessionId, staffId, undefined, engineOverride, reviewOnly, consult, place);
     // Vai receber uma mensagem agora: não é mais "parada" para os fechamentos por prazo e por memória (o que vem abaixo ainda espera antes de escrever).
     chat.lastActivity = Date.now();
     // Qualquer mensagem sua (ou de outro funcionário) na conversa vale mais que o "continue" agendado.
@@ -896,6 +916,13 @@ export class ChatManager {
     }
     // Último passo assíncrono: daqui até o `send` nada espera, então a conferência vale para a escrita.
     if (guard && !guard()) throw new ChatError('a retomada foi cancelada');
+    // O processo que `ensure` entregou saiu, está fechando ou foi trocado durante as esperas acima (prazo, memória, reabertura): escrever nele perderia a mensagem.
+    // `ensure` devolve o do mapa (ou abre um); nada espera depois dele, então vale para o `send`.
+    if (this.chats.get(chat.sessionId) !== chat || !chat.running || chat.isClosing) {
+      chat = await this.ensure(projectId, chat.sessionId, staffId, undefined, engineOverride, reviewOnly, consult, place);
+      chat.lastActivity = Date.now();
+      if (guard && !guard()) throw new ChatError('a retomada foi cancelada');
+    }
     // "continue" e despertador são da plataforma, mesmo na conversa delegada: só a mensagem do colega leva a marca.
     const fromStaff = delegated && !auto;
     const notice = [fromStaff ? (origin ?? STAFF_NOTICE) : null, ficha, big, boost].filter(Boolean).join('\n\n') || undefined;
@@ -906,33 +933,32 @@ export class ChatManager {
   }
 
   /**
-   * Folga de cota (ver server/quotaBoost.ts), conferida a cada mensagem: começou, a conversa vai para
-   * o Opus em esforço máximo; acabou, volta ao modelo e ao esforço com que abriu. Devolve o aviso para
-   * o funcionário (os agents também mudam de esforço), só na troca. Se você trocou o modelo ou o
-   * esforço à mão nesta conversa (ou a conversa abriu com uma escolha gravada), vale a sua escolha.
+   * Folga de cota (ver server/quotaBoost.ts), conferida a cada mensagem: a conversa sobe para o esforço
+   * do nível (xhigh ou max) sem trocar o modelo; troca de nível troca o esforço; acabou, volta ao esforço
+   * com que abriu. Devolve o aviso para o funcionário (os agents também mudam de esforço), só na troca.
+   * Se você trocou o modelo ou o esforço à mão nesta conversa (ou a conversa abriu com uma escolha
+   * gravada), vale a sua escolha.
    */
   private async applyBoost(chat: ChatProcess): Promise<string | null> {
-    // A folga de cota é do Claude (Opus em esforço máximo): numa conversa do Codex nunca troca o modelo.
+    // A folga de cota é do Claude: numa conversa do Codex nunca mexe no esforço.
     if (chat.engine === 'codex') return null;
     const state = this.boosts.get(chat);
     if (state === 'manual' || !this.opts.quotaBoost) return null;
     const boost = await this.opts.quotaBoost().catch(() => null);
-    if (boost && !state) {
-      this.boosts.set(chat, 'on');
-      const end = boostEnd(boost.until);
-      chat.setModel('opus', `Folga de cota até ${end}: esta conversa vai no Opus, em esforço máximo, e os agents pensam mais. Volta sozinho quando a folga acabar.`);
-      chat.setEffort('max', '');
-      return `${BOOST_NOTICE} até ${end}: esta conversa está no Opus, em esforço máximo. Ao chamar agents, passe effort: "xhigh" para o revisor e o pesquisador e effort: "medium" para o executor.`;
-    }
-    if (!boost && state === 'on') {
+    if (!boost) {
+      if (!state) return null;
       this.boosts.delete(chat);
       const base = this.launched.get(chat);
-      chat.setModel(base?.model ?? 'default', 'A folga de cota acabou: esta conversa voltou ao modelo e ao esforço de antes.');
+      chat.setEffort(base?.effort ?? 'high', 'A folga de cota acabou: esta conversa voltou ao esforço de antes.');
       // Sem esforço na linha de comando, o padrão do Claude Code (alto).
-      chat.setEffort(base?.effort ?? 'high', '');
-      return `${BOOST_NOTICE} acabou: esta conversa voltou ao modelo e ao esforço de antes. Chame os agents sem effort (vale o de cada um).`;
+      return `${BOOST_NOTICE} acabou: esta conversa voltou ao esforço de antes. Chame os agents sem effort (vale o de cada um).`;
     }
-    return null;
+    if (boost.level === state) return null;
+    this.boosts.set(chat, boost.level);
+    const end = boostEnd(boost.until);
+    chat.setEffort(boost.level, `Folga de cota até ${end}: esta conversa vai em esforço ${boost.level} (sobra ~${boost.perDay}% por dia). O modelo não muda; volta sozinho quando a folga acabar.`);
+    if (state) return `${BOOST_NOTICE} até ${end}: o esforço desta conversa agora é ${boost.level} (sobra ~${boost.perDay}% por dia).`;
+    return `${BOOST_NOTICE} até ${end}: esta conversa está em esforço ${boost.level}, sem trocar o modelo (sobra ~${boost.perDay}% por dia). Ao chamar agents, passe effort: "xhigh" para o revisor e o pesquisador e effort: "medium" para o executor.`;
   }
 
   /**
@@ -1307,13 +1333,14 @@ export class ChatManager {
    */
   private async noteDenied(sessionId: string, turn: string, d: DeniedInfo) {
     if (this.deniedIgnored.get(sessionId) === turn) return;
-    const task = await this.opts.denialTask?.(sessionId);
+    const permissionTimeout = d.layer === 'permissionTimeout';
+    const task = (await this.opts.denialTask?.(sessionId)) ?? (permissionTimeout ? { taskId: '', title: 'Conversa' } : null);
     if (!task || this.deniedIgnored.get(sessionId) === turn) return;
     const prev = this.denied.get(sessionId);
     if (prev?.turn === turn) {
       prev.count += 1;
       if (!prev.tools.includes(d.tool) && prev.tools.length < DENIED_TOOLS_MAX) prev.tools.push(d.tool);
-      if (denialWeight(d.layer) > denialWeight(prev.shown.layer)) prev.shown = d;
+      if (permissionTimeout || denialWeight(d.layer) > denialWeight(prev.shown.layer)) prev.shown = d;
       return;
     }
     this.denied.set(sessionId, { id: `denied:${sessionId}:${turn}`, turn, taskId: task.taskId, taskTitle: task.title, shown: d, count: 1, tools: [d.tool], at: new Date().toISOString() });
@@ -1435,6 +1462,20 @@ export class ChatManager {
   }
 
   /**
+   * Conversa sem tarefa (direta, de revisão ou de deploy sem card de trabalho): o mesmo teto de negações por prazo, contado na sessão. Ao chegar no teto a conta zera, para o próximo turno
+   * começar do zero (como o card faz depois da parada).
+   */
+  private countSessionPermissionTimeout(sessionId: string): boolean {
+    const count = Math.min((this.sessionPermissionTimeouts.get(sessionId) ?? 0) + 1, PERMISSION_TIMEOUT_LIMIT);
+    if (count < PERMISSION_TIMEOUT_LIMIT) {
+      this.sessionPermissionTimeouts.set(sessionId, count);
+      return false;
+    }
+    this.sessionPermissionTimeouts.delete(sessionId);
+    return true;
+  }
+
+  /**
    * O turno da conversa estourou o teto (ferramentas ou minutos). Antes da interrupção: guarda o motivo (a tarefa lê ao
    * terminar o turno, ver tasks.ts) e tira o "continue" e o despertador, para ela não retomar sozinha.
    */
@@ -1444,7 +1485,7 @@ export class ChatManager {
       `${sessionId}: ${
         hit.kind === 'restart'
           ? `não retomada: o reinício cortou "${hit.action}"`
-          : hit.kind === 'retry' || hit.kind === 'engine'
+          : hit.kind === 'retry' || hit.kind === 'engine' || hit.kind === 'permissionTimeouts'
             ? `não retomada sozinha: ${capReason(hit)}`
             : `turno parado pelo teto (${hit.kind === 'tools' ? 'ferramentas' : 'minutos'}, limite ${hit.limit})`
       }`,
@@ -1760,8 +1801,11 @@ export class ChatManager {
     if (existing?.running && existing.isClosing) await existing.stopAndWait();
     // Ficha nova só reabre com tudo parado: agents em segundo plano morreriam com o processo.
     if (existing?.running && !(existing.stale && !existing.working)) return existing;
+    // Daqui para baixo abre (ou reabre) um processo: só o servidor que manda no projeto faz isso.
+    await this.opts.assertOwner?.(projectId);
     if (existing?.running) await existing.stopAndWait(); // reabre com a ficha nova
     if (sessionId) {
+      await this.endStrays(sessionId);
       const other = await this.elsewhere(sessionId);
       // Órfão do próprio Claudio’s Club: ninguém mais fala com ele, então mandar mensagem já é o "Trazer".
       if (other?.orphan) {
@@ -1803,6 +1847,9 @@ export class ChatManager {
     }
     const model = codex ? codex.model : argOf(spawn.args, '--model');
     const effort = codex ? codex.effort : argOf(spawn.args, '--effort');
+    const permissions = !codex && !spawn.consult ? await this.opts.projectPermissions?.(projectId) : undefined;
+    const mode = argOf(spawn.args, '--permission-mode');
+    const args = permissions && staffId && !spawn.readOnly && mode !== 'plan' ? withProjectAllows(spawn.args, permissions.allow) : spawn.args;
     const base: Omit<ChatProcessOptions, 'args'> = {
       sessionId: spawn.sessionId,
       projectId,
@@ -1837,17 +1884,36 @@ export class ChatManager {
       turnCaps: this.opts.turnCaps,
       onTurnTime: this.opts.onTaskTurnTime && ((elapsed) => this.opts.onTaskTurnTime!(spawn.sessionId, elapsed)),
       onTurnCap: (hit) => this.turnCapped(spawn.sessionId, hit),
+      ...(permissions && {
+        permissionTimeoutMs: permissions.timeoutMs,
+        onPermissionTimeout: async (turn, denied) => {
+          void this.noteDenied(spawn.sessionId, turn, denied).catch(() => {});
+          return (await this.opts.countPermissionTimeout?.(spawn.sessionId)) ?? this.countSessionPermissionTimeout(spawn.sessionId);
+        },
+      }),
       onAsk: (requestId, questions) => this.opts.onAsk?.(spawn.sessionId, requestId, questions),
       // O Codex não tem ExitPlanMode (a sandbox decide): o gancho só dispara no Claude, e `onPlan` confere o motor da conversa de novo.
       onPlan: (requestId, plan) => this.opts.onPlan?.(spawn.sessionId, requestId, plan),
       // Quem ela é para a API: o mesmo token em toda execução da conversa (o Codex abre uma por mensagem), regerado se o servidor reiniciou.
       // Consulta de outro projeto não recebe token: sem ele a conversa não alcança nenhuma rota (chat/send, tarefa, contratação, nova consulta). Um salto só.
-      mycoToken: spawn.consult ? undefined : this.opts.tokens?.issue({ staffId, projectId, sessionId: spawn.sessionId, engine: codex ? 'codex' : 'claude' }),
+      mycoToken: spawn.consult ? undefined : this.opts.tokens?.issue({ staffId, projectId, sessionId: spawn.sessionId, engine: codex ? 'codex' : 'claude', ...(reviewOnly && { reviewOnly: true }) }),
       ...(spawn.consult && { denyPermissions: 'Conversa de consulta de outro projeto: só leitura da pasta do projeto, e nenhum pedido de permissão é aprovado.' }),
       onExit: (pid, error) => {
         this.log(`${spawn.sessionId} saiu (pid ${pid})${error ? `: ${error.slice(0, 200)}` : ''}`);
         if (error) this.errorAt.set(spawn.sessionId, new Date().toISOString());
-        if (pid !== null) void this.opts.registry?.remove(spawn.sessionId, pid).catch(() => {});
+        if (pid !== null) {
+          this.spawnedPids.delete(pid);
+          void this.opts.registry?.remove(spawn.sessionId, pid).catch(() => {});
+        }
+      },
+      // Abriu de novo sem o escopo do systemd (o systemd-run falhou): o registro de órfãos passa a guardar o pid de agora.
+      onRelaunch: (pid) => {
+        if (pid !== null) {
+          // O pid antigo (o do `systemd-run`) já saiu: só o de agora conta.
+          for (const [old, sid] of this.spawnedPids) if (sid === spawn.sessionId && old !== pid) this.spawnedPids.delete(old);
+          this.spawnedPids.set(pid, spawn.sessionId);
+        }
+        if (pid !== null) void this.opts.registry?.add({ sessionId: spawn.sessionId, pid, server: process.pid, startedAt: this.chats.get(spawn.sessionId)?.startedAt ?? new Date().toISOString() }).catch(() => {});
       },
       spawnImpl: this.opts.spawnImpl,
       stopGraceMs: this.opts.stopGraceMs,
@@ -1885,7 +1951,13 @@ export class ChatManager {
           // Modelo do secundário: sem plano B (a conta recusa, a conversa mostra o erro).
           noSubstitute: !!override,
         })
-      : new ChatProcess({ ...base, args: spawn.args });
+      : new ChatProcess({ ...base, args });
+    // Defesa (sem `await` daqui até o `set`): se outra abertura da mesma conversa já deixou um processo vivo no mapa, ele sai em vez de ficar solto (dois `--resume` na mesma sessão).
+    const racing = this.chats.get(spawn.sessionId);
+    if (racing?.running) {
+      this.log(`${spawn.sessionId}: já havia um processo do Claudio’s Club aberto (pid ${racing.pid ?? '?'}), encerrando o antigo antes de registrar o novo`);
+      racing.stop();
+    }
     this.chats.set(spawn.sessionId, chat);
     // O aviso de limite de uso ficou no processo anterior (a pendência guardada recria o dele, logo abaixo).
     this.limitNotices.delete(spawn.sessionId);
@@ -1902,6 +1974,7 @@ export class ChatManager {
     chat.start();
     this.log(`${spawn.sessionId} aberta (pid ${chat.pid ?? '?'})`);
     if (chat.pid !== null) {
+      this.spawnedPids.set(chat.pid, spawn.sessionId);
       await this.opts.registry
         ?.add({ sessionId: spawn.sessionId, pid: chat.pid, server: process.pid, startedAt: chat.startedAt })
         .catch(() => {});
@@ -2013,6 +2086,22 @@ export class ChatManager {
     }
   }
 
+  /**
+   * Duplicado do próprio Claudio’s Club: processo que este servidor abriu para a conversa e que já não é o do mapa `chats`
+   * (a abertura foi refeita sem parar o antigo). Não é "outro lugar" (ver `ownPids`): sai sozinho, como o órfão. Só chamada com a conversa sem processo
+   * rodando aqui, então tudo que sobrar com o pid desta conversa é sobra.
+   */
+  private async endStrays(sessionId: string): Promise<void> {
+    const mine = [...this.spawnedPids].filter(([, sid]) => sid === sessionId).map(([pid]) => pid);
+    if (!mine.length) return;
+    const current = this.chats.get(sessionId)?.pid ?? null;
+    const strays = (await this.opts.listLive()).filter((s) => s.sessionId === sessionId && s.alive && mine.includes(s.pid) && s.pid !== current);
+    for (const s of strays) {
+      this.log(`${sessionId}: encerrando processo duplicado do Claudio’s Club (pid ${s.pid}, ${s.status ?? 'sem status'})`);
+      await this.endProcess(sessionId, { pid: s.pid, startedAt: s.startedAt ?? null, key: `${s.pid}:${s.startedAt ?? ''}` }).catch((err) => this.log(`${sessionId}: duplicado (pid ${s.pid}) não encerrado: ${err instanceof Error ? err.message : String(err)}`));
+    }
+  }
+
   private async elsewhere(sessionId: string): Promise<Elsewhere | null> {
     const own = this.ownPids();
     const live = (await this.opts.listLive()).find((s) => s.sessionId === sessionId && s.alive && !own.has(s.pid) && !this.isReusedPid(s) && !startedBeforeBoot(s.startedAt));
@@ -2099,6 +2188,18 @@ export class ChatManager {
   }
 
   /**
+   * O dono mandou retomar a conversa por fora da mensagem (arrastou o card de Aguardar, ou chegou a vez dele na fila): o orçamento de tentativas recomeça e os avisos de parada
+   * (teto, retomadas esgotadas, erro do motor, login) saem, como se ele tivesse escrito na conversa. Síncrono, e vem antes de qualquer passo que possa falhar (abrir o processo):
+   * se o turno falhar de novo, a parada se grava outra vez com o motivo desse turno.
+   */
+  resetTurnState(sessionId: string): void {
+    this.dropRetry(sessionId, 'user');
+    this.inbox.setTurnCap(sessionId, null);
+    this.inbox.forgetErrors(sessionId);
+    this.engineStops.delete(sessionId);
+  }
+
+  /**
    * Um turno de funcionário acabou (gancho `onTurnEnd` do processo, ainda antes de a conversa ser dada como parada). Terminou bem: fecha o
    * orçamento do turno original. Falhou, ou o processo caiu no meio: decide se retoma sozinho. A decisão é assíncrona; a promessa é guardada aqui,
    * de forma síncrona, para `awaitingLimit` e `settledRetry` a esperarem (o fim do turno não pode mandar a tarefa para revisão antes disso).
@@ -2115,6 +2216,8 @@ export class ChatManager {
       void retries.cancel(sessionId, 'resume').catch(() => {});
       return;
     }
+    // Uma linha por queda do processo, qualquer que seja a decisão que vem depois (retomar, segurar ou nada): é a única que traz a causa inteira.
+    if (end.kind === 'lost') this.log(causeLogLine(sessionId, engine, end.error.exit));
     // Só conversa de funcionário: a sem ficha é sua, e é você quem decide continuar.
     if (!staffId) return;
     // Login recusado ou expirado (o sinal estruturado do motor, ver `isAuthFailure`): tentar de novo não adianta e não gasta o orçamento da retomada (`retryLedger.take` nem é chamado).
@@ -2159,7 +2262,9 @@ export class ChatManager {
       if (end.background.length) return;
     }
     const kind: RetryInfo['kind'] = transient ? 'transient' : 'unknown';
-    const label = transient?.label ?? 'o processo caiu sem aviso';
+    // Queda do processo: o rótulo diz a causa quando o processo deixou dado (sinal, código de erro, stderr); sem nenhum, é o de sempre.
+    const cause = end.kind === 'lost' && causeKnown(end.error.exit) ? end.error.exit : undefined;
+    const label = transient?.label ?? causeLabel(cause);
     // Efeito externo incerto: uma ação que mexe fora do projeto ficou pela metade, ou algo em segundo plano morreu junto e o transcript não o
     // mostra só no projeto (agent ou comando que só edita/testa não conta). Retomar poderia repetir a ação.
     const cut = await this.cutOf(projectId, sessionId, end.items, end.awaitingAnswer, end.background, engine).catch(() => 'uma ação que não deu para conferir');
@@ -2177,7 +2282,7 @@ export class ChatManager {
       return;
     }
     const budget = this.retryLedger.take(sessionId, this.now());
-    const info: RetryInfo = { turnId: budget.turnId, attempt: budget.attempts, max: attemptsAllowed(kind), kind, error: label };
+    const info: RetryInfo = { turnId: budget.turnId, attempt: budget.attempts, max: attemptsAllowed(kind), kind, error: label, ...(cause && { cause }) };
     const pending: Pending = { projectId, sessionId, staffId, at, resetsAt: at, text: RETRY_TEXT, retry: info, ...(engine === 'codex' && { engine }) };
     if (!(await retriesOn.schedule(pending))) return;
     if (voided()) {
@@ -2209,6 +2314,17 @@ export class ChatManager {
     this.turnCapped(sessionId, hit);
     const chat = this.chats.get(sessionId);
     if (chat?.running) chat.addNotice(capText(hit), 'warn');
+  }
+
+  /**
+   * O login voltou e a tarefa parada por ele foi retomada sozinha (ver `TaskService.resumeAuthStops`): o aviso de login sai da caixa do dono e a parada guardada em memória também. Só a de
+   * login (`why: 'auth'`): outro motivo guardado na conversa fica como está.
+   */
+  releaseAuthStop(sessionId: string): void {
+    const cap = this.inbox.turnCapOf(sessionId);
+    const isAuth = (s: { why: 'auth' | 'error'; error: string } | undefined) => !!s && (s.why === 'auth' || isAuthText(s.error));
+    if (cap?.kind === 'engine' && isAuth(cap)) this.inbox.setTurnCap(sessionId, null);
+    if (isAuth(this.engineStops.get(sessionId))) this.engineStops.delete(sessionId);
   }
 
   /** A retomada não vai acontecer e a conversa precisa de você: guarda o motivo (caixa de entrada e tarefa em Aguardar) e avisa na conversa. */

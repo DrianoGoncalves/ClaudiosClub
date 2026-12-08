@@ -24,7 +24,7 @@ export const TOOLS = [
         pergunta: { type: 'string', description: 'A decisão ou o que revisar, com as opções em termos neutros, sem a sua preferência (ela vai em hipotese). O GPT não vê esta conversa.' },
         hipotese: { type: 'string', description: 'A sua preferência ou conclusão, separada da pergunta: o GPT vai atacá-la, não tomá-la como fato. Opcional.' },
         contexto: { type: 'string', description: 'O que já se sabe: objetivo, arquivos (caminho), restrições, o que já foi decidido. Opcional.' },
-        esforco: { type: 'string', enum: [...EFFORTS], description: `Quanto o GPT pensa (padrão ${DEFAULT_EFFORT}). Mais alto demora mais.` },
+        esforco: { type: 'string', enum: [...EFFORTS], description: `Quanto o GPT pensa. Sem isto, vale o padrão das Configurações (Usar o Codex), ou ${DEFAULT_EFFORT} se nada estiver escolhido. Mais alto demora mais.` },
       },
       required: ['pergunta'],
     },
