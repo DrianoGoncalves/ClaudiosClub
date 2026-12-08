@@ -84,7 +84,8 @@ const sameGates = (a: FlowGates, b: FlowGates): boolean =>
 export function applyFlowInput(current: FlowPolicy, input: FlowPolicyInput): Omit<FlowPolicy, 'source'> {
   const taskLimits = input.taskLimits ? { ...current.taskLimits, ...input.taskLimits } : current.taskLimits;
   const limits = taskLimits ? { taskLimits } : {};
-  if (input.mode !== undefined) return { mode: input.mode, ...FLOW_PRESETS[input.mode], publish: PUBLISH_PRESETS[input.mode], doubts: DOUBTS_PRESETS[input.mode], completionChosen: true, permissions: { allow: [], timeoutMs: 15 * 60_000 }, ...limits };
+  // Preset não grava prazo de permissões: a espera volta a ser indefinida até o dono definir um (`permissions`).
+  if (input.mode !== undefined) return { mode: input.mode, ...FLOW_PRESETS[input.mode], publish: PUBLISH_PRESETS[input.mode], doubts: DOUBTS_PRESETS[input.mode], completionChosen: true, ...limits };
   const publish = input.publish ?? current.publish;
   const doubts = input.doubts ?? current.doubts;
   const permissions = input.permissions === undefined ? current.permissions : input.permissions;

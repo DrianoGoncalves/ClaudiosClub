@@ -4332,7 +4332,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     } catch (err) {
       if (err instanceof CodeError && err.tests) await this.change(projectId, taskId, (t) => ({ ...t, tests: err.tests }));
       // O mesmo gate da mescla automática; o clique diz de quem é cada arquivo que colide, como a espera dela.
-      if (err instanceof CodeError && err.code === 'main-dirty' && err.files.length) throw new CodeError(await this.dirtyDetail(projectId, err), err.code, err.tests, err.files);
+      if (err instanceof CodeError && err.code === 'main-dirty' && err.files.length) throw new CodeError(await this.dirtyDetail(projectId, err, task), err.code, err.tests, err.files);
       throw err;
     }
   }
@@ -6651,22 +6651,32 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (err instanceof CodeError && (err.code === 'no-delivery' || err.code === 'no-tests')) return this.stopMerge(projectId, task, am, err.code === 'no-tests' ? `${detail} (a mescla automática exige testes verdes e nunca os pula)` : detail, tests);
     // Principal com mudança sem commit num arquivo que a mescla altera (ou uma mescla do dono em andamento): causa que sai sozinha quando o dono commita ou guarda, então espera sem contar tentativa
     // nem parar no teto; a mescla roda quando ficar limpo (o tick, o fim de cada commit automático). Nunca vira parada definitiva.
-    if (err instanceof CodeError && err.code === 'main-dirty') return this.waitDirty(projectId, task, am, await this.dirtyDetail(projectId, err));
+    if (err instanceof CodeError && err.code === 'main-dirty') return this.waitDirty(projectId, task, am, await this.dirtyDetail(projectId, err, task));
     // Testes cortados no tempo, falha de git: passageiro, tenta de novo com backoff até o teto.
     await this.retryMerge(projectId, task, am, 'retry', detail, tests);
   }
 
   /**
-   * A espera pelo principal limpo, em palavras: só os arquivos que colidem com a mescla, cada um com o card aberto que o alterou (`Task.changedFiles`); sem card aberto, é do dono (ou sobra de card
-   * encerrado). Sem arquivos (mescla em andamento do dono), o motivo como veio. Nunca lança: sem ler o quadro, os arquivos saem sem o dono.
+   * A espera pelo principal limpo, em palavras: só os arquivos que colidem com a mescla, cada um com o card aberto que edita o checkout principal e o alterou (`Task.changedFiles`). Não é dono: o
+   * próprio card que espera (`waiting`), nem o card que trabalha na worktree dele (a do card ou a da ficha: o arquivo mudou na cópia, não no principal). Sem dono, é edição fora de card no principal.
+   * Sem arquivos (mescla em andamento do dono), o motivo como veio. Nunca lança: sem ler o quadro, os arquivos saem sem o dono.
    */
-  private async dirtyDetail(projectId: string, err: CodeError): Promise<string> {
+  private async dirtyDetail(projectId: string, err: CodeError, waiting?: Task): Promise<string> {
     if (!err.files.length) return oneLine(err.message, 300);
     const dir = await this.deps.projectPath(projectId).catch(() => null);
-    const open = dir ? (await readActiveTasks(dir).catch(() => [] as Task[])).filter((o) => !isClosed(o) && o.changedFiles?.length) : [];
+    const keys = new Set(err.files.map(pathKey));
+    const open: Task[] = [];
+    if (dir) {
+      for (const o of await readActiveTasks(dir).catch(() => [] as Task[])) {
+        if (o.id === waiting?.id || isClosed(o) || !o.changedFiles?.some((c) => keys.has(pathKey(c))) || o.codeAt?.card) continue;
+        const profile = o.staffId ? await this.deps.readProfile(projectId, o.staffId).catch(() => null) : null;
+        if ((await locateTaskCode(dir, o, !!profile?.worktree).catch(() => null))?.where === 'worktree') continue;
+        open.push(o);
+      }
+    }
     const listed = err.files.slice(0, 8).map((f) => {
       const owners = open.filter((o) => o.changedFiles!.some((c) => pathKey(c) === pathKey(f)));
-      return `\`${untrustedLine(f, 200)}\` (${owners.length ? owners.map((o) => `card “${titleOf(o)}”, id ${o.id}`).join('; ') : 'sem card aberto'})`;
+      return `\`${untrustedLine(f, 200)}\` (${owners.length ? owners.map((o) => `card “${titleOf(o)}”, id ${o.id}`).join('; ') : 'edição fora de card no principal'})`;
     });
     const more = err.files.length > 8 ? ` e mais ${err.files.length - 8}` : '';
     return oneLine(`o principal tem mudança não commitada em ${err.files.length === 1 ? 'arquivo' : 'arquivos'} que a mescla altera: ${listed.join(', ')}${more}. Commite ou guarde; a mescla segue sozinha quando ficarem limpos`, 700);
@@ -8819,10 +8829,10 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     return task ? { taskId: task.id, title: task.title } : null;
   }
 
-  /** Conta no card, mesmo se a conversa reabrir entre as negações. O teto reinicia depois da parada. */
-  async countPermissionTimeout(sessionId: string): Promise<boolean> {
+  /** Conta no card, mesmo se a conversa reabrir entre as negações. O teto reinicia depois da parada. Null: não é conversa de trabalho de tarefa (o chat conta na sessão). */
+  async countPermissionTimeout(sessionId: string): Promise<boolean | null> {
     const where = await this.where(sessionId);
-    if (where?.role !== 'work' || where.auto) return false;
+    if (where?.role !== 'work' || where.auto) return null;
     let reached = false;
     await this.change(where.projectId, where.taskId, (t) => {
       if (t.sessionId !== sessionId || !['doing', 'todo', 'planning'].includes(t.status)) return t;
