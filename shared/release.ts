@@ -42,6 +42,8 @@ export interface ReleaseState {
   /** Um funcionário pediu a tag (modo staff-pr): espera o seu ok. */
   tagRequest: { at: string; by: { staffId: string; name: string } } | null;
   log: ReleaseLogEntry[];
+  /** Os avisos de tarefa presa já dados (`id|resumo do motivo`, tamanho fixo): não repetem na rotina; a tarefa que sai do motivo sai da lista. */
+  waitNoticed?: string[];
 }
 
 /**
@@ -56,6 +58,9 @@ export const RELEASE_MODES: ReleaseMode[] = ['manual', 'staff-pr', 'staff-all'];
 /** Como cada tarefa do escopo está: pronta, andando, cancelada (sai da conta) ou travada por uma bloqueadora cancelada. */
 export type ReleaseTaskState = 'done' | 'pending' | 'cancelled' | 'stuck';
 
+/** `minor` = funcionalidade nova (X.Y+1.0); `patch` = correção (X.Y.Z+1). */
+export type ReleaseBump = 'patch' | 'minor';
+
 export interface ReleaseTaskView {
   id: string;
   title: string;
@@ -64,6 +69,8 @@ export interface ReleaseTaskView {
   state: ReleaseTaskState;
   /** Quantas vezes voltou da revisão. */
   rejections: number;
+  /** Por que a versão espera por esta tarefa (tarefa parada, limite de revisões, aprovação sua...); null = não espera. */
+  waiting?: string | null;
 }
 
 /** `GET /api/projects/:id/release`. */
@@ -79,6 +86,8 @@ export interface ReleaseView {
   ready: boolean;
   /** A preparação está rodando agora (testes, commit). */
   preparing: boolean;
+  /** A primeira tarefa que a versão espera e o motivo (null = nada travado). */
+  waitingOn?: { taskId: string; reason: string } | null;
 }
 
 /** Uma versão fechada, lida da tag `vX.Y.Z`. As tarefas vêm do bloco "Tarefas:" da mensagem; sem ele, dos commits "(t-xxxxxx)" desde a tag anterior (a 1ª tag vem sem). */
@@ -115,12 +124,12 @@ export function compareVersions(a: string, b: string): number {
   return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
 }
 
-/** A próxima versão (correção) depois da maior das conhecidas (tags `vX.Y.Z` e o package.json); sem nenhuma, 0.1.0. */
-export function nextVersion(known: string[]): string {
+/** A próxima versão depois da maior das conhecidas (tags `vX.Y.Z` e o package.json): correção (padrão) ou funcionalidade (`minor`, zera a correção); sem nenhuma, 0.1.0. */
+export function nextVersion(known: string[], bump: ReleaseBump = 'patch'): string {
   const valid = known.map((k) => k.replace(/^v/, '')).filter((k) => parseVersion(k));
   if (!valid.length) return '0.1.0';
   const [a, b, c] = parseVersion(valid.sort(compareVersions).at(-1)!)!;
-  return `${a}.${b}.${c + 1}`;
+  return bump === 'minor' ? `${a}.${b + 1}.0` : `${a}.${b}.${c + 1}`;
 }
 
 const isOpen = (t: Pick<Task, 'status'>) => t.status !== 'done' && t.status !== 'cancelled';
@@ -146,22 +155,35 @@ export function expandScope(tasks: Array<Pick<Task, 'id' | 'status' | 'blockedBy
   return out;
 }
 
-/** O progresso do escopo, derivado das tarefas (nada disto é gravado). */
-export function releaseProgress(
-  tasks: Array<Pick<Task, 'id' | 'title' | 'status' | 'staffId' | 'blockedBy' | 'reworkRounds'>>,
+/**
+ * O progresso do escopo, derivado das tarefas (nada disto é gravado). `waitingOf` diz por que uma tarefa aberta está parada (o motivo da caixa, ver `stuckState`);
+ * sem ele, só a bloqueadora cancelada conta como motivo.
+ */
+export function releaseProgress<T extends Pick<Task, 'id' | 'title' | 'status' | 'staffId' | 'blockedBy' | 'reworkRounds'>>(
+  tasks: T[],
   state: Pick<ReleaseState, 'taskIds'>,
-): Pick<ReleaseView, 'tasks' | 'done' | 'total' | 'ready'> {
+  waitingOf?: (t: T) => string | null,
+): Pick<ReleaseView, 'tasks' | 'done' | 'total' | 'ready' | 'waitingOn'> {
   const byId = new Map(tasks.map((t) => [t.id, t]));
   const views: ReleaseTaskView[] = state.taskIds.map((id) => {
     const t = byId.get(id);
-    if (!t) return { id, title: id, status: null, staffId: null, state: 'cancelled', rejections: 0 };
+    if (!t) return { id, title: id, status: null, staffId: null, state: 'cancelled', rejections: 0, waiting: null };
     const stuck = t.status !== 'done' && t.status !== 'cancelled' && (t.blockedBy ?? []).some((b) => byId.get(b)?.status === 'cancelled');
     const s: ReleaseTaskState = t.status === 'done' ? 'done' : t.status === 'cancelled' ? 'cancelled' : stuck ? 'stuck' : 'pending';
-    return { id, title: t.title, status: t.status, staffId: t.staffId ?? null, state: s, rejections: t.reworkRounds ?? 0 };
+    const open = s === 'pending' || s === 'stuck';
+    const waiting = open ? (waitingOf?.(t) ?? (stuck ? 'depende de tarefa cancelada' : null)) : null;
+    return { id, title: t.title, status: t.status, staffId: t.staffId ?? null, state: s, rejections: t.reworkRounds ?? 0, waiting };
   });
   const counted = views.filter((v) => v.state !== 'cancelled');
   const done = counted.filter((v) => v.state === 'done').length;
-  return { tasks: views, done, total: counted.length, ready: counted.length > 0 && done === counted.length };
+  const first = views.find((v) => v.waiting);
+  return {
+    tasks: views,
+    done,
+    total: counted.length,
+    ready: counted.length > 0 && done === counted.length,
+    waitingOn: first ? { taskId: first.id, reason: first.waiting! } : null,
+  };
 }
 
 /** Linha de tarefa no corpo da tag (e do PR): `- t-abc123 Título`. É dela que o histórico lê as tarefas de volta. */

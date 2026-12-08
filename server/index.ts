@@ -164,7 +164,7 @@ import { BoardCorruptError, boardIncidents, boardIncidentSummary, dismissBoardIn
 import { lastRetentionRun, nextRetentionDelay, retentionPreview, runRetentionSweep, setRetentionDeletion, type RetentionDeps } from './retentionSweep';
 import { editPersonMemory, parsePersonalEdit, readPersonMemory, readPersonMemoryVersion, savePersonMemory } from './staff/personalMemory';
 import { writeOwnerFile } from './ownerEdits';
-import { START_DEADLINE_MS, TaskBusyError, TaskConflictError, TaskError, TaskForbiddenError, TaskService, cancelRequest, commitAlerts, deleteRequest, followUpAlerts, notStartedTasks, ownAlerts, readTasks, reasonRequest, stuckDependencies } from './tasks';
+import { START_DEADLINE_MS, TaskBusyError, TaskConflictError, TaskError, TaskForbiddenError, TaskService, cancelRequest, commitAlerts, deleteRequest, followUpAlerts, notStartedTasks, ownAlerts, readTasks, reasonRequest, stuckDependencies, stuckState } from './tasks';
 import { retainedSessionIds } from './retention';
 import { listRoles, removeRole, restoreBuiltins, RoleError, saveRole, setDefaultRole } from './roles';
 import { ROOT } from './root';
@@ -915,6 +915,8 @@ const releases: ReleaseService = new ReleaseService({
   tools: releaseTools,
   onScopeLifted: (projectId) => void tasks.tick(new Date(), projectId).catch(() => {}),
   ci: (projectId, sha) => ci.commit(projectId, sha),
+  // O motivo que a caixa já dá para uma tarefa parada (a regra única de `stuckState`): a versão mostra o mesmo texto e avisa uma vez.
+  waitingOf: (task) => stuckState(task)?.reason ?? null,
 });
 // Deploy como código (ver server/deploy.ts e docs/deploy.md): dispara o deploy.yml do projeto e acompanha; sem ele, o "Pedir deploy" segue pela conversa SSH.
 const deploys = new DeployService({
