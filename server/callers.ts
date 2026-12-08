@@ -24,6 +24,8 @@ export interface TokenOwner {
   projectId: string;
   sessionId: string;
   engine: Engine;
+  /** Conversa de revisão (não edita arquivo): lê a memória pessoal, mas não grava por nenhuma rota. */
+  reviewOnly?: boolean;
 }
 
 /** Quem chama a API (o dono do token). `sandbox`: chegou pelo 127.0.0.2, ou seja, de dentro da sandbox do Codex. */
@@ -118,6 +120,17 @@ export function actingStaff(caller: Caller | null, declared: string | undefined)
   if (!caller) return { staffId: declared };
   if (!caller.staffId) return { staffId: undefined, error: 'só um funcionário (com ficha) faz isto pela API' };
   return { staffId: caller.staffId };
+}
+
+/**
+ * Quem pode ler (ou gravar) a memória pessoal pela API: só a ficha dona do token, no projeto dela; a revisão lê e não grava; a consulta
+ * (sem token) e as outras fichas não. Devolve o motivo da recusa, ou null.
+ */
+export function personalAccessError(caller: Caller | null, projectId: string, write: boolean): string | null {
+  if (!caller?.staffId) return 'só um funcionário, com o token da conversa dele (x-myco-token), mexe na própria memória pessoal';
+  if (caller.projectId !== projectId) return 'a memória pessoal é a da ficha da sua conversa, no projeto dela';
+  if (write && caller.reviewOnly) return 'na conversa de revisão a memória pessoal é só para leitura';
+  return null;
 }
 
 /** A conversa de quem pede a tarefa (o token dele): a entrega volta para ela, e não para a mais recente dele. Sem token, undefined. */
