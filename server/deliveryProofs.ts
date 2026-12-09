@@ -6,7 +6,7 @@ import { linkDeps, unlinkAll } from './cardWorktree';
 import { HeavyAbortedError, type HeavyWaitFn } from './heavyQueue';
 import { fileKey, putBaseline, readBaseline, suiteKey, tscKey, type BaselineEntry, type BaselineStore } from './proofBaseline';
 import { gitReason, hasWorktree, runGit, type GitRun } from './staff/worktree';
-import { detectTest, formatLimit, scopedTestCommand } from './taskCode';
+import { detectTest, formatLimit, testScope } from './taskCode';
 import { IDS_MAX, ISOLATED_MAX, importGraph, isolateFailures, testFileOf } from './testFailures';
 import { decideScope, reductionText, type ScopeConfig } from './testScope';
 
@@ -123,8 +123,8 @@ export async function typecheckPlan(cwd: string, changed: string[], cfg: ProofCo
   return { kind: 'na', reason: 'o projeto não tem script de tipos (typecheck, type-check, tsc) nem tsconfig com o tsc instalado' };
 }
 
-/** `scope`: a declaração do projeto de que a suíte inteira roda no CI (ver `scopeConfigOf`); null/ausente = o `related` de sempre. */
-export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig, scope?: ScopeConfig | null): Promise<TestsPlan> {
+/** `ci`: o projeto está marcado para usar o CI do GitHub (ver `testScope`). `declared`: a declaração do dono de que a suíte inteira roda no CI (ver `scopeConfigOf`); null/ausente = o `related` de sempre. */
+export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig, ci = false, declared?: ScopeConfig | null): Promise<TestsPlan> {
   const na = (reason: string): TestsPlan => ({ plan: { kind: 'na', reason }, onlyFiles: null });
   if (cfg.tests === false) return na('desligado em `.myco/proofs.json`');
   const custom = typeof cfg.tests === 'string' ? cfg.tests : null;
@@ -153,17 +153,19 @@ export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig
   for (const f of changed) if (CODE_FILE.test(f) && testFileOf(f) && (await isFile(path.join(cwd, f)))) files.push(f);
   if (!files.length) return na(changed.length ? 'nenhum arquivo de código existente foi alterado' : 'a tarefa não tem lista de arquivos alterados');
   // Projeto que roda a suíte inteira no CI: acima do teto de arquivos de teste, só o tema do card (tema vazio é indisponível, nunca verde). A lista inteira vale, mesmo a que passa de `RELATED_MAX`.
-  if (vitest && scope) {
-    const decision = await decideScope(cwd, changed, scope);
+  if (vitest && declared) {
+    const decision = await decideScope(cwd, changed, declared);
     if (decision.kind === 'theme') return { plan: { kind: 'run', command: decision.command, reduced: decision.reduced }, onlyFiles: only };
     if (decision.kind === 'empty') return { plan: { kind: 'unavailable', reason: decision.reason, reduced: decision.reduced }, onlyFiles: null };
   }
   if (files.length > RELATED_MAX) return { plan: { kind: 'unavailable', reason: `${files.length} arquivos alterados: lista grande demais para rodar só os relacionados (a suíte inteira não roda na entrega, só na junção da worktree, quando há)` }, onlyFiles: null };
   if (vitest) {
-    // O mesmo comando da mescla (`scopedTestCommand`): vitest related com no máximo 2 processos (SPEC "Desempenho" 9). Se ele cair para a suíte inteira (vitest fora das dependências, linha grande demais), ela
-    // não roda na entrega, só com `MYCO_FULL_TESTS=1`.
-    const command = await scopedTestCommand(cwd, files);
-    if (command && (command.startsWith('npx vitest related ') || process.env.MYCO_FULL_TESTS === '1')) return { plan: { kind: 'run', command }, onlyFiles: only };
+    // O mesmo comando da mescla (`testScope`): os testes diretos (`vitest run`) ou, sem nenhum, o `vitest related`, com no máximo 2 processos (SPEC "Desempenho" 9).
+    // Acima do teto de testes diretos, com o projeto marcado para usar o CI do GitHub (`ci`) e com workflows: ficam para o CI. Se ele cair para a suíte inteira (vitest fora das dependências, linha grande demais), ela não roda na entrega, só com `MYCO_FULL_TESTS=1`.
+    const scope = await testScope(cwd, files, { ci });
+    if ('ci' in scope) return { plan: { kind: 'unavailable', reason: scope.ci }, onlyFiles: null };
+    const command = scope.command;
+    if (command && (command.startsWith('npx vitest related ') || command.startsWith('npx vitest run ') || process.env.MYCO_FULL_TESTS === '1')) return { plan: { kind: 'run', command }, onlyFiles: only };
     return { plan: { kind: 'unavailable', reason: 'o `vitest related` não coube (o vitest não está nas dependências do projeto ou a lista de arquivos passa do que cabe na linha de comando): a suíte inteira não roda na entrega (só na junção da worktree, quando há)' }, onlyFiles: null };
   }
   return { plan: { kind: 'run', command: related!(files.join(' ')) }, onlyFiles: only };
@@ -268,6 +270,8 @@ export interface ProofInput {
   baseSha: string | null;
   /** A fase de espera da fila de validação pesada: quem pediu mostra "esperando a vez" (só a rodada da entrega espera). */
   onWait?: HeavyWaitFn;
+  /** O projeto está marcado para usar o CI do GitHub (ver `testScope`)? Sem a marca, nada da entrega vai para o CI. */
+  ci?: boolean;
   /** O projeto declarou que a suíte inteira roda no CI (ver `scopeConfigOf`): acima do teto, os testes se reduzem ao tema do card. Null/ausente = o `related` de sempre. */
   scope?: ScopeConfig | null;
 }
@@ -358,7 +362,7 @@ export async function generateProofs(input: ProofInput, deps: ProofDeps): Promis
   const startedAt = Date.now();
   const left = () => Math.max(1000, budgetMs - (Date.now() - startedAt));
   try {
-    const [tscPlan, tests] = await Promise.all([typecheckPlan(input.cwd, changed, config), testsPlan(input.cwd, changed, config, input.scope)]);
+    const [tscPlan, tests] = await Promise.all([typecheckPlan(input.cwd, changed, config), testsPlan(input.cwd, changed, config, input.ci, input.scope)]);
     const first = async (plan: Plan, kind: 'tests' | 'typecheck', timeoutMs: number, onWait?: HeavyWaitFn): Promise<Outcome> => {
       if (plan.kind !== 'run') return { proof: { status: plan.kind, reason: plan.reason, ...(plan.kind === 'unavailable' && plan.reduced && { reduced: plan.reduced }) }, ids: [], run: null };
       const ran = await exec(deps.run, input.cwd, plan.command, timeoutMs, plan.command, onWait, ac.signal, budgetMs);

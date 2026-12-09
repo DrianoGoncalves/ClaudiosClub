@@ -209,7 +209,7 @@ describe('a prova da entrega', () => {
     for (const scope of [undefined, null, scopeConfigOf(legacyPolicy(false))]) {
       const run = vi.fn<RunFn>(async () => ok());
       const { proofs } = await generateProofs({ projectDir: dir, cwd: dir, changed: CDE62F, baseSha: null, ...(scope !== undefined && { scope }) }, { run });
-      expect(run.mock.calls[0]![1]).toMatch(/^npx vitest related shared\/model\.ts server\/tasks\.ts /);
+      expect(run.mock.calls[0]![1]).toMatch(/^npx vitest run tests\//); // sem a declaração vale o que o principal já fazia: os testes diretos (itest run), sem teto
       expect(proofs.tests.reduced).toBeUndefined();
     }
   });
@@ -218,7 +218,7 @@ describe('a prova da entrega', () => {
     const dir = await club('prova-dentro', { hubs: 30, apiTests: 5 });
     const run = vi.fn<RunFn>(async () => ok());
     const { proofs } = await generateProofs(input(dir, DEFAULTS), { run });
-    expect(run.mock.calls[0]![1]).toMatch(/^npx vitest related /);
+    expect(run.mock.calls[0]![1]).toMatch(/^npx vitest run tests\//);
     expect(proofs.tests.reduced).toBeUndefined();
     expect(proofsBlock(proofs, (t) => t)).not.toContain('REDUZIDA');
   });
@@ -320,7 +320,7 @@ describe('a mescla do card', () => {
     const p = await proj('merge-sem', 'nao');
     const done = await p.merge({ 'src.ts': 'export const x = 2;\n', 'tests/novo.test.ts': "import { x } from '../src';\nexport const z = x;\n" });
     expect(done.status).toBe('done');
-    expect(done.tests?.command).toBe('npx vitest related src.ts tests/novo.test.ts --run --passWithNoTests --maxWorkers=2');
+    expect(done.tests?.command).toMatch(/^npx vitest run tests\/h0\.test\.ts .*tests\/novo\.test\.ts /); // os 26 testes diretos, sem teto sem a declaração
     expect(done.tests?.reduced).toBeUndefined();
     expect(done.history.map((h) => h.note ?? '').join('\n')).not.toContain('REDUZIDA');
   });
@@ -335,7 +335,7 @@ describe('a mescla do card', () => {
     // Nenhuma rodada de testes verde foi gravada para a mescla.
     expect(done.tests?.ok ?? null).not.toBe(true);
     const notes = done.history.map((h) => h.note ?? '').join('\n');
-    expect(notes).toContain('testes INDISPONÍVEIS (tema vazio');
+    expect(notes).toContain('; testes: tema vazio: ');
     expect(notes).toContain('src.ts');
     expect(notes).toContain('a suíte inteira fica no CI do PR');
   });

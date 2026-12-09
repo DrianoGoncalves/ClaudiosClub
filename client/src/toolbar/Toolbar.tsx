@@ -231,14 +231,15 @@ export function AuthBadge({ boost }: { boost: QuotaBoost | null }) {
 
   if (auth.loggedIn && auth.subscription) {
     const base = t('toolbar.cliSubscription', { method: auth.authMethod ?? '?' });
-    const label = `${name} · ${boost ? `${base}. ${t('toolbar.boostOn', { until: formatBoostEnd(boost.until) })}` : base}`;
+    const effort = boost?.level === 'max' ? t('toolbar.boostMax') : t('toolbar.boostXhigh');
+    const label = `${name} · ${boost ? `${base}. ${t('toolbar.boostOn', { until: formatBoostEnd(boost.until), effort })}` : base}`;
     return (
       <span className="auth-conn">
         <span className="auth-light auth-ok" role="img" aria-label={label} title={label}>
           <TerminalFilledIcon />
           {boost && (
-            <span className="auth-plus" aria-hidden="true">
-              +
+            <span className={boost.level === 'max' ? 'auth-plus auth-plus-max' : 'auth-plus'} aria-hidden="true">
+              {boost.level === 'max' ? '++' : '+'}
             </span>
           )}
         </span>
