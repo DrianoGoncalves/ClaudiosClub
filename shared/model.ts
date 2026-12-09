@@ -1737,6 +1737,8 @@ export interface ReviewBlocker {
 /**
  * Uma reprovação da revisão (ver `TaskService.reject`): os 🔴, a resposta do executor e a quem a dúvida sobre eles vai. Fica no card (sobrevive a reinício) para o pedido
  * da rodada seguinte levar o que o revisor pediu e o que o executor respondeu. Mais antigas primeiro, no máximo 10. Só o servidor grava.
+ * Toda revisão que responde REPROVADO com o bloco de 🔴 válido vira uma entrada, com o ajuste guardado (executor ocupado), de Codex ou de Claude, e também a que já não é a revisão do card
+ * (outra foi pedida à mesma entrega, ou o revisor não é o marcado em `Task.reviewerId`): `overlapped`. Duas reprovações da mesma entrega ficam as duas (`deliveryAt` igual), e o executor recebe as duas.
  */
 export interface Rejection {
   /** 1 = a primeira reprovação do card (`reworkRounds` + 1 na hora). */
@@ -1752,7 +1754,9 @@ export interface Rejection {
   warnings?: string[];
   /** Só sem bloco válido: o texto do revisor que foi ao executor (a parte sem 🔴 pode ter sido cortada). */
   raw?: string;
-  /** A resposta do executor, ao fim do turno que seguiu a reprovação (a entrega seguinte). `cited`: os ids Rn que ela cita, lidos antes do corte. */
+  /** A revisão que reprovou já não era a do card quando respondeu (outra revisão da mesma entrega foi pedida depois, ou o revisor não era o marcado): a reprovação vale igual e foi ao executor, mas os ids Rn são só dela. */
+  overlapped?: true;
+  /** A resposta do executor, ao fim do turno que seguiu a reprovação (a entrega seguinte). `cited`: os ids Rn que ela cita, lidos antes do corte. Vale para todas as reprovações da mesma entrega. */
   reply?: { at: string; text: string; cut?: true; cited: string[] };
   /** A última edição que o Club viu o executor fazer depois desta reprovação (ISO): é o que separa a reentrega com edição (rodada nova) da sem edição (contestação, ver `Task.contest`). */
   editedAt?: string;
@@ -1990,6 +1994,11 @@ export interface TaskHandoff {
   at: string;
   /** Quando o turno dele terminou (a resposta está na conversa). */
   doneAt?: string;
+  /**
+   * A entrega (`Task.delivery.at`, null = sem entrega gravada) que este pedido de revisão julga: gravada no pedido, não muda depois. A tela diz "entrega atual sem revisão" quando
+   * `review?.deliveryAt !== delivery?.at` (nenhuma revisão pedida a esta entrega). Ausente em pedido de antes do campo: vale então `at >= delivery.at` (ver `liveReview`).
+   */
+  deliveryAt?: string | null;
   /** Veredito da revisão (primeira linha da resposta: APROVADO ou REPROVADO); null = a resposta não trouxe um. */
   verdict?: 'approved' | 'rejected' | null;
   /** Revisão automática sem veredito (ou revisor que não respondeu): quando re-pedir; depois de `reasked`, quando foi re-pedido. */
@@ -2019,6 +2028,8 @@ export interface TaskSession {
   staffId: string | null;
   engine: Engine;
   at: string;
+  /** Só `role: 'review'`: a entrega que esta revisão julga (ver `TaskHandoff.deliveryAt`). `Task.review` guarda só a última revisão pedida; aqui fica a de cada uma, e é por ela que a resposta de uma revisão que já não é a do card ainda vira `Rejection`. */
+  deliveryAt?: string | null;
 }
 
 export interface TestRun {
