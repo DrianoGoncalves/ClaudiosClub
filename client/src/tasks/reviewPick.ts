@@ -46,6 +46,15 @@ export const canPickReviewer = (task: Reviewable): boolean => task.status === 'r
 /** Quem pode revisar: os funcionários dados (os do projeto, na ordem da hierarquia), menos o responsável: a revisão é de outro. */
 export const reviewersOf = (staff: StaffProfile[], task: Owned): StaffProfile[] => staff.filter((s) => s.id !== task.staffId);
 
+/** Teto do cargo na opção do seletor de revisor: acima disso corta com reticências (o nome nunca corta). */
+export const REVIEWER_ROLE_MAX = 28;
+
+/** A opção do seletor de revisor: "Nome | cargo", com o cargo cortado em `REVIEWER_ROLE_MAX`; `full` é o texto inteiro, para title/aria-label. */
+export function reviewerOption(s: Pick<StaffProfile, 'name' | 'role'>): { label: string; full: string } {
+  const role = s.role.length > REVIEWER_ROLE_MAX ? `${s.role.slice(0, REVIEWER_ROLE_MAX - 1).trimEnd()}…` : s.role;
+  return { label: role ? `${s.name} | ${role}` : s.name, full: s.role ? `${s.name} | ${s.role}` : s.name };
+}
+
 /** O revisor marcado, se ainda está na lista; senão, depois de uma resposta, outro que não o último (pode escolher o mesmo); senão o primeiro. */
 export function reviewerChoice(reviewers: StaffProfile[], picked: string, previous: string | undefined): string {
   if (reviewers.some((s) => s.id === picked)) return picked;
