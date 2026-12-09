@@ -1781,6 +1781,22 @@ button.link.review-task-link { font-family: ui-monospace, Consolas, monospace; f
 /* Memória pessoal (aba Ficha): campo próprio, gravado à parte da ficha. */
 .person-memory { display: grid; gap: 8px; }
 .person-memory textarea { font: inherit; font-size: var(--fs-md); width: 100%; box-sizing: border-box; resize: vertical; }
+/* Sugestões do avaliador de memória (aba Ficha): seção que abre sob demanda; gravidade pelos tokens (alta = --danger, média = --warn, baixa = --muted). */
+.memory-review { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: grid; gap: 8px; }
+.memory-review > summary { cursor: pointer; font-weight: 600; }
+.memory-review > p { margin: 0; }
+.memrev-list { display: grid; gap: 10px; }
+.memrev-empty { display: flex; align-items: center; gap: 6px; margin: 0; }
+.memrev-file ul { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 6px; }
+.memrev-path { display: flex; align-items: center; gap: 6px; margin: 0; font-size: var(--fs-md); overflow-wrap: anywhere; }
+.memrev-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: start; font-size: var(--fs-md); }
+.memrev-text { overflow-wrap: anywhere; line-height: 1.4; }
+.memrev-item .btn-icon { flex: none; width: var(--btn-h); height: var(--btn-h); padding: 0; display: inline-grid; place-items: center; }
+.memrev-sev { font-size: var(--fs-sm); white-space: nowrap; }
+.memrev-sev.is-alta { border-color: var(--danger); color: var(--danger); }
+.memrev-sev.is-media { border-color: var(--warn); color: var(--warn); }
+.memrev-sev.is-baixa { color: var(--muted); }
+@media (max-width: 640px) { .memrev-item { grid-template-columns: minmax(0, 1fr) auto; } .memrev-item .memrev-sev { grid-column: 1 / -1; justify-self: start; } }
 
 /* ---- RH: todas as fichas da empresa (painel lateral) ---- */
 .hr-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
