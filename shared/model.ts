@@ -1758,6 +1758,15 @@ export interface Rejection {
   editedAt?: string;
   /** A contestação desta reprovação que o revisor já respondeu (os itens com a decisão dele): o que fecha o laço, porque o item mantido que o executor contesta de novo sem editar vai a Aguardar. */
   contested?: { at: string; items: TaskContestItem[] };
+  /**
+   * `owner`: a reprovação é do dono, pela tela (`TaskService.rejectByOwner`), não de um revisor: `reviewer.staffId` e `reviewer.sessionId` vêm vazios, não há contestação nem dúvida ao revisor, e
+   * os `blockers` (se houver) são os itens que ele escreveu (`proof` vazio). Ausente = reprovação de revisor.
+   */
+  by?: 'owner';
+  /** Só `by: 'owner'`: o motivo que o dono escreveu (o texto geral da reprovação). */
+  reason?: string;
+  /** Só `by: 'owner'`: a chave de idempotência do pedido; o mesmo pedido repetido não grava outra reprovação. */
+  ownerKey?: string;
 }
 
 /** Um 🔴 da reprovação que o executor contesta, com o que ele respondeu sobre ele e, depois, a decisão do revisor. */
