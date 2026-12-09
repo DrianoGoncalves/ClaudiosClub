@@ -163,6 +163,7 @@ import { StateBusyError } from './atomicWrite';
 import { BoardCorruptError, boardIncidents, boardIncidentSummary, dismissBoardIncident } from './boardGuard';
 import { lastRetentionRun, nextRetentionDelay, retentionPreview, runRetentionSweep, setRetentionDeletion, type RetentionDeps } from './retentionSweep';
 import { editPersonMemory, parsePersonalEdit, readPersonMemory, readPersonMemoryVersion, savePersonMemory } from './staff/personalMemory';
+import { memoryReviewAccessError, memoryReviewOf } from './staff/memoryReview';
 import { writeOwnerFile } from './ownerEdits';
 import { START_DEADLINE_MS, TaskBusyError, TaskConflictError, TaskError, TaskForbiddenError, TaskService, cancelRequest, commitAlerts, deleteRequest, followUpAlerts, notStartedTasks, ownAlerts, readTasks, reasonRequest, stuckDependencies, stuckState } from './tasks';
 import { retainedSessionIds } from './retention';
@@ -1586,6 +1587,20 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       const saved = await editPersonMemory(personId, parsePersonalEdit(body));
       chats.personChanged(await staff.sessionsOfPerson(personId));
       return { text: saved.text, status: saved.status, revision: saved.revision };
+    },
+  ],
+  // Sugestões de limpeza da memória da ficha e da pessoal (server/staff/memoryReview.ts): só leitura, sem IA, calculada a cada pedido. Quem lê é a própria
+  // ficha (o token da conversa dela) ou o Claudio’s Club (a tela). Ficha sem arquivo: null (404).
+  [
+    'GET',
+    new RegExp(`^/api/projects/${ID}/staff/${ID}/memory-review$`),
+    async ({ params: [pid, sid], caller, fromBrowser }) => {
+      const refused = memoryReviewAccessError(caller, fromBrowser, pid!, sid!);
+      if (refused) throw new Forbidden(refused);
+      const dir = await projectPathOf(pid!);
+      const profile = dir ? await readProfile(dir, sid!) : null;
+      if (!dir || !profile) return null;
+      return { sugestoes: await memoryReviewOf({ projectPath: dir, staffId: sid!, tasks: await readTasks(dir), personId: profile.personId ?? null }) };
     },
   ],
   // Garante o personId da ficha (gera se faltar) para a tela poder editar a memória. Grava o JSON: só pelo navegador.
