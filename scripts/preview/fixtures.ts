@@ -54,13 +54,14 @@ export const staff: StaffProfile[] = [
   staffOf(P1, 'denise-0001', 'Denise', 'Orquestrador(a)', [], 's-denise'),
   staffOf(P1, 'ana-0002', 'Ana', 'Desenvolvedor(a) front-end', ['denise-0001'], 's-ana'),
   staffOf(P1, 'bruno-0003', 'Bruno', 'Desenvolvedor(a)', ['denise-0001'], 's-bruno'),
+  staffOf(P1, 'carla-0005', 'Carla', 'Dev Back End do app novo (ai-webapp) e das integrações de pagamento', ['denise-0001'], 's-carla'),
   staffOf(P2, 'caio-0004', 'Caio', 'Web designer', [], 's-caio'),
 ];
 
 const liveAna = live('s-ana', 'Ana', 'busy');
 export const lives: LiveSession[] = [liveAna];
 const sessions: Record<string, Session[]> = {
-  [P1]: [session('s-denise', 'Planejar a vitrine', null), session('s-ana', 'Tela de checkout', liveAna), session('s-bruno', 'API de pedidos', null)],
+  [P1]: [session('s-denise', 'Planejar a vitrine', null), session('s-ana', 'Tela de checkout', liveAna), session('s-bruno', 'API de pedidos', null), session('s-carla', 'Integração de pagamento', null)],
   [P2]: [session('s-caio', 'Página inicial', null)],
 };
 

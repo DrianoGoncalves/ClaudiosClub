@@ -24,6 +24,12 @@ describe('contas da versão (shared/release.ts)', () => {
     expect(nextVersion([])).toBe('0.1.0');
   });
 
+  it('o número por funcionalidade (minor) sobe a versão e zera a correção; por correção (patch), a de sempre', () => {
+    expect(nextVersion(['v1.5.2', '1.5.0'], 'minor')).toBe('1.6.0');
+    expect(nextVersion(['v1.5.2', '1.5.0'], 'patch')).toBe('1.5.3');
+    expect(nextVersion([], 'minor')).toBe('0.1.0');
+  });
+
   it('o escopo puxa as bloqueadoras abertas em cadeia; pronta e cancelada não entram', () => {
     const tasks = [
       task('t-aaaa01', 'todo', { blockedBy: ['t-bbbb02', 't-done03', 't-canc04'] }),
@@ -91,7 +97,7 @@ const DEFAULT_REFS = [
 
 /** Um projeto numa pasta temporária, com as tarefas na memória e o git e o gh falsos que anotam cada chamada. */
 async function setup(
-  opts: { tasks?: Task[]; tests?: TestRun | null; typecheck?: TestRun | null; tags?: string[]; merged?: boolean; changed?: string; ci?: CiStatus['state']; refs?: string[][]; log?: string } = {},
+  opts: { tasks?: Task[]; tests?: TestRun | null; typecheck?: TestRun | null; tags?: string[]; merged?: boolean; changed?: string; ci?: CiStatus['state']; refs?: string[][]; log?: string; waiting?: (t: Task) => string | null } = {},
 ) {
   const dir = await tmp('myco-release-');
   await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'x', version: '1.5.0' }, null, 2) + '\n');
@@ -165,6 +171,7 @@ async function setup(
     tools: { git, gh },
     onScopeLifted: (id) => h.lifted.push(id),
     ...(opts.ci && { ci: async (_p: string, sha: string) => ({ state: opts.ci!, sha, checks: [], checkedAt: '', reason: 'sem rede' }) }),
+    ...(opts.waiting && { waitingOf: opts.waiting }),
     log: () => {},
     now: () => new Date('2026-11-23T12:00:00.000Z'),
   };
@@ -650,5 +657,110 @@ describe('ReleaseService', () => {
     expect(await c.svc.history('x')).toBeNull();
     await expect(c.svc.open('x', { version: '1.0.0', taskIds: ['t-aaaa01'] }, true)).rejects.toBeInstanceOf(ReleaseError);
     vi.restoreAllMocks();
+  });
+
+  it('abrir pelo em andamento: só a tela (403 fora dela); pega Fazendo e Revisão, sem começar nem criar nada; o número é a correção ou a funcionalidade', async () => {
+    const c = await setup({ tasks: [task('t-doing1', 'doing'), task('t-plan2', 'planning'), task('t-revw3', 'review'), task('t-todo4', 'todo'), task('t-wait5', 'waiting'), task('t-done6', 'done')] });
+    const git = c.deps.tools.git;
+    c.deps.tools.git = async (cwd, args, o) => (args[0] === 'for-each-ref' ? 'v1.5.2\nv1.5.0\n' : git(cwd, args, o));
+    await expect(c.svc.open('p', { bump: 'patch', from: 'in-flight' }, false)).rejects.toMatchObject({ status: 403 });
+    await expect(c.svc.open('p', { bump: 'patch', from: 'in-flight' }, false)).rejects.toThrow(/pela tela do Claudio’s Club/);
+    const v = (await c.svc.open('p', { bump: 'minor', from: 'in-flight', docsStaffId: null }, true))!;
+    expect(v.release).toMatchObject({ version: '1.6.0', taskIds: ['t-doing1', 't-plan2', 't-revw3'], docsTaskId: null });
+    expect(v.tasks.map((x) => x.id)).toEqual(['t-doing1', 't-plan2', 't-revw3']);
+    expect(v.release!.log[0]).toMatchObject({ action: 'opened', detail: '3 tarefas (em andamento)' });
+    expect(c.h.started).toEqual([]);
+    expect(c.h.created).toEqual([]);
+  });
+
+  it('o corpo do pedido: um número só, tarefas só fora do em andamento; bloqueadora que não começou e nada em andamento são recusados', async () => {
+    const c = await setup({ tasks: [task('t-doing1', 'doing', { blockedBy: ['t-todo2'] }), task('t-todo2', 'todo')] });
+    await expect(c.svc.open('p', { taskIds: ['t-todo2'] }, true)).rejects.toMatchObject({ status: 400 });
+    await expect(c.svc.open('p', { version: '1.5.2', bump: 'patch', taskIds: ['t-todo2'] }, true)).rejects.toMatchObject({ status: 400 });
+    await expect(c.svc.open('p', { bump: 'patch', from: 'in-flight', taskIds: ['t-todo2'] }, true)).rejects.toThrow(/não se marcam tarefas/);
+    await expect(c.svc.open('p', { version: '1.5.2', taskIds: [] }, true)).rejects.toThrow(/marque ao menos uma tarefa/);
+    await expect(c.svc.open('p', { bump: 'patch', from: 'in-flight' }, true)).rejects.toThrow(/t-todo2 bloqueia tarefa em andamento/);
+    expect(await c.svc.state('p')).toBeNull();
+    const vazio = await setup({ tasks: [task('t-todo9', 'todo')] });
+    await expect(vazio.svc.open('p', { bump: 'patch', from: 'in-flight' }, true)).rejects.toThrow(/não há tarefa em Fazendo ou Revisão/);
+  });
+
+  it('em andamento: a versão prepara sozinha quando tudo ficou pronto, e só então solta a fila (uma vez)', async () => {
+    const c = await setup({ tasks: [task('t-doing1', 'doing'), task('t-fora9', 'todo')] });
+    await c.svc.open('p', { bump: 'patch', from: 'in-flight' }, true);
+    await c.svc.sweep();
+    await c.svc.settled('p');
+    expect((await c.svc.state('p'))!.prepared).toBeNull();
+    expect(await c.svc.scope('p')).not.toBeNull();
+    expect(c.h.lifted).toEqual([]);
+    c.set('t-doing1', 'done');
+    await c.svc.sweep();
+    await c.svc.settled('p');
+    expect((await c.svc.state('p'))!.prepared?.sha).toBe('a'.repeat(40));
+    expect(await c.svc.scope('p')).toBeNull();
+    expect(c.h.lifted).toEqual(['p']);
+    await c.svc.sweep();
+    await c.svc.settled('p');
+    expect(c.h.lifted).toEqual(['p']);
+    expect(c.h.tests).toBe(1);
+  });
+
+  it('tarefa presa: a versão mostra o motivo, avisa na caixa uma vez por tarefa e motivo, e tirá-la do escopo deixa o preparo andar', async () => {
+    let mins = 15;
+    const c = await setup({
+      tasks: [task('t-doing1', 'doing'), task('t-rev2', 'review'), task('t-dep3', 'todo', { blockedBy: ['t-canc4'] }), task('t-canc4', 'cancelled')],
+      waiting: (t) => (t.status === 'waiting' ? 'em Aguardar' : t.id === 't-rev2' ? `aprovada; falta sua aprovação há ${mins} min` : null),
+    });
+    await c.svc.open('p', { version: '1.5.2', taskIds: ['t-doing1', 't-rev2', 't-dep3'], docsStaffId: 'luana-1' }, true);
+    const v = (await c.svc.view('p'))!;
+    expect(v.waitingOn).toEqual({ taskId: 't-rev2', reason: 'aprovada; falta sua aprovação há 15 min' });
+    expect(v.tasks.find((x) => x.id === 't-dep3')).toMatchObject({ state: 'stuck', waiting: 'depende de tarefa cancelada' });
+    expect(v.tasks.find((x) => x.id === 't-docs09')).toMatchObject({ waiting: null });
+    const notices = async () => (await c.svc.inboxItems(['p'], () => 'Club')).map((i) => i.summary).filter((s) => /espera t-/.test(s));
+    await c.svc.sweep();
+    await c.svc.settled('p');
+    expect(await notices()).toEqual([expect.stringContaining('espera t-rev2'), expect.stringContaining('espera t-dep3')]);
+    // Mesmo motivo com outro número: não repete.
+    mins = 16;
+    await c.svc.sweep();
+    await c.svc.settled('p');
+    expect(await notices()).toHaveLength(2);
+    // Sai do motivo: some do que a versão espera; travando de novo, avisa de novo.
+    const waiting = c.deps.waitingOf!;
+    c.deps.waitingOf = (t) => (t.id === 't-rev2' ? null : waiting(t));
+    await c.svc.sweep();
+    await c.svc.settled('p');
+    expect((await c.svc.state('p'))!.waitNoticed).toEqual([expect.stringMatching(/^t-dep3\|[0-9a-f]{16}$/)]);
+    c.deps.waitingOf = waiting;
+    await c.svc.sweep();
+    await c.svc.settled('p');
+    expect(await notices()).toHaveLength(3);
+    // Tirada do escopo (a dependente e a presa), a versão segue: a tarefa que anda termina, o card de manual roda e a versão se prepara.
+    await c.svc.changeScope('p', { remove: ['t-rev2', 't-dep3'] }, true);
+    expect((await c.svc.view('p'))!.waitingOn).toBeNull();
+    c.set('t-doing1', 'done');
+    await c.svc.sweep();
+    await c.svc.settled('p');
+    expect(c.h.started).toEqual(['t-docs09']);
+    c.set('t-docs09', 'done');
+    await c.svc.sweep();
+    await c.svc.settled('p');
+    expect((await c.svc.state('p'))!.prepared?.sha).toBe('a'.repeat(40));
+    expect(c.h.lifted).toEqual(['p']);
+    expect(await notices()).toHaveLength(3);
+  });
+
+  it('motivo longo (mescla parada com o detalhe do git): o aviso não quebra o arquivo; recarregado do disco, a versão segue aberta e nada vai para .bad', async () => {
+    const longo = `aprovada, mas a mescla automática parou: desisti depois de 3 tentativas: ${'erro do git, linha longa '.repeat(20)}`;
+    expect(longo.length).toBeGreaterThan(400);
+    const c = await setup({ tasks: [task('t-doing1', 'review')], waiting: (t) => (t.id === 't-doing1' ? longo : null) });
+    await c.svc.open('p', { version: '1.5.2', taskIds: ['t-doing1'] }, true);
+    await c.svc.sweep();
+    await c.svc.settled('p');
+    // O reinício do Club: outra instância lê o arquivo do disco.
+    const depois = new ReleaseService(c.deps);
+    expect(await depois.state('p')).toMatchObject({ version: '1.5.2', waitNoticed: [expect.stringMatching(/^t-doing1\|[0-9a-f]{16}$/)] });
+    await expect(fs.access(`${c.file}.bad`)).rejects.toThrow();
+    expect((await depois.inboxItems(['p'], () => 'Club')).map((i) => i.summary)).toEqual([expect.stringContaining('espera t-doing1')]);
   });
 });
