@@ -149,6 +149,7 @@ Cuidados:
 
 - Cada funcionário tem uma memória própria, que atravessa as conversas: decisões e o porquê, convenções, pendências e onde parou. Ele lê no início de cada conversa e atualiza ao fechar um assunto. Ela é curta (cerca de 60 linhas).
 - **Memória pessoal**: na ficha de quem já existe, a seção **Memória pessoal** tem o botão **Editar a memória pessoal**. Ela vale em todos os projetos da pessoa, só para o que serve de um projeto para o outro. Tem limite de linhas e de bytes; se passar, resuma antes de **Salvar memória**.
+- Logo abaixo, a seção **Sugestões para a memória** mostra o que vale limpar, agrupado por arquivo, com possível segredo primeiro (também referência velha, hash de commit e memória perto do limite). Ela só carrega quando você a abre, só sugere e não grava nem apaga nada. Na memória pessoal, o ícone de lápis leva o editor à linha; nos arquivos do projeto aparecem o caminho e a linha.
 - O funcionário lê a memória pessoal, mas não a altera. Se ela estiver errada, edite-a na ficha ou peça ao funcionário que aponte o erro.
 
 ## Gestor e equipe
