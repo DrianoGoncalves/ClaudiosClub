@@ -9,6 +9,7 @@ import { recordSuite } from './proofBaseline';
 import { forgetRun, killRunTree, recordRun } from './testRuns';
 import { worktreeFor } from './staff/worktree';
 import { TestScan } from './testFailures';
+import { CODE_FILE, RELATED_MAX_CHARS, SAFE_TEST_ARG, TEST_CONFIG_FILE, decideScope, reductionText, type ScopeConfig, type ScopeDecision } from './testScope';
 
 // O código de uma tarefa: onde está (worktree do funcionário ou o próprio projeto), o que mudou,
 // os testes e a mescla. A pasta `.myco/` (fichas, imagens) fica fora de tudo: não é código.
@@ -120,6 +121,38 @@ export async function readCode(projectPath: string, place: CodePlace, upTo?: str
   return { where: 'worktree', path: place.path, branch: place.branch, base, files, commits, uncommitted, ...clip(diff), test, canMerge: !whyNot, whyNot };
 }
 
+/** O que uma mescla devolve. `testsUnavailable`: o motivo de nenhum teste ter rodado (tema vazio acima do teto, ver server/testScope.ts); a suíte inteira fica no CI do PR. */
+export interface MergeResult {
+  sha: string;
+  base: string;
+  branch: string;
+  tests: TestRun | null;
+  testsUnavailable?: string;
+}
+
+/**
+ * Roda os testes da mescla: o tema do card quando o projeto declarou que a suíte inteira fica no CI e o `related` passa do teto (ver `decideScope`); senão `command`, o de sempre. Tema vazio:
+ * nada roda (`tests: null`, com o motivo), nunca um verde. A rodada reduzida diz que foi reduzida (`TestRun.reduced`).
+ */
+async function runMergeTests(
+  dir: string,
+  files: readonly string[],
+  command: string,
+  opts: { testTimeoutMs?: number; testScope?: ScopeConfig | null },
+): Promise<{ tests: TestRun | null; unavailable?: string }> {
+  const decision: ScopeDecision = opts.testScope ? await decideScope(dir, files, opts.testScope) : { kind: 'full' };
+  if (decision.kind === 'empty') return { tests: null, unavailable: decision.reason };
+  // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
+  const tests = await runTests(dir, decision.kind === 'theme' ? decision.command : command, opts.testTimeoutMs, 'npm test');
+  return { tests: decision.kind === 'theme' ? { ...tests, reduced: { ...decision.reduced, ran: tests.files ?? decision.reduced.ran } } : tests };
+}
+
+/** O motivo e a frase de teste para o histórico da mescla (vazio se rodou o comando de sempre). */
+export function mergeTestsNote(m: Pick<MergeResult, 'tests' | 'testsUnavailable'>): string {
+  if (m.testsUnavailable) return `testes INDISPONÍVEIS (${m.testsUnavailable}); a suíte inteira fica no CI do PR`;
+  return m.tests?.reduced ? reductionText(m.tests.reduced) : '';
+}
+
 /**
  * Mescla a worktree no branch atual do projeto, até `upTo` (o commit da entrega, que tem de ser desta worktree: ancestral do HEAD dela). Sem ele, ou com um que não vale, RECUSA
  * (`CodeError` com `code: 'no-delivery'`): mesclar sem saber até onde levaria o branch inteiro, com o que a tarefa seguinte já começou. Só `wholeBranch` (a mescla do dono da pasta de
@@ -131,8 +164,8 @@ export async function mergeCode(
   projectPath: string,
   place: CodePlace,
   title: string,
-  opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number } = {},
-): Promise<{ sha: string; base: string; branch: string; tests: TestRun | null }> {
+  opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number; testScope?: ScopeConfig | null } = {},
+): Promise<MergeResult> {
   if (place.where !== 'worktree' || !place.branch) throw new CodeError('só dá para mesclar o trabalho de uma worktree');
   if (place.card) return mergeCard(projectPath, place, title, opts);
   const end = await validEnd(place, opts.upTo);
@@ -179,10 +212,10 @@ export async function mergeCode(
     throw new CodeError(files.length ? `conflito ao mesclar em: ${files.join(', ')}` : `não deu para mesclar: ${firstLine(text)}`, files.length ? 'conflict' : null, null, files);
   }
   let tests: TestRun | null = null;
+  let testsUnavailable: string | undefined;
   if (test) {
-    // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
-    tests = await runTests(projectPath, test, opts.testTimeoutMs, 'npm test');
-    if (!tests.ok) {
+    ({ tests, unavailable: testsUnavailable } = await runMergeTests(projectPath, code.files.map((f) => f.path), test, opts));
+    if (tests && !tests.ok) {
       await git(projectPath, ['merge', '--abort']).catch(() => {});
       if (tests.timedOut) throw new CodeError(`os testes passaram do tempo-limite de ${formatLimit(tests.limitMs ?? TEST_TIMEOUT_MS)} com a mescla: nada foi mesclado (não é falha de teste: confira se a máquina está cheia e tente de novo)`, 'tests-timeout', tests);
       throw new CodeError('os testes falharam com a mescla: nada foi mesclado', 'tests-failed', tests);
@@ -197,7 +230,7 @@ export async function mergeCode(
   });
   const sha = (await git(projectPath, ['rev-parse', '--short', 'HEAD'])).trim();
   await rememberSuite(projectPath, tests, 'HEAD', code.test);
-  return { sha, base: code.base, branch: place.branch, tests };
+  return { sha, base: code.base, branch: place.branch, tests, ...(testsUnavailable && { testsUnavailable }) };
 }
 
 /**
@@ -352,8 +385,8 @@ async function mergeCard(
   projectPath: string,
   place: CodePlace,
   title: string,
-  opts: { skipTests?: boolean; upTo?: string | null; testTimeoutMs?: number },
-): Promise<{ sha: string; base: string; branch: string; tests: TestRun | null }> {
+  opts: { skipTests?: boolean; upTo?: string | null; testTimeoutMs?: number; testScope?: ScopeConfig | null },
+): Promise<MergeResult> {
   const branch = place.branch!;
   const end = await validEnd(place, opts.upTo);
   if (!end)
@@ -378,6 +411,7 @@ async function mergeCard(
   }
 
   let tests: TestRun | null = null;
+  let testsUnavailable: string | undefined;
   for (let round = 0; round < CARD_MERGE_ROUNDS; round++) {
     const mainHead = await parse(projectPath, 'HEAD');
     // Barato e antes dos testes: o que o card muda desde onde saiu, e o dono deixou sujo no principal.
@@ -402,9 +436,8 @@ async function mergeCard(
     if (test) {
       // O que o ff leva ao principal, já com ele dentro do card: os testes ligados a isso (ver `scopedTestCommand`); a suíte inteira fica no CI do PR.
       const brought = (await git(place.path, ['diff', '--name-only', '-z', mainHead, 'HEAD']).catch(() => '')).split('\0').filter(Boolean);
-      // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
-      tests = await runTests(place.path, (await scopedTestCommand(place.path, brought)) ?? test, opts.testTimeoutMs, 'npm test');
-      if (!tests.ok) {
+      ({ tests, unavailable: testsUnavailable } = await runMergeTests(place.path, brought, (await scopedTestCommand(place.path, brought)) ?? test, opts));
+      if (tests && !tests.ok) {
         if (tests.timedOut) throw new CodeError(`os testes passaram do tempo-limite de ${formatLimit(tests.limitMs ?? TEST_TIMEOUT_MS)} no worktree do card: nada foi mesclado (não é falha de teste: confira se a máquina está cheia e tente de novo)`, 'tests-timeout', tests);
         throw new CodeError('os testes falharam no worktree do card com o principal dentro: nada foi mesclado', 'tests-failed', tests);
       }
@@ -425,7 +458,7 @@ async function mergeCard(
     const inMain = await git(projectPath, ['merge-base', '--is-ancestor', tip, mainHead]).then(() => true, () => false);
     if (inMain) {
       await rememberSuite(projectPath, tests, tip, test);
-      return { sha: (await git(projectPath, ['rev-parse', '--short', mainHead])).trim(), base, branch, tests };
+      return { sha: (await git(projectPath, ['rev-parse', '--short', mainHead])).trim(), base, branch, tests, ...(testsUnavailable && { testsUnavailable }) };
     }
     const tree = await parse(place.path, `${tip}^{tree}`);
     let joined: string;
@@ -443,7 +476,7 @@ async function mergeCard(
     }
     // A árvore do commit de junção é a da ponta do card (a que os testes viram).
     await rememberSuite(projectPath, tests, joined, test);
-    return { sha: (await git(projectPath, ['rev-parse', '--short', 'HEAD'])).trim(), base, branch, tests };
+    return { sha: (await git(projectPath, ['rev-parse', '--short', 'HEAD'])).trim(), base, branch, tests, ...(testsUnavailable && { testsUnavailable }) };
   }
   throw new CodeError('o principal andou durante os testes várias vezes seguidas: a junção tenta de novo');
 }
@@ -474,10 +507,7 @@ export async function abortStaleMerge(projectPath: string, end: string): Promise
   return true;
 }
 
-/** Nome de arquivo que vai na linha de comando sem nada para o shell interpretar (o `runTests` roda com shell). */
-const SAFE_TEST_ARG = /^[\w@./-]+$/;
-/** Teto da linha de comando dos testes relacionados (o cmd do Windows aceita ~8 mil caracteres): passou disso, a suíte do projeto. */
-export const RELATED_MAX_CHARS = 6_000;
+export { RELATED_MAX_CHARS };
 
 /**
  * O comando de testes da entrega e da mescla. Com vitest e a lista dos arquivos mudados, só os testes ligados a eles (`vitest related`; se a lista não tem código, os testes de `tests/` que citam os arquivos), com no máximo 2 processos de teste:
@@ -534,9 +564,6 @@ async function testsCiting(dir: string, rel: readonly string[]): Promise<string[
   await walk('tests');
   return found.every((f) => SAFE_TEST_ARG.test(f)) ? found.sort() : null;
 }
-
-const TEST_CONFIG_FILE = /(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|tsconfig[^/]*\.json|(vite|vitest)\.config\.[cm]?[jt]s|\.env[^/]*)$/;
-const CODE_FILE = /\.([cm]?[jt]sx?|vue|svelte)$/;
 
 /** O comando de testes do projeto, se houver um claro. */
 export async function detectTest(dir: string): Promise<string | null> {
