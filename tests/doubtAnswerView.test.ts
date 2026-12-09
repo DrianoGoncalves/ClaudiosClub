@@ -52,6 +52,17 @@ describe('corpo da resposta da dúvida', () => {
     expect(answerBody(q, [['MySQL'], ['Cache']], '')).toBeNull();
   });
 
+  it('pergunta de 501 a 1000 caracteres vira a chave inteira; acima de 1000 (o teto do servidor) não envia', () => {
+    for (const n of [501, 700, 1000]) {
+      const question = 'q'.repeat(n);
+      const q = asked({ questions: [{ question, options: ['a'] }] });
+      expect(answerBody(q, [['a']], '')).toEqual({ questionId: 'q-1', answers: { [question]: 'a' } });
+    }
+    expect(answerBody(asked({ questions: [{ question: 'q'.repeat(1001), options: ['a'] }] }), [['a']], '')).toBeNull();
+    // A opção segue no teto de 500.
+    expect(answerBody(asked({ questions: [{ question: 'Qual?', options: ['o'.repeat(501)] }] }), [['o'.repeat(501)]], '')).toBeNull();
+  });
+
   it('pergunta chamada "__proto__" não se perde', () => {
     const q = asked({ questions: [{ question: '__proto__', options: ['a'] }] });
     const body = answerBody(q, [['a']], '');

@@ -26,6 +26,23 @@ export interface PrCi {
   merge: CiStatus | null;
 }
 
+/** A marca "Usar o CI do GitHub" de um projeto e o que a tela mostra ao lado dela (ver server/githubCiSetting.ts e server/ciPush.ts). */
+export interface GithubCiView {
+  enabled: boolean;
+  /** O origin do projeto é um repositório do GitHub. */
+  github: boolean;
+  /** O projeto tem `.github/workflows/*.yml|yaml`. */
+  workflows: boolean;
+  /** Há mescla esperando o próximo push. */
+  pending: boolean;
+  lastPushAt: string | null;
+  lastGreen: string | null;
+  /** O commit empurrado cujo CI está sendo acompanhado. */
+  watching: { sha: string; branch: string } | null;
+  /** Os cards mesclados desde o último verde. */
+  cardsSinceGreen: number;
+}
+
 /** Uma check run do GitHub, como a API devolve. */
 export interface CheckRun {
   name: string;

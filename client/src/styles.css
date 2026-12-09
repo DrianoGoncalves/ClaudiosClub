@@ -364,6 +364,9 @@ details.collapse > summary.has-sum { padding: 6px 0; }
 /* Aviso automático da plataforma (chega como mensagem do usuário, com prefixo): à esquerda, neutro, tracejado. */
 .msg-system { position: relative; align-self: flex-start; background: var(--panel); border: 1px dashed var(--line); border-bottom-left-radius: 4px; font-size: var(--fs-md); }
 .msg-system-badge { display: inline-block; margin-bottom: 4px; white-space: nowrap; }
+.task-opened { flex: none; }
+.task-opened-line { margin: 0; overflow-wrap: anywhere; }
+.task-opened-line .link { min-height: 0; padding: 6px 2px; margin: -6px 0; }
 /* Consulta de outro projeto: o selo leva quem e o projeto, então quebra linha em vez de estourar a bolha (360 px). */
 .msg-system-badge.msg-consult-badge { white-space: normal; border-radius: 8px; color: var(--ink); border-color: var(--ink-blue); background: color-mix(in srgb, var(--ink-blue) 10%, transparent); }
 /* Seção "Consulta entre projetos" no detalhe do projeto. */
@@ -1012,6 +1015,9 @@ textarea.q-field { resize: vertical; }
 /* Selo "precisa de você" (inbox/NeedsYouBadge.tsx) nos cartões de tarefa, funcionário e projeto: ponto + texto, ou só ponto e contagem (.is-compact). Cor só de --tone (tom action). */
 .needs-badge { display: inline-flex; align-items: center; justify-content: center; min-height: 16px; gap: 2px; justify-self: start; max-width: 100%; box-sizing: border-box; margin-right: 6px; padding: 0 4px; border: 1px solid var(--tone); border-radius: 999px; background: color-mix(in srgb, var(--tone) 22%, var(--panel)); color: var(--ink); font-family: system-ui, sans-serif; font-size: var(--fs-md); font-weight: 600; line-height: 16px; vertical-align: middle; white-space: nowrap; }
 .needs-badge.is-compact { min-width: 16px; padding: 0 2px; }
+.needs-badge.is-button { cursor: pointer; }
+.needs-badge.is-button:hover { background: color-mix(in srgb, var(--tone) 36%, var(--panel)); }
+.needs-badge.is-button:focus-visible { outline: 2px solid var(--tone); outline-offset: 2px; }
 .needs-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--tone); }
 /* Veredito da revisão: aprovada (verde) / reprovada (vermelho). */
 .task-badge.tone-done { color: var(--tone-ink); }
@@ -1019,9 +1025,10 @@ textarea.q-field { resize: vertical; }
 /* Revisão automática ligada: olho + quem revisa (+ rodadas), discreto como a branch. */
 .task-reviewer > svg { flex: none; }
 .task-reviewer { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: var(--fs-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Revisão automática do quadro: recolhida, com o estado no título; liga/desliga e responsável por dentro. */
-.board-review { flex: none; }
-.board-review > summary svg { vertical-align: -1px; }
+/* Ajustes do quadro: diálogo aberto pelo botão do cabeçalho; o estado da revisão vem na 1ª linha, os controles embaixo. */
+.modal.board-review { width: min(480px, 100%); }
+.board-review-status { margin: 0; }
+.board-review-status svg { vertical-align: -1px; }
 .board-review-body { display: grid; gap: 8px; padding-top: 2px; }
 .board-review-body p { margin: 0; overflow-wrap: anywhere; }
 .board-review-body label { max-width: 420px; }
@@ -1070,6 +1077,13 @@ textarea.q-field { resize: vertical; }
 .task-asks b { color: var(--tone-action-ink); font-weight: 600; }
 .task-asks ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; }
 .task-asks .task-asks-go { text-align: left; min-height: 32px; font-size: var(--fs-lg); }
+/* "Próxima ação" (tasks/nextAction.ts): dentro da faixa, o que fazer, o motivo, a recomendação e o botão principal (largo no celular, à esquerda no desktop). */
+.task-next { display: grid; gap: 6px; min-width: 0; }
+.task-next p { margin: 0; overflow-wrap: anywhere; }
+.task-next b { color: var(--ink); }
+.task-next .task-next-what { font-size: var(--fs-lg); font-weight: 600; }
+.task-next .task-next-go { justify-self: stretch; min-height: 40px; }
+@media (min-width: 640px) { .task-next .task-next-go { justify-self: start; } }
 .task-card-slot { scroll-margin-top: 8px; min-width: 0; }
 .task-card-slot:focus-visible, .task-review-box:focus-visible { outline: 2px solid var(--ink-blue); outline-offset: 2px; border-radius: 10px; }
 .task-review-box { display: grid; gap: 6px; }
@@ -1159,8 +1173,10 @@ textarea.q-field { resize: vertical; }
 .task-code .ok { color: var(--ink-green); }
 .task-code .fail { color: var(--ink-red); font-weight: 600; }
 /* Delegar a revisão, nas ações do detalhe: mesma caixa tracejada do .task-form (reusa .task-code-row para as linhas). */
-.task-review { display: grid; gap: 6px; border: 1px dashed var(--line); border-radius: 10px; padding: 8px 12px; }
+.task-review { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; border: 1px dashed var(--line); border-radius: 10px; padding: 8px 12px; }
 .task-review p { margin: 0; }
+/* Seletor de revisor: nunca passa da largura do bloco (cargo longo vem cortado do helper; o resto do texto fica no title). */
+.reviewer-select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
 /* Dúvida do funcionário: selo de uma linha no cartão (nome longo corta; o title tem o texto inteiro) e bloco no detalhe (amarelo quando é com você, como o .files-conflict). */
 .task-badge:is(.task-doubt, .task-cancelreq, .task-followup, .task-commit, .task-nocode) { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Commit automático da tarefa pronta: neutro com o SHA; amarelo (.is-waiting) em "commit parcial" e "sem commit" até você ignorar o aviso da caixa. Texto --ink, como o follow-up. */
@@ -1339,6 +1355,14 @@ textarea.q-field { resize: vertical; }
 .plan-decide .btn-icon.plan-decide-btn.is-reject:not(:disabled) { color: var(--danger); border-color: var(--danger); }
 .inbox-plan { padding: 0 10px 8px calc(var(--inbox-kind-w) + 20px); display: grid; gap: 4px; min-width: 0; }
 .inbox-plan .inbox-fu-text { padding: 0; }
+.inbox-doubt, .inbox-perm { padding: 0 10px 8px calc(var(--inbox-kind-w) + 20px); display: grid; gap: 4px; min-width: 0; }
+.inbox-doubt-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow-y: auto; font-size: var(--fs-md); color: var(--ink); }
+.inbox-doubt .task-doubt-reply { border-top: 0; padding-top: 0; }
+.inbox-doubt .actions .btn-icon { flex: none; width: var(--btn-h); height: var(--btn-h); padding: 0; display: inline-grid; place-items: center; }
+.inbox-doubt .q-field { width: 100%; box-sizing: border-box; resize: vertical; }
+.toolbar .inbox-doubt .q-option { padding: 5px 10px 5px 30px; width: 100%; box-sizing: border-box; }
+.inbox-doubt .error, .inbox-perm .error { margin: 0; font-size: var(--fs-sm); }
+@media (max-width: 640px) { .inbox-doubt, .inbox-perm { padding-left: 14px; } }
 @media (max-width: 640px) { .plan-decide-note summary { min-height: 40px; padding: 8px 0; box-sizing: border-box; } .inbox-plan { padding-left: 14px; } }
 /* Contestação da revisão (tasks/TaskContest.tsx): ampulheta + rótulo curto; com o cartão em :hover/:focus-visible o rótulo vira o texto do estado (só troca dentro do selo, o cartão não muda de altura por fora). Cor só dos tons de alerta. */
 .task-badge.task-contest { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; color: var(--ink); }
@@ -1381,6 +1405,26 @@ textarea.q-field { resize: vertical; }
 .task-cost-nodes { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .task-cost-nodes li { display: grid; gap: 1px; min-width: 0; }
 .task-cost-node-who, .task-cost-node-value { overflow-wrap: anywhere; }
+/* Delegação no detalhe do funcionário: seis medidas em 3 colunas (ícone, valor, média por conversa), subagents por tipo e tarefas. */
+.delegation { display: grid; gap: 8px; min-width: 0; }
+.delegation > p, .delegation-missing { margin: 0; }
+.delegation-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.delegation-stats dt { display: flex; }
+.delegation-stats dd { overflow-wrap: anywhere; }
+.delegation-glyph { display: inline-flex; color: var(--muted); cursor: help; }
+.delegation-sub { display: block; font-weight: 400; }
+.delegation-h { margin: 4px 0 0; font-size: var(--fs-md); color: var(--muted); font-weight: 600; }
+.delegation-kinds, .delegation-task-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.delegation-kinds li { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; }
+.delegation-kind-name { min-width: 0; overflow-wrap: anywhere; }
+.delegation-kind-name svg { vertical-align: -2px; color: var(--muted); }
+.delegation-task-list { max-height: 320px; overflow-y: auto; margin-top: 6px; }
+.delegation-task-list li { display: grid; gap: 2px; min-width: 0; }
+.delegation-task-title { overflow-wrap: anywhere; }
+.delegation-task-nums { display: flex; flex-wrap: wrap; gap: 4px 12px; font-variant-numeric: tabular-nums; }
+.delegation-task-num { display: inline-flex; align-items: center; gap: 4px; cursor: help; }
+.delegation-task-num svg { color: var(--muted); width: 13px; height: 13px; }
+.delegation-missing { padding-left: 16px; }
 @media (max-width: 760px) {
   /* Uma coluna por vez, com a beirada da próxima à vista; o arrasto lateral para em cada uma. */
   .tasks-columns { grid-template-columns: repeat(4, calc(100% - 28px)); scroll-snap-type: x mandatory; }
@@ -1939,6 +1983,8 @@ a.usage:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40
   display: grid; place-items: center; font: 700 var(--fs-sm)/1 system-ui, sans-serif;
   color: var(--boost-ink); background: var(--boost-bg); box-shadow: 0 0 0 1.5px var(--panel);
 }
+/* Esforço máximo: "++" não cabe na bolinha, então vira pílula. */
+.auth-plus-max { width: auto; min-width: 11px; padding: 0 2px; border-radius: 6px; letter-spacing: -1px; }
 .auth-ok { color: var(--ink-green); }
 .auth-api { color: var(--waiting-ink); }
 .auth-off { color: var(--danger); }
@@ -2144,6 +2190,10 @@ a.usage:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40
 .inbox-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--waiting-ink); color: #fff; font-size: var(--fs-md); font-weight: 700; line-height: 18px; text-align: center; }
 .inbox-menu { --inbox-kind-w: 76px; position: absolute; top: calc(100% + 8px); left: 0; width: min(440px, calc(100vw - 24px)); max-height: min(70vh, 520px); display: flex; flex-direction: column; background: var(--panel-glass); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.2); overflow: hidden; font-size: var(--fs-md); z-index: 30; }
 .inbox-empty { margin: 0; padding: 14px; }
+.inbox-filter { display: flex; align-items: center; gap: 8px; padding: 8px 10px 8px 14px; border-bottom: 1px solid var(--line); font-weight: 600; }
+.inbox-filter-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-filter-clear { flex: none; width: 28px; height: 28px; padding: 0; display: grid; place-items: center; border: none; border-radius: 8px; background: none; color: var(--muted); font-size: var(--fs-xl); line-height: 1; cursor: pointer; }
+.inbox-filter-clear:hover, .inbox-filter-clear:focus-visible { color: var(--ink); background: color-mix(in srgb, var(--ink) 6%, transparent); }
 .inbox-fu-gone { margin: 0; padding: 10px 14px 0; flex: none; overflow-wrap: anywhere; }
 .inbox-list { list-style: none; margin: 0; padding: 6px; overflow-y: auto; display: grid; gap: 2px; }
 .toolbar .inbox-item { width: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: 'kind who at' 'kind topic at' 'kind summary at'; column-gap: 10px; row-gap: 2px; align-items: center; text-align: left; padding: 7px 10px; border: 1px solid transparent; border-radius: 8px; }
@@ -2169,7 +2219,7 @@ span.inbox-dismiss { display: flex; flex-wrap: wrap; justify-content: flex-end; 
 .inbox-topic { grid-area: topic; font-size: var(--fs-md); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Texto do aviso (pergunta, erro, permissão): até 2 linhas, para dar para ver se é urgente sem abrir; o resto fica no title. */
 .inbox-summary { grid-area: summary; color: var(--muted); font-size: var(--fs-md); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-.inbox-blocked .inbox-summary, .inbox-notStarted .inbox-summary, .inbox-stuck .inbox-summary, .inbox-followUp .inbox-summary, .inbox-denied .inbox-summary, .inbox-sandbox .inbox-summary { display: block; -webkit-line-clamp: unset; line-clamp: unset; overflow: visible; }
+.inbox-permission .inbox-summary, .inbox-blocked .inbox-summary, .inbox-notStarted .inbox-summary, .inbox-stuck .inbox-summary, .inbox-followUp .inbox-summary, .inbox-denied .inbox-summary, .inbox-sandbox .inbox-summary { display: block; -webkit-line-clamp: unset; line-clamp: unset; overflow: visible; }
 /* Aviso da máquina (terminal do Codex, política de senha): a linha não é botão (não há para onde ir), então sem o realce de passar o mouse; o comando para copiar fica embaixo, alinhado
    com o texto, e o × fica no alto (o centro do item cairia sobre o comando). Em tela estreita o comando usa a largura toda. */
 .toolbar .inbox-sandbox:hover { background: transparent; }
@@ -2180,7 +2230,7 @@ span.inbox-dismiss { display: flex; flex-wrap: wrap; justify-content: flex-end; 
 .inbox-question .inbox-summary { -webkit-line-clamp: 4; line-clamp: 4; }
 .inbox-dismiss :is(.error, .inbox-fix-ok) { flex: 1 1 100%; text-align: right; }
 /* "Delegar revisão" na revisão parada (inbox/ReviewShortcut.tsx): o seletor do painel do card embaixo do item, na largura toda do menu (a coluna do texto é estreita no celular). */
-.inbox-review-pick { display: grid; gap: 4px; margin: 0; padding: 0 10px 8px; }
+.inbox-review-pick { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin: 0; padding: 0 10px 8px; }
 .inbox-review-pick p { margin: 0; overflow-wrap: anywhere; }
 .inbox-review-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .inbox-review-row select { flex: 1 1 200px; min-width: 0; font: inherit; font-size: var(--fs-md); font-weight: 400; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
@@ -2572,7 +2622,7 @@ button.link { background: none; border: none; padding: 0; color: var(--ink-blue)
    Contraste medido (tests/buttonContrast.test.ts): primária --on-ink-blue sobre --ink-blue 7,2:1 claro / 9,9:1 escuro; destrutiva --danger sobre card/panel/board ≥ 4,9:1. */
 :is(.btn-primary, .btn-secondary):focus-visible { outline: 2px solid var(--ink-blue); outline-offset: 2px; }
 /* Tamanho único (o do "Salvar ficha"), em qualquer tela; a primária se destaca só pela cor de fundo. */
-:is(.btn-primary, .btn-secondary):not(.btn-icon, .chat-more-btn, .hr-more, .mcp-pair-remove, .json-more) { font-size: var(--btn-font); line-height: var(--btn-lh); padding: var(--btn-pad); min-height: var(--btn-h); box-sizing: border-box; }
+:is(.btn-primary, .btn-secondary):not(.btn-icon, .chat-icon-btn, .chat-more-btn, .hr-more, .mcp-pair-remove, .json-more) { font-size: var(--btn-font); line-height: var(--btn-lh); padding: var(--btn-pad); min-height: var(--btn-h); box-sizing: border-box; }
 /* Ícones animados no hover/foco do botão pai (só transform, sem dependência). Respeita "animações off" e prefers-reduced-motion. */
 .ico-send, .ico-plus, .ico-trash { transition: transform 0.2s ease-out; transform-origin: center; }
 :is(button, a):is(:hover, :focus-visible) > .ico-send { transform: translate(2px, -2px); }
@@ -2580,3 +2630,32 @@ button.link { background: none; border: none; padding: 0; color: var(--ink-blue)
 :is(button, a):is(:hover, :focus-visible) > .ico-trash { transform: rotate(-8deg); }
 @media (prefers-reduced-motion: reduce) { :is(.ico-send, .ico-plus, .ico-trash) { transition: none; transform: none !important; } }
 .anim-off :is(.ico-send, .ico-plus, .ico-trash) { transition: none; transform: none !important; }
+
+/* Tela cheia "Ver cargos" (config → Cargos): 100% da largura, por cima do app; um card por cargo. */
+.roles-current { margin: 0; }
+.roles-screen { position: fixed; inset: 0; z-index: 200; display: flex; flex-direction: column; gap: 10px; padding: 12px; box-sizing: border-box; background: var(--card); color: var(--ink); height: 100dvh; }
+.roles-screen-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.roles-screen-head h2 { margin: 0; font-size: var(--fs-lg); flex: 1 1 auto; min-width: 0; }
+.roles-filters { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; flex: none; }
+.roles-filter { flex: none; background: none; color: var(--ink); font: inherit; font-size: var(--fs-md); cursor: pointer; white-space: nowrap; }
+.roles-filter.is-on { border-color: var(--ink-blue); box-shadow: 0 0 0 1px var(--ink-blue) inset; }
+.roles-screen-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: grid; gap: 10px; align-content: start; }
+.roles-cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.roles-card { display: grid; gap: 6px; align-content: space-between; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.roles-card:hover { border-color: var(--ink-blue); }
+.roles-card-open { display: grid; gap: 3px; text-align: left; background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; min-width: 0; }
+.roles-card-open:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40%, transparent); outline-offset: 2px; }
+@media (min-width: 640px) { .roles-screen { padding: 16px 24px; } .roles-cards { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); } }
+.roles-edit-backdrop { position: absolute; inset: 0; display: grid; place-items: center; background: var(--scrim); padding: 8px; }
+.roles-edit { width: min(640px, 100%); max-height: 100%; overflow-y: auto; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 4px; }
+.role-niches { border: 1px solid var(--line); border-radius: 8px; margin: 0; padding: 6px 10px; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: var(--fs-md); }
+.role-niches legend { padding: 0 4px; }
+.hire-role { border: 0; padding: 0; margin: 0; min-width: 0; }
+.hire-role-card { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.hire-role-info { display: grid; gap: 3px; min-width: 0; flex: 1 1 200px; margin: 0; }
+.roles-card.is-on { border-color: var(--ink-blue); box-shadow: 0 0 0 1px var(--ink-blue) inset; }
+
+/* Aviso fixo de que o Claudio’s Club parou (client/src/lib/ServerStoppedBanner.tsx): acima de tudo, com o botão em destaque. */
+.server-stopped { position: fixed; inset: 0 0 auto 0; z-index: 1000; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 12px 16px; background: var(--danger-soft); color: var(--ink); border-bottom: 2px solid var(--danger); }
+.server-stopped-text { display: flex; flex-direction: column; gap: 2px; flex: 1 1 240px; min-width: 0; }
+.server-stopped .btn-primary { flex: 0 0 auto; min-height: 40px; }

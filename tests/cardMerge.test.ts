@@ -41,7 +41,7 @@ const until = async (fn: () => Promise<unknown>, ms = 240_000) => {
 const LINES = Array.from({ length: 10 }, (_, i) => `l${i + 1}`);
 const body = (edits: Record<number, string> = {}) => `${LINES.map((l, i) => edits[i + 1] ?? l).join('\n')}\n`;
 
-async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean } = {}) {
+async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean; ci?: boolean; markCi?: boolean } = {}) {
   const dir = path.join(root, name);
   await fs.mkdir(path.join(dir, '.myco'), { recursive: true });
   const test = "node -e \"process.exit(require('fs').readFileSync('ok.txt','utf8').trim()==='sim'?0:1)\"";
@@ -54,6 +54,10 @@ async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean } = 
     await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'vitest'), '#!/usr/bin/env node\n');
     await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'vitest.cmd'), '@node "%~dp0vitest" %*\r\n');
     await fs.writeFile(path.join(dir, 'src.ts'), 'export const x = 1;\n');
+  }
+  if (opts.ci) {
+    await fs.mkdir(path.join(dir, '.github', 'workflows'), { recursive: true });
+    await fs.writeFile(path.join(dir, '.github', 'workflows', 'ci.yml'), 'on: push\n');
   }
   await fs.writeFile(path.join(dir, 'app.txt'), body());
   await fs.writeFile(path.join(dir, '.gitignore'), '.claude/\n');
@@ -83,6 +87,8 @@ async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean } = 
       lastText: (session) => texts.get(session) ?? null,
       notify: async () => {},
       flow: policies,
+      // A marca "Usar o CI do GitHub": só com ela os testes grandes demais ficam para o CI (ver `testScope`).
+      githubCi: async () => !!opts.markCi,
     });
   const svc = mk();
   if (opts.policy === 'auto') await svc.setFlowPolicy('p', { mode: 'auto' }, true);
@@ -105,12 +111,18 @@ async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean } = 
     });
     return get(card.id);
   };
+  /** O Aprovar entrega do dono: a resposta é imediata (a junção segue em segundo plano), então o teste espera a junção terminar e devolve o card como ficou. */
+  const approveByOwner = async (id: string) => {
+    await svc.update('p', id, { status: 'done' }, true);
+    await svc.mergesSettled();
+    return get(id);
+  };
   const sweep = async (at: Date, service: TaskService = svc) => {
     (service as unknown as { mergeSoon(p: string, now: Date): void }).mergeSoon('p', at);
     await service.mergesSettled();
   };
   const notes = (t: Task) => t.history.map((h) => h.note ?? '');
-  return { dir, svc, mk, texts, adjusts, get, start, deliver, sweep, notes };
+  return { dir, svc, mk, texts, adjusts, get, start, deliver, sweep, notes, approveByOwner };
 }
 
 const mainClean = (dir: string) => git(dir, 'status', '--porcelain', '--', '.', ':(exclude).myco');
@@ -123,8 +135,8 @@ describe('dois cards em paralelo', () => {
     const ra = await p.deliver(a, { 'app.txt': body({ 1: 'do A' }) });
     const rb = await p.deliver(b, { 'app.txt': body({ 10: 'do B' }) });
 
-    expect((await p.svc.update('p', ra.id, { status: 'done' }, true))?.status).toBe('done');
-    expect((await p.svc.update('p', rb.id, { status: 'done' }, true))?.status).toBe('done');
+    expect((await p.approveByOwner(ra.id))?.status).toBe('done');
+    expect((await p.approveByOwner(rb.id))?.status).toBe('done');
 
     expect(await fs.readFile(path.join(p.dir, 'app.txt'), 'utf8')).toBe(body({ 1: 'do A', 10: 'do B' }));
     expect(git(p.dir, 'rev-list', '--first-parent', '--merges', '--count', 'HEAD')).toBe('2');
@@ -141,10 +153,10 @@ describe('dois cards em paralelo', () => {
     const b = await p.start('bia-1', 'B');
     const ra = await p.deliver(a, { 'app.txt': body({ 5: 'versão do A' }) });
     const rb = await p.deliver(b, { 'app.txt': body({ 5: 'versão do B' }) });
-    await p.svc.update('p', ra.id, { status: 'done' }, true);
+    await p.approveByOwner(ra.id);
     const head = git(p.dir, 'rev-parse', 'HEAD');
 
-    const out = await p.svc.update('p', rb.id, { status: 'done' }, true);
+    const out = await p.approveByOwner(rb.id);
     expect(out?.status).toBe('doing'); // voltou ao responsável
     expect(git(p.dir, 'rev-parse', 'HEAD')).toBe(head); // nada entrou no principal
     expect(await fs.readFile(path.join(p.dir, 'app.txt'), 'utf8')).toBe(body({ 5: 'versão do A' }));
@@ -166,8 +178,8 @@ describe('dois cards em paralelo', () => {
     const b = await p.start('bia-1', 'B');
     const ra = await p.deliver(a, { 'app.txt': body({ 5: 'versão do A' }) });
     const rb = await p.deliver(b, { 'app.txt': body({ 5: 'versão do B' }) });
-    await p.svc.update('p', ra.id, { status: 'done' }, true);
-    await p.svc.update('p', rb.id, { status: 'done' }, true); // conflito: volta ao responsável
+    await p.approveByOwner(ra.id);
+    await p.approveByOwner(rb.id); // conflito: volta ao responsável
     const bounced = await p.get(rb.id);
     expect(bounced.status).toBe('doing');
     const worktree = rb.codeAt!.path!;
@@ -187,8 +199,8 @@ describe('dois cards em paralelo', () => {
     const b = await p.start('bia-1', 'B');
     const ra = await p.deliver(a, { 'app.txt': body({ 5: 'versão do A' }) });
     const rb = await p.deliver(b, { 'app.txt': body({ 5: 'versão do B' }) });
-    await p.svc.update('p', ra.id, { status: 'done' }, true);
-    await p.svc.update('p', rb.id, { status: 'done' }, true); // conflito: volta ao responsável
+    await p.approveByOwner(ra.id);
+    await p.approveByOwner(rb.id); // conflito: volta ao responsável
     const worktree = rb.codeAt!.path!;
 
     const resolved = body({ 5: 'versão do B sobre a do A' });
@@ -198,7 +210,7 @@ describe('dois cards em paralelo', () => {
     const again = await p.deliver(await p.get(rb.id), {}, rb); // entrega de novo: o checkpoint é o commit do merge resolvido
     expect(again.checkpoint!.sha).toBe(git(worktree, 'rev-parse', 'HEAD'));
 
-    expect((await p.svc.update('p', rb.id, { status: 'done' }, true))?.status).toBe('done');
+    expect((await p.approveByOwner(rb.id))?.status).toBe('done');
     expect(await fs.readFile(path.join(p.dir, 'app.txt'), 'utf8')).toBe(resolved);
     expect(mainClean(p.dir)).toBe('');
   });
@@ -214,7 +226,7 @@ describe('o principal sujo', () => {
     await fs.writeFile(path.join(p.dir, 'indice.txt'), 'no índice\n');
     git(p.dir, 'add', 'indice.txt'); // no índice, sem commit
 
-    const out = await p.svc.update('p', ra.id, { status: 'done' }, true);
+    const out = await p.approveByOwner(ra.id);
     expect(out?.status).toBe('done');
     expect(await fs.readFile(path.join(p.dir, 'a.txt'), 'utf8')).toBe('do A\n');
     expect(await fs.readFile(path.join(p.dir, 'app.txt'), 'utf8')).toBe(body({ 3: 'edição do dono' }));
@@ -236,7 +248,7 @@ describe('o principal sujo', () => {
     const ra = await p.deliver(a, { 'a.txt': 'do A\n' });
     await fs.writeFile(path.join(p.dir, 'a.txt'), 'do dono, sem commit\n'); // o mesmo arquivo, novo e sem rastreio, no principal
 
-    const out = await p.svc.update('p', ra.id, { status: 'done' }, true);
+    const out = await p.approveByOwner(ra.id);
     expect(out?.status).toBe('review');
     expect(out?.merged).toBeFalsy();
     expect(out?.autoMerge).toMatchObject({ byOwner: true, wait: { why: 'main-dirty' } });
@@ -261,6 +273,28 @@ describe('o principal sujo', () => {
     expect(await fs.readFile(path.join(p.dir, 'a.txt'), 'utf8')).toBe('do A\n');
   });
 
+  // t-ad6eef: o clique do dono respondia só depois da mescla (30 min de testes na vez do projeto, na frente); agora grava a aprovação e responde, e a junção segue em segundo plano.
+  it('"Aprovar entrega" do dono responde na hora, sem esperar a vez do projeto: o card volta em Revisão com o pedido gravado e a junção termina depois', async () => {
+    const p = await proj('aprovar-sem-esperar');
+    const a = await p.start('ana-1', 'A');
+    const ra = await p.deliver(a, { 'a.txt': 'do A\n' });
+    // Outra mescla ocupa a vez do projeto (os testes de uma mescla de 30 min).
+    let unblock!: () => void;
+    const busy = (p.svc as unknown as { inProjectQueue<T>(dir: string, fn: () => Promise<T>): Promise<T> }).inProjectQueue(p.dir, () => new Promise<void>((resolve) => (unblock = resolve)));
+    try {
+      const out = await Promise.race([p.svc.update('p', ra.id, { status: 'done' }, true), sleep(15_000).then(() => 'travou' as const)]);
+      expect(out, 'o clique ficou esperando a fila do projeto').not.toBe('travou');
+      expect(out).toMatchObject({ status: 'review', autoMerge: { byOwner: true } });
+      expect(existsSync(path.join(p.dir, 'a.txt'))).toBe(false); // nada entrou ainda
+    } finally {
+      unblock();
+      await busy;
+    }
+    await p.svc.mergesSettled();
+    expect(await p.get(ra.id)).toMatchObject({ status: 'done', merged: { base: 'main' } });
+    expect(await fs.readFile(path.join(p.dir, 'a.txt'), 'utf8')).toBe('do A\n');
+  });
+
   it('"Aprovar entrega" do dono com a devolução de uma mescla anterior guardada: o clique a descarta (nota), o card segue em Revisão com a junção pedida e nada volta ao responsável (t-52cda9)', async () => {
     const p = await proj('aprova-descarta-devolucao');
     const a = await p.start('ana-1', 'A');
@@ -277,6 +311,7 @@ describe('o principal sujo', () => {
     expect(out?.held?.map((m) => m.id)).toEqual(['h-msg']); // só a devolução da mescla sai; a mensagem comum fica
     expect(p.notes(out!)).toContain('devolução da mescla anterior descartada: o dono aprovou de novo');
 
+    await p.svc.mergesSettled(); // a junção em segundo plano (principal sujo no arquivo do card) já registrou a espera
     // O funcionário fica livre: a devolução já não existe para ser entregue, e o card continua aprovado em Revisão.
     await p.svc.kickStaff('p', 'ana-1');
     expect(p.adjusts.some((x) => x.text.includes('testes vermelhos'))).toBe(false);
@@ -288,7 +323,7 @@ describe('o principal sujo', () => {
     const a = await p.start('ana-1', 'A');
     const ra = await p.deliver(a, { 'a.txt': 'do A\n' });
     await fs.writeFile(path.join(p.dir, 'a.txt'), 'do dono\n');
-    expect((await p.svc.update('p', ra.id, { status: 'done' }, true))?.status).toBe('review');
+    expect((await p.approveByOwner(ra.id))?.status).toBe('review');
 
     const restarted = p.mk(); // o processo caiu e voltou: só o que está gravado vale
     await fs.rm(path.join(p.dir, 'a.txt'));
@@ -306,7 +341,7 @@ describe('só o que é do card', () => {
     const ra = await p.deliver(a, { 'a.txt': 'do A\n' });
     const rb = await p.deliver(b, { 'b.txt': 'do B\n' });
 
-    await p.svc.update('p', ra.id, { status: 'done' }, true);
+    await p.approveByOwner(ra.id);
 
     expect(existsSync(path.join(p.dir, 'a.txt'))).toBe(true);
     expect(existsSync(path.join(p.dir, 'b.txt'))).toBe(false);
@@ -346,7 +381,7 @@ describe('documentação na cópia do card', () => {
 
     // O dono deixa sujo OUTRO doc (o caso real: docs de um card em revisão): não trava a junção.
     await fs.writeFile(at('docs', 'uso', '04-tarefas.md'), '# Tarefas\nrascunho do dono\n');
-    const out = await p.svc.update('p', ra.id, { status: 'done' }, true);
+    const out = await p.approveByOwner(ra.id);
     expect(out?.status).toBe('done');
 
     expect(await fs.readFile(at('docs', 'uso', '02-funcionarios.md'), 'utf8')).toBe('# Funcionários\nlinha do card\n');
@@ -401,19 +436,32 @@ describe('testes escopados na junção do card', () => {
     const a = await p.start('ana-1', 'A');
     const ra = await p.deliver(a, { 'src.ts': 'export const x = 2;\n' });
 
-    expect((await p.svc.update('p', ra.id, { status: 'done' }, true))?.status).toBe('done');
+    expect((await p.approveByOwner(ra.id))?.status).toBe('done');
     expect((await p.get(ra.id)).tests).toMatchObject({ ok: true, command: 'npx vitest related src.ts --run --passWithNoTests --maxWorkers=2' });
     expect(await suites(p.dir)).toEqual([]);
   });
 
-  it('o card só mexe em texto (nada para o `related` achar): a suíte inteira, e ela vira o baseline', async () => {
-    const p = await proj('inteira', { vitest: true });
+  it('o card só mexe em texto (sem código e sem teste citando o arquivo): o `related` escopado, nunca a suíte inteira, e nada de baseline da suíte', async () => {
+    const p = await proj('texto', { vitest: true });
     const a = await p.start('ana-1', 'A');
     const ra = await p.deliver(a, { 'app.txt': body({ 1: 'do A' }) });
 
-    expect((await p.svc.update('p', ra.id, { status: 'done' }, true))?.status).toBe('done');
-    expect((await p.get(ra.id)).tests).toMatchObject({ ok: true, command: 'npm test' });
-    expect(await suites(p.dir)).toHaveLength(1);
+    expect((await p.approveByOwner(ra.id))?.status).toBe('done');
+    expect((await p.get(ra.id)).tests).toMatchObject({ ok: true, command: 'npx vitest related app.txt --run --passWithNoTests --maxWorkers=2' });
+    expect(await suites(p.dir)).toEqual([]);
+  });
+
+  it('mudança que pede a suíte inteira, com a marca "Usar o CI do GitHub" e workflows: junta sem rodar teste e a nota diz que ficam para o CI', async () => {
+    const p = await proj('para-o-ci', { vitest: true, ci: true, markCi: true });
+    const a = await p.start('ana-1', 'A');
+    const ra = await p.deliver(a, { 'tsconfig.json': '{}\n' });
+    const before = (await p.get(ra.id)).tests ?? null;
+
+    const done = await p.approveByOwner(ra.id);
+    expect(done?.status).toBe('done');
+    expect((await p.get(ra.id)).tests ?? null).toEqual(before);
+    expect(done!.history.some((h) => h.note === 'mesclado em main (' + done!.merged!.sha + '); testes: mudança que pede a suíte inteira (configuração mudada): a suíte fica para o CI do GitHub')).toBe(true);
+    expect(await fs.readFile(path.join(p.dir, 'tsconfig.json'), 'utf8')).toBe('{}\n');
   });
 });
 
@@ -424,7 +472,7 @@ describe('testes no worktree do card', () => {
     const ra = await p.deliver(a, { 'ok.txt': 'nao' }); // quebra o `npm test` do projeto
     const head = git(p.dir, 'rev-parse', 'HEAD');
 
-    const out = await p.svc.update('p', ra.id, { status: 'done' }, true);
+    const out = await p.approveByOwner(ra.id);
     expect(out?.status).toBe('doing');
     expect(git(p.dir, 'rev-parse', 'HEAD')).toBe(head);
     expect(await fs.readFile(path.join(p.dir, 'ok.txt'), 'utf8')).toBe('sim');
@@ -476,7 +524,7 @@ describe('a ponta do card com o merge de sincronização do Club', () => {
     const a = await p.start('ana-1', 'A');
     const ra = await p.deliver(a, { 'a.txt': 'do A\n' });
     await syncLikeTheClub(p, ra);
-    expect((await p.svc.update('p', ra.id, { status: 'done' }, true))?.status).toBe('done');
+    expect((await p.approveByOwner(ra.id))?.status).toBe('done');
     expect(await fs.readFile(path.join(p.dir, 'a.txt'), 'utf8')).toBe('do A\n');
   });
 
@@ -514,7 +562,7 @@ describe('a ponta do card com o merge de sincronização do Club', () => {
     git(wt, 'commit', '-qm', `Merge main em ${ra.codeAt!.branch}`);
     const head = git(p.dir, 'rev-parse', 'HEAD');
 
-    await expect(p.svc.update('p', ra.id, { status: 'done' }, true)).rejects.toThrow(/entregue de novo/);
+    expect((await p.approveByOwner(ra.id)).autoMerge?.stopped?.detail).toMatch(/entregue de novo/); // a mescla para em segundo plano: o motivo fica no card, não no 409 do clique
     expect(git(p.dir, 'rev-parse', 'HEAD')).toBe(head);
     expect(existsSync(path.join(p.dir, 'escondido.txt'))).toBe(false);
 
@@ -526,7 +574,7 @@ describe('a ponta do card com o merge de sincronização do Club', () => {
     git(wt, 'commit', '-qm', 'lateral');
     git(wt, 'checkout', '-q', ra.codeAt!.branch!);
     git(wt, 'merge', '--no-edit', '-m', `Merge main em ${ra.codeAt!.branch}`, 'lateral');
-    await expect(p.svc.update('p', ra.id, { status: 'done' }, true)).rejects.toThrow(/entregue de novo/);
+    expect((await p.approveByOwner(ra.id)).autoMerge?.stopped?.detail).toMatch(/entregue de novo/); // a mescla para em segundo plano: o motivo fica no card, não no 409 do clique
     expect(git(p.dir, 'rev-parse', 'HEAD')).toBe(head);
   });
 });

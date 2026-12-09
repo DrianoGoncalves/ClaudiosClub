@@ -816,6 +816,11 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <p>Se o botão <b class="ui">Iniciar</b> não fizer nada, rode esse comando <b>uma vez</b>: ele registra o link e sobe o Claudio’s Club.</p>
       </div>
     </div>
+    <p><b>Faixa “O Claudio’s Club parou”.</b> Quando uma ação diz que o Claudio’s Club está reiniciando, é só esperar: se ele volta em até 1 minuto, nada muda. Passado esse prazo, ele não vai voltar sozinho (o sistema pode tê-lo encerrado por falta de memória, por exemplo): aparece uma faixa vermelha fixa no alto da tela. Clique em <b class="ui">Ir para a página de início</b> e, nela, em <b class="ui">Iniciar</b>.</p>
+    <p><b>Por que parou.</b> Se o Claudio’s Club foi encerrado sem você pedir (por exemplo, o sistema o fechou por falta de memória), ele não consegue avisar na hora: quem descobre é a subida seguinte. Ao clicar em <b class="ui">Iniciar</b> na página de início, quando o Club volta, a página <b>não entra direto nele</b>: ela fica com o quadro <b class="ui">Por que parou</b>, com a hora e o motivo (ou “provavelmente falta de memória”, quando o sistema não deixou registro), e o botão <b class="ui">Abrir o Claudio’s Club</b>. O motivo também fica no log. Feche programas pesados antes de seguir. A conversa que estava no meio de um turno foi interrompida: abra-a e peça para continuar. O quadro aparece uma vez por saída (depois de <b class="ui">Abrir</b> ele não volta neste navegador) e por até 30 minutos. Parar o Claudio’s Club de propósito (<b class="ui">Parar</b>, ou <code>npm run daily:stop</code>) apaga o aviso: quem parou foi você. Reiniciar pelo botão não gera o quadro; computador desligado ou reiniciado só aparece no log.</p>
+    <p><b>Pouca memória no Linux.</b> Com o systemd do usuário, o Claudio’s Club se divide em grupos separados do sistema: o vigia (que sobe o servidor de novo), o servidor e cada conversa. Quando a memória acaba, o sistema passa a encerrar só a conversa mais pesada, e o vigia e o servidor continuam no ar. Como o Club deixou de ser um bloco só, o sistema também pode escolher outro programa seu (por exemplo, o navegador) em vez dele. Isso é esperado e não bloqueia nada. A conversa encerrada fica no disco: abra-a e peça para continuar. Ao parar o Claudio’s Club (botão <b class="ui">Parar</b>, <b class="ui">Reiniciar</b> ou <code>npm run daily:stop</code>), as conversas que sobrarem sem servidor são encerradas. No Windows e no macOS nada muda. <b>Só vale para um vigia novo:</b> o botão <b class="ui">Reiniciar</b> não recarrega o vigia. Depois de atualizar o Claudio’s Club, use <b class="ui">Parar</b> e <b class="ui">Iniciar</b> uma vez (ou reinicie o computador); a divisão em grupos passa a valer a partir daí.</p>
+    <p><b>Opcional, no Windows: disco mais rápido.</b> A página de início tem a seção <b class="ui">Opcional: disco mais rápido</b>, recolhida. O antivírus do Windows (Defender) verifica cada arquivo que o Claudio’s Club, o git e os testes abrem, e num HD isso pesa. A seção mostra dois comandos, cada um com o botão <b class="ui">Copiar</b> e o comando que desfaz: o <b>recomendado</b> (risco baixo) tira da verificação os transcripts das conversas e o histórico do git do Claudio’s Club; o <b>opcional</b> (mais ganho, mais risco) tira o <code>node_modules</code>, código de terceiros baixado do npm que deixaria de ser verificado. Quem roda é você, no PowerShell aberto como administrador (só no Windows; no Linux não há esse passo): a página nunca roda nada.</p>
+    <p><b>Dependências usadas.</b> A página de início também tem a seção <b class="ui">Dependências usadas</b>, recolhida. Ela lista os pacotes do npm que o Claudio’s Club usa, em dois grupos: <b class="ui">Do app</b> e <b class="ui">Para montar e testar</b>. Cada pacote mostra a versão instalada, a licença, uma descrição curta e o link para a página dele no npm. A lista vem do <code>package.json</code> e atualiza a cada subida ou com <code>npm run doctor</code>. Pacote que falta instalar aparece em vermelho, com a versão pedida.</p>
   </article>
 
   <article class="blk" id="segundo-plano">
@@ -986,7 +991,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <tbody>
         <tr><td data-label="Sintoma">Tela em branco, sem erro no console</td><td data-label="O que fazer"><code>npm run build</code></td></tr>
         <tr><td data-label="Sintoma">Build falha com <code>Failed to resolve entry for package</code></td><td data-label="O que fazer"><code>npm ci</code>, depois <code>npm run build</code> (o <code>npm install</code> não conserta)</td></tr>
-        <tr><td data-label="Sintoma">O botão <b class="ui">Iniciar</b> não faz nada, ou o Windows oferece a Microsoft Store</td><td data-label="O que fazer"><code>npm run daily:start</code> uma vez</td></tr>
+        <tr><td data-label="Sintoma">O botão <b class="ui">Iniciar</b> não faz nada, ou o Windows oferece a Microsoft Store</td><td data-label="O que fazer"><code>npm run daily:start</code> uma vez. No Linux, o link é um <code>.desktop</code> registrado com <code>xdg-mime</code>; se ainda não abrir, saia e entre de novo na sessão (ou rode <code>update-desktop-database ~/.local/share/applications</code>)</td></tr>
         <tr><td data-label="Sintoma">Ações dizem que o navegador não está pareado</td><td data-label="O que fazer">Clique em <b class="ui">Parear este navegador</b> e rode o <code>npm run pair CÓDIGO</code> que aparece. Use sempre o mesmo endereço (<code>claudio.localhost</code>)</td></tr>
       </tbody>
     </table></div>
@@ -1087,7 +1092,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <h4>No nível simples</h4>
     <div class="split">
       <ol class="steps">
-        <li><p class="st">Escolha o <b>cargo</b> nos botões. Já vem marcado o cargo padrão, se houver; senão, o Orquestrador(a).</p></li>
+        <li><p class="st">O <b>cargo</b> escolhido aparece num card (nome, missão, modelo e a marca <b>padrão</b>). Já vem escolhido o cargo padrão, se houver; senão, o Orquestrador(a). <b>Trocar cargo</b> abre a tela cheia de cargos, com os mesmos cards e filtros de <b>Ver cargos</b>, só para escolher: toque no card para aplicar o cargo e voltar ao formulário com o que você já digitou; <b>Voltar</b> ou Esc fecham sem trocar.</p></li>
         <li><p class="st">Preencha <b class="ui">Nome*</b> e, se quiser, <b class="ui">Retrato</b>.</p></li>
         <li><p class="st">Clique em <b class="ui">Contratar</b>.</p></li>
       </ol>
@@ -1140,20 +1145,22 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <div class="split">
       <div>
         <p><span class="path"><b>Configurações</b><i>›</i><b>Cargos</b></span> (<b class="ui">Cargos para contratar</b>)</p>
+        <p>Ali ficam o cargo padrão e o botão <b class="ui">Ver cargos</b>, que abre uma tela cheia com um card por cargo (nome, missão, modelo e se é pronto, editado ou seu). Volte com <b class="ui">Voltar</b> ou Esc.</p>
         <ul>
-          <li><b class="ui">editar</b>: muda o modelo.</li>
-          <li><b class="ui">padrão</b>: o que já vem marcado ao contratar.</li>
-          <li><b class="ui">tirar</b> ou <b class="ui">voltar ao original</b>.</li>
-          <li><b class="ui">Novo cargo</b>, e salve com <b class="ui">Salvar cargo</b>.</li>
+          <li><b>Filtros</b> no topo: <b class="ui">Todos</b>, os nichos (<b class="ui">Fábrica de software</b>, <b class="ui">Sites e landing pages</b>, <b class="ui">E-commerce</b>, <b class="ui">Produto com IA</b>, <b class="ui">Infra e servidores</b>, <b class="ui">Dados e BI</b>) e <b class="ui">Meus cargos</b>. Um mesmo cargo pode aparecer em mais de um nicho.</li>
+          <li>Clique no card para <b class="ui">editar</b>: muda o modelo e os <b>nichos</b> do cargo (seleção múltipla).</li>
+          <li>No card: <b class="ui">padrão</b> (o que já vem marcado ao contratar) e <b class="ui">tirar</b> ou <b class="ui">voltar ao original</b>.</li>
+          <li><b class="ui">Novo cargo</b> fica no topo da tela; salve com <b class="ui">Salvar cargo</b>.</li>
         </ul>
         <p>A mudança vale para os <b>próximos</b> contratados.</p>
       </div>
-      <figure class="mock panel" role="img" aria-label="Cargos para contratar: cada cargo com editar, padrão e tirar; botão Novo cargo">
+      <figure class="mock panel" role="img" aria-label="Ver cargos: filtros por nicho e um card por cargo, com padrão e tirar; botão Novo cargo">
         <div class="mock-t">Cargos para contratar</div>
         <div class="mock-b m-col">
+          <div class="m-row"><span class="mb sm on">Todos</span><span class="mb sm">Fábrica de software</span><span class="mb sm">Sites e landing pages</span><span class="mb sm">Meus cargos</span></div>
           <ul class="mlist">
-            <li><span class="grow"><b>Front-end</b></span><span class="mb sm">editar</span><span class="mb sm on">padrão</span><span class="mb sm">tirar</span></li>
-            <li><span class="grow"><b>Back-end</b></span><span class="mb sm">editar</span><span class="mb sm">padrão</span><span class="mb sm">voltar ao original</span></li>
+            <li><span class="grow"><b>Front-end</b></span><span class="mb sm on">padrão</span><span class="mb sm">tirar</span></li>
+            <li><span class="grow"><b>Back-end</b></span><span class="mb sm">padrão</span><span class="mb sm">voltar ao original</span></li>
           </ul>
           <div class="m-row"><span class="mb"><svg class="i"><use href="#i-plus"/></svg>Novo cargo</span><span class="mb p">Salvar cargo</span></div>
         </div>
@@ -1163,7 +1170,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
 
   <article class="blk" id="ficha">
     <h3>A ficha</h3>
-    <p>Abra o funcionário e, no painel dele, clique em <b class="ui">⋯</b> (<b>Mais opções</b>). As abas são <b class="ui">Ficha</b> (quem é) e <b class="ui">Projeto</b> (o que usa e como trabalha no projeto).</p>
+    <p>Abra o funcionário e, no painel dele, clique em <b class="ui">⋯</b> (<b>Mais opções</b>). As abas são <b class="ui">Ficha</b> (quem é) e <b class="ui">Projeto</b> (o que usa e como trabalha no projeto). A aba <b class="ui">Desempenho</b> traz o bloco <b class="ui">Delegação</b>: quantas vezes as conversas dele chamaram subagents (por tipo), fizeram buscas, leituras e edições, tiraram screenshots e quantos tokens de saída gastaram, com o total, a média por conversa e a lista por tarefa. Passe o mouse num ícone para ver o nome da medida. Enquanto o Club ainda lê as conversas, os números podem crescer; no Codex os screenshots aparecem como <b>—</b> (não contados).</p>
     <div class="split">
       <div>
         <h4>Aba Ficha</h4>
@@ -1187,7 +1194,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
           <li><b class="ui">Nome*</b> e <b class="ui">Cargo*</b>: nome e cargo na ficha. <b class="ui">Retrato</b>: foto pequena, mostrada no quadro.</li>
           <li><b class="ui">Missão*</b>: o que ele faz. A <b>primeira frase</b> é o que o gestor vê dele. Depois, <b class="ui">Definição de pronto</b> e <b class="ui">Regras (uma por linha)</b>.</li>
           <li><b class="ui">Modelo</b> e <b class="ui">Esforço</b>: começam do cargo.</li>
-          <li><b class="ui">Roteiro</b>: <b class="ui">Nenhum (trabalha do jeito dele)</b>, <b class="ui">Planeja grande, executa pequeno</b>, <b class="ui">Reconhece, depois constrói</b> ou <b class="ui">Portão de revisão</b>. Com um roteiro escolhido, <b class="ui">Quem ajuda neste roteiro</b> mostra cada agent dele com o papel e o modelo.</li>
+          <li><b class="ui">Roteiro</b>: <b class="ui">Nenhum (trabalha do jeito dele)</b>, <b class="ui">Planeja grande, executa pequeno</b>, <b class="ui">Reconhece, depois constrói</b>, <b class="ui">Portão de revisão</b> ou <b class="ui">Ponytail</b>. Com um roteiro escolhido, <b class="ui">Quem ajuda neste roteiro</b> mostra cada agent dele com o papel e o modelo. O <b class="ui">Ponytail</b> não tem ajudantes: quem faz a mudança é o próprio funcionário, editando o mínimo, e a lista não aparece.</li>
           <li><b class="ui">Autonomia</b>: veja <a href="#autonomia">abaixo</a>.</li>
           <li><b class="ui">Trabalhar numa worktree própria</b>: cópia git só dele, num branch próprio, que serve a todos os cards dele. O projeto precisa ser repositório git. Hoje cada card que edita código já ganha por padrão a <b>sua própria</b> cópia (e o Club a junta no projeto quando a entrega é aprovada), então esta opção da ficha pesa menos: veja <a href="#card-worktree">Cada card na sua cópia</a>. Sem a cópia do card (projeto sem git, opção do projeto desligada, falha ao criar) e sem esta opção, o funcionário edita direto no projeto; com a opção “um escritor por vez” ligada no projeto, ele espera o card de outro funcionário que está editando fechar, e a ficha mostra um aviso disso embaixo da opção. Com a worktree da ficha, trabalha em paralelo sem esperar. Veja <a href="#um-escritor">Um card escrevendo por vez</a>.</li>
           <li><b class="ui">Pode contratar subfuncionários</b>: os contratados entram como temporários, com no máximo a autonomia dele.</li>
@@ -1434,7 +1441,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <div class="tw"><table class="tbl stack">
       <thead><tr><th>Recurso</th><th>Selo</th><th>O que pesa</th><th>Quando vale ligar</th></tr></thead>
       <tbody>
-        <tr><td data-label="Recurso">Cada conversa aberta do Claude</td><td data-label="Selo">Usa memória</td><td data-label="O que pesa">200–290 MB por conversa aberta. O Club fecha sozinho a que fica 15 minutos parada.</td><td data-label="Quando vale ligar">Não é uma opção, é o custo de manter conversas abertas: feche as que não usa.</td></tr>
+        <tr><td data-label="Recurso">Cada conversa aberta do Claude</td><td data-label="Selo">Usa memória</td><td data-label="O que pesa">200–290 MB por conversa aberta. O Club fecha sozinho a que fica 15 minutos parada (a de tarefa, 2 minutos; com pouca RAM livre, antes).</td><td data-label="Quando vale ligar">Não é uma opção, é o custo de manter conversas abertas: feche as que não usa.</td></tr>
         <tr><td data-label="Recurso"><b class="ui">Usar o navegador</b> (Claude)</td><td data-label="Selo">Usa memória</td><td data-label="O que pesa">Um aviso leve, cerca de 54 MB, fica aberto em toda conversa com a caixa marcada. Ao abrir uma página, o navegador sem os seus logins soma 80–120 MB e fecha sozinho depois de 10 minutos sem uso. O seu Chrome real (Claude in Chrome) não foi medido.</td><td data-label="Quando vale ligar">Para quem testa telas, confere sites ou lê páginas. Para quem só mexe em código, desmarque.</td></tr>
         <tr><td data-label="Recurso"><b class="ui">Perguntar ao GPT</b> (<b class="ui">Usar o Codex (GPT)</b> nas Configurações)</td><td data-label="Selo">Usa memória e Gasta limite</td><td data-label="O que pesa">20–45 MB em cada conversa do Claude. Cada pergunta abre outra chamada no Codex e gasta a cota do seu ChatGPT (não a do Claude).</td><td data-label="Quando vale ligar">Para quem decide coisas que pesam e ganha com uma segunda opinião. Desligar tira também o GPT como motor.</td></tr>
         <tr><td data-label="Recurso"><b class="ui">Modelo</b> Opus ou Fable</td><td data-label="Selo">Gasta limite</td><td data-label="O que pesa">Custam mais por token que Sonnet e Haiku na tabela de preços do Club, e tendem a gastar o limite mais rápido.</td><td data-label="Quando vale ligar">Para planejar, decidir e revisar. Em trabalho mecânico, Sonnet ou Haiku gastam menos.</td></tr>
@@ -1652,15 +1659,16 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <thead><tr><th>Rótulo</th><th>Quando aparece</th></tr></thead>
       <tbody>
         <tr><td data-label="Rótulo">plano</td><td data-label="Quando aparece">Tem um plano para você aprovar.</td></tr>
-        <tr><td data-label="Rótulo">permissão</td><td data-label="Quando aparece">Pede permissão para uma ação.</td></tr>
+        <tr><td data-label="Rótulo">permissão</td><td data-label="Quando aparece">Pede permissão para uma ação. Mostra o que foi pedido e os ícones <b class="ui">✓</b> (aprovar) e <b class="ui">✕</b> (negar), com o mesmo efeito do cartão na conversa. Se o erro aparecer no item (por exemplo, sem permissão para responder), o pedido segue esperando. A pergunta com opções não tem os ícones: abra a conversa para responder.</td></tr>
         <tr><td data-label="Rótulo">segredo</td><td data-label="Quando aparece">Recebeu um segredo no chat, com um selo que diz se parece de verdade ou falso positivo (ver abaixo). Botões: <b class="ui">corrigir</b> (quando o aviso sabe o arquivo), <b class="ui">já troquei</b> e <b class="ui">não é segredo</b>.</td></tr>
         <tr><td data-label="Rótulo">esperando</td><td data-label="Quando aparece">Espera sua resposta.</td></tr>
-        <tr><td data-label="Rótulo">parada</td><td data-label="Quando aparece">A revisão automática de uma tarefa não começou ou ficou sem veredito, ou o ajuste não chegou ao funcionário. Revisão parada: <b class="ui">Revisar</b> (abre o cartão) e <b class="ui">Delegar revisão</b> (abre ali mesmo o seletor de quem revisa, com os mesmos funcionários do cartão, e pede a revisão sem abrir o cartão). Ajuste que não chegou: <b class="ui">Reenviar ajuste</b>.</td></tr>
+        <tr><td data-label="Rótulo">parada</td><td data-label="Quando aparece">A revisão automática de uma tarefa não começou, ficou sem veredito ou não conseguiu revisar (REPROVADO sem a lista de bloqueadores, de novo), ou o ajuste não chegou ao funcionário. Revisão parada: <b class="ui">Revisar</b> (abre o cartão) e <b class="ui">Delegar revisão</b> (abre ali mesmo o seletor de quem revisa, com os mesmos funcionários do cartão, e pede a revisão sem abrir o cartão). Ajuste que não chegou: <b class="ui">Reenviar ajuste</b>.</td></tr>
         <tr><td data-label="Rótulo">erro</td><td data-label="Quando aparece">Parou com erro.</td></tr>
         <tr><td data-label="Rótulo">rotina</td><td data-label="Quando aparece">Uma rotina não rodou.</td></tr>
         <tr><td data-label="Rótulo">sem dono</td><td data-label="Quando aparece">Ficou sem dono num reinício.</td></tr>
         <tr><td data-label="Rótulo">sobras / falhou</td><td data-label="Quando aparece">O commit automático de uma tarefa deixou arquivos de fora e nenhum card aberto mexe neles (<b class="ui">sobras</b>, selo <b class="ui">pede ação</b>), ou o git falhou (<b class="ui">falhou</b>). Botões: <b class="ui">Revisar sobras</b> ou <b class="ui">Ignorar</b>; <b class="ui">Abrir card</b> ou <b class="ui">Ignorar</b>. Detalhes em <a href="#commit-automatico">Commit automático</a>.</td></tr>
         <tr><td data-label="Rótulo">ação barrada</td><td data-label="Quando aparece">Uma regra de permissão barrou uma ferramenta numa conversa de tarefa. Mostra a tarefa, a ferramenta, quem barrou e o motivo, com um atalho para destravar e o <b>×</b> para ignorar (ver abaixo).</td></tr>
+        <tr><td data-label="Rótulo">dúvida</td><td data-label="Quando aparece">Uma dúvida de tarefa espera você. Responda no próprio item: escreva no campo (ou marque as opções) e clique no ícone de enviar (<b class="ui">Responder</b>); a resposta chega à conversa da tarefa e o item some. Se o envio falhar, o erro aparece no item e o que você escreveu continua lá.</td></tr>
       </tbody>
     </table></div>
     <ul>
@@ -1673,6 +1681,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li>Ao lado do selo, a <b>dica</b> mostra só um pedaço do valor para você reconhecer qual é: token de provedor mostra o prefixo público e os 4 últimos caracteres (<code>sk-ant-…a9F2, 108 car.</code>); senha de 12 caracteres ou mais, só os 2 últimos e o tamanho; senha menor, só o tamanho; senha padrão conhecida, só “senha padrão conhecida”; chave privada, nada. O Claudio’s Club nunca guarda o valor inteiro, e a dica só aparece na tela do Claudio’s Club: não vai para a extensão do Chrome, para a notificação nem para o modelo. <b class="ui">por quê?</b> abre o motivo do palpite, que já estava calculado: abrir não faz consulta nenhuma.</li>
       <li><b class="ui">não é segredo</b> vale só para aquela ocorrência: aquele valor, naquela conversa. Se o mesmo tipo de segredo aparecer com outro valor, o aviso volta. Antes valia para o tipo todo na conversa; as dispensas feitas antes continuam como eram. Em <b class="ui">possível credencial exposta</b>, use só se tiver certeza de que o valor não é uma credencial de verdade; se for, troque e clique em <b class="ui">já troquei</b>.</li>
       <li>O aviso de <b>erro</b> (a conversa parou com erro, ou o turno parou no teto de ferramentas ou de minutos) também aparece como balão vermelho na própria conversa, com a mesma frase da caixa. <b>Ignorar</b> no balão, ou o <b>×</b> do item na caixa, tira o aviso dos dois lados, e ele continua fora depois de recarregar a página (o Claudio’s Club guarda o que você dispensou). Se a conversa parar de novo com outro erro, ou outro turno parar no teto, o aviso volta. Mandar mensagem nova também o tira. Quando a conversa já mostra o aviso no próprio fluxo (o teto), ele não se repete em balão; nesse caso só o <b>×</b> da caixa o dispensa, e a linha do teto continua no histórico. O balão só existe na tela: não vai para o modelo.</li>
+      <li>No aviso de <b>erro de autenticação</b> (“Erro de autenticação do Claude … o turno não foi entregue”), o balão traz <b class="ui">Tentar novamente</b> ao lado de <b class="ui">Ignorar</b>. Entre de novo no motor (<code>claude</code> no terminal e <code>/login</code>) e clique: o Club manda, nesta mesma conversa, a mensagem “Continue de onde parou: o turno anterior não foi entregue por erro de login. Retome e responda o que ficou em aberto.” (no idioma da tela), sem você digitar nada. Os dois botões ficam travados enquanto a mensagem vai, e o aviso some depois do envio. Se o login ainda estiver quebrado, o erro volta como um aviso novo. Os outros erros do balão não têm esse botão. Se o aviso é de um card que foi a Aguardar por erro de login do Claude, você nem precisa clicar: quando o selo do cabeçalho mostra o Claude logado, o Club tira o aviso da caixa e devolve o card à fila do responsável, que o retoma na mesma conversa (uma vez por parada; se a conversa cair de novo por login, a próxima retomada espera 5 e depois 10 minutos, e passadas 3 seguidas só à mão; com o projeto pausado, espera ele voltar).</li>
       <li>No Windows, o item <b>erro</b> “O terminal dos funcionários no Codex não funciona nesta máquina” (e o mesmo balão vermelho em toda conversa do Codex) é da máquina, sem projeto nem conversa: clicar na linha não abre nada. Traz o comando <code>net accounts /minpwage:0</code> com o botão <b class="ui">Copiar</b>, para rodar como administrador; o <b>×</b> (ou <b class="ui">Ignorar</b> no balão) o tira. <a href="#codex-windows">Ver cap. 6</a>.</li>
       <li>Se nada espera você, a lista diz: “Nada espera você agora.”</li>
       <li>A caixa tem a opção <b class="ui">avisar no sistema (inclusive quando alguém termina)</b>.</li>
@@ -1769,6 +1778,9 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <ul>
         <li>Quando a conversa de um funcionário cai por uma <b>falha passageira</b> (API sobrecarregada, erro 5xx, limite de taxa, queda de conexão), ou o processo cai no meio do turno, o Club <b>retoma sozinho</b>. A conversa sem ficha (<b>Freela</b>) fica de fora: é sua.</li>
         <li>Espera <b>30 s, 2 min e 8 min</b> (com variação de até 20%) e faz até <b>3 tentativas</b> por turno (1, quando o processo caiu sem causa conhecida). A mensagem pede para conferir o que já foi feito antes de seguir.</li>
+        <li>Esgotadas as tentativas, a tarefa vai para <b>Aguardar</b>. Arrastá-la de volta para <b>A fazer</b> (ou escrever na conversa) <b>devolve as 3 tentativas</b> e limpa o aviso de parada: se a falha voltar, conta de novo desde a tentativa 1, com 30 s de espera.</li>
+        <li>O motivo da queda vem no histórico com o <b>erro real</b>. “Falha de conexão com a API” só aparece quando o erro mostra a rede ou a API (por exemplo, DNS fora do ar); uma falha passageira sem esse sinal diz isso e traz o texto do erro.</li>
+        <li>No <b>Codex</b>, se o primeiro turno caiu antes de a conversa ser gravada, a retomada (esta, o “continue” do limite e a do reinício) leva junto o <b>pedido original</b>: o funcionário não volta numa conversa vazia perguntando qual é a tarefa.</li>
         <li>O aviso mostra a tentativa e a contagem até a hora, por segundo, na hora do seu navegador. Para <b>cancelar</b>, mande uma mensagem na conversa.</li>
         <li>Para desligar: <b class="ui">Configurações</b> → <b class="ui">Conversa</b> → <b class="ui">Retomar sozinho quando a conversa cair por falha passageira</b> (nível <b>Avançado</b>; padrão ligado). Desligado, a conversa fica parada até você mandar mensagem.</li>
       </ul>
@@ -1821,7 +1833,8 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <div class="split wide-r">
       <ul>
         <li>No painel do funcionário, o botão <b class="ui">+</b> (título “Nova conversa”) começa do zero. A ficha e a memória continuam.</li>
-        <li><b class="ui">Fechar conversa</b> encerra o processo e os MCPs da conversa para liberar memória; o histórico fica. Se estiver parada, fecha direto; se estiver trabalhando, pede confirmação. Se o servidor recusar, a tela mostra o motivo. Depois de 15 minutos parada, o processo fecha sozinho.</li>
+        <li><b class="ui">Fechar conversa</b> encerra o processo e os MCPs da conversa para liberar memória; o histórico fica. Se estiver parada, fecha direto; se estiver trabalhando, pede confirmação. Se o servidor recusar, a tela mostra o motivo. Depois de 15 minutos parada, o processo fecha sozinho. A conversa de uma tarefa (trabalho, revisão, deploy) fecha depois de 2 minutos parada, porque o próximo passo dela vem do Club, que a reabre quando chega a hora.</li>
+        <li><b>Pouca memória</b>: com a RAM livre abaixo da <b class="ui">Reserva de RAM livre</b> das Configurações, o Club fecha antes a conversa parada há mais tempo, uma por minuto, e abrir uma conversa nova fecha até 2 paradas para caber. A revisão automática não fecha nada: espera a memória voltar e tenta de novo sozinha. Nunca fecha conversa com turno em andamento, pergunta ou permissão esperando você. Mandar mensagem numa conversa fechada a reabre (leva alguns segundos), sem gasto extra de tokens.</li>
         <li><b class="ui">Arquivar</b> uma conversa também fecha seu processo: se estiver trabalhando, pede confirmação; se o servidor recusar, mostra o motivo e não arquiva. Ao arquivar funcionário ou projeto, só as conversas paradas fecham; as que trabalham continuam abertas e a tela avisa.</li>
         <li><b class="ui">Duplicar</b>: uma cópia da conversa, com todo o histórico, para tentar outro caminho sem perder a original.</li>
         <li>O seletor <b class="ui">Conversa</b> lista as conversas agrupadas por dia. As <b>ativas</b> (com o processo aberto) levam <b class="ui">· ativa</b> no fim; as demais aparecem em cinza (onde o navegador permite; no celular a cor não muda, vale o texto). Mandar mensagem numa conversa que não está ativa a reabre: confira antes de escolher.</li>
@@ -1855,7 +1868,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
   <article class="blk" id="avisos">
     <h3>Outros avisos e botões</h3>
     <div class="cards c3">
-      <div class="card"><h4><span class="tag sq">automática</span></h4><p>Etiqueta de uma mensagem: aviso da própria plataforma, não foi você que escreveu.</p></div>
+      <div class="card"><h4><span class="tag sq">automática</span></h4><p>Etiqueta de uma mensagem: aviso da própria plataforma, não foi você que escreveu. Conversa aberta por uma tarefa começa com o balão <b class="ui">Aberta pela tarefa t-xxxx · título</b>: clique no id para abrir o card. Só aparece na tela; o funcionário não o vê.</p></div>
       <div class="card"><h4><span class="mb"><svg class="i"><use href="#i-copy"/></svg>Copiar</span></h4><p>Nas respostas dele: copia a resposta inteira em markdown.</p></div>
       <div class="card"><h4>Conversa aberta fora do Claudio’s Club</h4><p>No app do Claude ou no terminal, aparecem dois botões:</p>
         <ul>
@@ -2080,7 +2093,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li><b>Deploy como código:</b> com <code>.github/workflows/deploy.yml</code> no projeto (contrato em <code>docs/deploy.md</code>), o <b class="ui">Pedir deploy</b> do cartão dispara o workflow com o commit mesclado, e o <b class="ui">Histórico</b> traz <b class="ui">Deploy de vX</b> e <b class="ui">Voltar para vY (versão anterior)</b>. Staging ou produção (produção pede o seu ok). O resultado (no ar, falhou) e o link do log aparecem no cartão e na versão, e a caixa avisa. Sem o workflow, segue a conversa com o funcionário de infra. Só você dispara.</li>
       <li><b>Status do CI:</b> o CI do PR da versão e o do commit da mescla aparecem na página; no <b class="ui">Histórico</b>, ao abrir uma versão; e no detalhe do cartão com PR. O Club lê do GitHub só com a tela aberta (com o login do <code>gh</code> desta máquina); sem login ou rede: “status do CI indisponível”. A tag espera o CI da mescla ficar verde; indisponível, só você cria, com <b class="ui">Criar a tag sem conferir o CI</b>.</li>
       <li><b>Cancelar versão:</b> a fila e as mesclas de fora voltam; um commit de versão já feito fica (descarte antes para desfazer).</li>
-      <li><b>Histórico:</b> as versões publicadas (tags <code>vX.Y.Z</code>), com data, commit, resumo e as tarefas que entraram. Versões de antes desta ferramenta aparecem sem a lista de tarefas.</li>
+      <li><b>Histórico:</b> as versões publicadas (tags <code>vX.Y.Z</code>), com data, commit, resumo e as tarefas que entraram. A lista de tarefas vem do bloco <code>Tarefas:</code> da mensagem da tag (que o fluxo <b class="ui">Versão</b> grava); numa tag criada à mão, sem esse bloco, vem dos títulos dos commits com <code>(t-xxxxxx)</code> desde a tag anterior (o título é o do quadro, quando o cartão existe). A primeira tag, sem anterior, aparece sem a lista.</li>
       <li><b>Só você:</b> abrir, mudar, preparar, descartar, o modo e cancelar são só pelo navegador do Club; publicar e a tag seguem o modo acima.</li>
     </ul>
     <h4>Pausa de versão (pela API)</h4>
@@ -2115,11 +2128,17 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li><b>X (Recusar plano):</b> abre o campo <b class="ui">Motivo da recusa</b>, obrigatório. Ele ajusta o plano com o seu motivo e entrega de novo.</li>
     </ul>
     <p>Decidido, o item some da Inbox. Se o gestor que pediu o card (ou a IA) é quem decide, o painel só mostra o plano e quem decide, sem os botões.</p>
+    <p>Enquanto o plano espera a decisão, o card <b>não prende o funcionário</b>: os outros cards dele começam. Se a decisão chega com ele em outro card, ela fica guardada e o card volta para <b>A fazer</b>; na vez dele, retoma na mesma conversa (aprovado, segue para <b>Fazendo</b>; recusado, volta a <b>Planejando</b> para ajustar o plano).</p>
   </article>
 
   <article class="blk" id="precisa-de-voce">
     <h3>Selo "Precisa de você" no cartão</h3>
     <p>Cartão parado por uma ação sua na caixa de entrada ganha o selo amarelo <b class="ui">Precisa de você</b>, com o motivo ao passar o mouse e para leitores de tela (plano para aprovar, pedido de permissão, dúvida, revisão que não andou, ajuste que não chega ao funcionário, card sem código, espera por outra tarefa parada). É o mesmo amarelo dos avisos de "precisa de você" da caixa. Clicar no cartão abre o detalhe, onde está a ação. O selo some sozinho quando você resolve o item. Ação que é do gestor (dúvida por opções antes de chegar a você) não mostra o selo; aviso da caixa que não trava o cartão também não. O mesmo selo aparece no cabeçalho do projeto (com a contagem de tudo da sala que espera você) e no cartão do funcionário (só ponto e número, com o motivo ao passar o mouse): vêm dos avisos da caixa que pedem uma decisão sua (plano, permissão, resposta, dúvida, tarefa parada, follow-up); erro, segredo e rotina não contam. Com um plano esperando, a ação principal do painel da tarefa abre a conversa onde você o aprova.</p>
+    <h4>Abrir a caixa pelo selo (organograma)</h4>
+    <p>No organograma, o selo do cabeçalho do projeto e o do cartão do funcionário são botões (também por teclado: <kbd>Tab</kbd> e <kbd>Enter</kbd>). Clicar abre a <b class="ui">caixa de entrada</b> já filtrada: no do projeto, só o que espera você naquela sala; no do funcionário, só o que espera você dele (os itens dele e os das conversas dele). A lista tem exatamente os itens que o selo conta, e o número ao lado do nome do filtro é o do selo. Os botões de cada item são os de sempre da caixa. Para ver tudo, use o <b class="ui">×</b> do filtro (<b class="ui">Limpar filtro e ver tudo</b>). Fechar a caixa também tira o filtro. O número do botão <b class="ui">Inbox</b> continua contando tudo o que está pendente na caixa (inclui avisos que não pedem decisão sua, como erro e rotina), por isso pode ser maior que o do selo. O selo do cartão de tarefa não abre a caixa.</p>
+    <h4>Próxima ação no painel</h4>
+    <p>Todo cartão com o selo <b class="ui">Precisa de você</b> abre o painel com o bloco <b class="ui">Próxima ação</b> no topo, na mesma faixa amarela de "Precisa de você": o que se espera de você, o <b>Motivo</b>, a <b>Recomendação</b> (o que fazer e por quê, em uma frase) e o botão da ação. Vale para todos os tipos de espera: plano, permissão, dúvida, revisão que não andou, ajuste que não chega, card sem código e espera por outra tarefa. O botão leva ao cartão da decisão no próprio painel (dúvida, revisão, aviso de "sem código"), ao pedido de permissão ou à conversa do responsável. Se o card tem outros pedidos seus além do da próxima ação, eles aparecem abaixo, em <b class="ui">Também espera você</b>. Card sem ação sua não mostra o bloco.</p>
+    <p>Quando o card espera <b>outra tarefa parada</b>, a ação é nela: o bloco mostra o título e o id da bloqueadora, o motivo da parada e a recomendação, e o botão <b class="ui">Abrir a tarefa …</b> abre o painel dela, onde está o que destravar. Se a bloqueadora foi aprovada e a mescla automática parou (por exemplo, o projeto principal tinha arquivos alterados sem commit), o motivo traz o que o Club registrou e a recomendação é mesclar a tarefa dela; se foi por principal sujo, confira antes se ele está limpo. Essa bloqueadora aprovada com a mescla parada também volta a aparecer no selo <b class="ui">Esperando</b> do cartão (com a mescla seguindo sozinha, ela continua escondida).</p>
   </article>
 
   <article class="blk" id="permissao">
@@ -2169,7 +2188,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li><b>Resposta item a item:</b> o Club pede que, ao terminar, o funcionário responda uma linha por item (<code>R1: feito — onde e a prova</code> ou <code>R1: não feito — por quê</code>), sem pular nenhum. O Club guarda a resposta na tarefa para a próxima revisão e avisa o revisor de qual item ficou sem citação. Sem a lista (veja <b>Sem a lista</b>), a linha começa pelo <code>arquivo:linha</code> do 🔴 em vez do id.</li>
       <li><b>Dúvida sobre um item:</b> se um item é ambíguo ou contradiz o pedido, o funcionário não o implementa e termina com <code>DÚVIDA: R2 — …</code>. Essa dúvida vai ao <b>revisor que reprovou</b>, e só ele responde (mantém o item ou o reformula; se a decisão é sua, ele pode passá-la a você); não vai a quem pediu a tarefa. Só vai ao revisor se começar pelo id do item (sem a lista, pelo 🔴), no turno de ajuste, antes da resposta. Se o revisor é quem pediu a tarefa, a dúvida já ia a ele.</li>
       <li><b>Rodada seguinte:</b> o Club entrega ao revisor os itens anteriores e a resposta do funcionário e <b>pede que ele confira esses primeiro</b> (<code>R1: RESOLVIDO</code> ou <code>NÃO RESOLVIDO</code>). O Club pede também que item não resolvido volte com o <b>mesmo id</b> e que os novos sigam a numeração (se um id já usado e fechado reaparecer, o Club só anota um aviso). A regra de item <b>novo</b> é um <b>pedido ao revisor</b>, não um filtro do Club: ele deve reprovar por item novo só se for bug, regressão, falha de segurança ou critério de aceite descumprido, e tratar preferência nova (estilo, outro jeito de fazer) como follow-up. O Club não recusa nem separa os 🔴 por tipo.</li>
-      <li><b>Sem a lista:</b> se o revisor não trouxer o bloco, ou ele vier fora do formato, o texto dele segue como escreveu, com o motivo, e a reprovação vale do mesmo jeito.</li>
+      <li><b>Sem a lista:</b> REPROVADO sem o bloco, ou com ele fora do formato, <b>não vale como reprovação</b>: nada vai a quem fez a tarefa e nenhuma rodada é contada. O Club pede a revisão de novo, <b>uma vez por entrega</b>, numa <b>conversa nova</b> do revisor (com o pedido completo, o motivo no topo e o formato exigido); a conversa antiga deixa de valer, e o que ela disser depois é ignorado. Se a nova também vier sem a lista, ou não abrir, o card fica em <b class="ui">Revisão</b>, aparece como <b>parada</b> (<b class="ui">Delegar revisão</b>) e quem pediu a tarefa recebe um aviso. Vale para qualquer revisor que responde por conversa (outra IA ou gestor); a reprovação que <b>você</b> faz na tela é uma mensagem na conversa da tarefa e não passa por essa regra. O revisor que não consegue revisar (sem contexto) deve escrever <b>SEM CONTEXTO</b> na primeira linha, em vez de reprovar: cai em "revisão sem veredito", que também é pedida de novo, uma vez, em conversa nova.</li>
       <li>O card guarda as últimas <b>10</b> reprovações.</li>
     </ul>
 
@@ -2217,7 +2236,10 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li>Card <b>reprovado</b> que volta do funcionário <b>sem nenhuma edição</b> não é rodada nova: fica em <b>Fazendo</b> e quem espera é o <b>revisor</b>, não o funcionário.</li>
       <li>No cartão, o selo <b class="ui">Contestando</b> leva uma <b>ampulheta</b>; com o mouse ou o foco do teclado sobre o cartão, o rótulo vira o texto do estado (a reprovação contestada e quem confere).</li>
       <li>No detalhe, o bloco <b class="ui">Contestação da revisão</b> mostra o mesmo texto e, por item, o que o funcionário respondeu (e <b>mantido</b> ou <b>retirado</b>, quando o revisor já decidiu).</li>
+      <li><b>O revisor decide</b>: o revisor que reprovou recebe os itens da reprovação dele e a resposta do funcionário a cada um (sem refazer a revisão) e diz, item a item, <b>mantido</b> ou <b>retirado</b>. Retirou todos os 🔴: a aprovação segue. Manteve algum: o ajuste volta ao funcionário (se ele estiver ocupado, fica guardado e o card segue em <b>Revisão</b>). Item sem resposta não é retirado: o revisor é perguntado uma vez de novo.</li>
+      <li><b>Não conta no limite</b>: a contestação não é rodada de revisão nova, então não entra nas <b>3</b> revisões automáticas.</li>
       <li><b>Segundo impasse</b> (o revisor mantém o item e o funcionário contesta de novo sem editar, ou o revisor não decide): o card vai para <b>Aguardar</b> com o selo <b class="ui">Impasse</b>, e o texto diz <b>quem decide</b>: quem pediu o card. Com você, o selo fica amarelo.</li>
+      <li><b>Quem pediu decide, sem esperar o dono</b>: o funcionário que pediu o card (o gestor) recebe o aviso com os dois lados e decide pela rota <code>POST .../tasks/&lt;id&gt;/impasse</code> (ou pela ferramenta <code>tarefa_decidir_impasse</code> do MCP <code>myco-tarefa</code>, no Claude), com o motivo. <b>O responsável tem razão</b> (<code>accept</code>): o card volta a <b>Revisão</b> marcado como aprovado e segue a aprovação de sempre (testes, mescla automática e a política de conclusão do projeto). <b>O revisor tem razão</b> (<code>return</code>): os itens em disputa vão ao funcionário como ajuste, numa rodada nova (o card volta a <b>Fazendo</b>). Outro funcionário, inclusive o responsável e o revisor, não decide (403), e um card que já saiu do impasse recusa a decisão (409). O histórico do card registra quem decidiu, a decisão e o motivo. Você continua podendo decidir pelo quadro (devolver o card ao funcionário ou dá-lo por pronto).</li>
     </ul>
   </article>
 
@@ -2236,6 +2258,22 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li><b>Passa direto</b>: teste de um arquivo ou com filtro, e qualquer outro comando.</li>
       <li><b>A espera não conta nos 10 minutos</b> dos testes do Club nem no tempo do cartão. Limite da espera: 30 minutos no Club e 13 no terminal do funcionário; depois disso o comando roda mesmo assim, sem trava.</li>
       <li><b>Onde aparece</b>: no quadro, uma bolinha laranja no topo de <b>Fazendo</b> diz, ao passar o mouse ou tocar, “testes de … esperando a vez (a suíte de … roda agora)”, desde que horas e quantos cartões esperam atrás (ver <a href="#estado-fila">Estado da fila de cada funcionário</a>). No terminal do funcionário aparece “Esperei N s a vez…”, e o Club registra <code>[fila] … esperando a vez</code> no log do servidor.</li>
+    </ul>
+    <h4 id="ci-github">Usar o CI do GitHub (push depois da mescla)</h4>
+    <p>No <b>detalhe do projeto</b>, a seção <b class="ui">Usar o CI do GitHub</b> tem um botão <b class="ui">Ligada/Desligada</b>, por projeto, <b>desligado por padrão e só pela tela</b> (um funcionário não consegue ligar). Fica no computador (<code>~/.myco/github-ci.json</code>), fora do repositório. Serve a projeto que usa o GitHub Actions e tem a suíte pesada demais para esta máquina.</p>
+    <ul>
+      <li><b>Desligada</b>: nada vai para o CI. Os testes da entrega e da mescla rodam aqui, como sempre, e o Club nunca faz push sozinho.</li>
+      <li><b>Ligada, com <code>.github/workflows</code></b>: os testes grandes demais para a máquina (mais de 15 testes diretos, ou mudança de configuração que pede a suíte inteira) <b>não rodam aqui</b>: a mescla segue e a nota do cartão diz “ficam para o CI do GitHub”. Sem workflows, tudo roda aqui mesmo com a marca ligada.</li>
+      <li><b>Push depois da mescla</b> (só com a marca ligada): depois que uma tarefa (ou a pasta de trabalho de um funcionário) é mesclada no branch atual do projeto, o Club empurra esse branch com <code>git push origin &lt;branch&gt;</code>, em segundo plano, sem atrasar a fila.
+        <ul>
+          <li><b>Nunca com force. Nunca em <code>main</code>, <code>master</code> nem no branch padrão do GitHub</b> (nesse caso o aviso diz para publicar por PR).</li>
+          <li><b>Agrupado</b>: no máximo um push a cada 10 minutos por projeto; as mesclas desse intervalo saem juntas no push seguinte. Falha de rede: tenta três vezes com espera crescente e, se não der, tenta de novo na próxima janela.</li>
+          <li><b>Recusado</b> (o remoto tem commits que você não tem, falta de credencial, projeto sem <code>origin</code> no GitHub): o Club <b>não insiste</b> e deixa um <b>aviso na caixa</b>. O mesmo motivo só avisa de novo depois de 6 horas.</li>
+        </ul>
+      </li>
+      <li><b>CI do commit empurrado</b>: o Club acompanha as checagens daquele commit pelo login do <code>gh</code> desta máquina. <b>Vermelho</b>: aviso na caixa com o link da checagem que falhou e os <b>cards mesclados desde o último CI verde</b>. Verde: nada a avisar (e a lista de cards zera). Sem nenhuma checagem em 15 minutos: aviso de que o branch parece não ter CI. Checagem que não termina em 90 minutos: aviso. Sem login do <code>gh</code>, sem acesso ou sem rede: aviso de que não dá para acompanhar o CI daqui.</li>
+      <li><b>A tela</b> mostra, junto do botão, se o <code>origin</code> é do GitHub, se há workflows, o último push, se há mescla esperando o próximo push, o commit em acompanhamento e quantos cards entraram desde o último CI verde.</li>
+      <li>Nenhum token aparece em tela, aviso ou log.</li>
     </ul>
     <h4 id="estado-fila">Estado da fila de cada funcionário</h4>
     <p>No topo das colunas <b>Fazendo</b> e <b>Revisão</b>, o quadro mostra uma bolinha por funcionário ocupado, para você ver por que a fila dele não anda sem investigar. Passe o mouse, use o teclado (Tab) ou toque na bolinha para ler a frase; toque fora, <code>Esc</code> ou rolar a fecha. Com o filtro por funcionário, só a dele. Atualiza sozinho a cada poucos segundos. Os cartões em <b>Fazendo</b> e <b>Revisão</b> também mostram o retrato (ou as iniciais) do responsável ao lado do nome; nas outras colunas fica o ícone de pessoa.</p>
@@ -2269,7 +2307,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
 
   <article class="blk" id="commit-automatico">
     <h3>Commit automático: os avisos na caixa</h3>
-    <p>Com o <b class="ui">Commit automático</b> ligado (no quadro, em <b class="ui">Revisão automática do quadro</b>), quando uma tarefa vai para <b class="ui">Finalizado</b> o Club faz <b>um commit local</b> com os arquivos que ela alterou, nunca push. Quando o commit sai <b>parcial</b> (arquivo de fora) ou <b>falha</b>, o cartão mostra o resultado e a caixa traz um aviso em um de três estados. O estado é recalculado a cada leitura, olhando os cards abertos e o <code>git status</code> de agora. A tarefa fica pronta do mesmo jeito: falha de commit nunca trava nada.</p>
+    <p>Com o <b class="ui">Commit automático</b> ligado (no cabeçalho do quadro, em <b class="ui">Ajustes do quadro</b>), quando uma tarefa vai para <b class="ui">Finalizado</b> o Club faz <b>um commit local</b> com os arquivos que ela alterou, nunca push. Quando o commit sai <b>parcial</b> (arquivo de fora) ou <b>falha</b>, o cartão mostra o resultado e a caixa traz um aviso em um de três estados. O estado é recalculado a cada leitura, olhando os cards abertos e o <code>git status</code> de agora. A tarefa fica pronta do mesmo jeito: falha de commit nunca trava nada.</p>
     <div class="tw"><table class="tbl stack">
       <thead><tr><th>Estado</th><th>Quando</th><th>O que fazer</th></tr></thead>
       <tbody>
@@ -2578,7 +2616,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <ul>
           <li>Linha <b>Claude</b>: barras <b class="ui">5h</b> e <b class="ui">7d</b>, com a porcentagem e o tempo até reiniciar.</li>
           <li>Passe o mouse para ver “reinicia em {tempo}” (ou “reiniciou”) e “lido {tempo atrás}”. O link abre o uso do Claude numa nova aba.</li>
-          <li>Sinal <b>+</b> no ícone do Claude: a <b class="ui">Otimizar assinatura</b> está ativa (<a href="#travas">ver tabela abaixo</a>).</li>
+          <li>Sinal <b>+</b> no ícone do Claude: a <b class="ui">Otimizar assinatura</b> está ativa, em esforço extra alto; <b>++</b> quando está em esforço máximo (<a href="#travas">ver tabela abaixo</a>).</li>
           <li>Linha <b>Codex</b>: as mesmas barras 5h e 7d. Só aparece com <b class="ui">Usar o Codex (GPT)</b> ligado.</li>
         </ul>
         <p><b>Cores:</b></p>
@@ -2617,7 +2655,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <tbody>
         <tr><td data-label="Item">Trava de consumo: 5 horas e Trava de consumo: 7 dias</td><td data-label="O que faz">Passando da porcentagem definida, o Club <b>pergunta antes</b> de conversar ou abrir sessão. Vazio = sem trava. Cada ficha pode ter a sua.</td></tr>
         <tr><td data-label="Item">Continuar sozinho quando o limite de uso voltar</td><td data-label="O que faz">Se o limite acabar no meio de uma conversa, ela manda “continue” assim que o limite voltar.</td></tr>
-        <tr><td data-label="Item">Otimizar assinatura</td><td data-label="O que faz">Nas 72 h antes do reset da cota de 7 dias, se no seu ritmo ia sobrar cota (30% faltando 3 dias, caindo até 10% no último dia), as conversas vão para o Opus em esforço máximo e os agents pensam mais, até a folga acabar. Espera se o limite de 5 h passar de 50%. As respostas ficam mais lentas.</td></tr>
+        <tr><td data-label="Item">Otimizar assinatura</td><td data-label="O que faz">Até o reset da cota de 7 dias, se a sobra passa de 14,2% da cota por dia (o que resta, dividido pelos dias que faltam), as conversas sobem para o esforço extra alto; passando de 28,4% por dia, para o máximo. O modelo não muda, e os agents pensam mais. Volta sozinho quando a folga acaba. Espera se o limite de 5 h passar de 50%. As respostas ficam mais lentas.</td></tr>
         <tr><td data-label="Item">Orçamento por projeto</td><td data-label="O que faz">Porcentagem da cota de 7 dias que cada projeto pode usar. Passando dela, o Club pergunta antes de conversar nesse projeto. Vazio = sem orçamento.</td></tr>
       </tbody>
     </table></div>
@@ -2747,7 +2785,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <li>O botão <b class="ui">RH e ranking</b> (ícone de pessoas) no topo do quadro abre o painel lateral, com as abas <b class="ui">RH</b>, <b class="ui">Gastos</b> e <b class="ui">Economia</b>.</li>
         <li>Aba <b class="ui">Gastos</b> (“Quem mais gasta”): a parte de cada um no consumo total. Serve para comparar; as sessões rodam pela assinatura.</li>
         <li>Aba <b class="ui">Economia</b> (“Quem mais economiza”): estimativa, comparada com o chefe fazendo tudo no modelo dele.</li>
-        <li><b>Período:</b> <b class="ui">Hoje</b>, <b class="ui">7 dias</b>, <b class="ui">1 mês</b>, <b class="ui">Últimos 3 meses</b> (padrão) ou <b class="ui">Tudo</b>.</li>
+        <li><b>Período:</b> <b class="ui">Hoje</b> (padrão), <b class="ui">7 dias</b>, <b class="ui">1 mês</b>, <b class="ui">Últimos 3 meses</b> ou <b class="ui">Tudo</b>.</li>
         <li>Enquanto os transcripts são lidos: “Ainda lendo os transcripts: os números vão crescer.”</li>
         <li>Na aba <b>Gastos</b>, quem tem ficha tem uma <b>lupa</b>: <b class="ui">Analisar o custo de {nome}</b>. Conversa sem ficha (<b class="ui">Freela</b>) só leva ao nó no quadro.</li>
       </ul>
@@ -2755,7 +2793,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <div class="mock-t"><svg class="i"><use href="#i-users"/></svg>RH e ranking<span class="x"><svg class="i"><use href="#i-x"/></svg></span></div>
         <div class="mock-b m-col">
           <div class="mtabs" style="margin:0"><span>RH</span><span class="on">Gastos</span><span>Economia</span></div>
-          <div class="m-row"><span class="m-note">Período</span><span class="mb sm">Hoje</span><span class="mb sm">7 dias</span><span class="mb sm">1 mês</span><span class="mb sm on">Últimos 3 meses</span><span class="mb sm">Tudo</span></div>
+          <div class="m-row"><span class="m-note">Período</span><span class="mb sm on">Hoje</span><span class="mb sm">7 dias</span><span class="mb sm">1 mês</span><span class="mb sm">Últimos 3 meses</span><span class="mb sm">Tudo</span></div>
           <ul class="mlist">
             <li><span class="port sm">A</span><span class="grow">Ana<br><span class="bar lg"><i class="mid" style="width:62%"></i></span></span><span class="mb sm pn" aria-label="lupa"><svg class="i"><use href="#i-search"/></svg></span></li>
             <li><span class="port sm">D</span><span class="grow">Davi<br><span class="bar lg"><i style="width:30%"></i></span></span><span class="mb sm"><svg class="i"><use href="#i-search"/></svg></span></li>
@@ -2908,7 +2946,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <div class="note warn"><svg class="i ico"><use href="#i-alert"/></svg><div><p>A segunda opinião <b>envia o diff para a OpenAI</b>.</p></div></div>
       </li>
       <li>
-        <p class="st">Com o Codex <b>desligado</b>, as conversas de quem roda no Codex <b>não abrem</b>.</p>
+        <p class="st">Com o Codex <b>desligado</b>, as conversas de quem roda no Codex <b>não abrem</b>. Se a ficha já é do Claude, o que você escrever numa conversa antiga do Codex segue numa <b>conversa nova no Claude</b>, com o resumo da antiga (aviso <b class="ui">Conversa em outro motor</b>). A antiga fica no histórico. Conversa de tarefa não muda: a mensagem diz que ela abriu no Codex.</p>
       </li>
     </ol>
   </article>
@@ -2998,6 +3036,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <tr><td data-label="Sintoma ou mensagem"><b class="ui">Codex sem login</b></td><td data-label="O que fazer">Clique em <b class="ui">Entrar no Codex</b>.</td></tr>
         <tr><td data-label="Sintoma ou mensagem">“Codex: sem leitura” ou “Não deu para ler os limites do Codex”</td><td data-label="O que fazer">Tente de novo. Se continuar, confira o login do Codex.</td></tr>
         <tr><td data-label="Sintoma ou mensagem">“atualize: {comando}” (Codex)</td><td data-label="O que fazer">Rode o comando mostrado. Há uma versão nova do Codex CLI.</td></tr>
+        <tr><td data-label="Sintoma ou mensagem">Linha <code>[cofre] Sem chaveiro do sistema (…)</code> no log do servidor (Linux)</td><td data-label="O que fazer">As senhas (FTP e valores de MCP) ficam no chaveiro do sistema (Secret Service). Sem ele, o Club segue funcionando, mas guarda em arquivo protegido só por permissão (0600, sem cifra). Quem salva pela tela também vê o aviso <b class="ui">Salvo, mas sem cifra</b>, no formulário de FTP e no de MCP, até clicar em <b class="ui">Entendi</b>. Para cifrar: instale o <code>secret-tool</code> (pacote <code>libsecret-tools</code> ou <code>libsecret</code>) e um chaveiro (GNOME Keyring, KWallet ou KeePassXC) e reinicie o Club. As senhas que estavam em arquivo migram sozinhas na subida (o log diz quantas). <code>MYCO_VAULT_KEYRING=off</code> desliga o chaveiro. Só vale na pasta padrão <code>~/.myco</code>; com <code>MYCO_HOME</code> diferente, use <code>MYCO_VAULT_KEYRING=on</code>.</td></tr>
         <tr><td data-label="Sintoma ou mensagem">Dúvida sobre o que falta para rodar</td><td data-label="O que fazer">Rode <code>npm run doctor</code>. Ele só lê e mostra o que falta.</td></tr>
       </tbody>
     </table></div>
@@ -3366,6 +3405,10 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <h3 id="erros-comuns-t">Erros comuns</h3>
     <ul class="fixes">
       <li>
+        <p class="pb"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span>A caixa <b class="ui">Inbox</b> avisa que o quadro de tarefas foi recuperado</span></p>
+        <p class="fx"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>O arquivo do quadro ficou ilegível (por exemplo, queda de energia no meio de uma gravação). O Club voltou para a cópia boa mais nova (feita no máximo a cada 10 minutos) e guardou o arquivo estragado ao lado, em <code>.myco</code>. Confira as tarefas mexidas logo antes da queda.</span></p>
+      </li>
+      <li>
         <p class="pb"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span><b class="ui">Mesclar em {base}</b> não aparece</span></p>
         <p class="fx"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>A tarefa não está numa worktree. Marque <b class="ui">Trabalhar numa worktree própria</b> na ficha de quem executa (o projeto precisa ser git).</span></p>
       </li>
@@ -3387,7 +3430,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       </li>
       <li>
         <p class="pb"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span>A conversa de um funcionário com motor Codex não abre</span></p>
-        <p class="fx"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span><b class="ui">Usar o Codex (GPT)</b> está desligado. Ligue-o em <b class="ui">Geral</b>.</span></p>
+        <p class="fx"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span><b class="ui">Usar o Codex (GPT)</b> está desligado. Ligue-o em <b class="ui">Geral</b>. Se a ficha já é do Claude, escreva na conversa: ela segue numa conversa nova no Claude (aviso <b class="ui">Conversa em outro motor</b>).</span></p>
       </li>
       <li>
         <p class="pb"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span>No Windows, aparece “O terminal dos funcionários no Codex não funciona nesta máquina” (ou o funcionário do Codex diz que o terminal está bloqueado)</span></p>

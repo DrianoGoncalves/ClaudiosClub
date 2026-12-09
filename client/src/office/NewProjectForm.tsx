@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useEscape } from '../chat/usageWarning';
 import type { Workspace } from '../../../shared/model';
 import { api, ApiError, type ImportableProject } from '../api';
 import { t } from '../i18n';
@@ -21,6 +22,7 @@ interface Props {
 }
 
 export function NewProjectForm({ workspaces, workspaceId, onClose, onCreated }: Props) {
+  useEscape(true, onClose);
   const [mode, setMode] = useState<'create' | 'existing' | 'import'>('create');
   const [parent, setParent] = useState('');
   const [name, setName] = useState('');
