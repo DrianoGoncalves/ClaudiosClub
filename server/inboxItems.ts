@@ -153,13 +153,14 @@ export interface MergeWaitAlert {
 /**
  * As junções paradas por arquivo sujo no principal há mais de MERGE_WAIT_ALERT_MS (ver `Task.autoMerge.wait`, `why` 'main-dirty'). Calculado na leitura, nada gravado:
  * some quando a espera acaba (a junção entra, o principal fica limpo ou a espera vira outra). Um por card, com o mesmo id a cada leitura: as voltas do servidor não repetem.
- * Card com `autoMerge.stopped` fica de fora (a mescla parou: o aviso é o do próprio `stopped`).
+ * Card com `autoMerge.stopped` fica de fora (a mescla parou: o aviso é o do próprio `stopped`). Card com `autoMerge.merging` também: a tentativa está rodando, e a
+ * espera antiga (`main-dirty`) continua marcada até ela acabar (ver `TaskService.autoMergeOne`); se ela acabar com o principal sujo de novo, a espera volta e o aviso também.
  */
 export function mergeWaitAlerts(tasks: Task[], now = Date.now()): MergeWaitAlert[] {
   const out: MergeWaitAlert[] = [];
   for (const task of tasks) {
     const wait = task.autoMerge?.wait;
-    if (task.status !== 'review' || wait?.why !== 'main-dirty' || task.autoMerge?.stopped) continue;
+    if (task.status !== 'review' || wait?.why !== 'main-dirty' || task.autoMerge?.stopped || task.autoMerge?.merging) continue;
     const ms = now - Date.parse(wait.since);
     if (!(ms > MERGE_WAIT_ALERT_MS)) continue;
     const dependents = tasks.filter((d) => !isClosed(d) && d.blockedBy?.includes(task.id)).length;

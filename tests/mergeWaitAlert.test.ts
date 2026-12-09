@@ -49,6 +49,13 @@ describe('aviso da junção parada por arquivo sujo (mergeWaitAlerts)', () => {
     expect(mergeWaitAlerts([{ ...t, status: 'done' }], NOW)).toEqual([]);
   });
 
+  it('com a mescla rodando (autoMerge.merging) não há aviso, mesmo com a espera antiga marcada; volta se ela acabar parada de novo', () => {
+    const t = waiting('t-1', 90);
+    const running = { ...t, autoMerge: { ...t.autoMerge!, merging: ago(1) } };
+    expect(mergeWaitAlerts([running], NOW)).toEqual([]);
+    expect(mergeWaitAlerts([{ ...running, autoMerge: { ...running.autoMerge!, merging: undefined } }], NOW)).toHaveLength(1);
+  });
+
   it('um aviso por card, com o mesmo id a cada leitura (as voltas do servidor não repetem)', () => {
     const tasks = [waiting('t-1', 90), waiting('t-2', 120)];
     const first = mergeWaitAlerts(tasks, NOW).map((a) => mergeWaitInboxItem(a, place));
