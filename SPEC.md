@@ -133,6 +133,7 @@ Ex.: 2026-11-06: toda rota que grava confere o cabeçalho x-myco.
 - 2026-11-27: o que a tela diz sobre um estado (servidor reiniciando × parou) sai da mesma fonte (`client/src/serverStatus.ts`) em todo lugar: aviso, erros das ações e modais; teste com o limite vencido, não só o aviso.
 - 2026-11-27: aviso que explica um estado ("por que parou") se prova no fluxo inteiro do usuário: onde nasce, em que tela aparece naquele momento (a subida que o produz é a que redireciona) e quando some (parada de propósito, cópia velha em cache); teste a página rodando (`tests/startPageExit.test.ts`), não só o texto renderizado.
 - 2026-12-07: um fim de turno ou erro que chega por mais de um caminho (vigia, processo, despertador) não se conta por tempo: a janela trata o aviso repetido do mesmo turno como um 2º erro. O erro do motor é objeto novo a cada turno, então a decisão deduplica pelo objeto (`handledStops` em `server/tasks.ts`), e a prova chama o mesmo aviso duas vezes sem turno novo (`tests/lostSession.test.ts`).
+- 2026-12-09: aviso que casa padrão de segredo (hash, id, caminho) não repete o trecho casado nem o põe no motivo: descarta o casamento que cai dentro de um trecho que `findSecrets` já marcou. A prova usa senha hex de verdade (`PASSWORD=` e URL) e confere o JSON inteiro (`server/staff/memoryReview.ts`, `tests/memoryReview.test.ts`).
 
 ## Desempenho: regras que não podem voltar atrás
 
