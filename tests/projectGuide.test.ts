@@ -71,9 +71,13 @@ describe('guia do projeto (SPEC.md)', () => {
     const text = await fs.readFile(path.join(dir, 'SPEC.md'), 'utf8');
     expect(text).toContain('A equipe consulta este arquivo em caso de dúvida');
     expect(text).toContain('`.gitignore`');
-    for (const section of ['## Visão', '## Problema que resolve', '## Escopo', '## Fora do escopo', '## Princípios e regras inegociáveis', '## Glossário', '## Decisões', '## Dúvidas em aberto']) {
+    for (const section of ['## Visão', '## Problema que resolve', '## Escopo', '## Fora do escopo', '## Princípios e regras inegociáveis', '## Automação', '## Glossário', '## Decisões', '## Dúvidas em aberto']) {
       expect(text).toContain(section);
     }
+    expect(text.indexOf('## Princípios e regras inegociáveis')).toBeLessThan(text.indexOf('## Automação'));
+    expect(text.indexOf('## Automação')).toBeLessThan(text.indexOf('## Glossário'));
+    expect(text).toContain('Pode sozinho');
+    expect(text).toContain('Nunca sozinho');
     expect(await guideStatus(dir)).toMatchObject({ path: 'SPEC.md', exists: true });
   });
 
@@ -82,6 +86,13 @@ describe('guia do projeto (SPEC.md)', () => {
     await fs.writeFile(path.join(dir, 'SPEC.md'), 'texto meu', 'utf8');
     await expect(createGuide(dir)).rejects.toBeInstanceOf(GuideExistsError);
     expect(await fs.readFile(path.join(dir, 'SPEC.md'), 'utf8')).toBe('texto meu');
+  });
+
+  it('guia feito com o modelo antigo (sem Automação) não ganha a seção nem é reescrito', async () => {
+    const antigo = '# Guia do projeto\n\n## Princípios e regras inegociáveis\n\nNada de segredo no client.\n\n## Glossário\n\nTermo meu.\n';
+    await fs.writeFile(path.join(dir, 'SPEC.md'), antigo, 'utf8');
+    await expect(createGuide(dir)).rejects.toBeInstanceOf(GuideExistsError);
+    expect(await fs.readFile(path.join(dir, 'SPEC.md'), 'utf8')).toBe(antigo);
   });
 
   it('dentro de git: isGit true; ignorado só quando o .gitignore lista o SPEC.md', async () => {
