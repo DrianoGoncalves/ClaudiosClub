@@ -562,6 +562,15 @@ export interface PersonMemory {
   status: 'ok' | 'empty' | 'fallback' | 'tampered' | 'unavailable';
 }
 
+/** Uma sugestão do avaliador de memória (server/staff/memoryReview.ts). `motivo` nunca traz o valor de um segredo; `linha` null = o arquivo inteiro. */
+export interface MemorySuggestion {
+  arquivo: string;
+  linha: number | null;
+  tipo: 'limite' | 'segredo' | 'referencia' | 'orfao' | 'git';
+  gravidade: 'alta' | 'media' | 'baixa';
+  motivo: string;
+}
+
 /** Uma ficha num projeto (ligar/desligar cópias). */
 export interface StaffRef {
   projectId: string;
@@ -1067,6 +1076,8 @@ export const api = {
   /** Garante o `personId` da ficha (o servidor gera se faltar): a memória pessoal é da pessoa. */
   personOf: (projectId: string, staffId: string) => post<{ personId: string }>(`/api/projects/${projectId}/staff/${staffId}/person`),
   personMemory: (personId: string) => get<PersonMemory>(`/api/people/${personId}/memory`),
+  /** As sugestões de limpeza da memória da ficha e da pessoal (só leitura; o servidor calcula a cada pedido). */
+  memoryReview: (projectId: string, staffId: string) => get<{ sugestoes: MemorySuggestion[] }>(`/api/projects/${projectId}/staff/${staffId}/memory-review`),
   savePersonMemory: (personId: string, text: string) => put<PersonMemory>(`/api/people/${personId}/memory`, { text }),
   staffVersions: (projectId: string, staffId: string) =>
     get<Array<{ version: string; name: string; role: string; updatedAt: string }>>(`/api/projects/${projectId}/staff/${staffId}/versions`),
