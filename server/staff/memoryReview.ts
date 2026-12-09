@@ -114,8 +114,25 @@ function limiteOf(s: ReviewSource): MemorySuggestion[] {
   return [{ arquivo: s.arquivo, linha: null, tipo: 'limite', gravidade: acima ? 'media' : 'baixa', motivo }];
 }
 
-function segredosOf(s: ReviewSource): MemorySuggestion[] {
-  return findSecrets(s.texto).map((f) => ({
+type Achado = ReturnType<typeof findSecrets>[number];
+
+/** Cada linha com o número dela e o índice em que começa no texto (para casar com os trechos de `findSecrets`). */
+function eachLine(texto: string, fn: (line: string, linha: number, offset: number) => void): void {
+  let offset = 0;
+  texto.split('\n').forEach((line, i) => {
+    fn(line, i + 1, offset);
+    offset += line.length + 1;
+  });
+}
+
+/**
+ * O casamento cai dentro de um trecho que `findSecrets` já marcou como segredo? Então não sai na resposta: nem o valor, nem um pedaço dele
+ * (o aviso de segredo já aponta a linha). Vale para hash em hex (senha gerada com `openssl rand -hex`) e para id ou caminho.
+ */
+const dentroDeSegredo = (achados: readonly Achado[], start: number, end: number): boolean => achados.some((f) => start < f.index + f.length && end > f.index);
+
+function segredosOf(s: ReviewSource, achados: readonly Achado[]): MemorySuggestion[] {
+  return achados.map((f) => ({
     arquivo: s.arquivo,
     linha: lineOf(s.texto, f.index),
     tipo: 'segredo',
@@ -124,16 +141,19 @@ function segredosOf(s: ReviewSource): MemorySuggestion[] {
   }));
 }
 
-function hashesOf(s: ReviewSource): MemorySuggestion[] {
+/** Hash de commit solto. O motivo não repete o hash: um hash que é senha não pode sair na resposta. */
+function hashesOf(s: ReviewSource, achados: readonly Achado[]): MemorySuggestion[] {
   const out: MemorySuggestion[] = [];
-  s.texto.split('\n').forEach((line, i) => {
+  eachLine(s.texto, (line, linha, offset) => {
     for (const m of line.matchAll(HASH)) {
+      const start = offset + (m.index ?? 0);
+      if (dentroDeSegredo(achados, start, start + m[0].length)) continue;
       out.push({
         arquivo: s.arquivo,
-        linha: i + 1,
+        linha,
         tipo: 'git',
         gravidade: 'baixa',
-        motivo: `Tem um hash de commit (${m[0]}): o git já guarda isso. Escreva o assunto ou a tarefa e tire o hash.`,
+        motivo: 'Tem um hash de commit nesta linha: o git já guarda isso. Escreva o assunto ou a tarefa e tire o hash.',
       });
     }
   });
@@ -141,14 +161,15 @@ function hashesOf(s: ReviewSource): MemorySuggestion[] {
 }
 
 /** Referências mortas numa linha: id de tarefa ou follow-up, detalhe e arquivo do projeto. A memória pessoal não entra (vale em vários projetos). */
-function referenciasOf(s: ReviewSource, ctx: ReviewContext, details: ReadonlySet<string>): MemorySuggestion[] {
+function referenciasOf(s: ReviewSource, ctx: ReviewContext, details: ReadonlySet<string>, achados: readonly Achado[]): MemorySuggestion[] {
   const out: MemorySuggestion[] = [];
   const ref = (linha: number, motivo: string): MemorySuggestion => ({ arquivo: s.arquivo, linha, tipo: 'referencia', gravidade: 'media', motivo });
-  s.texto.split('\n').forEach((line, i) => {
-    const linha = i + 1;
+  eachLine(s.texto, (line, linha, offset) => {
     const vistos = new Set<string>();
     for (const m of line.matchAll(REF_ID)) {
       const id = m[0];
+      const start = offset + (m.index ?? 0);
+      if (dentroDeSegredo(achados, start, start + id.length)) continue;
       if (vistos.has(id)) continue;
       vistos.add(id);
       const tarefa = id.startsWith('t-');
@@ -164,11 +185,15 @@ function referenciasOf(s: ReviewSource, ctx: ReviewContext, details: ReadonlySet
       }
     }
     for (const m of line.matchAll(DETAIL_REF)) {
+      const start = offset + (m.index ?? 0);
+      if (dentroDeSegredo(achados, start, start + m[0].length)) continue;
       if (m[1] !== ctx.staffId) continue;
       const nome = m[2] ?? '';
       if (!details.has(nome)) out.push(ref(linha, `Cita o detalhe ${nome}, que não existe na pasta da memória: a referência está velha.`));
     }
     for (const m of line.matchAll(PATH_REF)) {
+      const start = offset + (m.index ?? 0);
+      if (dentroDeSegredo(achados, start, start + m[0].length)) continue;
       const p = normalizePath(m[1] ?? '');
       if (p && !ctx.arquivos.has(p)) out.push(ref(linha, `Cita o arquivo ${p}, que não existe no projeto: a referência está velha.`));
     }
@@ -187,8 +212,9 @@ export function reviewMemory(sources: readonly ReviewSource[], ctx: ReviewContex
   const details = new Set(sources.filter((s) => s.origem === 'detalhe').map((s) => s.nome ?? s.arquivo));
   const indice = sources.find((s) => s.origem === 'indice')?.texto ?? '';
   for (const s of sources) {
-    out.push(...limiteOf(s), ...segredosOf(s), ...hashesOf(s));
-    if (s.origem !== 'pessoal') out.push(...referenciasOf(s, ctx, details));
+    const achados = findSecrets(s.texto);
+    out.push(...limiteOf(s), ...segredosOf(s, achados), ...hashesOf(s, achados));
+    if (s.origem !== 'pessoal') out.push(...referenciasOf(s, ctx, details, achados));
   }
   for (const s of sources) {
     if (s.origem === 'detalhe' && s.nome && !citesName(indice, s.nome)) {

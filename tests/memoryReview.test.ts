@@ -119,7 +119,7 @@ describe('sinal 4: coisa que o git já conta', () => {
   it('hash de commit solto: git, gravidade baixa; id de tarefa e número não entram', () => {
     const r = reviewMemory([indice('Commit b01691c; ver t-72b635 e o ano 20261108.')], ctx({ refs: new Map([['t-72b635', null]]) }));
     expect(r).toEqual([expect.objectContaining({ tipo: 'git', gravidade: 'baixa', linha: 1 })]);
-    expect(r[0]?.motivo).toContain('b01691c');
+    expect(r[0]?.motivo).not.toContain('b01691c');
   });
 });
 
@@ -139,6 +139,29 @@ describe('memória pessoal', () => {
     const r = reviewMemory([pessoal(`Prefiro curto. t-zzzzzz e server/nao-existe.ts\nChave ${KEY}\n`)], ctx());
     expect(r).toEqual([expect.objectContaining({ tipo: 'segredo', arquivo: 'memória pessoal', linha: 2 })]);
     expect(JSON.stringify(r)).not.toContain(KEY);
+  });
+});
+
+describe('R1: valor de segredo em hex não sai na resposta', () => {
+  const HEX = '3f9a1c7e5b2d4086';
+  const URL_HEX = 'a1b2c3d4e5f6';
+  const texto = `Config:\nPASSWORD=${HEX}\nURL: postgres://app:${URL_HEX}@db.interno/app\nPASSWORD=t-dddddd;x\nCommit b01691c\n`;
+
+  it('o segredo segue apontado (tipo e linha), nenhum sinal repete o valor, e o hash fora de segredo ainda sai', () => {
+    const r = reviewMemory([indice(texto)], ctx());
+    const json = JSON.stringify(r);
+    expect(json).not.toContain(HEX);
+    expect(json).not.toContain(URL_HEX);
+    expect(json).not.toContain('t-dddddd');
+    expect(r).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ tipo: 'segredo', linha: 2, gravidade: 'alta' }),
+        expect.objectContaining({ tipo: 'segredo', linha: 3, gravidade: 'alta' }),
+        expect.objectContaining({ tipo: 'segredo', linha: 4, gravidade: 'alta' }),
+      ]),
+    );
+    expect(r.filter((s) => s.tipo === 'git').map((s) => s.linha)).toEqual([5]);
+    expect(r.some((s) => s.tipo === 'referencia')).toBe(false);
   });
 });
 
@@ -223,6 +246,20 @@ describe('leitura pela ficha (memoryReviewOf), motor Claude e Codex', () => {
     const r = await memoryReviewOf({ projectPath: project, staffId: 'ada-215f', tasks: [], personId, agora: NOW });
     expect(r).toEqual([expect.objectContaining({ tipo: 'segredo', arquivo: 'memória pessoal', linha: 2 })]);
     expect(JSON.stringify(r)).not.toContain(KEY);
+    expect(await sha(file)).toBe(antes);
+  });
+
+  it('R1: senha em hex no arquivo: o segredo aponta a linha, o valor não sai e o arquivo fica igual', async () => {
+    const texto = 'Config:\nPASSWORD=3f9a1c7e5b2d4086\nURL: postgres://app:a1b2c3d4e5f6@db.interno/app\n';
+    const { project, staff } = await projectWith('ada-215f', texto);
+    const file = path.join(staff, 'ada-215f.memory.md');
+    const antes = await sha(file);
+    const r = await memoryReviewOf({ projectPath: project, staffId: 'ada-215f', tasks: [], personId: null, agora: NOW });
+    expect(r).toEqual(expect.arrayContaining([expect.objectContaining({ tipo: 'segredo', linha: 2 }), expect.objectContaining({ tipo: 'segredo', linha: 3 })]));
+    const json = JSON.stringify(r);
+    expect(json).not.toContain('3f9a1c7e5b2d4086');
+    expect(json).not.toContain('a1b2c3d4e5f6');
+    expect(r.some((s) => s.tipo === 'git')).toBe(false);
     expect(await sha(file)).toBe(antes);
   });
 });
