@@ -5,7 +5,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { ChatItem } from '../shared/model';
-import { AutoContinue, CONTINUE_TEXT, type AutoContinueEvent, type AutoContinueOptions, type Pending } from '../server/chat/autoContinue';
+import { AutoContinue, CONTINUE_TEXT, SendDeferred, type AutoContinueEvent, type AutoContinueOptions, type Pending } from '../server/chat/autoContinue';
 import { ChatManager } from '../server/chat/manager';
 import { readConfig, updateConfig } from '../server/config';
 import { limitNotice, SLACK_MS } from '../server/chat/usageLimit';
@@ -50,6 +50,86 @@ function scheduler(over: Partial<AutoContinueOptions> = {}) {
   });
   return { ac, clock, sent, events, file, pending };
 }
+
+describe('AutoContinue: reset com várias pendências, ocupada e pausa', () => {
+  it('várias pendências no mesmo reset: um envio lento não segura as outras', async () => {
+    const order: string[] = [];
+    const { ac, clock, events, pending } = scheduler({
+      spacingMs: 0,
+      sendWaitMs: 5,
+      send: async (p) => {
+        if (p.sessionId === 'lenta') return new Promise<void>(() => {});
+        order.push(p.sessionId);
+      },
+    });
+    for (const sessionId of ['lenta', 'b', 'c']) expect(await ac.schedule(pending({ sessionId }))).toBe(true);
+
+    clock.t = T0 + HOUR + SLACK_MS;
+    await ac.tick(); // a lenta fica em voo; a fila espera 5 ms e segue
+    await ac.tick(); // b
+    await ac.tick(); // c
+    await ac.tick(); // a lenta segue em voo: não manda de novo
+    expect(order).toEqual(['b', 'c']);
+    expect(events.filter((e) => e.type === 'sent').map((e) => e.pending.sessionId)).toEqual(['b', 'c']);
+    expect((await ac.list()).map((p) => p.sessionId)).toEqual(['lenta']);
+  });
+
+  it('conversa ocupada no reset: reagenda, não conta como enviada, e registra', async () => {
+    let busy = true;
+    const logs: string[] = [];
+    const order: string[] = [];
+    const { ac, clock, events, pending } = scheduler({
+      log: (line) => logs.push(line),
+      send: async (p) => {
+        if (busy) throw new SendDeferred(60_000, 'a conversa está no meio de um turno');
+        order.push(p.sessionId);
+      },
+    });
+    await ac.schedule(pending());
+
+    clock.t = T0 + HOUR + SLACK_MS;
+    await ac.tick();
+    expect(order).toEqual([]);
+    expect(events.map((e) => e.type)).toEqual(['deferred']);
+    const [again] = await ac.list();
+    expect(again?.at).toBe(clock.t + 60_000);
+    expect(logs).toEqual([`s1: reagendado: a conversa está no meio de um turno; próxima tentativa ${new Date(clock.t + 60_000).toISOString()}`]);
+
+    busy = false;
+    clock.t += 60_000;
+    await ac.tick();
+    expect(order).toEqual(['s1']);
+    expect(events.map((e) => e.type)).toEqual(['deferred', 'sent']);
+    expect(logs.at(-1)).toBe('s1: enviado');
+  });
+
+  it('projeto pausado: fica parada sem horário, uma vez no log, e sai quando a pausa acaba', async () => {
+    let paused = true;
+    const logs: string[] = [];
+    const order: string[] = [];
+    const { ac, clock, events, pending } = scheduler({
+      paused: async () => paused,
+      log: (line) => logs.push(line),
+      send: async (p) => void order.push(p.sessionId),
+    });
+    await ac.schedule(pending());
+
+    clock.t = T0 + HOUR + SLACK_MS;
+    await ac.tick();
+    await ac.tick();
+    expect(order).toEqual([]);
+    expect(ac.heldOf('s1')).toBe('paused');
+    expect(events).toEqual([{ type: 'held', reason: 'paused', pending: pending() }]);
+    expect(logs.filter((l) => l.includes('pausado'))).toHaveLength(1);
+    expect(limitNotice.paused).not.toMatch(/\d{1,2}[:h]\d{2}|\d{1,2}h/);
+
+    paused = false;
+    await ac.tick();
+    expect(order).toEqual(['s1']);
+    expect(ac.heldOf('s1')).toBeNull();
+    expect(events.map((e) => e.type)).toEqual(['held', 'sent']);
+  });
+});
 
 describe('AutoContinue: agendador', () => {
   it('vencida: manda a conversa continuar, uma vez, e sai da lista (e do disco)', async () => {
