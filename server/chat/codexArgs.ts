@@ -28,9 +28,14 @@ export function sandboxOfAutonomy(autonomy: Autonomy): CodexSandbox {
 /** Nomes de modelo do Claude (alias ou id): numa ficha que trocou de motor, não valem para o Codex. */
 const CLAUDE_MODEL = /^(claude-|opus|sonnet|haiku|fable|mythos|inherit|default)/i;
 
+/** É alias ou id do Claude (`opus`, `claude-…`)? Vazio, não. Numa ficha que trocou de motor, o modelo de um motor não vale no outro. */
+export function isClaudeModel(model: string | null | undefined): boolean {
+  return !!model && CLAUDE_MODEL.test(model);
+}
+
 /** O modelo vale para o Codex? Alias/id do Claude não vale; o resto (slug `gpt-…` e os que vierem) segue. */
 export function codexModelOrNull(model: string | null | undefined): string | null {
-  return model && !CLAUDE_MODEL.test(model) ? model : null;
+  return model && !isClaudeModel(model) ? model : null;
 }
 
 /** Texto como string básica do TOML (o valor de `-c chave=valor` é lido como TOML): aspas, barras e controles escapados. */
