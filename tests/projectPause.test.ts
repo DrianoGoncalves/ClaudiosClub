@@ -707,7 +707,7 @@ describe('AutoContinue: despertador, "continue" do limite e retomada de turno', 
     expect(sent).toEqual(['s2']);
     expect((await ac.list()).map((p) => p.sessionId)).toEqual(['s1']);
     expect(JSON.parse(await fs.readFile(file, 'utf8')).pending).toHaveLength(1);
-    expect(events).toEqual(['sent']); // nada de "dropped" nem "deferred" para a pausada
+    expect(events).toEqual(['held', 'sent']); // a pausada só fica "held" (sem horário); nada de "dropped" nem "deferred"
     await ac.tick();
     await ac.tick();
     expect(sent).toEqual(['s2']);
