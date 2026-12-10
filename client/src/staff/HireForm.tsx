@@ -43,7 +43,8 @@ import {
 import { McpAccessHint, McpAccessSelect } from './McpAccessSelect';
 import { rangeParams, WEIGHT_MB } from './mcpWeight';
 import { WeightFlags, type WeightCtx } from './WeightFlag';
-import { PersonMemory } from './PersonMemory';
+import { MemoryReview } from './MemoryReview';
+import { PersonMemory, type MemoryJump } from './PersonMemory';
 import { PERSONALITY_TEXT, personalityToSend } from './personalityField';
 import { goneSkills, skillIsGone } from './skillGone';
 import { MCP_SCOPE_LABEL, mcpsToSave, normalizeMcps, toggleMcp } from './mcpRefs';
@@ -173,6 +174,7 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
   const [canRelease, setCanRelease] = useState(editing?.canRelease ?? false);
   const [playbook, setPlaybook] = useState<'' | Playbook>(editing?.playbook ?? '');
   const [personality, setPersonality] = useState<'' | Personality>(editing?.personality ?? '');
+  const [memoryJump, setMemoryJump] = useState<MemoryJump | null>(null);
   const [worktree, setWorktree] = useState(editing?.worktree ?? false);
   const [servers, setServers] = useState<string[]>(editing?.servers ?? []);
   // Conexões SSH de `servers` com escrita liberada (o Codex roda comandos livres só nelas); desmarcar o servidor tira daqui também.
@@ -778,7 +780,8 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
         </label>
         <p className="muted small">{personality ? t(PERSONALITY_TEXT[personality].hint) : t('staff.personalityNoneHint')}</p>
         <p className="muted small">{t('staff.personalityHelp')}</p>
-        {editing && <PersonMemory key={editing.id} projectId={projectId} staffId={editing.id} name={editing.name} />}
+        {editing && <PersonMemory key={editing.id} projectId={projectId} staffId={editing.id} name={editing.name} jumpTo={memoryJump} />}
+        {editing && <MemoryReview key={`review-${editing.id}`} projectId={projectId} staffId={editing.id} onJump={(line) => setMemoryJump((j) => ({ line, seq: (j?.seq ?? 0) + 1 }))} />}
         </div>
 
         {/* ---- Projeto: com quem fala, o que usa e quanto decide sozinho ---- */}
