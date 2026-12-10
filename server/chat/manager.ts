@@ -47,7 +47,7 @@ import { BOOST_NOTICE, CONTEXT_NOTICE, RETRY_TEXT, STAFF_NOTICE } from './items'
 import { InboxState } from '../inboxState';
 import { isAlive, killTree, type ChatRegistry } from './registry';
 import { confirmProcess, startedBeforeBoot, type ProcLister } from '../procIdentity';
-import { CONTINUE_TEXT, type AutoContinue, type AutoContinueEvent, type CancelBy, type Pending, type RetryInfo } from './autoContinue';
+import { BUSY_RETRY_MS, CONTINUE_TEXT, SendDeferred, type AutoContinue, type AutoContinueEvent, type CancelBy, type Pending, type RetryInfo } from './autoContinue';
 import { causeKnown, causeLabel, causeLogLine } from './exitCause';
 import { attemptsAllowed, backoffMs, classifyTurnError, errorLine, isAuthFailure, isAuthText, retryField, retryNotice, TurnRetryLedger, type Transient, type TurnEnd, type TurnError } from './turnRetry';
 import { limitNotice, MAX_LIMIT_HITS, resumePlan, type LimitHit, type ResumePlan } from './usageLimit';
@@ -555,7 +555,7 @@ export class ChatManager {
       history: [
         ...older,
         ...items,
-        ...(waiting ? [this.waitingNotice(waiting)] : []),
+        ...(waiting ? [this.waitingNotice(waiting, this.opts.autoContinue?.heldOf(sessionId) === 'paused')] : []),
         ...(wake?.projectId === projectId ? [this.waitingWake(wake)] : []),
         ...(retry?.retry && retry.projectId === projectId ? [this.waitingRetry(retry, retry.retry)] : []),
       ],
@@ -736,7 +736,8 @@ export class ChatManager {
     const gen = this.retryGen.get(p.sessionId) ?? 0;
     const still = () => !!this.opts.retries?.current(p) && (this.retryGen.get(p.sessionId) ?? 0) === gen;
     if (!still()) throw new ChatError('a retomada foi cancelada');
-    if (this.isBusy(p.sessionId)) return;
+    // Ocupada no horário: não é enviada agora. Volta para a fila de retomada, sem contar como enviada.
+    if (this.isBusy(p.sessionId)) throw new SendDeferred(BUSY_RETRY_MS, 'a conversa está no meio de um turno');
     await this.opts.beforeTaskMessage?.(p.sessionId, true);
     await this.deliver(p.projectId, p.sessionId, p.staffId, p.text ?? RETRY_TEXT, undefined, [], [], this.delegated.has(p.sessionId), true, undefined, undefined, still);
   }
@@ -2351,6 +2352,7 @@ export class ChatManager {
   /** O que o agendador fez com a retomada de uma conversa: reflete no aviso dela. */
   private retryEvent(e: AutoContinueEvent): void {
     const p = e.pending;
+    if (e.type === 'held') return; // pausa do projeto: a retomada segue marcada e sai quando a pausa acabar
     if (e.type === 'deferred') return this.showRetry(p);
     const old = this.retryNotices.get(p.sessionId);
     this.retryNotices.delete(p.sessionId);
@@ -2418,8 +2420,8 @@ export class ChatManager {
   }
 
   /** O aviso do limite que a conversa fechada mostra, vindo da pendência guardada (igual ao do processo aberto). */
-  private waitingNotice(p: Pending): ChatItem {
-    return { kind: 'notice', id: `n:limit:${p.sessionId}`, text: limitNotice.waiting(p.resetsAt, Date.now()), tone: 'warn', at: null, action: 'cancel-auto-continue' };
+  private waitingNotice(p: Pending, held: boolean): ChatItem {
+    return { kind: 'notice', id: `n:limit:${p.sessionId}`, text: held ? limitNotice.paused : limitNotice.waiting(p.resetsAt, Date.now()), tone: 'warn', at: null, action: 'cancel-auto-continue' };
   }
 
   /** O aviso do limite na conversa aberta: troca o texto do que já está lá, ou põe um novo (`fresh`: outro estouro). */
@@ -2435,12 +2437,22 @@ export class ChatManager {
     chat.setNotice(id, scheduled ? limitNotice.waiting(p.resetsAt, now) : limitNotice.back(p.resetsAt, now), 'warn', scheduled ? 'cancel-auto-continue' : undefined);
   }
 
+  /** O projeto pausou com o "continue" marcado: o aviso da conversa aberta para de prometer horário (a pausa não diz quando acaba). */
+  private showHeld(p: Pending) {
+    const chat = this.chats.get(p.sessionId);
+    if (!chat?.running) return;
+    const id = this.limitNotices.get(p.sessionId)?.id ?? `n:limit:${randomUUID()}`;
+    this.limitNotices.set(p.sessionId, { id, resetsAt: p.resetsAt, scheduled: true });
+    chat.setNotice(id, limitNotice.paused, 'warn', 'cancel-auto-continue');
+  }
+
   /** O que o agendador fez com a pendência de uma conversa: reflete no aviso dela. */
   private autoContinueEvent(e: AutoContinueEvent) {
     const p = e.pending;
     const chat = this.chats.get(p.sessionId);
     const old = this.limitNotices.get(p.sessionId);
     if (e.type === 'deferred') return this.showLimit(p, true);
+    if (e.type === 'held') return this.showHeld(p);
     this.limitNotices.delete(p.sessionId);
     if (!chat?.running) return;
     const now = Date.now();
@@ -2467,6 +2479,7 @@ export class ChatManager {
   /** O que o agendador fez com o despertador de uma conversa: reflete no aviso dela. */
   private wakeEvent(e: AutoContinueEvent) {
     const p = e.pending;
+    if (e.type === 'held') return; // pausa do projeto: o despertador não tem aviso de pausa (sai quando a pausa acabar)
     if (e.type === 'deferred') return this.showWake(p);
     const old = this.wakeNotices.get(p.sessionId);
     this.wakeNotices.delete(p.sessionId);
