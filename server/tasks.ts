@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { ACK_CANCELLED_DAYS, AUTO_REVIEW_ROUNDS, CHANGED_FILES_MAX, CHECKPOINTS_MAX, COMMIT_LIST_MAX, COMMIT_REDOS_MAX, FILE_OVERLAPS_MAX, TASK_STATUSES, awaitsMerge, isClosed, satisfiesDependency, type Autonomy, type BackgroundTask, type BoardCommitConfig, type BoardConfig, type BoardCardWorktreeConfig, type BoardWriterConfig, type CancelRequest,type ChatItem, type ChatSnapshot, type Engine, type EngineOverride, type FileOverlap, type FollowUp, type FollowUpCardResult, type FollowUpResult, type HeldMessage, type HumanAction, type PermissionWait, type ProjectPause, type StaffProfile, type Task,type TaskCode, type TaskCommit, type TaskCreateResult, type TaskCreateWarning, type TaskDelivery, type TaskEngineStop, type TaskCapAccepted, type TaskCapItem, type TaskCapWait, type TaskFallback, type TaskHandoff, type TaskPause, type TaskPlanWait, TaskRetry, type TaskQuestion, type TaskSession, type TaskStatus, type TaskSubtaskRef, type TaskSummary, type TestRun, type TurnCapHit, type UsageStopHit } from '../shared/model';
+import { ACK_CANCELLED_DAYS, AUTO_REVIEW_ROUNDS, CHANGED_FILES_MAX, CHECKPOINTS_MAX, COMMIT_LIST_MAX, COMMIT_REDOS_MAX, FILE_OVERLAPS_MAX, TASK_STATUSES, awaitsMerge, isClosed, satisfiesDependency, type Autonomy, type BackgroundTask, type BoardCommitConfig, type BoardConfig, type BoardCardWorktreeConfig, type BoardWriterConfig, type CancelRequest,type ChatItem, type ChatSnapshot, type Engine, type EngineOverride, type FileOverlap, type FollowUp, type FollowUpCardResult, type FollowUpResult, type HeldMessage, type HumanAction, type PermissionWait, type ProjectPause, type StaffProfile, type Task,type TaskCode, type TaskCommit, type TaskCreateResult, type TaskCreateWarning, type TaskDelivery, type TaskEngineStop, type TaskCapAccepted, type TaskCapItem, type TaskCapWait, type TaskFallback, type TaskHandoff, type TaskPause, type TaskPlanWait, TaskRetry, type TaskQuestion, type TaskSession, type TaskStatus, type TaskDependencyRef, type TaskSubtaskRef, type TaskSummary,type TestRun, type TurnCapHit, type UsageStopHit } from '../shared/model';
 import { kanbanProgress } from '../shared/kanbanProgress';
 import { commitMessage, commitPaths, commitTaskFiles, leftText, ownerWrote, summarize, type SharedHold, type SlotFound } from './autoCommit';
 import { autoLeft } from './commitAuto';
@@ -922,11 +922,12 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     }
     const pos = queuePositions(tasks);
     const kids = subtasksByParent(tasks);
+    const byId = new Map(tasks.map((t) => [t.id, t]));
     // Ler a pausa nunca derruba a listagem: sem a leitura, o cartão sai como estava (a fila, essa, não começa nada sem saber).
     const pause = (await this.deps.pauses?.get(projectId).catch(() => null)) ?? null;
     return Promise.all(
       tasks.map(async (t) => {
-        const out = this.withProjectPause(withSubtasks(withPause(this.withPermission(await this.withRetry(withArchive(t))), tasks), kids), pause);
+        const out = this.withProjectPause(withDependencies(withSubtasks(withPause(this.withPermission(await this.withRetry(withArchive(t))), tasks), kids), byId), pause);
         return pos.has(t.id) ? { ...out, queuePos: pos.get(t.id)! } : out;
       }),
     );
@@ -10039,6 +10040,24 @@ function withSubtasks(t: Task, kids: Map<string, Task[]>): Task {
   if (!subs) return out;
   const refs: TaskSubtaskRef[] = subs.map(({ id, title, status, staffId }) => ({ id, title, status, staffId }));
   return { ...out, subtasks: refs };
+}
+
+/**
+ * `Task.dependencies` na listagem (derivado): o estado das dependências de `blockedBy` que ainda seguram o card, pela mesma regra de `blockers`. `byId` é o quadro já indexado (um por listagem):
+ * nenhuma leitura de arquivo por card. A mescla vem só da dependência aprovada em "revisão" cuja entrega ainda não foi mesclada: parada primeiro (só o dono destrava), depois a espera.
+ */
+export function withDependencies(t: Task, byId: Map<string, Task>): Task {
+  if (!t.blockedBy?.length || isClosed(t)) return t;
+  const deps: TaskDependencyRef[] = [];
+  for (const id of t.blockedBy) {
+    const d = byId.get(id);
+    if (!d || satisfiesDependency(d)) continue;
+    const am = d.status === 'review' && !d.merged && d.autoMerge?.verdict.deliveryAt === (d.delivery?.at ?? null) ? d.autoMerge : undefined;
+    const stopped = stoppedMerge(d);
+    const merge: TaskDependencyRef['merge'] = stopped ? { state: 'stopped', detail: stopped.detail, since: stopped.at } : am?.wait ? { state: 'waiting', ...am.wait } : undefined;
+    deps.push({ id: d.id, title: d.title, status: d.status, ...(merge && { merge }) });
+  }
+  return deps.length ? { ...t, dependencies: deps } : t;
 }
 
 /**
