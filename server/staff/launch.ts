@@ -24,6 +24,7 @@ import { gptMcpServerConfig } from './gptMcp';
 import { buildMcpConfig, codexMcpServers, mcpWriteFileFor, type CodexMcpMotivo } from './mcp';
 import { MCP_LAUNCH_BUNDLE, mcpLaunchBundle } from './mcpLaunch';
 import { ensurePlaybookAgents } from './playbookAgents';
+import { copyGuardHooks } from './hookCopy';
 import { writeCodexAgents } from './codexAgents';
 import { PLAYBOOK_AGENTS } from '../../shared/agentPresets';
 import { buildSkillPlugin } from '../skillLibrary';
@@ -235,7 +236,7 @@ export async function prepareRun(profile: StaffProfile, ctx: LaunchContext, sess
   // Hooks do Claudio’s Club na pasta da conversa (cópia): o agente não edita o hook que guarda a regra (Edit e Write negados em run/**).
   const hooksDir = path.join(dir, 'hooks');
   await mkdir(hooksDir, { recursive: true });
-  for (const file of GUARD_HOOK_FILES) await copyFile(path.join(HOOKS_DIR, file), path.join(hooksDir, file));
+  await copyGuardHooks(HOOKS_DIR, hooksDir, GUARD_HOOK_FILES, (message) => console.warn(`[staff] ${profile.name}: ${message}`));
   // Política de escrita dos MCPs da ficha: o hook mcp-write-guard lê este arquivo. Sem política, nem arquivo nem hook.
   const mcpWriteFilePath = path.join(dir, 'mcp-write.json');
   const mcpWrite = await mcpWriteFileFor(ctx.projectPath, profile, ctx.claudeConfigFile);
@@ -722,7 +723,7 @@ export async function prepareCodexRun(profile: StaffProfile, ctx: LaunchContext,
   // projeto, que o agente pode editar. Se não deu para copiar, a conversa roda sem a fila, sem o bloqueio e sem a flag de confiança (nunca flag sem o hook).
   const hooksDir = path.join(ctx.runDir, sessionId, 'hooks');
   const heavyGuard = await mkdir(hooksDir, { recursive: true })
-    .then(() => Promise.all([...HEAVY_HOOK_FILES, ...GIT_HOOK_FILES].map((f) => copyFile(path.join(HOOKS_DIR, f), path.join(hooksDir, f)))))
+    .then(() => copyGuardHooks(HOOKS_DIR, hooksDir, [...HEAVY_HOOK_FILES, ...GIT_HOOK_FILES], (message) => console.warn(`[staff] ${profile.name}: ${message}`)))
     .then((): CodexHeavyGuard => ({
       hook: path.join(hooksDir, 'heavy-guard.mjs'),
       lockDir: heavyLockDir(),
@@ -771,8 +772,11 @@ export function ftpServersOf(profile: Pick<StaffProfile, 'servers'>, servers: Se
 const HOOKS_DIR = path.join(ROOT, 'scripts', 'hooks');
 const DELIVERY_HOOK = path.join(HOOKS_DIR, 'delivery-check.mjs');
 const STYLE_HOOK = path.join(HOOKS_DIR, 'style-reminder.mjs');
-/** Os hooks de guarda que a conversa leva na própria pasta (cópia, ver prepareRun): o agente não edita o que os aplica. */
-const GUARD_HOOK_FILES = ['club-guard.mjs', 'mcp-write-guard.mjs', 'remote-guard.mjs', 'memory-guard.mjs', 'memory-cap.mjs', 'heavy-guard.mjs', 'heavy-lock.mjs', 'git-guard.mjs', 'git-guard-lib.mjs', 'club-origins.mjs'] as const;
+/**
+ * Os hooks de guarda que a conversa leva na própria pasta (cópia, ver prepareRun): o agente não edita o que os aplica. São as entradas:
+ * os arquivos que cada um importa entram junto na cópia (copyGuardHooks), então a lista não precisa listar o fechamento inteiro.
+ */
+export const GUARD_HOOK_FILES = ['club-guard.mjs', 'mcp-write-guard.mjs', 'remote-guard.mjs', 'memory-guard.mjs', 'heavy-guard.mjs', 'git-guard.mjs'] as const;
 /** O hook da fila de validação pesada e a lib dele (o heavy-guard importa o heavy-lock da mesma pasta). Vão para a pasta do Claude e a do Codex. */
 const HEAVY_HOOK_FILES = ['heavy-guard.mjs', 'heavy-lock.mjs'] as const;
 /** O hook do git destrutivo e a regra dele (o git-guard importa o git-guard-lib da mesma pasta). Também vão para os dois motores. */
