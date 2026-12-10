@@ -68,7 +68,7 @@ import { MCP_TOOLS_FILE } from './staff/mcpTools';
 import { CodexPasswordPolicy } from './codexPasswordPolicy';
 import { managerPlanItemIds, withInboxWait } from './inboxWait';
 import { commitInboxAlerts, commitWaitingCount, resolveBy, withCommitLeft } from './commitLeft';
-import { blockedInboxItem, codexSandboxInboxItem, commitInboxItem, deniedInboxItem, followUpInboxItem, heavyGuardOffInboxItem, notStartedInboxItem, permissionInboxItem, questionInboxItem, secretInboxItem, stuckInboxItem, taskQuestionInboxItem, versionPauseEndId, versionPauseItems, withoutSecretHint } from './inboxItems';
+import { blockedInboxItem, codexSandboxInboxItem, commitInboxItem, deniedInboxItem, followUpInboxItem, heavyGuardOffInboxItem, mergeWaitAlerts, mergeWaitInboxItem, notStartedInboxItem, permissionInboxItem, questionInboxItem, secretInboxItem, stuckInboxItem, taskQuestionInboxItem, versionPauseEndId, versionPauseItems, withoutSecretHint } from './inboxItems';
 import { InboxResolver, resolvedLast, settleWithin } from './inboxResolved';
 import { capText } from './chat/turnCap';
 import { TurnRetryLedger } from './chat/turnRetry';
@@ -98,7 +98,7 @@ import {
 } from './projectFiles';
 import { openEditorRoute } from './openInEditor';
 import { openProjectTerminalRoute } from './openProjectTerminal';
-import { actingStaff, requesterSessionOf, SANDBOX_HOST, SessionTokens, type Caller } from './callers';
+import { actingStaff, personalAccessError, requesterSessionOf, SANDBOX_HOST, SessionTokens, type Caller } from './callers';
 import { isUnverifiedOrigin, staffOrigin, type OriginDeps } from './chat/origin';
 import { RequesterAskLimiter } from './chat/requesterAsk';
 import { mayUseSession, ReplyLedger, SESSION_REFUSAL, SESSION_ROUTES, type SessionRoute } from './chat/reach';
@@ -162,9 +162,10 @@ import type { Worktree } from './staff/worktree';
 import { StateBusyError } from './atomicWrite';
 import { BoardCorruptError, boardIncidents, boardIncidentSummary, dismissBoardIncident } from './boardGuard';
 import { lastRetentionRun, nextRetentionDelay, retentionPreview, runRetentionSweep, setRetentionDeletion, type RetentionDeps } from './retentionSweep';
-import { readPersonMemory, savePersonMemory } from './staff/personalMemory';
+import { editPersonMemory, parsePersonalEdit, readPersonMemory, readPersonMemoryVersion, savePersonMemory } from './staff/personalMemory';
+import { memoryReviewAccessError, memoryReviewOf } from './staff/memoryReview';
 import { writeOwnerFile } from './ownerEdits';
-import { START_DEADLINE_MS, TaskBusyError, TaskConflictError, TaskError, TaskForbiddenError, TaskService, cancelRequest, commitAlerts, deleteRequest, followUpAlerts, notStartedTasks, ownAlerts, readTasks, reasonRequest, stuckDependencies } from './tasks';
+import { START_DEADLINE_MS, TaskBusyError, TaskConflictError, TaskError, TaskForbiddenError, TaskService, cancelRequest, commitAlerts, deleteRequest, followUpAlerts, notStartedTasks, ownAlerts, readTasks, reasonRequest, stuckDependencies, stuckState } from './tasks';
 import { retainedSessionIds } from './retention';
 import { listRoles, removeRole, restoreBuiltins, RoleError, saveRole, setDefaultRole } from './roles';
 import { ROOT } from './root';
@@ -915,6 +916,8 @@ const releases: ReleaseService = new ReleaseService({
   tools: releaseTools,
   onScopeLifted: (projectId) => void tasks.tick(new Date(), projectId).catch(() => {}),
   ci: (projectId, sha) => ci.commit(projectId, sha),
+  // O motivo que a caixa já dá para uma tarefa parada (a regra única de `stuckState`): a versão mostra o mesmo texto e avisa uma vez.
+  waitingOf: (task) => stuckState(task)?.reason ?? null,
 });
 // Deploy como código (ver server/deploy.ts e docs/deploy.md): dispara o deploy.yml do projeto e acompanha; sem ele, o "Pedir deploy" segue pela conversa SSH.
 const deploys = new DeployService({
@@ -1226,6 +1229,19 @@ function actorOf(caller: Caller | null, declared: string | undefined): string | 
   const who = actingStaff(caller, declared);
   if (who.error) throw new BadRequest(who.error);
   return who.staffId;
+}
+
+/**
+ * A pessoa da ficha dona do token (a conversa de quem chama). Sem token de funcionário com ficha, ou de outro projeto, 403: quem chama não
+ * escolhe ficha, pessoa nem arquivo. A ficha sem personId ganha um só para ela (ver `personOf`).
+ */
+async function ownPerson(projectId: string, caller: Caller | null, write: boolean): Promise<{ personId: string }> {
+  const refused = personalAccessError(caller, projectId, write);
+  if (refused) throw new Forbidden(refused);
+  if (!caller?.staffId) throw new Forbidden('só um funcionário, com o token da conversa dele (x-myco-token), mexe na própria memória pessoal');
+  const who = await staff.personOf(projectId, caller.staffId);
+  if (!who) throw new BadRequest('a sua ficha não existe mais neste projeto');
+  return who;
 }
 
 /**
@@ -1560,6 +1576,33 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       return saved;
     },
   ],
+  // Memória pessoal pela própria conversa (o MCP `myco-memoria`, com o token da conversa): a pessoa é a da ficha dona do token. Só o dono dela edita;
+  // a consulta (sem token) e a outra ficha levam 403. Depois de gravar, as conversas dessa pessoa reabrem com a memória nova.
+  ['GET', new RegExp(`^/api/projects/${ID}/personal-memory$`), async ({ params: [pid], caller }) => readPersonMemoryVersion((await ownPerson(pid!, caller, false)).personId)],
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/personal-memory$`),
+    async ({ params: [pid], body, caller }) => {
+      const { personId } = await ownPerson(pid!, caller, true);
+      const saved = await editPersonMemory(personId, parsePersonalEdit(body));
+      chats.personChanged(await staff.sessionsOfPerson(personId));
+      return { text: saved.text, status: saved.status, revision: saved.revision };
+    },
+  ],
+  // Sugestões de limpeza da memória da ficha e da pessoal (server/staff/memoryReview.ts): só leitura, sem IA, calculada a cada pedido. Quem lê é a própria
+  // ficha (o token da conversa dela) ou o Claudio’s Club (a tela). Ficha sem arquivo: null (404).
+  [
+    'GET',
+    new RegExp(`^/api/projects/${ID}/staff/${ID}/memory-review$`),
+    async ({ params: [pid, sid], caller, fromBrowser }) => {
+      const refused = memoryReviewAccessError(caller, fromBrowser, pid!, sid!);
+      if (refused) throw new Forbidden(refused);
+      const dir = await projectPathOf(pid!);
+      const profile = dir ? await readProfile(dir, sid!) : null;
+      if (!dir || !profile) return null;
+      return { sugestoes: await memoryReviewOf({ projectPath: dir, staffId: sid!, tasks: await readTasks(dir), personId: profile.personId ?? null }) };
+    },
+  ],
   // Garante o personId da ficha (gera se faltar) para a tela poder editar a memória. Grava o JSON: só pelo navegador.
   [
     'POST',
@@ -1699,7 +1742,7 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     'POST',
     new RegExp(`^/api/projects/${ID}/chat/${ID}/wake/cancel$`),
     async ({ params: [pid, sid], caller }) => {
-      await checkReach(caller, pid!, { sessionId: sid!, staffId: null }, 'chat/wake');
+      await checkReach(caller, pid!, { sessionId: sid!, staffId: null }, 'chat/wake/cancel');
       const done = await chats.cancelWake(pid!, sid!, 'staff');
       return done === null ? null : { ok: done };
     },
@@ -3547,17 +3590,19 @@ async function getInbox(): Promise<InboxItem[]> {
   // Também as tarefas que só você destrava (ver ownAlerts): dúvida escalada ('question') e revisão ou ajuste parados ('stuck').
   // E os follow-ups de revisão que esperam você (ver followUpAlerts): tarefa que você pediu, ou o gestor não pôde receber ('followUp').
   // E o commit automático de tarefa pronta que falhou ou foi parcial (ver commitAlerts): kind 'error', some ao ignorar.
-  const stuck = boards.map(({ p, tasks: all }) => ({ p, rows: stuckDependencies(all), forgotten: notStartedTasks(all), own: ownAlerts(all), followUps: followUpAlerts(all), commits: commitInboxAlerts(commitAlerts(all)) }));
-  if (stuck.some((s) => s.rows.length || s.forgotten.length || s.own.length || s.followUps.length || s.commits.length)) {
+  const stuck = boards.map(({ p, tasks: all }) => ({ p, rows: stuckDependencies(all), forgotten: notStartedTasks(all), own: ownAlerts(all), followUps: followUpAlerts(all), commits: commitInboxAlerts(commitAlerts(all)), merges: mergeWaitAlerts(all) }));
+  if (stuck.some((s) => s.rows.length || s.forgotten.length || s.own.length || s.followUps.length || s.commits.length || s.merges.length)) {
     const staffNames = new Map((await staff.listAll(boardProjects)).map((s) => [`${s.projectId}:${s.id}`, s.name]));
     const nameOf = (projectId: string, staffId: string | null) => (staffId ? (staffNames.get(`${projectId}:${staffId}`) ?? '') : '');
-    for (const { p, rows, forgotten, own, followUps, commits } of stuck) {
+    for (const { p, rows, forgotten, own, followUps, commits, merges } of stuck) {
       if (hidden({ projectId: p.id, staffId: null, sessionId: '' })) continue;
       for (const a of own) {
         const w = { projectId: p.id, projectName: p.name, sessionId: '', staffId: a.task.staffId, name: nameOf(p.id, a.task.staffId) };
         out.push(a.state.humanAction === 'answer' ? taskQuestionInboxItem(a, w) : stuckInboxItem(a, w));
       }
       for (const a of followUps) out.push(followUpInboxItem(a, { projectId: p.id, projectName: p.name, sessionId: '', name: nameOf(p.id, a.task.staffId) }, nameOf(p.id, a.followUp.by), nameOf(p.id, a.followUp.staffId ?? null)));
+      // Junção parada há mais de 1 h por arquivo sujo no principal (ver mergeWaitAlerts): um aviso por card, some quando a espera acaba.
+      for (const a of merges) out.push(mergeWaitInboxItem(a, { projectId: p.id, projectName: p.name, sessionId: '', staffId: a.task.staffId, name: nameOf(p.id, a.task.staffId) }));
       // Commit automático: as sobras (ou, no aviso de erro, os arquivos da tarefa) já sem mudança no git = resolvido (consulta ao git em paralelo, com cache e prazo, ver InboxResolver.commit).
       // Os que esperam outro card (`waiting`) não são item: ficam só no estado da tarefa e na contagem (`/api/inbox/commit-waiting`).
       const commitItems = await Promise.all(commits.map((a) => resolver.commit(commitInboxItem(a, { projectId: p.id, projectName: p.name, sessionId: '', name: nameOf(p.id, a.task.staffId) }), p.path, resolveBy(a.task))));

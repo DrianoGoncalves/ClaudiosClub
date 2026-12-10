@@ -1274,8 +1274,17 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
           <li>Na ficha de quem já existe, a seção <b class="ui">Memória pessoal</b> tem o botão <b class="ui">Editar a memória pessoal</b>.</li>
           <li>Ela vale em <b>todos os projetos</b> da pessoa, só para o que serve de um projeto para o outro.</li>
           <li>Tem limite de linhas e de bytes; se passar, resuma antes de <b class="ui">Salvar memória</b>.</li>
+          <li>Logo abaixo, a seção <b class="ui">Sugestões para a memória</b> mostra o que vale limpar. Ela só carrega quando você a abre, olha o índice e os detalhes da memória do projeto e a memória pessoal, e mostra o total no título. Cada sugestão traz a gravidade (alta, média ou baixa), o motivo e a linha (ou "arquivo inteiro"), agrupada por arquivo, com a gravidade mais alta primeiro. Sem nada a limpar, aparece "A memória está em ordem".</li>
         </ul>
-        <div class="note warn"><svg class="i ico"><use href="#i-alert"/></svg><div><p>O funcionário lê a memória pessoal, mas <b>não a altera</b>. Se ela estiver errada, edite-a na ficha ou peça ao funcionário que aponte o erro.</p></div></div>
+        <h4>Tipos de sugestão</h4>
+        <ul>
+          <li><b>Perto do teto</b> (baixa): a memória usa 80% ou mais do limite de linhas ou de bytes. Se já passou do limite (média), a próxima gravação maior é recusada. Resuma o que já não vale.</li>
+          <li><b>Possível segredo</b> (alta): parece senha, chave ou token escrito na memória. A memória vai ao prompt e pode ir ao git: tire e guarde no cofre. O aviso nunca mostra o valor.</li>
+          <li><b>Referência morta</b> (média): cita tarefa ou follow-up que não existe no quadro ou fechado há mais de 14 dias, um detalhe que sumiu da pasta da memória, ou um arquivo que não existe no projeto. Tire a citação ou troque pelo assunto. Não vale para a memória pessoal, que serve a vários projetos.</li>
+          <li><b>O git já conta</b> (baixa): hash de commit na linha. Escreva o assunto ou a tarefa e tire o hash.</li>
+          <li><b>Detalhe órfão</b> (baixa): arquivo de detalhe que o índice não cita. Cite-o numa linha, ou apague-o se não vale mais.</li>
+        </ul>
+        <div class="note"><svg class="i ico"><use href="#i-alert"/></svg><div><p>O avaliador <b>só sugere</b>: não grava, não apaga e não muda nada sozinho. Quem limpa é uma pessoa: você, no ícone de lápis (leva o editor da memória pessoal à linha) e em <b class="ui">Salvar memória</b>, ou o próprio funcionário, que também lê as sugestões da ficha dele e limpa a memória dele. O arquivo da memória do projeto não tem editor na tela: abra-o pelo caminho mostrado.</p></div></div>
       </div>
       <figure class="mock panel" role="img" aria-label="Memória pessoal: botão Editar a memória pessoal e, aberto, o texto com Salvar memória">
         <div class="mock-b m-col">
@@ -2292,7 +2301,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li><b>Conflito</b> com o que está no projeto: o projeto não é tocado. O conflito fica aberto na cópia do card, com os marcadores nos arquivos, e o card <b>volta ao funcionário</b> (<b class="ui">Fazendo</b>) com a lista dos arquivos. Ele resolve, commita, roda os testes e entrega de novo.</li>
       <li><b>Teste vermelho</b> com o projeto dentro: nada entra. O card volta ao funcionário (<b class="ui">Fazendo</b>) com a saída dos testes.</li>
       <li><b>Testes além do tempo-limite</b> ou falha passageira de git: não é falha de teste. O Club tenta de novo sozinho, com espera crescente, até um teto.</li>
-      <li><b>Mudança sua, sem commit, em arquivo do card</b>: o card <b>não vai a Finalizado</b>. Fica em <b class="ui">Revisão</b> com o motivo (os arquivos) e a junção espera, sem teto, até você commitar ou guardar a mudança; ela roda sozinha depois. Mudança sua em arquivo que o card não toca não impede nada.</li>
+      <li><b>Mudança sua, sem commit, em arquivo do card</b>: o card <b>não vai a Finalizado</b>. Fica em <b class="ui">Revisão</b> com o motivo (os arquivos) e a junção espera, sem teto, até você commitar ou guardar a mudança; ela roda sozinha depois. Passada <b>1 h</b> de espera, a caixa avisa: o card aparece como parado, sem botão, com o motivo (os arquivos e de quem são) e quantos cards esperam por ele. O aviso some sozinho quando a junção entra ou o principal fica limpo. Mudança sua em arquivo que o card não toca não impede nada.</li>
       <li><b>Sem testes</b> ou <b>sem commit de entrega</b>: a junção para com o motivo; repetir não resolveria.</li>
       <li><b>Card sem mudança de código</b> (análise, pesquisa): não há o que juntar. A aprovação o leva direto a <b class="ui">Finalizado</b> e a cópia é apagada.</li>
       <li><b>Junto</b>: a cópia e o branch são apagados (o branch só sai se já está todo no projeto). Se a pasta está em uso (no Windows, arquivo aberto), o motivo fica no card e o Club tenta apagar de novo sozinho.</li>
