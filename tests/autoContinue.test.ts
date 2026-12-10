@@ -120,7 +120,7 @@ describe('AutoContinue: reset com várias pendências, ocupada e pausa', () => {
     expect(order).toEqual([]);
     expect(ac.heldOf('s1')).toBe('paused');
     expect(events).toEqual([{ type: 'held', reason: 'paused', pending: pending() }]);
-    expect(logs.filter((l) => l.includes('pausado'))).toHaveLength(1);
+    expect(logs).toEqual(['s1: pausado: o projeto está em pausa; não sai até ela acabar (sem horário)']);
     expect(limitNotice.paused).not.toMatch(/\d{1,2}[:h]\d{2}|\d{1,2}h/);
 
     paused = false;
@@ -128,6 +128,26 @@ describe('AutoContinue: reset com várias pendências, ocupada e pausa', () => {
     expect(order).toEqual(['s1']);
     expect(ac.heldOf('s1')).toBeNull();
     expect(events.map((e) => e.type)).toEqual(['held', 'sent']);
+  });
+  it.each([
+    ['project_week', 'orçamento semanal do projeto'],
+    ['five_hour', 'linha de parada da conta'],
+  ])('barrada (%s): não manda; o log diz o motivo e a hora da próxima tentativa', async (kind, label) => {
+    const resetsAt = new Date(T0 + 3 * 24 * HOUR).toISOString();
+    const logs: string[] = [];
+    const sent: string[] = [];
+    const { ac, clock, pending } = scheduler({
+      log: (line) => logs.push(line),
+      stopHit: async () => ({ resetsAt, kind }),
+      send: async (p) => void sent.push(p.sessionId),
+    });
+    await ac.schedule(pending());
+
+    clock.t = T0 + HOUR + SLACK_MS;
+    await ac.tick();
+    const [next] = await ac.list();
+    expect(sent).toEqual([]);
+    expect(logs).toEqual([`s1: reagendado: ${label} barra até ${resetsAt}; próxima tentativa ${new Date(next!.at).toISOString()}`]);
   });
 });
 

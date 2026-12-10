@@ -87,7 +87,8 @@ export interface AutoContinueOptions {
    * A linha de parada do usuário (5h/7d da conta, orçamento do projeto) barra agora? Devolve onde ela volta. `engine` é o
    * motor da conversa: o uso conferido é o dele (a conta do Codex não é barrada pelo consumo do Claude, nem o contrário).
    */
-  stopHit: (projectId: string, staffId: string | null, engine: 'claude' | 'codex') => Promise<{ resetsAt: string | null } | null>;
+  /** `kind` diz o motivo no log: `five_hour`/`seven_day` (linha de parada da conta) ou `project_week` (orçamento semanal do projeto). */
+  stopHit: (projectId: string, staffId: string | null, engine: 'claude' | 'codex') => Promise<{ resetsAt: string | null; kind?: string } | null>;
   /** Resets (5h/7d) que o app conhece, para reagendar quando a linha de parada barra. */
   knownResets: () => Promise<ReadonlyArray<{ kind: string; resetsAt: string | null }>>;
   /** Manda o "continue" (ou o `text` da pendência) na conversa, acordando-a se estiver fechada. */
@@ -273,9 +274,10 @@ export class AutoContinue {
         if (this.items.get(p.sessionId) !== p) continue;
         this.unhold(p);
         // Sem conseguir conferir a linha de parada, não arrisca: espera mais um pouco.
+        // Erro ao conferir conta como barrado (não arrisca): reagenda pelo padrão e o motivo no log diz que não deu para conferir.
         const stop = await within(this.opts.stopHit(p.projectId, p.staffId, p.engine ?? 'claude'), GATE_WAIT_MS, 'linha de parada').catch((err) => {
-          this.log(`${p.sessionId}: não consegui conferir a linha de parada: ${errorText(err)}`);
-          return { resetsAt: null };
+          this.log(`${p.sessionId}: não deu para conferir a linha de parada: ${errorText(err)}`);
+          return { resetsAt: null, kind: 'erro' };
         });
         if (this.items.get(p.sessionId) !== p) continue;
         if (stop) {
@@ -284,7 +286,7 @@ export class AutoContinue {
           const next = { ...p, at: plan.at, resetsAt: plan.resetsAt };
           this.items.set(p.sessionId, next);
           await this.save();
-          this.log(`${p.sessionId}: reagendado: linha de parada barra até ${stop.resetsAt ?? 'sem hora'}; próxima tentativa ${iso(plan.at)}`);
+          this.log(`${p.sessionId}: reagendado: ${stopLabel(stop.kind)} barra até ${stop.resetsAt ?? 'sem hora'}; próxima tentativa ${iso(plan.at)}`);
           this.emit({ type: 'deferred', pending: next });
           continue;
         }
@@ -348,7 +350,7 @@ export class AutoContinue {
   private async paused(p: Pending): Promise<boolean> {
     if (!this.opts.paused) return false;
     return within(this.opts.paused(p.projectId), GATE_WAIT_MS, 'pausa').catch((err) => {
-      this.log(`${p.sessionId}: não consegui conferir a pausa: ${errorText(err)}; espera a próxima conferência`);
+      this.log(`${p.sessionId}: não deu para conferir a pausa (${errorText(err)}); tenta de novo na próxima conferência`);
       return true;
     });
   }
@@ -356,7 +358,7 @@ export class AutoContinue {
   private hold(p: Pending) {
     if (this.held.has(p.sessionId)) return;
     this.held.set(p.sessionId, 'paused');
-    this.log(`${p.sessionId}: projeto pausado; o "continue" espera a pausa acabar (sem horário)`);
+    this.log(`${p.sessionId}: pausado: o projeto está em pausa; não sai até ela acabar (sem horário)`);
     this.emit({ type: 'held', pending: p, reason: 'paused' });
   }
 
@@ -498,6 +500,14 @@ function waitUpTo(p: Promise<void>, ms: number): Promise<boolean> {
     timer = setTimeout(() => resolve(false), ms);
   });
   return Promise.race([p.then(() => true), late]).finally(() => clearTimeout(timer));
+}
+
+/** O motivo da linha de parada no log: a conta, o orçamento do projeto, ou que não deu para conferir. */
+function stopLabel(kind: string | undefined): string {
+  if (kind === 'project_week') return 'orçamento semanal do projeto';
+  if (kind === 'erro') return 'não deu para conferir a linha de parada';
+  if (kind === 'five_hour' || kind === 'seven_day') return 'linha de parada da conta';
+  return 'linha de parada';
 }
 
 function errorText(err: unknown): string {
