@@ -1,13 +1,14 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import type { DeliveryProof, DeliveryProofs, ProofBaseline, ProofFailure, TestRun } from '../shared/model';
+import type { DeliveryProof, DeliveryProofs, ProofBaseline, ProofFailure, TestReduction, TestRun } from '../shared/model';
 import { linkDeps, unlinkAll } from './cardWorktree';
 import { HeavyAbortedError, type HeavyWaitFn } from './heavyQueue';
 import { fileKey, putBaseline, readBaseline, suiteKey, tscKey, type BaselineEntry, type BaselineStore } from './proofBaseline';
 import { gitReason, hasWorktree, runGit, type GitRun } from './staff/worktree';
 import { detectTest, formatLimit, testScope } from './taskCode';
 import { IDS_MAX, ISOLATED_MAX, importGraph, isolateFailures, testFileOf } from './testFailures';
+import { decideScope, reductionText, type ScopeConfig } from './testScope';
 
 // As provas que o Claudio’s Club gera na entrega de um card que editou código: a checagem de tipos e os testes RELACIONADOS aos arquivos alterados (nunca a suíte inteira: ela roda na junção), no mesmo checkout da
 // entrega, com comando, código de saída, contagem e a lista de falhas. Cada falha é comparada com a BASE (o commit de onde a tarefa saiu, sem as mudanças dela): "nova" ou "já falhava na base". Só falha nova conta contra a
@@ -70,7 +71,8 @@ export async function readProofConfig(dir: string): Promise<{ ok: true; config: 
 // Descoberta: o que rodar neste projeto.
 // ---------------------------------------------------------------------------------------------------------------------------------
 
-type Plan = { kind: 'run'; command: string } | { kind: 'na'; reason: string } | { kind: 'unavailable'; reason: string };
+/** `reduced`: o plano dos testes foi reduzido ao tema do card (ver server/testScope.ts). */
+type Plan = { kind: 'run'; command: string; reduced?: TestReduction } | { kind: 'na'; reason: string } | { kind: 'unavailable'; reason: string; reduced?: TestReduction };
 
 export interface TestsPlan {
   plan: Plan;
@@ -121,7 +123,8 @@ export async function typecheckPlan(cwd: string, changed: string[], cfg: ProofCo
   return { kind: 'na', reason: 'o projeto não tem script de tipos (typecheck, type-check, tsc) nem tsconfig com o tsc instalado' };
 }
 
-export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig, ci = false): Promise<TestsPlan> {
+/** `ci`: o projeto está marcado para usar o CI do GitHub (ver `testScope`). `declared`: a declaração do dono de que a suíte inteira roda no CI (ver `scopeConfigOf`); null/ausente = o `related` de sempre. */
+export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig, ci = false, declared?: ScopeConfig | null): Promise<TestsPlan> {
   const na = (reason: string): TestsPlan => ({ plan: { kind: 'na', reason }, onlyFiles: null });
   if (cfg.tests === false) return na('desligado em `.myco/proofs.json`');
   const custom = typeof cfg.tests === 'string' ? cfg.tests : null;
@@ -149,6 +152,12 @@ export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig
   const files: string[] = [];
   for (const f of changed) if (CODE_FILE.test(f) && testFileOf(f) && (await isFile(path.join(cwd, f)))) files.push(f);
   if (!files.length) return na(changed.length ? 'nenhum arquivo de código existente foi alterado' : 'a tarefa não tem lista de arquivos alterados');
+  // Projeto que roda a suíte inteira no CI: acima do teto de arquivos de teste, só o tema do card (tema vazio é indisponível, nunca verde). A lista inteira vale, mesmo a que passa de `RELATED_MAX`.
+  if (vitest && declared) {
+    const decision = await decideScope(cwd, changed, declared);
+    if (decision.kind === 'theme') return { plan: { kind: 'run', command: decision.command, reduced: decision.reduced }, onlyFiles: only };
+    if (decision.kind === 'empty') return { plan: { kind: 'unavailable', reason: decision.reason, reduced: decision.reduced }, onlyFiles: null };
+  }
   if (files.length > RELATED_MAX) return { plan: { kind: 'unavailable', reason: `${files.length} arquivos alterados: lista grande demais para rodar só os relacionados (a suíte inteira não roda na entrega, só na junção da worktree, quando há)` }, onlyFiles: null };
   if (vitest) {
     // O mesmo comando da mescla (`testScope`): os testes diretos (`vitest run`) ou, sem nenhum, o `vitest related`, com no máximo 2 processos (SPEC "Desempenho" 9).
@@ -263,6 +272,8 @@ export interface ProofInput {
   onWait?: HeavyWaitFn;
   /** O projeto está marcado para usar o CI do GitHub (ver `testScope`)? Sem a marca, nada da entrega vai para o CI. */
   ci?: boolean;
+  /** O projeto declarou que a suíte inteira roda no CI (ver `scopeConfigOf`): acima do teto, os testes se reduzem ao tema do card. Null/ausente = o `related` de sempre. */
+  scope?: ScopeConfig | null;
 }
 
 export interface ProofDeps {
@@ -351,12 +362,16 @@ export async function generateProofs(input: ProofInput, deps: ProofDeps): Promis
   const startedAt = Date.now();
   const left = () => Math.max(1000, budgetMs - (Date.now() - startedAt));
   try {
-    const [tscPlan, tests] = await Promise.all([typecheckPlan(input.cwd, changed, config), testsPlan(input.cwd, changed, config, input.ci)]);
+    const [tscPlan, tests] = await Promise.all([typecheckPlan(input.cwd, changed, config), testsPlan(input.cwd, changed, config, input.ci, input.scope)]);
     const first = async (plan: Plan, kind: 'tests' | 'typecheck', timeoutMs: number, onWait?: HeavyWaitFn): Promise<Outcome> => {
-      if (plan.kind !== 'run') return { proof: { status: plan.kind, reason: plan.reason }, ids: [], run: null };
+      if (plan.kind !== 'run') return { proof: { status: plan.kind, reason: plan.reason, ...(plan.kind === 'unavailable' && plan.reduced && { reduced: plan.reduced }) }, ids: [], run: null };
       const ran = await exec(deps.run, input.cwd, plan.command, timeoutMs, plan.command, onWait, ac.signal, budgetMs);
-      if (isFault(ran)) return { proof: { status: 'unavailable', command: plan.command, reason: ran.unavailable, transient: ran.transient }, ids: [], run: null };
-      return judge(kind, plan.command, ran, budgetMs);
+      if (isFault(ran)) return { proof: { status: 'unavailable', command: plan.command, reason: ran.unavailable, transient: ran.transient, ...(plan.reduced && { reduced: plan.reduced }) }, ids: [], run: null };
+      const out = judge(kind, plan.command, ran, budgetMs);
+      if (!plan.reduced) return out;
+      // Quantos arquivos o vitest diz que rodou (a linha "Test Files"), quando ele a imprimiu: é o que vale em "rodaram".
+      const reduced: TestReduction = { ...plan.reduced, ran: ran.files ?? plan.reduced.ran };
+      return { ...out, proof: { ...out.proof, reduced }, run: out.run && { ...out.run, reduced } };
     };
     // Os dois ao mesmo tempo: o tsc espera a vez da fila pesada, os relacionados são leves e rodam já.
     const [tsc, tst] = await Promise.all([first(tscPlan, 'typecheck', tscMs, input.onWait), first(tests.plan, 'tests', testsMs, input.onWait)]);
@@ -564,6 +579,12 @@ export function proofsBlock(p: DeliveryProofs, clean: (text: string, max?: numbe
 }
 
 function proofLines(title: string, kind: 'tests' | 'typecheck', p: DeliveryProof, clean: (text: string, max?: number) => string): string[] {
+  const lines = proofLinesBase(title, kind, p, clean);
+  // Reduzida ao tema do card: diz quantos o `related` pedia, quantos rodaram, quais arquivos foram tratados como centrais e que a suíte inteira fica no CI (reduzida não é falha).
+  return p.reduced && p.status === 'ran' ? [...lines, `  - ${reductionText(p.reduced, clean)}`] : lines;
+}
+
+function proofLinesBase(title: string, kind: 'tests' | 'typecheck', p: DeliveryProof, clean: (text: string, max?: number) => string): string[] {
   if (p.status === 'na') return [`- ${title}: não se aplica (${p.reason ?? 'sem motivo'}).`];
   const cmd = p.command ? `\`${clean(p.command, 200)}\`` : '';
   if (p.status === 'unavailable') {

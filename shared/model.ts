@@ -780,9 +780,24 @@ export interface FlowPolicy extends FlowGates {
   source: 'default' | 'stored';
   /** Tetos acumulados por tarefa. Campo ausente usa o padrão global, 0 desliga o teto. */
   taskLimits?: Partial<TaskLimits>;
+  /** Os testes da entrega e da mescla em projeto que roda a suíte inteira no CI (ver `TestScopeConfig`). Ausente = desligado: o `related` de sempre. */
+  testScope?: TestScopeConfig;
   /** O dono escolheu a conclusão (um preset, ou `completion` no corpo): só então 'ai' sem revisor vira aviso na caixa. Sempre false na política virtual. */
   completionChosen: boolean;
 }
+
+/**
+ * Declaração do dono (só pela tela/API dele, em `~/.myco/flow-policies.json`, onde o agente não grava): `suiteInCi` = a suíte inteira é obrigatória em outro lugar (o CI do PR antes da `main`). Só com
+ * ela a entrega e a mescla reduzem os testes ao tema do card quando o `related` passa de `cap` arquivos de teste (padrão `TEST_SCOPE_DEFAULTS.cap`); `hubFanout` (padrão `TEST_SCOPE_DEFAULTS.hubFanout`) é
+ * quantos testes importando direto um arquivo o tornam "central" (ele não puxa importadores para o tema). Sem `suiteInCi`, nada muda.
+ */
+export interface TestScopeConfig {
+  suiteInCi: boolean;
+  cap?: number;
+  hubFanout?: number;
+}
+
+export const TEST_SCOPE_DEFAULTS = { cap: 100, hubFanout: 40 } as const;
 
 export interface TaskLimits {
   conversations: number;
@@ -2059,6 +2074,23 @@ export interface TestRun {
   aborted?: boolean;
   /** O comando não abriu (erro do sistema): `output` é a mensagem do erro. */
   spawnFailed?: boolean;
+  /** A rodada foi reduzida aos testes do tema do card (ver `TestReduction`); ausente = o comando de sempre. Reduzida não é falha. */
+  reduced?: TestReduction;
+}
+
+/**
+ * Teste reduzido ao tema do card (server/testScope.ts): o `vitest related` pedia mais arquivos de teste do que o teto e o projeto declara que a suíte inteira roda no CI do PR (`TestScopeConfig.suiteInCi`).
+ * Rodam só os testes que o card criou ou alterou e os que importam direto o código alterado, menos o dos arquivos "centrais".
+ */
+export interface TestReduction {
+  /** Quantos arquivos de teste o `related` pediria (estimado pelo grafo de imports do Club, não pelo vitest). */
+  related: number;
+  /** Quantos arquivos de teste do tema rodaram (0 = tema vazio: nada rodou). */
+  ran: number;
+  /** O teto que estava valendo. */
+  cap: number;
+  /** Os arquivos alterados tratados como centrais (importados direto por mais testes que o limite): não puxaram importadores. */
+  central: string[];
 }
 
 export interface TestCounts {
@@ -2108,6 +2140,8 @@ export interface DeliveryProof {
   baseSha?: string;
   /** De onde veio o baseline: `suite` = a última suíte completa no mesmo sha, `checkout` = rodada num checkout destacado, `cache` = rodada anterior de só estes arquivos. */
   baseFrom?: 'suite' | 'checkout' | 'cache';
+  /** Só nos testes: a prova foi reduzida ao tema do card (rodou, ou ficou `unavailable` por tema vazio). Reduzida não é falha. */
+  reduced?: TestReduction;
 }
 
 /** As provas da entrega: a hora em que foram geradas (comparada com `delivery.at` para saber se são desta entrega). */

@@ -2,13 +2,14 @@ import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { TaskCode, TaskCodeFile, TestRun } from '../shared/model';
+import type { TaskCode, TaskCodeFile, TestReduction, TestRun } from '../shared/model';
 import { cleanEnv } from './auth';
 import { HEAVY_HELD_ENV, withHeavyLock, type HeavyWaitFn } from './heavyQueue';
 import { recordSuite } from './proofBaseline';
 import { forgetRun, killRunTree, recordRun } from './testRuns';
 import { worktreeFor } from './staff/worktree';
 import { TestScan } from './testFailures';
+import { CODE_FILE, RELATED_MAX_CHARS, SAFE_TEST_ARG, TEST_CONFIG_FILE, decideScope, reductionText, type ScopeConfig } from './testScope';
 
 // O código de uma tarefa: onde está (worktree do funcionário ou o próprio projeto), o que mudou,
 // os testes e a mescla. A pasta `.myco/` (fichas, imagens) fica fora de tudo: não é código.
@@ -141,8 +142,13 @@ export async function readCode(projectPath: string, place: CodePlace, upTo?: str
   return { where: 'worktree', path: place.path, branch: place.branch, base, files, commits, uncommitted, ...clip(diff), test, canMerge: !whyNot, whyNot };
 }
 
-/** O que a mescla devolve. `ci`: os testes não rodaram na máquina, ficaram para o CI do GitHub (o motivo, ver `testScope`). */
+/** O que a mescla devolve. `ci`: os testes não rodaram na máquina, ficaram para o CI do GitHub ou do PR (o motivo, ver `testScope`). */
 export type MergeResult = { sha: string; base: string; branch: string; tests: TestRun | null; ci?: string };
+
+/** A frase do histórico da mescla quando os testes foram reduzidos ao tema do card (vazia se rodaram o comando de sempre). */
+export function mergeTestsNote(m: Pick<MergeResult, 'tests'>): string {
+  return m.tests?.reduced ? reductionText(m.tests.reduced) : '';
+}
 
 /**
  * Mescla a worktree no branch atual do projeto, até `upTo` (o commit da entrega, que tem de ser desta worktree: ancestral do HEAD dela). Sem ele, ou com um que não vale, RECUSA
@@ -155,7 +161,7 @@ export async function mergeCode(
   projectPath: string,
   place: CodePlace,
   title: string,
-  opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number; ci?: boolean } = {},
+  opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number; ci?: boolean; scope?: ScopeConfig | null } = {},
 ): Promise<MergeResult> {
   if (place.where !== 'worktree' || !place.branch) throw new CodeError('só dá para mesclar o trabalho de uma worktree');
   if (place.card) return mergeCard(projectPath, place, title, opts);
@@ -378,7 +384,7 @@ async function mergeCard(
   projectPath: string,
   place: CodePlace,
   title: string,
-  opts: { skipTests?: boolean; upTo?: string | null; testTimeoutMs?: number; ci?: boolean },
+  opts: { skipTests?: boolean; upTo?: string | null; testTimeoutMs?: number; ci?: boolean; scope?: ScopeConfig | null },
 ): Promise<MergeResult> {
   const branch = place.branch!;
   const end = await validEnd(place, opts.upTo);
@@ -429,10 +435,12 @@ async function mergeCard(
     if (test) {
       // O que o ff leva ao principal, já com ele dentro do card: os testes ligados a isso (ver `testScope`); a suíte inteira fica no CI do PR. Grande demais para a máquina, com CI: nada roda aqui.
       const brought = (await git(place.path, ['diff', '--name-only', '-z', mainHead, 'HEAD']).catch(() => '')).split('\0').filter(Boolean);
-      const scope = await testScope(place.path, brought, { ci: opts.ci });
+      // Projeto que declarou a suíte inteira no CI (`opts.scope`): acima do teto, só o tema do card (tema vazio: nada roda, `ci` diz o motivo, nunca um verde).
+      const scope = await testScope(place.path, brought, { ci: opts.ci, scope: opts.scope });
       ci = 'ci' in scope ? scope.ci : undefined;
       // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
       tests = 'ci' in scope ? null : await runTests(place.path, scope.command ?? test, opts.testTimeoutMs, 'npm test');
+      if (tests && !('ci' in scope) && scope.reduced) tests = { ...tests, reduced: { ...scope.reduced, ran: tests.files ?? scope.reduced.ran } };
       if (tests && !tests.ok) {
         if (tests.timedOut) throw new CodeError(`os testes passaram do tempo-limite de ${formatLimit(tests.limitMs ?? TEST_TIMEOUT_MS)} no worktree do card: nada foi mesclado (não é falha de teste: confira se a máquina está cheia e tente de novo)`, 'tests-timeout', tests);
         throw new CodeError('os testes falharam no worktree do card com o principal dentro: nada foi mesclado', 'tests-failed', tests);
@@ -503,10 +511,7 @@ export async function abortStaleMerge(projectPath: string, end: string): Promise
   return true;
 }
 
-/** Nome de arquivo que vai na linha de comando sem nada para o shell interpretar (o `runTests` roda com shell). */
-const SAFE_TEST_ARG = /^[\w@./-]+$/;
-/** Teto da linha de comando dos testes relacionados (o cmd do Windows aceita ~8 mil caracteres): passou disso, a suíte do projeto. */
-export const RELATED_MAX_CHARS = 6_000;
+export { RELATED_MAX_CHARS };
 
 /** Teto de testes diretos que a entrega e a mescla rodam na máquina (ver `testScope`): acima disso, com CI do GitHub no projeto, ficam para o CI. */
 export const DIRECT_TESTS_MAX = 15;
@@ -516,8 +521,19 @@ export const DIRECT_TESTS_MAX = 15;
  * se o projeto está marcado para usar o CI do GitHub (`opts.ci`, a marca "Usar o CI do GitHub" do projeto, ver server/githubCiSetting.ts; sem ela nada vai para o CI), tem
  * `.github/workflows/*.yml|yaml` e o comando seria `vitest run` com mais de `DIRECT_TESTS_MAX` testes ou a suíte inteira por configuração mudada, lista longa
  * demais ou teste com nome fora do padrão. O `vitest related` (sem teste direto) segue sem teto. Sem a marca, sem workflows, ou com `MYCO_FULL_TESTS=1`: o comando de sempre (SPEC "Desempenho" 9).
+ * `opts.scope`: o projeto DECLAROU (política de fluxo, só o dono) que a suíte inteira roda no CI do PR (ver server/testScope.ts); vale antes da marca do CI do GitHub. Acima do teto de arquivos de
+ * teste do `related`, só o tema do card (`command` com `reduced`); tema vazio: `{ ci }` com o motivo e `reduced`, nada roda e nunca é verde. Dentro do teto, o comando de sempre.
  */
-export async function testScope(dir: string, files: readonly string[] | null | undefined, opts: { ci?: boolean } = {}): Promise<{ command: string | null } | { ci: string }> {
+export async function testScope(
+  dir: string,
+  files: readonly string[] | null | undefined,
+  opts: { ci?: boolean; scope?: ScopeConfig | null } = {},
+): Promise<{ command: string | null; reduced?: TestReduction } | { ci: string; reduced?: TestReduction }> {
+  if (opts.scope && files?.length && process.env.MYCO_FULL_TESTS !== '1') {
+    const d = await decideScope(dir, files, opts.scope);
+    if (d.kind === 'theme') return { command: d.command, reduced: d.reduced };
+    if (d.kind === 'empty') return { ci: d.reason, reduced: d.reduced };
+  }
   const r = await scopedTests(dir, files);
   if (opts.ci && r.big && (await hasGithubCi(dir))) return { ci: r.big };
   return { command: r.command };
@@ -604,9 +620,6 @@ async function testsCiting(dir: string, rel: readonly string[]): Promise<string[
   await walk('tests');
   return found.every((f) => SAFE_TEST_ARG.test(f)) ? found.sort() : null;
 }
-
-const TEST_CONFIG_FILE = /(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|tsconfig[^/]*\.json|(vite|vitest)\.config\.[cm]?[jt]s|\.env[^/]*)$/;
-const CODE_FILE = /\.([cm]?[jt]sx?|vue|svelte)$/;
 
 /** O comando de testes do projeto, se houver um claro. */
 export async function detectTest(dir: string): Promise<string | null> {
