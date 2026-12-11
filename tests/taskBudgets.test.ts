@@ -9,6 +9,7 @@ import { TaskBudgets } from '../server/taskBudgets';
 import { ownAlerts, readTasks, TaskService, type TaskServiceDeps } from '../server/tasks';
 import type { Engine, StaffProfile, TaskLimits } from '../shared/model';
 import { removeTemp } from './support/tmp';
+import { BLOCK } from './support/reviewText';
 
 let root: string;
 afterEach(async () => { if (root) await removeTemp(root); });
@@ -68,7 +69,7 @@ async function fixture(taskLimits: Partial<TaskLimits>) {
   };
   const reject = async (id: string) => {
     const review = (await svc.requestReview('p', id, 'rev-1'))!.review!.sessionId;
-    texts.set(review, 'REPROVADO\n🔴 a.ts:1 quebrou');
+    texts.set(review, 'REPROVADO\n🔴 a.ts:1 quebrou' + BLOCK);
     await svc.onTurnDone(review);
     return review;
   };

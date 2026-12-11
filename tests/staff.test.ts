@@ -25,7 +25,7 @@ import { ROOT } from '../server/root';
 import { buildMcpConfig, listMcpServers } from '../server/staff/mcp';
 import { StaffError, StaffService } from '../server/staff/service';
 import { StateBusyError } from '../server/atomicWrite';
-import { readProfile, saveChatChoice, StaffInputSchema, writeAtomic } from '../server/staff/store';
+import { readProfile, saveChatChoice, saveProfile, StaffInputSchema, writeAtomic } from '../server/staff/store';
 import { AGENT_PRESETS } from '../shared/agentPresets';
 import { BUILTIN_ROLES } from '../shared/roles';
 import { listRoles, saveRole } from '../server/roles';
@@ -477,7 +477,7 @@ describe('estilo de comunicação', () => {
   it('prompt de sistema: memória pessoal antes da ficha; o estilo, última seção da ficha, fica por último', () => {
     const p = profile({ personality: 'yoda' });
     const ficha = renderFicha(p, ctx);
-    const sys = systemPrompt(p, ctx, ficha, 'Ana prefere respostas curtas.');
+    const sys = systemPrompt(p, ctx, ficha, { text: 'Ana prefere respostas curtas.', access: 'read' });
     expect(sys.indexOf('## Memória pessoal')).toBeGreaterThan(-1);
     expect(sys.indexOf('## Memória pessoal')).toBeLessThan(sys.indexOf(ficha.trim()));
     expect(sys.trimEnd().endsWith(personalitySection('yoda'))).toBe(true);
@@ -752,6 +752,22 @@ describe('StaffService', () => {
     });
 
   const input = { name: 'Bia', role: 'Dev', mission: 'Implementar', autonomy: 'acceptEdits', mcps: ['docs'], launch: true };
+
+  it('ficha antiga sem personId ganha um só para ela: outra ficha de mesmo nome não é ligada por nome', async () => {
+    const svc = service();
+    const old = (await svc.hire('proj-id', { ...input, name: 'Ana Velha', launch: false }, true))!.profile;
+    const other = (await svc.hire('proj-id', { ...input, name: 'Ana Velha', launch: false }, true))!.profile;
+    // A ficha "antiga": o JSON sem o campo personId (como era antes da memória pessoal).
+    const { personId: _old, ...rest } = (await readProfile(projectPath, old.id))!;
+    await saveProfile(projectPath, rest as typeof old);
+    const a = await svc.personOf('proj-id', old.id);
+    const b = await svc.personOf('proj-id', other.id);
+    expect(a?.personId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(b?.personId).toBeTruthy();
+    expect(a?.personId).not.toBe(b?.personId);
+    // Estável: a segunda chamada devolve o mesmo id gravado.
+    expect((await svc.personOf('proj-id', old.id))?.personId).toBe(a?.personId);
+  });
 
   it('contrata pelo navegador com "começar a conversa": abre no Claudio’s Club', async () => {
     const chats: Array<{ staffId: string; text: string }> = [];
