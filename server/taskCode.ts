@@ -284,6 +284,33 @@ async function onlySyncSince(projectPath: string, place: CodePlace, end: string,
   }
 }
 
+/** A recusa de `mergeCard` quando a worktree do card mudou depois da entrega (a mescla automática a reconhece por ela: ver `stopCodeOf`, em tasks.ts). */
+export const WORKTREE_CHANGED = 'a worktree do card mudou depois da entrega: entregue de novo antes de mesclar';
+
+/** A worktree do card está limpa e, desde a entrega `end`, só andou por merges da base (ver `onlyBaseAfter` e `onlySyncSince`)? As duas recusam na dúvida. */
+async function syncedSince(projectPath: string, place: CodePlace, end: string, branch: string): Promise<boolean> {
+  if (await dirtyCount(place.path)) return false;
+  const mainHead = (await git(projectPath, ['rev-parse', '--verify', 'HEAD'])).trim();
+  return (await onlyBaseAfter(place.path, end, mainHead)) || (await onlySyncSince(projectPath, place, end, branch));
+}
+
+/**
+ * Para a mescla automática que parou por "a worktree do card mudou depois da entrega" e quer saber se a causa já não vale: a ponta da worktree (o HEAD) se ela de fato só tem a entrega `upTo` e merges
+ * da base desde então, sem arquivo sujo, conflito aberto nem merge parado; null em qualquer outro caso (commit próprio, sujeira, entrega que não é desta worktree) e se o git não responde: fail closed.
+ * É a mesma conferência que `mergeCard` faz antes de mesclar, sem tocar em nada.
+ */
+export async function syncedTip(projectPath: string, place: CodePlace, upTo: string | null | undefined): Promise<string | null> {
+  try {
+    const end = await validEnd(place, upTo);
+    if (!end || !place.card || !place.branch) return null;
+    if ((await unresolvedFiles(place.path)).length || (await mergeInProgress(place.path))) return null;
+    if (!(await syncedSince(projectPath, place, end, place.branch))) return null;
+    return (await headOf(place.path)) || null;
+  } catch {
+    return null;
+  }
+}
+
 /** Os arquivos com conflito aberto em `dir` (um merge parado no meio); vazio se não há. */
 export async function unresolvedFiles(dir: string): Promise<string[]> {
   const out = await git(dir, ['diff', '--name-only', '-z', '--diff-filter=U']).catch(() => '');
@@ -405,9 +432,7 @@ async function mergeCard(
     throw new CodeError('a worktree do card está com um merge em andamento: termine o commit dele (git commit) e entregue de novo', 'no-delivery');
   }
   // A ponta pode estar à frente da entrega só pelos merges da base (os de sincronização do próprio Club ou outro merge limpo do principal): ver `onlyBaseAfter` e `onlySyncSince`. As duas recusam na dúvida.
-  if ((await dirtyCount(place.path)) || !((await onlyBaseAfter(place.path, end, await parse(projectPath, 'HEAD'))) || (await onlySyncSince(projectPath, place, end, branch)))) {
-    throw new CodeError('a worktree do card mudou depois da entrega: entregue de novo antes de mesclar', 'no-delivery');
-  }
+  if (!(await syncedSince(projectPath, place, end, branch))) throw new CodeError(WORKTREE_CHANGED, 'no-delivery');
 
   let tests: TestRun | null = null;
   let ci: string | undefined;
