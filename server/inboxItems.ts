@@ -1,5 +1,5 @@
 import type { WithAsk } from '../shared/inboxAsk';
-import type { ChatItem, InboxItem, SecretHint, SecretKind, SecretReason, SecretSource, SecretVerdict } from '../shared/model';
+import { isClosed, type ChatItem, type InboxItem, type SecretHint, type SecretKind, type SecretReason, type SecretSource, type SecretVerdict, type Task } from '../shared/model';
 import { leftText } from './autoCommit';
 import { secretFile } from './chat/codeEdits';
 import { ownerGateOf } from './flowPolicy';
@@ -137,6 +137,54 @@ export function stuckInboxItem({ task, state }: OwnAlert, w: Place): InboxItem {
       ...(planWait && { planWait: true as const, summary: task.planWait!.text.slice(0, PLAN_SUMMARY_MAX) }),
       ...(ownerGate && state.humanAction === 'decide' && { ownerGate }),
     },
+  };
+}
+
+/** A junção de um card aprovado que espera o principal ficar limpo por mais que isso vira aviso na caixa (ver mergeWaitAlerts). */
+export const MERGE_WAIT_ALERT_MS = 3_600_000;
+
+/** Um card em "revisão" cuja junção espera o principal (`autoMerge.wait`, `main-dirty`) há `hours` horas inteiras, e os cards abertos que esperam por ele (`dependents`). */
+export interface MergeWaitAlert {
+  task: Task;
+  hours: number;
+  dependents: number;
+}
+
+/**
+ * As junções paradas por arquivo sujo no principal há mais de MERGE_WAIT_ALERT_MS (ver `Task.autoMerge.wait`, `why` 'main-dirty'). Calculado na leitura, nada gravado:
+ * some quando a espera acaba (a junção entra, o principal fica limpo ou a espera vira outra). Um por card, com o mesmo id a cada leitura: as voltas do servidor não repetem.
+ * Card com `autoMerge.stopped` fica de fora (a mescla parou: o aviso é o do próprio `stopped`). Card com `autoMerge.merging` também: a tentativa está rodando, e a
+ * espera antiga (`main-dirty`) continua marcada até ela acabar (ver `TaskService.autoMergeOne`); se ela acabar com o principal sujo de novo, a espera volta e o aviso também.
+ */
+export function mergeWaitAlerts(tasks: Task[], now = Date.now()): MergeWaitAlert[] {
+  const out: MergeWaitAlert[] = [];
+  for (const task of tasks) {
+    const wait = task.autoMerge?.wait;
+    if (task.status !== 'review' || wait?.why !== 'main-dirty' || task.autoMerge?.stopped || task.autoMerge?.merging) continue;
+    const ms = now - Date.parse(wait.since);
+    if (!(ms > MERGE_WAIT_ALERT_MS)) continue;
+    const dependents = tasks.filter((d) => !isClosed(d) && d.blockedBy?.includes(task.id)).length;
+    out.push({ task, hours: Math.floor(ms / 3_600_000), dependents });
+  }
+  return out;
+}
+
+/**
+ * O aviso da junção parada (ver mergeWaitAlerts): kind 'stuck' sem `humanAction`, como a espera do limite do motor. A caixa mostra o `summary` e o link leva ao card, sem botão:
+ * a ação é do dono no principal (commitar ou guardar a mudança), e o id não termina em `:fallback`, então a caixa o conta como pendência. Não prende o card (`inboxWait`: sem ação no card).
+ * O `summary` é pt-BR, como os dos outros avisos do servidor. O alvo é o card no quadro, com o responsável dele em `staffId`.
+ */
+export function mergeWaitInboxItem({ task, hours, dependents }: MergeWaitAlert, w: Place): InboxItem {
+  const wait = task.autoMerge!.wait!;
+  const deps = dependents ? `, e ${dependents === 1 ? '1 card espera' : `${dependents} cards esperam`} por ela` : '';
+  const reason = `aprovada, mas a junção espera o principal há ${hours} h${deps}: ${wait.detail}`;
+  return {
+    id: `stuck:${task.id}:merge`,
+    kind: 'stuck',
+    ...w,
+    summary: `“${task.title}” está parada: ${reason}`,
+    at: wait.since,
+    stuck: { taskId: task.id, taskTitle: task.title, reason, selfHeals: false, humanAction: null, since: wait.since },
   };
 }
 

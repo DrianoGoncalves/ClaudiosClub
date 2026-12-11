@@ -928,8 +928,8 @@ describe('ChatManager: Claude ou Codex', () => {
             }
           : { sessionId: sessionId ?? 'claude-1', cwd: root, args: ['--session-id', 'claude-1', '--model', 'sonnet'] },
       spawnImpl,
-      // Folga de cota ligada: no Claude troca para o Opus; no Codex nunca.
-      quotaBoost: async () => ({ until: '2026-12-31T17:00:00.000Z', projected: 45 }),
+      // Folga de cota ligada: no Claude sobe o esforço; no Codex nunca.
+      quotaBoost: async () => ({ until: '2026-12-31T17:00:00.000Z', level: 'max' as const, perDay: 45 }),
     });
     const cid = await m.send('p', null, 'cris', 'oi codex');
     await tick();
