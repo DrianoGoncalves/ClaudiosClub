@@ -44,13 +44,17 @@ export function parseDeliveryNotes(text: string): Record<string, string> | undef
   return notes.size ? Object.fromEntries(notes) : undefined;
 }
 
+// Roda sobre texto do agente, no event loop: só [ \t] (o `\s` atravessaria linhas) e nenhum par de quantificadores vizinhos sobre a mesma classe, para não voltar atrás em texto
+// com milhares de linhas em branco ou de marcadores.
+const DELIVERY_HEAD = /^[ \t]*(?:[*_#][ \t]*)*(?:\d+[.)][ \t]*(?:[*_#][ \t]*)*)?crit[ée]rio de pronto(?![\p{L}\p{N}])/imu;
+
 /**
  * O texto é uma entrega no formato (e não uma resposta a mensagem ou aviso)? Tem ao menos uma linha por arquivo mudado (`- \`caminho\`: por quê`) ou abre o item "Critério de pronto"
  * do formato fixo da tarefa (numerado, em negrito ou título, inclusive o número dentro do negrito: "**1. Critério de pronto**"). Resposta curta ("Aviso visto…", uma pergunta, uma
  * explicação) não tem nenhum dos dois.
  */
 export function looksLikeDelivery(text: string): boolean {
-  return !!parseDeliveryNotes(text) || /^\s*[*_#\s]*(?:\d+[.)]\s*)?[*_#\s]*crit[ée]rio de pronto(?![\p{L}\p{N}])/imu.test(text);
+  return !!parseDeliveryNotes(text) || DELIVERY_HEAD.test(text);
 }
 
 /** Caminho relativo e normalizado com `/`; null para absoluto, `..`, `~`, vazio ou com caractere proibido. */
