@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, promises as fs } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { renameWithRetry } from './atomicWrite';
 import { KeyringError, systemKeyring, type Keyring, type KeyringReason } from './secretKeyring';
