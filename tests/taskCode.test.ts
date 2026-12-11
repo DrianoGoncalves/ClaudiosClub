@@ -65,7 +65,7 @@ describe('código da tarefa', () => {
     expect(git('status', '--porcelain').trim()).toBe('');
   }, 60_000);
 
-  it('com vitest: a mescla roda só os testes ligados ao que traz (`scopedTestCommand`) e essa rodada não vira baseline da suíte (`suite:<sha>`)', async () => {
+  it('com vitest: a mescla roda só os testes ligados ao que traz, código ou só texto (`scopedTestCommand`), e nenhuma rodada escopada vira baseline da suíte (`suite:<sha>`)', async () => {
     const { dir, git } = await repo('escopada');
     // O `vitest` do projeto (versionado) passa sem fazer nada; o que importa é o comando que a mescla rodou.
     await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'vitest run' }, devDependencies: { vitest: '^5.1.0' } }));
@@ -85,10 +85,26 @@ describe('código da tarefa', () => {
     expect(scoped.tests).toMatchObject({ ok: true, command: 'npx vitest related src.ts --run --passWithNoTests --maxWorkers=2' });
     expect(await suites()).toEqual([]);
 
-    await fs.writeFile(path.join(wt.path, 'app.txt'), 'v2\n'); // só texto: nada para o `related` achar, a suíte inteira
-    const full = await mergeCode(dir, place, 'Texto', { wholeBranch: true });
-    expect(full.tests).toMatchObject({ ok: true, command: 'npm test' });
-    expect(await suites()).toHaveLength(1);
+    await fs.writeFile(path.join(wt.path, 'app.txt'), 'v2\n'); // só texto: sem código e sem teste citando `app.txt`, o `related` escopado (não a suíte inteira)
+    const text = await mergeCode(dir, place, 'Texto', { wholeBranch: true });
+    expect(text.tests).toMatchObject({ ok: true, command: 'npx vitest related app.txt --run --passWithNoTests --maxWorkers=2' });
+    expect(await suites()).toEqual([]);
+  }, 60_000);
+
+  it('com a marca "Usar o CI do GitHub", workflows e mudança que pede a suíte inteira: mescla sem rodar teste e devolve o motivo (`ci`)', async () => {
+    const { dir, git } = await repo('para-o-ci');
+    // Sem o binário do vitest: se algum teste rodasse, a mescla falharia.
+    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'vitest run' }, devDependencies: { vitest: '^5.1.0' } }));
+    await fs.mkdir(path.join(dir, '.github', 'workflows'), { recursive: true });
+    await fs.writeFile(path.join(dir, '.github', 'workflows', 'ci.yml'), 'on: push\n');
+    git('add', '.');
+    git('commit', '-qm', 'ci');
+    const wt = await ensureWorktree(dir, 'ana-1');
+    const place = (await locateCode(dir, 'ana-1', true))!;
+    await fs.writeFile(path.join(wt.path, 'tsconfig.json'), '{}\n');
+    const merged = await mergeCode(dir, place, 'Config', { wholeBranch: true, ci: true });
+    expect(merged).toMatchObject({ tests: null, ci: 'mudança que pede a suíte inteira (configuração mudada): a suíte fica para o CI do GitHub' });
+    expect(await fs.readFile(path.join(dir, 'tsconfig.json'), 'utf8')).toBe('{}\n');
   }, 60_000);
 
   it('a entrega tem o seu commit; mesclar ela não leva o que a próxima tarefa já começou', async () => {

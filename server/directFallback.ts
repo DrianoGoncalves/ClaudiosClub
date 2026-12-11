@@ -1,7 +1,8 @@
 import path from 'node:path';
 import type { ChatAttachment, ChatSnapshot, Engine, EngineOverride, SendPriority, StaffProfile, UsageStopHit } from '../shared/model';
+import { isClaudeModel } from './chat/codexArgs';
 import type { LimitHit } from './chat/usageLimit';
-import { buildChatHandoff, oldConversationExtract, type GitSnapshot } from './fallbackHandoff';
+import { buildChatHandoff, oldConversationExtract, oldHasContent, type GitSnapshot } from './fallbackHandoff';
 import { atHour, ENGINE_LABEL, limitOfStop, limitReading, overrideOfFallback, shouldFallback } from './taskFallback';
 import { UsageStopError } from './usageStop';
 
@@ -9,12 +10,18 @@ import { UsageStopError } from './usageStop';
 // orçamento) barra. Se a ficha tem secundário e a janela é o motivo, a mensagem vai para uma conversa NOVA no secundário, com um
 // handoff da antiga (que fica como está). É a troca de tarefa (taskFallback.ts) sem a tarefa. Aqui só a decisão e o envio; a rota
 // (server/index.ts) chama e devolve.
+// Mesma troca, outro motivo: a conversa abriu no Codex, o Codex está desligado (ou não pode abrir) e a ficha é do Claude. Sem
+// limite nenhum: `switchOffEngine`. Só esse sentido (Codex → Claude); não há o equivalente "Claude indisponível" no código.
 
-/** Para a tela abrir a conversa nova: de qual veio (null se não havia conversa) e o motor/modelo dela. */
+/**
+ * Para a tela abrir a conversa nova: de qual veio (null se não havia conversa) e o motor/modelo dela. `reason` só na troca por motor
+ * indisponível ('engine-off'); sem ele, a troca é por limite de uso (o aviso da tela segue esse motivo).
+ */
 export interface DirectFallbackInfo {
   movedFrom: string | null;
   engine: Engine;
   model: string;
+  reason?: 'engine-off';
 }
 
 export interface DirectSent {
@@ -51,6 +58,17 @@ export interface DirectFallbackDeps {
   git(projectId: string, staffId: string): Promise<GitSnapshot | null>;
   /** Tira o "continue" agendado da conversa antiga (motivo 'fallback', como na tarefa). Só depois que a conversa nova abriu. */
   cancelContinue(sessionId: string): Promise<void>;
+  /** O motor em que a conversa abriu (o registro de sessões); null se não está registrada. */
+  registeredEngine(sessionId: string): Promise<Engine | null>;
+  /** Por que o Codex não abre agora (ver `StaffService.codexBlocked`), ou null se abre. */
+  codexBlocked(): Promise<string | null>;
+  /**
+   * A trava de consumo do Claude, que a conversa nova roda (ver StaffService.checkUsage). Lança UsageStopError quando passou.
+   * A rota só confere o motor do override: a conversa trocada para o Codex, com o Claude barrado, passa por aqui.
+   */
+  checkUsage(projectId: string, staffId: string): Promise<void>;
+  /** Conversa de tarefa fica com a tarefa (ver `restoreFallbacks`, em server/tasks.ts). */
+  isTaskConversation(sessionId: string): Promise<boolean>;
   /** Manda a mensagem (sessionId null = conversa nova, com o motor `override`); devolve a sessão. */
   send(
     projectId: string,
@@ -63,6 +81,19 @@ export interface DirectFallbackDeps {
     override?: EngineOverride,
   ): Promise<string>;
   log(line: string): void;
+}
+
+/** O envio do dono que pode trocar de motor por motor indisponível (ver `switchOffEngine`). */
+export interface SwitchOffInput {
+  projectId: string;
+  sessionId: string;
+  staffId: string;
+  text: string;
+  priority?: SendPriority;
+  images: string[];
+  files: ChatAttachment[];
+  /** O dono passou da trava nesta mensagem (`force` na tela): a trava do Claude não é conferida de novo, como na rota. */
+  force?: boolean;
 }
 
 /** Quantas trocas guardar para o envio repetido (a tela ainda não trocou de conversa). Passou disso, sai a mais antiga. */
@@ -139,7 +170,7 @@ export class DirectFallback {
       reason: `o motor ${ENGINE_LABEL[engine]} ${porStop ? 'passou da linha de parada' : 'está no limite'}${quando}`,
       to: { engine: secondary.engine, model: secondary.model },
       old: old ? { userMessages: old.userMessages, lastAssistantText: old.lastAssistantText } : undefined,
-      git: await this.deps.git(projectId, staffId).catch(() => null),
+      git: oldHasContent(old) ? await this.deps.git(projectId, staffId).catch(() => null) : null,
       memoryPath: path.posix.join('.myco', 'staff', `${profile.id}.memory.md`),
       message: i.text,
     });
@@ -158,6 +189,63 @@ export class DirectFallback {
       await this.deps.cancelContinue(sessionId).catch((err) => this.deps.log(`${sessionId}: continue não cancelado (${(err as Error).message})`));
     }
     this.deps.log(`${sessionId ?? 'conversa nova'}: ${decision.reason}; a mensagem seguiu em ${created}`);
+    return sent;
+  }
+
+  /**
+   * O envio do dono pela tela numa conversa direta que abriu no Codex, com o Codex agora desligado (ou que não pode abrir), e a ficha
+   * no Claude: a mensagem segue numa conversa NOVA no Claude, com o handoff da antiga (que fica como está). Devolve null se não é o
+   * caso (o envio segue como sempre) ou se a conversa nova não abre: aí a conversa antiga dá o próprio erro, que diz o que fazer.
+   * Lança UsageStopError se a trava do Claude barrar a conversa nova (o dono vê o aviso e pode seguir com `force`).
+   */
+  async switchOffEngine(input: SwitchOffInput): Promise<DirectSent | null> {
+    const { projectId, sessionId, staffId } = input;
+    if ((await this.deps.registeredEngine(sessionId)) !== 'codex') return null;
+    if (await this.deps.isTaskConversation(sessionId)) return null;
+    return this.locked(`${projectId}:${staffId}`, () => this.decideOff(input));
+  }
+
+  private async decideOff(i: SwitchOffInput): Promise<DirectSent | null> {
+    const { projectId, sessionId, staffId } = i;
+    const profile = await this.deps.readProfile(projectId, staffId);
+    // Só a ficha no Claude troca. Com a ficha no Codex, a conversa segue e dá o erro dela.
+    if (!profile || (profile.engine ?? 'claude') !== 'claude') return null;
+    const blocked = await this.deps.codexBlocked();
+    if (!blocked) return null;
+    // A conversa nova roda no Claude: a trava dele vale antes de qualquer envio (o 1º e o repetido). A rota só conferiu o motor do override.
+    if (!i.force) await this.deps.checkUsage(projectId, staffId);
+    // Segundo envio seguido, ainda na conversa antiga: vai para a nova, sem abrir outra.
+    const again = this.moved.get(sessionId);
+    if (again) {
+      const sent = await this.deps.send(projectId, again.sessionId, staffId, i.text, i.priority, i.images, i.files);
+      return { sessionId: sent, fallback: again.fallback };
+    }
+    // A ficha pode ter ficado com o modelo do Codex (gpt-…): no Claude não vale, então não se cita nem vai (fica o padrão).
+    const run = profile.model ?? profile.lastModel ?? null;
+    const model = run && isClaudeModel(run) ? run : '';
+    const snap = await this.deps.snapshot(projectId, sessionId).catch(() => null);
+    const old = snap ? oldConversationExtract(snap, { skipRequest: false }) : undefined;
+    const text = buildChatHandoff({
+      reason: 'a conversa anterior rodava no Codex, que não pode abrir agora; a ficha agora usa o Claude',
+      to: { engine: 'claude', model: model || 'padrão' },
+      old: old ? { userMessages: old.userMessages, lastAssistantText: old.lastAssistantText } : undefined,
+      git: oldHasContent(old) ? await this.deps.git(projectId, staffId).catch(() => null) : null,
+      memoryPath: path.posix.join('.myco', 'staff', `${profile.id}.memory.md`),
+      message: i.text,
+    });
+    let created: string;
+    try {
+      created = await this.deps.send(projectId, null, staffId, text, i.priority, i.images, i.files);
+    } catch (err) {
+      // Nada foi enviado à antiga: ela dá o próprio erro (o do Codex, que diz o que fazer).
+      this.deps.log(`${sessionId}: conversa nova no Claude não abriu (${(err as Error).message}); envio segue como antes`);
+      return null;
+    }
+    const sent: DirectSent = { sessionId: created, fallback: { movedFrom: sessionId, engine: 'claude', model, reason: 'engine-off' } };
+    this.remember(sessionId, sent);
+    // Como na troca por limite: o "continue" da antiga sai só agora, com a nova no ar.
+    await this.deps.cancelContinue(sessionId).catch((err) => this.deps.log(`${sessionId}: continue não cancelado (${(err as Error).message})`));
+    this.deps.log(`${sessionId}: Codex não abre (${blocked}); a mensagem seguiu em ${created}`);
     return sent;
   }
 

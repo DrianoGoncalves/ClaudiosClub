@@ -12,6 +12,7 @@ import { fullText, hasFields, taskFinished } from '../tasks/followUpNotice';
 import { giveBackBody, giveBackHeldNote } from '../tasks/noCode';
 import { PLAN_PREVIEW_MAX, type PlanDecisionBody } from '../tasks/planDecision';
 import { PlanDecisionForm } from '../tasks/PlanDecisionForm';
+import { DoubtAnswer } from '../tasks/TaskDoubt';
 import { FollowUpDecide, FollowUpDoneNote, FollowUpGoneNote } from '../tasks/TaskFollowUps';
 import { TaskCloseDialog } from '../tasks/TaskCloseDialog';
 import { taskIn, useProjectTasks } from '../tasks/useProjectTasks';
@@ -25,9 +26,13 @@ import { deniedAction } from './deniedAlert';
 import { inboxText, inboxWho } from './inboxText';
 import { ReviewShortcutForm } from './ReviewShortcut';
 import { reviewShortcutOf } from './delegateReview';
+import { doubtOf, permissionRequestOf } from './inlineAction';
+import { PermissionDecide } from './PermissionDecide';
 import { SandboxFix } from './SandboxFix';
 import { secretVerdictOf } from './secretVerdict';
 import { alertAction, stuckNoCodeOf, stuckOf, stuckPlanOf, type InboxOpen } from './taskAlerts';
+import { onInboxFilter } from './inboxFilter';
+import { needsItemsOf, type InboxFilter } from './needsYou';
 import { isResolved, pendingOf } from './resolved';
 import type { InboxView } from './useInbox';
 
@@ -82,9 +87,12 @@ export function InboxMenu({
   onOpenSheet,
   initialOpen = false,
   initialTasks,
+  initialFilter = null,
 }: {
   /** Só teste: a renderização sem efeitos não clica no botão nem lê o quadro, então o menu já nasce aberto e com as tarefas lidas. */
   initialOpen?: boolean;
+  /** Só teste: o filtro que o clique no selo do quadro abriria. */
+  initialFilter?: InboxFilter | null;
   initialTasks?: ReadonlyMap<string, Task[]>;
   inbox: InboxView;
   /** Título da conversa por sessionId (manual, gerado ou assunto); sem título conhecido, o item não mostra a linha. */
@@ -102,6 +110,9 @@ export function InboxMenu({
   const root = useRef<HTMLDivElement>(null);
   // Só o que espera o dono entra no número; o erro já resolvido fica na lista, com selo, até ser ignorado.
   const count = pendingOf(inbox.items).length;
+  /** Filtro aberto pelo selo "precisa de você" do quadro: a lista mostra só os itens que o selo conta (os mesmos, pela mesma função), e o número do filtro é o do selo. */
+  const [filter, setFilter] = useState<InboxFilter | null>(initialFilter);
+  const shown = filter ? needsItemsOf(inbox.items, filter.scope) : inbox.items;
   /** O item com uma ação de tarefa em andamento e o último erro dela (a tarefa pode ter mudado entre a leitura e o clique). */
   const [busy, setBusy] = useState<string | null>(null);
   const [failed, setFailed] = useState<{ id: string; message: string } | null>(null);
@@ -152,6 +163,15 @@ export function InboxMenu({
   /** Decide o plano do card (aprovar ou recusar, a rota é a mesma da caixa do gestor): a caixa relê e o item some; o erro (409 "já decidido", 403) fica no item. */
   const decidePlan = (item: InboxItem, taskId: string, body: PlanDecisionBody) => run(item, () => api.decidePlan(item.projectId, taskId, body));
 
+  /** Aprova ou nega o pedido de permissão (a rota do cartão da conversa): a caixa relê e o item some; o erro fica no item. */
+  const decidePermission = (item: InboxItem, requestId: string, allow: boolean) => run(item, () => api.chatPermission(item.sessionId, requestId, allow));
+
+  /** A dúvida foi respondida (ou já estava): relê a caixa e o item some; a releitura que falha não tem onde aparecer no item, vai para o topo do menu. */
+  const doubtAnswered = () => {
+    setReviewReadError(null);
+    void inbox.refresh().catch((e) => setReviewReadError((e as Error).message));
+  };
+
   /** "Corrigir" do aviso de segredo: arquivo comum abre a aba Arquivos (e o menu fecha); arquivo de segredo abre no editor do computador e a frase fica no item. */
   const fix = async (item: InboxItem, target: FixTarget) => {
     if (fixing) return;
@@ -184,9 +204,20 @@ export function InboxMenu({
     }
   };
 
+  // O clique no selo do quadro abre a caixa já filtrada.
+  useEffect(
+    () =>
+      onInboxFilter((f) => {
+        setFilter(f);
+        setOpen(true);
+      }),
+    [],
+  );
+
   // Fecha ao clicar fora ou apertar Esc; o "há X min" acompanha o relógio.
   useEffect(() => {
     if (!open) {
+      setFilter(null);
       setFollowUpGone(null);
       setFollowUpDone(null);
       setDelegating(null);
@@ -240,17 +271,31 @@ export function InboxMenu({
               {reviewReadError}
             </p>
           )}
-          {inbox.items.length === 0 ? (
-            <p className="muted small inbox-empty">{t('inbox.nothingBody')}</p>
+          {filter && (
+            <div className="inbox-filter" role="status">
+              <span className="inbox-filter-text" title={filter.label}>
+                {t('inbox.filterLabel', { name: filter.label })}
+              </span>
+              <span className="inbox-count" title={t('inbox.filterCountTitle', { n: shown.length })}>{shown.length}</span>
+              <button type="button" className="inbox-filter-clear" title={t('inbox.filterClear')} aria-label={t('inbox.filterClear')} onClick={() => setFilter(null)}>
+                ×
+              </button>
+            </div>
+          )}
+          {shown.length === 0 ? (
+            <p className="muted small inbox-empty">{t(filter ? 'inbox.filterEmpty' : 'inbox.nothingBody')}</p>
           ) : (
             <ul className="inbox-list">
-              {inbox.items.map((item) => {
+              {shown.map((item) => {
                 const dismissTitle = dismissTitleOf(item);
                 const topic = titleOf.get(item.sessionId);
                 const secretFile = item.kind === 'secret' ? secretFileOf(item) : null;
                 const fixTarget = item.kind === 'secret' ? fixTargetOf(item, !!onOpenFile) : null;
                 const secretVerdict = item.kind === 'secret' ? secretVerdictOf(item) : null;
-                const action = alertAction(item);
+                const doubt = doubtOf(item);
+                const permRequest = permissionRequestOf(item);
+                // Com a resposta na própria caixa, o "Responder" que só abre o card sai.
+                const action = doubt ? null : alertAction(item);
                 const denied = deniedAction(item);
                 const noCode = stuckNoCodeOf(item);
                 const plan = stuckPlanOf(item);
@@ -439,6 +484,21 @@ export function InboxMenu({
                       )}
                       <PlanDecisionForm onDecide={(body) => decidePlan(item, plan.taskId, body)} busy={busy === item.id} error={failed?.id === item.id ? failed.message : null} />
                     </div>
+                  )}
+                  {doubt && item.question && (
+                    <div className="inbox-doubt">
+                      {/* O texto da dúvida escrita vem inteiro (a linha do item mostra só o começo); a por opções traz as perguntas dentro do `DoubtAnswer`. O texto é do funcionário, puro. */}
+                      {doubt.source === 'text' && doubt.text && <p className="inbox-doubt-text">{doubt.text}</p>}
+                      <DoubtAnswer
+                        key={doubt.id}
+                        iconic
+                        question={doubt}
+                        target={{ projectId: item.projectId, taskId: item.question.taskId, onAnswered: doubtAnswered }}
+                      />
+                    </div>
+                  )}
+                  {permRequest && (
+                    <PermissionDecide onDecide={(allow) => decidePermission(item, permRequest, allow)} busy={busy === item.id} error={failed?.id === item.id ? failed.message : null} />
                   )}
                   {noCode && (
                     <>
