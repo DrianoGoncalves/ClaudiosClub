@@ -143,3 +143,27 @@ describe('aviso de parada do motor', () => {
     expect(capText(claude)).toContain('O Claude terminou o turno com erro');
   });
 });
+
+describe('Codex desligado com a conversa dele numa ficha que agora é do Claude', () => {
+  it('a recusa fala desta conversa (abriu no Codex) e do que fazer; numa ficha do Codex segue o aviso de antes', async () => {
+    const on = service();
+    const off = service({ codexEnabled: async () => false });
+    const claude = (await on.hire('proj-id', { ...base, name: 'Ficha Claude Codex Off', model: 'sonnet' }, true))!.profile;
+    const sid = await registerSession('codex', claude.id);
+    const err = await off.chatSpawn('proj-id', sid, claude.id).catch((e: unknown) => e);
+    expect((err as Error).message).toBe(
+      'Esta conversa abriu no Codex, que está desligado nas configurações. A ficha agora usa o Claude: abra uma conversa nova (ela sai no Claude) ou ligue "Usar o Codex (GPT)".',
+    );
+    const codex = (await on.hire('proj-id', { ...base, name: 'Ficha Codex Codex Off', engine: 'codex', model: 'gpt-6-sol' }, true))!.profile;
+    const sidCodex = await registerSession('codex', codex.id);
+    const errCodex = await off.chatSpawn('proj-id', sidCodex, codex.id).catch((e: unknown) => e);
+    expect((errCodex as Error).message).toBe(
+      'O Codex está desligado nas configurações: ligue "Usar o Codex (GPT)" para abrir conversas de quem roda no Codex (ou troque o motor da ficha para o Claude).',
+    );
+  });
+
+  it('codexBlocked: o motivo com o Codex desligado, null com ele ligado', async () => {
+    expect(await service({ codexEnabled: async () => false }).codexBlocked()).toContain('desligado nas configurações');
+    expect(await service().codexBlocked()).toBeNull();
+  });
+});

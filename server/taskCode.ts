@@ -120,19 +120,22 @@ export async function readCode(projectPath: string, place: CodePlace, upTo?: str
   return { where: 'worktree', path: place.path, branch: place.branch, base, files, commits, uncommitted, ...clip(diff), test, canMerge: !whyNot, whyNot };
 }
 
+/** O que a mescla devolve. `ci`: os testes não rodaram na máquina, ficaram para o CI do GitHub (o motivo, ver `testScope`). */
+export type MergeResult = { sha: string; base: string; branch: string; tests: TestRun | null; ci?: string };
+
 /**
  * Mescla a worktree no branch atual do projeto, até `upTo` (o commit da entrega, que tem de ser desta worktree: ancestral do HEAD dela). Sem ele, ou com um que não vale, RECUSA
  * (`CodeError` com `code: 'no-delivery'`): mesclar sem saber até onde levaria o branch inteiro, com o que a tarefa seguinte já começou. Só `wholeBranch` (a mescla do dono da pasta de
  * trabalho inteira, sem tarefa: ver a rota de chat) mescla tudo, e aí o que não foi commitado na worktree é commitado antes (com a mensagem dada). Sem testes, só com `skipTests`
  * (confirmado no Claudio’s Club). `testTimeoutMs`: o tempo-limite dos testes da mescla (padrão `TEST_TIMEOUT_MS`; os testes trocam). Testes cortados no tempo-limite não são falha:
- * `CodeError` com `code: 'tests-timeout'`.
+ * `CodeError` com `code: 'tests-timeout'`. Testes grandes demais para a máquina, com CI do GitHub no projeto (`testScope`): mescla sem rodá-los, e `ci` diz o motivo.
  */
 export async function mergeCode(
   projectPath: string,
   place: CodePlace,
   title: string,
   opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number } = {},
-): Promise<{ sha: string; base: string; branch: string; tests: TestRun | null }> {
+): Promise<MergeResult> {
   if (place.where !== 'worktree' || !place.branch) throw new CodeError('só dá para mesclar o trabalho de uma worktree');
   if (place.card) return mergeCard(projectPath, place, title, opts);
   const end = await validEnd(place, opts.upTo);
@@ -152,9 +155,11 @@ export async function mergeCode(
   }
   // Mescla em andamento no principal (a do dono, na mão): `git merge` recusa, e o `--abort` que segue a uma falha desfaria o trabalho dele.
   if (await mergeInProgress(projectPath)) throw new CodeError(MERGING_MESSAGE, 'main-dirty');
-  // Os testes ligados ao que a mescla traz (ver `scopedTestCommand`); a suíte inteira fica no CI do PR.
-  const test = code.test ? await scopedTestCommand(projectPath, code.files.map((f) => f.path)) : null;
-  if (!test && !opts.skipTests) throw new CodeError('não achei testes neste projeto (npm test, composer test ou phpunit)', 'no-tests');
+  // Os testes ligados ao que a mescla traz (ver `testScope`); a suíte inteira fica no CI do PR. Grande demais para a máquina, com CI: nada roda aqui (`ci`).
+  const scope = code.test ? await testScope(projectPath, code.files.map((f) => f.path)) : { command: null };
+  const ci = 'ci' in scope ? scope.ci : undefined;
+  const test = 'command' in scope ? scope.command : null;
+  if (!test && !ci && !opts.skipTests) throw new CodeError('não achei testes neste projeto (npm test, composer test ou phpunit)', 'no-tests');
 
   if (code.uncommitted && !end) {
     await git(place.path, ['add', '-A', '--', '.', ...NOT_MYCO]);
@@ -197,7 +202,7 @@ export async function mergeCode(
   });
   const sha = (await git(projectPath, ['rev-parse', '--short', 'HEAD'])).trim();
   await rememberSuite(projectPath, tests, 'HEAD', code.test);
-  return { sha, base: code.base, branch: place.branch, tests };
+  return { sha, base: code.base, branch: place.branch, tests, ...(ci && { ci }) };
 }
 
 /**
@@ -353,7 +358,7 @@ async function mergeCard(
   place: CodePlace,
   title: string,
   opts: { skipTests?: boolean; upTo?: string | null; testTimeoutMs?: number },
-): Promise<{ sha: string; base: string; branch: string; tests: TestRun | null }> {
+): Promise<MergeResult> {
   const branch = place.branch!;
   const end = await validEnd(place, opts.upTo);
   if (!end)
@@ -378,6 +383,7 @@ async function mergeCard(
   }
 
   let tests: TestRun | null = null;
+  let ci: string | undefined;
   for (let round = 0; round < CARD_MERGE_ROUNDS; round++) {
     const mainHead = await parse(projectPath, 'HEAD');
     // Barato e antes dos testes: o que o card muda desde onde saiu, e o dono deixou sujo no principal.
@@ -400,11 +406,13 @@ async function mergeCard(
     }
 
     if (test) {
-      // O que o ff leva ao principal, já com ele dentro do card: os testes ligados a isso (ver `scopedTestCommand`); a suíte inteira fica no CI do PR.
+      // O que o ff leva ao principal, já com ele dentro do card: os testes ligados a isso (ver `testScope`); a suíte inteira fica no CI do PR. Grande demais para a máquina, com CI: nada roda aqui.
       const brought = (await git(place.path, ['diff', '--name-only', '-z', mainHead, 'HEAD']).catch(() => '')).split('\0').filter(Boolean);
+      const scope = await testScope(place.path, brought);
+      ci = 'ci' in scope ? scope.ci : undefined;
       // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
-      tests = await runTests(place.path, (await scopedTestCommand(place.path, brought)) ?? test, opts.testTimeoutMs, 'npm test');
-      if (!tests.ok) {
+      tests = 'ci' in scope ? null : await runTests(place.path, scope.command ?? test, opts.testTimeoutMs, 'npm test');
+      if (tests && !tests.ok) {
         if (tests.timedOut) throw new CodeError(`os testes passaram do tempo-limite de ${formatLimit(tests.limitMs ?? TEST_TIMEOUT_MS)} no worktree do card: nada foi mesclado (não é falha de teste: confira se a máquina está cheia e tente de novo)`, 'tests-timeout', tests);
         throw new CodeError('os testes falharam no worktree do card com o principal dentro: nada foi mesclado', 'tests-failed', tests);
       }
@@ -425,7 +433,7 @@ async function mergeCard(
     const inMain = await git(projectPath, ['merge-base', '--is-ancestor', tip, mainHead]).then(() => true, () => false);
     if (inMain) {
       await rememberSuite(projectPath, tests, tip, test);
-      return { sha: (await git(projectPath, ['rev-parse', '--short', mainHead])).trim(), base, branch, tests };
+      return { sha: (await git(projectPath, ['rev-parse', '--short', mainHead])).trim(), base, branch, tests, ...(ci && { ci }) };
     }
     const tree = await parse(place.path, `${tip}^{tree}`);
     let joined: string;
@@ -443,7 +451,7 @@ async function mergeCard(
     }
     // A árvore do commit de junção é a da ponta do card (a que os testes viram).
     await rememberSuite(projectPath, tests, joined, test);
-    return { sha: (await git(projectPath, ['rev-parse', '--short', 'HEAD'])).trim(), base, branch, tests };
+    return { sha: (await git(projectPath, ['rev-parse', '--short', 'HEAD'])).trim(), base, branch, tests, ...(ci && { ci }) };
   }
   throw new CodeError('o principal andou durante os testes várias vezes seguidas: a junção tenta de novo');
 }
@@ -479,28 +487,100 @@ const SAFE_TEST_ARG = /^[\w@./-]+$/;
 /** Teto da linha de comando dos testes relacionados (o cmd do Windows aceita ~8 mil caracteres): passou disso, a suíte do projeto. */
 export const RELATED_MAX_CHARS = 6_000;
 
+/** Teto de testes diretos que a entrega e a mescla rodam na máquina (ver `testScope`): acima disso, com CI do GitHub no projeto, ficam para o CI. */
+export const DIRECT_TESTS_MAX = 15;
+
 /**
- * O comando de testes da entrega e da mescla. Com vitest e a lista dos arquivos mudados, só os testes ligados a eles (`vitest related`), com no máximo 2 processos de teste:
+ * O que a entrega e a mescla testam na máquina: `{ command }` (o de `scopedTestCommand`) ou `{ ci }` (o motivo: nada roda localmente, fica para o CI do GitHub). Fica para o CI só
+ * se o projeto tem `.github/workflows/*.yml|yaml` e o comando seria `vitest run` com mais de `DIRECT_TESTS_MAX` testes ou a suíte inteira por configuração mudada, lista longa
+ * demais ou teste com nome fora do padrão. O `vitest related` (sem teste direto) segue sem teto. Sem CI, ou com `MYCO_FULL_TESTS=1`: o comando de sempre (SPEC "Desempenho" 9).
+ */
+export async function testScope(dir: string, files: readonly string[] | null | undefined): Promise<{ command: string | null } | { ci: string }> {
+  const r = await scopedTests(dir, files);
+  if (r.big && (await hasGithubCi(dir))) return { ci: r.big };
+  return { command: r.command };
+}
+
+/** O projeto tem CI do GitHub (algum `.github/workflows/*.yml` ou `*.yaml`)? */
+async function hasGithubCi(dir: string): Promise<boolean> {
+  const names = await fs.readdir(path.join(dir, '.github', 'workflows')).catch(() => [] as string[]);
+  return names.some((n) => /\.ya?ml$/i.test(n));
+}
+
+/**
+ * O comando de testes da entrega e da mescla. Com vitest e a lista dos arquivos mudados, só os testes diretos deles (os `*.test.ts` da própria lista e os de `tests/`
+ * que citam o nome de algum arquivo mudado; nenhum achado: `vitest related`), com no máximo 2 processos de teste:
  * a suíte inteira levava de 10 a 30 min nesta máquina (HDD, 4 núcleos, 8 GB) e roda em 3 min no CI do PR, que segue com ela (assim como o botão "rodar testes" do cartão).
  * Sem vitest, sem lista, com nome estranho ou lista grande demais: o comando de testes do projeto, como antes. `MYCO_FULL_TESTS=1` força a suíte inteira (SPEC "Desempenho" 9).
+ * A entrega e a mescla usam `testScope`, que põe o teto de testes diretos e manda ao CI o que é grande demais.
  */
 export async function scopedTestCommand(dir: string, files: readonly string[] | null | undefined): Promise<string | null> {
+  return (await scopedTests(dir, files)).command;
+}
+
+/** `scopedTestCommand` com `big`: o motivo, quando o comando é grande demais para a máquina (mais de `DIRECT_TESTS_MAX` testes diretos, ou a suíte inteira por configuração/lista/nome). */
+async function scopedTests(dir: string, files: readonly string[] | null | undefined): Promise<{ command: string | null; big?: string }> {
   const full = await detectTest(dir);
-  if (full !== 'npm test' || !files?.length || process.env.MYCO_FULL_TESTS === '1') return full;
+  if (full !== 'npm test' || !files?.length || process.env.MYCO_FULL_TESTS === '1') return { command: full };
+  const suite = (why: string) => ({ command: full, big: `mudança que pede a suíte inteira (${why}): a suíte fica para o CI do GitHub` });
   const pkg = await readJson(path.join(dir, 'package.json'));
   const deps = { ...(pkg?.dependencies as Record<string, unknown> | undefined), ...(pkg?.devDependencies as Record<string, unknown> | undefined) };
-  if (!deps.vitest) return full;
+  if (!deps.vitest) return { command: full };
   const rel = [...new Set(files.map((f) => f.replaceAll('\\', '/')))];
-  if (!rel.every((f) => SAFE_TEST_ARG.test(f) && !f.startsWith('-') && !f.split('/').includes('..'))) return full;
+  if (!rel.every((f) => SAFE_TEST_ARG.test(f) && !f.startsWith('-') && !f.split('/').includes('..'))) return { command: full };
   // Mudança na configuração (dependências, tsconfig, config do vitest/vite, .env) mexe em todos os testes: a suíte inteira.
-  if (rel.some((f) => TEST_CONFIG_FILE.test(f))) return full;
-  // O `related` só acha teste pelo grafo de imports do código: sem nenhum arquivo de código que exista aqui (só docs/CSS, só remoções, caminho de outro pacote do
-  // monorepo), ele passaria sem rodar nada. Aí, a suíte inteira.
+  if (rel.some((f) => TEST_CONFIG_FILE.test(f))) return suite('configuração mudada');
+  // Com código na lista, mas nenhum existente (só remoções, caminho de outro pacote do monorepo), nada se liga a ele: a suíte inteira. Sem código nenhum na lista (só docs/CSS/html), o que liga aos arquivos é um teste de `tests/` que cita o nome deles
+  // (ex.: o CSS que o teste da tela lê): roda esses. Nenhum citando: o `related` (passa sem rodar nada), e não a suíte.
   const code = rel.filter((f) => CODE_FILE.test(f));
-  const present = await Promise.all(code.map((f) => fs.access(path.join(dir, f)).then(() => true, () => false)));
-  if (!present.some(Boolean)) return full;
-  const command = `npx vitest related ${rel.join(' ')} --run --passWithNoTests --maxWorkers=2`;
-  return command.length > RELATED_MAX_CHARS ? full : command;
+  let tests: string[];
+  if (code.length) {
+    const present = await Promise.all(code.map((f) => fs.access(path.join(dir, f)).then(() => true, () => false)));
+    if (!present.some(Boolean)) return { command: full };
+    // Só os testes diretos: os da própria lista (existentes) e os de `tests/` que citam o nome de algum arquivo mudado. O `related` de um arquivo do núcleo
+    // puxava quase a suíte inteira (25+ min nesta máquina), estourava o tempo-limite e travava a fila. Nenhum teste direto: o `related`, para não ficar sem rodar nada.
+    const listed = rel.filter((f) => f.endsWith('.test.ts'));
+    const listedPresent = await Promise.all(listed.map((f) => fs.access(path.join(dir, f)).then(() => true, () => false)));
+    const cited = await testsCiting(dir, rel);
+    if (!cited) return suite('teste com nome fora do padrão');
+    tests = [...new Set([...listed.filter((_, i) => listedPresent[i]), ...cited])].sort();
+  } else {
+    const cited = await testsCiting(dir, rel);
+    if (!cited) return suite('teste com nome fora do padrão');
+    tests = cited;
+  }
+  const command = tests.length
+    ? `npx vitest run ${tests.join(' ')} --passWithNoTests --maxWorkers=2`
+    : `npx vitest related ${rel.join(' ')} --run --passWithNoTests --maxWorkers=2`;
+  if (tests.length > DIRECT_TESTS_MAX) return { command: command.length > RELATED_MAX_CHARS ? full : command, big: `${tests.length} testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: ficam para o CI do GitHub` };
+  return command.length > RELATED_MAX_CHARS ? suite('lista longa demais para a linha de comando') : { command };
+}
+
+/**
+ * Os testes de `tests/` (o `include` do vitest.config: `*.test.ts`) que citam o nome-base de algum arquivo de `rel` ou, num arquivo de código, o importam sem a extensão
+ * (`from '../server/tasks'`). Leitura que falha é ignorada. Devolve null se algum deles tem nome que não vai na linha de comando: aí a suíte inteira, em vez de deixar
+ * um teste de fora em silêncio.
+ */
+async function testsCiting(dir: string, rel: readonly string[]): Promise<string[] | null> {
+  const names = [...new Set(rel.map((f) => path.posix.basename(f)))];
+  const imports = rel
+    .filter((f) => CODE_FILE.test(f))
+    .map((f) => new RegExp(`(^|/)${f.replace(CODE_FILE, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\.[cm]?[jt]sx?)?['"]`));
+  const cites = (text: string) => names.some((n) => text.includes(n)) || imports.some((re) => re.test(text));
+  const found: string[] = [];
+  const walk = async (sub: string): Promise<void> => {
+    const entries = await fs.readdir(path.join(dir, sub), { withFileTypes: true }).catch(() => []);
+    for (const e of entries) {
+      const rp = `${sub}/${e.name}`;
+      if (e.isDirectory()) await walk(rp);
+      else if (e.name.endsWith('.test.ts')) {
+        const text = await fs.readFile(path.join(dir, rp), 'utf8').catch(() => null);
+        if (text !== null && cites(text)) found.push(rp);
+      }
+    }
+  };
+  await walk('tests');
+  return found.every((f) => SAFE_TEST_ARG.test(f)) ? found.sort() : null;
 }
 
 const TEST_CONFIG_FILE = /(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|tsconfig[^/]*\.json|(vite|vitest)\.config\.[cm]?[jt]s|\.env[^/]*)$/;
