@@ -6,7 +6,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ensureCardWorktree } from '../server/cardWorktree';
 import { FLAKY_MAX, readFlaky, recordFlaky } from '../server/flakyTests';
 import { ensureWorktree } from '../server/staff/worktree';
-import { CodeError, mergeCode, runMergeTests, type CodePlace, type TestExec } from '../server/taskCode';
+import { isAlive } from '../server/chat/registry';
+import { CodeError, mergeCode, runMergeTests, singleVitestRun, type CodePlace, type TestExec } from '../server/taskCode';
 import { ISOLATED_MAX, retryFailedOnce } from '../server/testFailures';
 import type { TestRun } from '../shared/model';
 import { removeTemp } from './support/tmp';
@@ -153,6 +154,55 @@ describe('runMergeTests: a repetição na mesma vez da fila', () => {
     const b = fakeExec(() => red());
     expect(await runMergeTests(dir, 'npm test', { exec: b.exec, retry: false })).toMatchObject({ flaky: [], retried: false, run: { ok: false } });
     expect(b.calls).toHaveLength(1);
+  });
+});
+
+describe('runMergeTests com o exec de verdade: a folga pós-resumo vale só para UMA chamada do vitest (como o `runTests`)', () => {
+  const GREEN = ['" Test Files  3 passed (3)"', '"      Tests  40 passed (40)"', '"   Start at  10:00:00"', '"   Duration  1.5s"'].join(' ');
+  const node = `"${process.execPath}"`;
+  const bin = process.platform === 'win32' ? 'node_modules\\.bin\\vitest.cmd' : './node_modules/.bin/vitest';
+  let dir: string;
+  beforeAll(async () => {
+    dir = path.join(root, 'grace');
+    await fs.mkdir(path.join(dir, 'node_modules', '.bin'), { recursive: true });
+    // Um "vitest" que imprime o resumo verde (o que vem em argv) e fica vivo, como o vitest com handle aberto; o `.cmd` e o script de Unix chamam o mesmo arquivo.
+    await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'vitest.js'), "console.log(process.pid); for (const l of process.argv.slice(2)) console.log(l); setInterval(() => {}, 1000);\n");
+    await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'vitest.cmd'), '@node "%~dp0vitest.js" %*\r\n');
+    await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'vitest'), '#!/bin/sh\nexec node "$(dirname "$0")/vitest.js" "$@"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(dir, 'resumo-ok.js'), 'for (const l of process.argv.slice(2)) console.log(l);\n');
+    await fs.writeFile(path.join(dir, 'silencio.js'), "require('fs').writeFileSync('silencio.pid', String(process.pid)); setInterval(() => {}, 1000);\n");
+  });
+
+  it('uma chamada do vitest que imprime o resumo verde e não sai: encerrada pela folga e vale pelo resumo (ok)', async () => {
+    const out = await runMergeTests(dir, `${bin} run ${GREEN}`, { timeoutMs: 60_000, graceMs: 500, retry: false });
+    expect(out.run).toMatchObject({ ok: true, endedAfterSummary: true, files: 3, counts: { passed: 40, failed: 0, total: 40 } });
+    expect(out.run.timedOut).toBeUndefined();
+  }, 60_000);
+
+  it('comando encadeado (`vitest … && outra etapa`): sem folga. O resumo verde não vale, e a 2ª etapa viva é cortada no limite como tempo esgotado, nunca como ok', async () => {
+    const pidFile = path.join(dir, 'silencio.pid');
+    await fs.rm(pidFile, { force: true });
+    const out = await runMergeTests(dir, `${node} resumo-ok.js ${GREEN} && ${node} silencio.js`, { timeoutMs: 4000, graceMs: 500, retry: false });
+    expect(out.run).toMatchObject({ ok: false, timedOut: true, limitMs: 4000 });
+    expect(out.run.endedAfterSummary).toBeUndefined();
+    const pid = Number(await fs.readFile(pidFile, 'utf8'));
+    try {
+      for (let i = 0; i < 50 && isAlive(pid); i++) await new Promise((r) => setTimeout(r, 100));
+      expect(isAlive(pid), 'o corte no limite devia ter levado a 2ª etapa').toBe(false);
+    } finally {
+      if (isAlive(pid)) process.kill(pid, 'SIGKILL');
+    }
+  }, 60_000);
+
+  it('`npm test` com `posttest` no package.json: sem folga (o npm roda a etapa depois do vitest)', async () => {
+    const d = path.join(root, 'grace-posttest');
+    await fs.mkdir(d, { recursive: true });
+    await fs.writeFile(path.join(d, 'package.json'), JSON.stringify({ scripts: { test: 'vitest run', posttest: 'node x.js' } }));
+    expect(await singleVitestRun(d, 'npm test')).toBe(false);
+    await fs.writeFile(path.join(d, 'package.json'), JSON.stringify({ scripts: { test: 'vitest run' } }));
+    expect(await singleVitestRun(d, 'npm test')).toBe(true);
+    expect(await singleVitestRun(d, 'npx vitest related src.ts --run --passWithNoTests --maxWorkers=2')).toBe(true);
+    expect(await singleVitestRun(d, 'npx vitest run && npx tsc --noEmit')).toBe(false);
   });
 });
 

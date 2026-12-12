@@ -76,7 +76,7 @@ const open = () => {
 };
 const buttons = (tree: unknown) => tag(tree, 'button').map((b) => ({ label: textOf(b).trim(), type: b.props.type as string, disabled: !!b.props.disabled, props: b.props }));
 /** Toca no botão primário do estado fechado (o último da linha). */
-const openDraft = (view: () => unknown) => buttons(view()).find((b) => b.label === 'Revisar e criar card')!.props.onClick();
+const openDraft = (view: () => unknown) => buttons(view()).find((b) => b.label === 'Aceitar')!.props.onClick();
 const labels = (tree: unknown) => buttons(tree).map((b) => b.label);
 const stubFetch = (answer: () => Promise<Response>) => {
   const fetch = vi.fn(answer);
@@ -88,10 +88,10 @@ const created = () => Promise.resolve(new Response(JSON.stringify({ task: { id: 
 const submitEvent = () => ({ preventDefault: vi.fn() });
 
 describe('criar card, clique a clique', () => {
-  it('fechado: "Descartar" e, por último, a primária "Revisar e criar card"; clicar no primeiro abre o rascunho e NÃO envia nada', () => {
+  it('fechado: "Descartar" e, por último, a primária "Aceitar"; clicar no primeiro abre o rascunho e NÃO envia nada', () => {
     const fetch = stubFetch(created);
     const { view } = open();
-    expect(labels(view())).toEqual(['Descartar', 'Revisar e criar card']);
+    expect(labels(view())).toEqual(['Descartar', 'Aceitar']);
     expect(tag(view(), 'form')).toHaveLength(0);
     openDraft(view);
     expect(fetch).not.toHaveBeenCalled();
@@ -119,7 +119,7 @@ describe('criar card, clique a clique', () => {
     const { view } = open();
     openDraft(view);
     buttons(view()).find((b) => b.label === 'Voltar')!.props.onClick();
-    expect(labels(view())).toEqual(['Descartar', 'Revisar e criar card']);
+    expect(labels(view())).toEqual(['Descartar', 'Aceitar']);
     expect(fetch).not.toHaveBeenCalled();
   });
 

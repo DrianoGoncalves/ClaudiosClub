@@ -186,7 +186,7 @@ export function parseContestAnswer(text: string, ids: string[]): { decisions: Ma
   return { decisions, missing: ids.filter((id) => !decisions.has(id)) };
 }
 
-/** Os ids que algum revisor já MANTEVE numa contestação (de qualquer reprovação do card): contestar de novo, sem editar, um item desses é o segundo impasse. */
+/** Os ids que o revisor já MANTEVE numa contestação das reprovações dadas (`holdContest` passa só a atual: o id Rn é estável entre rodadas, e o mantido numa reprovação antiga não vale na nova): contestar de novo, sem editar, um item desses é o segundo impasse. */
 export function keptContestIds(rejections: Rejection[] | undefined): Set<string> {
   return new Set((rejections ?? []).flatMap((r) => (r.contested?.items ?? []).filter((i) => i.decision === 'keep').map((i) => i.id)));
 }

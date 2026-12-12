@@ -264,14 +264,16 @@ export async function isolateFailures(dir: string, run: TestRun, delivered: stri
  * O comando que roda de novo só os arquivos que falharam em `run` (a repetição e a conferência com o principal da mescla, ver `runMergeTests`), ou null sem prova de que dá: a saída do vitest deu a
  * lista (até `ISOLATED_MAX` arquivos, todos ainda no disco, sem mais falhas do que a lista conta) e o comando de testes é vitest (`npm test` simples ou `vitest related`).
  */
-export async function rerunPlan(dir: string, run: TestRun): Promise<{ command: string; files: string[] } | null> {
+export async function rerunPlan(dir: string, run: TestRun, o: { themed?: boolean } = {}): Promise<{ command: string; files: string[] } | null> {
   const failed = run.failedFiles;
   if (run.ok || run.timedOut || run.aborted || run.spawnFailed || !failed?.length || failed.length > ISOLATED_MAX) return null;
   // Mais falhas do que a lista conta (erro fora de teste, saída cortada): a repetição dos arquivos não cobre o que falhou.
   if (!run.counts || run.counts.failed > failed.reduce((n, f) => n + f.failed, 0)) return null;
   for (const f of failed) if (!(await isFile(path.join(dir, f.file)))) return null;
   const files = failed.map((f) => f.file).join(' ');
-  const command = run.command === 'npm test' ? ((await plainVitest(dir, run.command)) ? `npm test -- ${files}` : null) : /^npx vitest related /.test(run.command) ? `npx vitest run ${files} --maxWorkers=2` : null;
+  // `vitest run <arquivos do tema>` (a redução da mescla, ver `testScope`) só entra na conferência com o principal: a repetição dela segue como era.
+  const themed = !!o.themed && /^npx vitest run /.test(run.command);
+  const command = run.command === 'npm test' ? ((await plainVitest(dir, run.command)) ? `npm test -- ${files}` : null) : themed || /^npx vitest related /.test(run.command) ? `npx vitest run ${files} --maxWorkers=2` : null;
   // Nunca a suíte inteira (com ao menos um arquivo no comando ela não é; se for, o reconhecedor mudou).
   return command && !isFullSuiteCommand(command) ? { command, files: failed.map((f) => f.file) } : null;
 }

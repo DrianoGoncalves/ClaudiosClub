@@ -145,10 +145,11 @@ describe('1. prova indisponível por causa passageira: "aguardando provas"', () 
     // Passadas horas não é "ninguém revisou" (ação do dono): o Club repete as provas sozinho.
     expect(stuckState(t, Date.now() + 3 * HOUR)).toMatchObject({ selfHeals: true, humanAction: null, reason: expect.stringContaining('aguardando as provas da entrega') });
 
-    // Antes de vencer a próxima tentativa, o tick não pede a revisão da "entrega perdida" nem refaz as provas.
+    // A espera na fila não tem atraso (t-d90edd): o tick põe a prova de volta na fila já, e enquanto ela segue sem a vez o pedido não sai e não conta tentativa.
+    proof(hung('queue'));
     await c.tick(new Date());
     expect(c.reviews()).toEqual([]);
-    expect((await c.get(t.id)).proofWait).toBeDefined();
+    expect((await c.get(t.id)).proofWait).toMatchObject({ kind: 'queue', tries: 0 });
 
     // A fila andou: o tick refaz as provas, e com elas rodadas o pedido de revisão sai (e o aviso ao gestor).
     proof(ranOk());
@@ -226,6 +227,37 @@ describe('1. prova indisponível por causa passageira: "aguardando provas"', () 
     expect(c.reviews()).toEqual([]);
     expect(c.sentTo).toEqual([]); // não voltou ao responsável: o limite existe para o laço acabar
   }, 90_000);
+
+  it('com mais provas vencidas que as vagas de repetição (2), a mais antiga roda primeiro, mesmo sendo a última do quadro (sem fome)', async () => {
+    const c = await club('fome');
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      proof(hung('queue'));
+      const t = (await c.svc.create('p', { title: `Tarefa ${i}`, description: 'Pedido', acceptance: 'O X funciona.', staffId: 'ana-1', reviewerId: 'rui-1' }, 'gio-1'))!;
+      await c.svc.start('p', t.id);
+      const session = `s-${c.sent.length}`;
+      await c.patch(t.id, { changedFiles: ['src/feature.ts'] });
+      await c.svc.onTurnDone(session);
+      ids.push(t.id);
+    }
+    const [x, y, z] = ids as [string, string, string]; // z: a mais antiga, por último no quadro
+    expect((await c.svc.list('p'))!.at(-1)!.id).toBe(z);
+    const setNextAt = async (id: string, nextAt: string) => {
+      const w = (await c.get(id)).proofWait!;
+      await c.patch(id, { proofWait: { ...w, retry: { ...w.retry, nextAt } } });
+    };
+    await setNextAt(x, new Date(Date.now() - 60_000).toISOString());
+    await setNextAt(y, new Date(Date.now() - 2 * 60_000).toISOString());
+    await setNextAt(z, new Date(Date.now() - 24 * HOUR).toISOString());
+
+    // Duas vagas: as provas de z e de y rodam (a mais antiga e a seguinte); x, a mais nova, espera a próxima rodada.
+    proof(ranOk());
+    proof(ranOk());
+    await c.tick(later(HOUR));
+    expect((await c.get(z)).proofWait).toBeUndefined();
+    expect((await c.get(y)).proofWait).toBeUndefined();
+    expect((await c.get(x)).proofWait).toBeDefined();
+  }, 60_000);
 });
 
 describe('2. aprovação com as provas pendentes: 409 com o motivo', () => {
