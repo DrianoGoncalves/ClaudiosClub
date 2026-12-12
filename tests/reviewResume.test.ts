@@ -27,7 +27,13 @@ const people: Record<string, StaffProfile> = {
 async function board(dirName: string, opts: { runTests?: (cwd: string, command: string) => Promise<TestRun>; withTests?: boolean } = {}) {
   const dir = path.join(root, dirName);
   await fs.mkdir(dir, { recursive: true });
-  if (opts.withTests) await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'vitest' } }));
+  if (opts.withTests) {
+    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'vitest' } }));
+    // As provas da entrega rodam só com arquivos alterados (o card daqui não tem `changedFiles`, a pasta não é git): sem um comando próprio elas saem "não se aplica" sem
+    // chamar o `runTests`, e o teste dos "testes rodando" vira corrida com o fim da entrega (ver deliveryProofs.ts, `testsPlan`). O comando sem `{files}` roda como está.
+    await fs.mkdir(path.join(dir, '.myco'), { recursive: true });
+    await fs.writeFile(path.join(dir, '.myco', 'proofs.json'), JSON.stringify({ tests: 'npm test', typecheck: false }));
+  }
   const file = path.join(dir, '.myco', 'tasks.json');
   const h = { sent: [] as Array<{ staffId: string; text: string; session: string }>, failSend: null as null | (() => Error), n: 0 };
   const svc = new TaskService({
@@ -254,16 +260,27 @@ describe('revisão automática perdida em reinício', () => {
   it('entrega com os testes ainda rodando não é entrega perdida: o tick espera e o pedido sai uma vez', async () => {
     let release!: (run: TestRun) => void;
     const running = new Promise<TestRun>((resolve) => (release = resolve));
-    const b = await board('r-testes', { withTests: true, runTests: () => running });
+    const runs: string[] = [];
+    const b = await board('r-testes', {
+      withTests: true,
+      runTests: (_cwd, command) => {
+        runs.push(command);
+        return running;
+      },
+    });
     const t = (await b.svc.create('p', { title: 'Tela', staffId: 'ana-1' }, 'gio-1', 'gio-s'))!; // pedida pela Giovana: ela é a revisora
     await b.svc.start('p', t.id);
-    const delivered = b.svc.onTurnDone((await b.get(t.id)).sessionId!);
-    // Já em revisão, dentro dos testes. Espera a condição (até 10 s), não um tempo fixo: com a suíte cheia 100 ms não bastavam e o card ainda estava em "doing".
-    for (let i = 0; i < 1000 && (await b.get(t.id)).status !== 'review'; i++) await new Promise((r) => setTimeout(r, 10));
+    let settled = false;
+    const delivered = b.svc.onTurnDone((await b.get(t.id)).sessionId!).finally(() => (settled = true));
+    // Dentro dos testes da entrega: espera o `runTests` ser chamado (até 10 s), não o card em "revisão" nem um tempo fixo. Só o card em revisão não bastava: com as
+    // provas "não se aplica" a entrega terminava sozinha e o pedido podia sair antes do tick (no CI, rápido, saía), sem que nada esperasse os testes.
+    for (let i = 0; i < 1000 && !runs.length; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(runs).toEqual(['npm test']);
     expect(await b.get(t.id)).toMatchObject({ status: 'review' });
     expect((await b.get(t.id)).review).toBeUndefined();
 
     await b.svc.tick(new Date());
+    expect(settled).toBe(false); // o tick rodou com os testes ainda rodando: é o caso que este teste prova
     expect(b.h.sent.filter((s) => s.staffId === 'gio-1')).toHaveLength(0);
 
     release({ command: 'npm test', ok: true, output: '', ms: 1, at: new Date().toISOString() });
