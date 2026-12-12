@@ -9,7 +9,7 @@
 // (o pior caso é rodar duas validações juntas, como era sem a fila).
 
 import { createHash } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { promises as fs, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 export const LOCK_FILE = 'heavy.lock';
@@ -138,7 +138,7 @@ export async function acquire({
   await fs.mkdir(dir, { recursive: true });
   const file = path.join(dir, LOCK_FILE);
   const started = now();
-  const me = { key, rank, since: arrivedAt ?? started, pid: waiterPid, label: String(label).slice(0, 120) };
+  const me = { key, owner, rank, since: arrivedAt ?? started, pid: waiterPid, label: String(label).slice(0, 120) }; // owner: a conversa (o relógio do turno a lê, ver waitingSince)
   let notified = null; // a chave de quem segura a vez que `onWait` já ouviu: avisa de novo só quando a trava muda de mãos
   // Com folga aleatória (as esperas não batem juntas na trava), sem passar do limite de espera.
   const pause = () => sleep(Math.max(10, Math.min(pollMs + Math.random() * pollMs * 0.5, maxWaitMs - (now() - started))), signal);
@@ -221,6 +221,33 @@ export async function release(dir, key) {
   const file = path.join(dir, LOCK_FILE);
   const lock = await readLock(file);
   if (lock?.rec?.key === key) await fs.unlink(file).catch(() => {});
+}
+
+/**
+ * Desde quando (ms) a conversa `session` espera a vez: a espera registrada em `espera/` (ver acquire) de quem tem essa conversa como `owner`
+ * (ou um subagent dela), com o processo do hook vivo. null = não espera. Para o relógio do turno (server/chat/turnCap.ts). Nunca lança.
+ */
+export function waitingSince(dir, session, { alive = pidAlive } = {}) {
+  if (!session) return null;
+  let names;
+  try {
+    names = readdirSync(path.join(dir, WAIT_DIR));
+  } catch {
+    return null;
+  }
+  let since = null;
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    try {
+      const rec = JSON.parse(readFileSync(path.join(dir, WAIT_DIR, name), 'utf8'));
+      const mine = rec?.owner === session || (typeof rec?.owner === 'string' && rec.owner.startsWith(`${session}:`));
+      if (!mine || !alive(rec.pid) || typeof rec.since !== 'number') continue;
+      since = since === null ? rec.since : Math.min(since, rec.since);
+    } catch {
+      // arquivo sumiu ou está sendo escrito: passa
+    }
+  }
+  return since;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
