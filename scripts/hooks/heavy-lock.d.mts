@@ -2,6 +2,9 @@
 
 export const LOCK_FILE: string;
 
+/** A prioridade na fila (menor pega antes): mescla 0, prova 1, terminal 2 (padrão). */
+export const RANK: Readonly<{ merge: 0; proof: 1; terminal: 2 }>;
+
 /** O que fica no arquivo da trava. */
 export interface HeavyHolder {
   /** A chamada que a pegou (quem pega solta com a mesma). */
@@ -30,6 +33,12 @@ export interface AcquireOptions {
   onWait?: (holder: HeavyHolder) => void;
   /** Quem pediu desistiu da vez: a espera acaba na hora com `acquired: false, aborted: true`, sem pegar a trava. */
   signal?: AbortSignal;
+  /** Prioridade na fila (menor pega antes; ver `RANK`). Padrão: o terminal (2). */
+  rank?: number;
+  /** Quando a espera começou (ms): empate de prioridade pela chegada; a volta de uma prova mantém a vez. Padrão: agora. */
+  arrivedAt?: number;
+  /** O processo que espera (morto = sai da fila). Padrão: o processo atual. */
+  waiterPid?: number;
   now?: () => number;
   alive?: (pid: number) => boolean;
 }
