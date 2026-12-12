@@ -3,6 +3,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { DeliveryProof, DeliveryProofs, ProofBaseline, ProofFailure, TestReduction, TestRun } from '../shared/model';
 import { linkDeps, unlinkAll } from './cardWorktree';
+import type { HolderInfo } from '../scripts/hooks/heavy-lock.mjs';
 import { HEAVY_RANK, HeavyAbortedError, type HeavyRunOpts, type HeavyWaitFn } from './heavyQueue';
 import { fileKey, putBaseline, readBaseline, suiteKey, tscKey, type BaselineEntry, type BaselineStore } from './proofBaseline';
 import { gitReason, hasWorktree, runGit, type GitRun } from './staff/worktree';
@@ -286,6 +287,8 @@ export interface ProofInput {
   arrivedAt?: number;
   /** O teto da espera desta chamada (ver `PROOF_INLINE_WAIT_MS`); sem ele, a espera não tem teto (a repetição em segundo plano). */
   waitMaxMs?: number;
+  /** Quem pede a prova (projeto, funcionário, card, título, tipo `prova`), para a fila mostrar. */
+  info?: HolderInfo;
   /** O projeto está no modo CI (ver server/ciMode.ts)? Então o tsc do projeto inteiro e os testes além do tema ficam para o CI do GitHub (ver `typecheckPlan` e `testScope`). */
   ci?: boolean;
   /** O projeto declarou que a suíte inteira roda no CI (ver `scopeConfigOf`): acima do teto, os testes se reduzem ao tema do card. Null/ausente = o `related` de sempre. */
@@ -379,7 +382,7 @@ export async function generateProofs(input: ProofInput, deps: ProofDeps): Promis
   const left = () => Math.max(0, budgetMs - spent.ms);
   const execute = async (cwd: string, command: string, timeoutMs: number, queueAs = command, onWait?: HeavyWaitFn): Promise<TestRun | Fault> => {
     if (left() <= 0) return { unavailable: `o orçamento das provas (${formatLimit(budgetMs)}) acabou antes de rodar`, transient: 'timeout' };
-    const ran = await exec(deps.run, cwd, command, timeoutMs, queueAs, onWait, { rank: HEAVY_RANK.proof, arrivedAt: input.arrivedAt, waitMaxMs: input.waitMaxMs, runBudgetMs: left() });
+    const ran = await exec(deps.run, cwd, command, timeoutMs, queueAs, onWait, { rank: HEAVY_RANK.proof, arrivedAt: input.arrivedAt, waitMaxMs: input.waitMaxMs, runBudgetMs: left(), info: input.info });
     if (!isFault(ran)) spent.ms += ran.ms;
     return ran;
   };

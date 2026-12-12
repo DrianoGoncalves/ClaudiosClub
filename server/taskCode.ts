@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { TaskCode, TaskCodeFile, TestReduction, TestRun } from '../shared/model';
 import { cleanEnv } from './auth';
+import type { HolderInfo } from '../scripts/hooks/heavy-lock.mjs';
 import { HEAVY_HELD_ENV, HEAVY_RANK, withHeavyLock, type HeavyRunOpts, type HeavyWaitFn } from './heavyQueue';
 import { recordSuite } from './proofBaseline';
 import { forgetRun, killRunTree, recordRun } from './testRuns';
@@ -166,7 +167,7 @@ export async function mergeCode(
   projectPath: string,
   place: CodePlace,
   title: string,
-  opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number; ci?: boolean; scope?: ScopeConfig | null } = {},
+  opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number; ci?: boolean; scope?: ScopeConfig | null; info?: HolderInfo } = {},
 ): Promise<MergeResult> {
   if (place.where !== 'worktree' || !place.branch) throw new CodeError('só dá para mesclar o trabalho de uma worktree');
   if (place.card) return mergeCard(projectPath, place, title, opts);
@@ -218,7 +219,7 @@ export async function mergeCode(
   let tests: TestRun | null = null;
   if (test) {
     // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
-    tests = await runTests(projectPath, test, opts.testTimeoutMs, 'npm test', undefined, undefined, undefined, MERGE_RUN);
+    tests = await runTests(projectPath, test, opts.testTimeoutMs, 'npm test', undefined, undefined, undefined, { ...MERGE_RUN, info: opts.info });
     console.log(`[mescla] ${place.branch}: testes em ${Math.round(tests.ms / 1000)} s de execução (a espera pela vez não entra)`);
     if (!tests.ok) {
       await git(projectPath, ['merge', '--abort']).catch(() => {});
@@ -417,7 +418,7 @@ async function mergeCard(
   projectPath: string,
   place: CodePlace,
   title: string,
-  opts: { skipTests?: boolean; upTo?: string | null; testTimeoutMs?: number; ci?: boolean; scope?: ScopeConfig | null },
+  opts: { skipTests?: boolean; upTo?: string | null; testTimeoutMs?: number; ci?: boolean; scope?: ScopeConfig | null; info?: HolderInfo },
 ): Promise<MergeResult> {
   const branch = place.branch!;
   const end = await validEnd(place, opts.upTo);
@@ -474,7 +475,7 @@ async function mergeCard(
       const scope = await testScope(place.path, brought, { scope: opts.scope });
       ci = 'ci' in scope ? scope.ci : undefined;
       // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
-      tests = 'ci' in scope ? null : await runTests(place.path, scope.command ?? test, opts.testTimeoutMs, 'npm test', undefined, undefined, undefined, MERGE_RUN);
+      tests = 'ci' in scope ? null : await runTests(place.path, scope.command ?? test, opts.testTimeoutMs, 'npm test', undefined, undefined, undefined, { ...MERGE_RUN, info: opts.info });
       if (tests) console.log(`[mescla] ${place.branch}: testes do card em ${Math.round(tests.ms / 1000)} s de execução (a espera pela vez não entra)`);
       if (tests && !('ci' in scope) && scope.reduced) tests = { ...tests, reduced: { ...scope.reduced, ran: tests.files ?? scope.reduced.ran } };
       if (tests && !tests.ok) {

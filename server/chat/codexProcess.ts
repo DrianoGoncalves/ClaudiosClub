@@ -403,6 +403,9 @@ export class CodexProcess extends ChatProcess {
     const env = {
       ...withoutMycoToken(cleanEnv()),
       MYCO_SESSION_ID: o.sessionId,
+      // Quem é a conversa para a fila de validação da máquina (ver process.ts).
+      ...(o.projectName && { MYCO_PROJECT: o.projectName }),
+      ...(o.staffId && { MYCO_STAFF_ID: o.staffId }),
       ...(o.mycoToken && { MYCO_TOKEN: o.mycoToken }),
       ...(o.mycoUrl && { MYCO_URL: o.mycoUrl }),
     };

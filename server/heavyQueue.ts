@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { RANK, acquire, currentHolder, isHeavyCommand, release } from '../scripts/hooks/heavy-lock.mjs';
+import type { HolderInfo } from '../scripts/hooks/heavy-lock.mjs';
 import { mycoHomeOf } from './mycoHome';
 
 // A fila de validação pesada por máquina, do lado do servidor: a suíte que o Claudio’s Club roda (runTests: testes da entrega, da
@@ -42,6 +43,8 @@ export interface HeavyRunOpts {
   waitMaxMs?: number;
   /** O tempo de execução: começa quando a vez chega (a espera não entra). Passou, o `runSignal` aborta o comando. */
   runBudgetMs?: number;
+  /** Quem pede e o quê (projeto, funcionário, card, título, tipo), para a fila mostrar; o que não for conhecido fica de fora. */
+  info?: HolderInfo;
 }
 
 const safely = (fn: () => void): void => {
@@ -104,6 +107,7 @@ export async function withHeavyLock<T>(
         leaseMs: o.leaseMs,
         rank: o.rank ?? HEAVY_RANK.terminal,
         arrivedAt: o.arrivedAt,
+        info: o.info,
         // Sem teto: quem espera segue esperando (só o `signal` ou o teto da chamada desistem). A trava órfã (prazo vencido ou dono morto) é tirada pelo `acquire`: é a rede de segurança.
         maxWaitMs: Infinity,
         signal: wait.signal,

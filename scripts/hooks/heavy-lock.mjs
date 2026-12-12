@@ -82,7 +82,7 @@ async function staleness(file, lock, now, alive) {
   return !(typeof expiresAt === 'number' && expiresAt > now) || !alive(pid);
 }
 
-const INFO_KINDS = new Set(['prova', 'revisão', 'mescla', 'terminal']);
+const INFO_KINDS = new Set(['prova', 'revisão', 'mescla', 'terminal', 'cartão']);
 
 /**
  * Quem pede e o quê, só o que se conhece (projeto, funcionário, card, título, tipo): o resto (comando, caminho, variável de ambiente) não entra no registro, que a fila mostra.

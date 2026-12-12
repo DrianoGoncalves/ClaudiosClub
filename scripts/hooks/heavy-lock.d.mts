@@ -15,7 +15,8 @@ export interface HolderInfo {
   staffId?: string;
   taskId?: string;
   title?: string;
-  kind?: 'prova' | 'revisão' | 'mescla' | 'terminal';
+  /** `cartão`: o botão "rodar testes" do card. */
+  kind?: 'prova' | 'revisão' | 'mescla' | 'terminal' | 'cartão';
 }
 
 /** O que fica no arquivo da trava. */

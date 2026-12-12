@@ -161,6 +161,8 @@ export interface ChatManagerOptions {
   tokens?: SessionTokens;
   /** A pasta do projeto (a raiz que o `files/read` abre), para o aviso de segredo achar o arquivo que um comando leu (ver `locateSecretFile`). Sem ele, o aviso fica sem arquivo nesse caso. */
   projectDirOf?: (projectId: string) => Promise<string | null>;
+  /** Nome de exibição do projeto: vai ao ambiente da conversa (MYCO_PROJECT) para a fila de validação da máquina mostrar quem a ocupa. */
+  projectNameOf?: (projectId: string) => Promise<string | null>;
   /** Processos abertos, gravados em disco para achar os órfãos depois de um reinício. */
   registry?: ChatRegistry;
   /** Testes trocam (pid vivo? / encerrar processo / nome e hora de criação do processo que tem o pid). */
@@ -1851,9 +1853,11 @@ export class ChatManager {
     const permissions = !codex && !spawn.consult ? await this.opts.projectPermissions?.(projectId) : undefined;
     const mode = argOf(spawn.args, '--permission-mode');
     const args = permissions && staffId && !spawn.readOnly && mode !== 'plan' ? withProjectAllows(spawn.args, permissions.allow) : spawn.args;
+    const projectName = (await this.opts.projectNameOf?.(projectId).catch(() => null)) ?? null;
     const base: Omit<ChatProcessOptions, 'args'> = {
       sessionId: spawn.sessionId,
       projectId,
+      projectName,
       staffId,
       cwd: spawn.cwd,
       model,

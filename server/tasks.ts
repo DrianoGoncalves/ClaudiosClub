@@ -49,6 +49,7 @@ import { BLOCKERS_FORMAT, CONTEST_FORMAT, REJECTIONS_MAX, REPLY_MAX, citedIds, c
 import type { CommitLeftovers, CommitLeftoversDone, DeliveryPhase, DeliveryProofs, FlowGates, FlowPolicy, QueueColumn, QueueDelivery, QueueReview, QueueWait, Rejection, ReviewBlocker, StaffQueue, TaskAutoMerge, TaskCommitLeft, TaskContest, TaskContestItem, TaskImpasse, TaskOwnerGate, TaskPlanAi, TaskPlanApproval, TaskProofWait } from '../shared/model';
 import { FlowPolicyInput, applyFlowInput, legacyPolicy, ownerGateOf, type FlowPolicies } from './flowPolicy';
 import { DEFAULT_TASK_LIMITS, isTaskBudgetReason, taskBudgetReason, type TaskBudgets, type TaskBudgetUsage } from './taskBudgets';
+import type { HolderInfo } from '../scripts/hooks/heavy-lock.mjs';
 import type { HeavyRunOpts, HeavyWaitFn } from './heavyQueue';
 import { appendRun, newRunId, readRuns, type RunOutcome, type RunTrigger, type TaskRunEvent } from './taskRuns';
 import { hashSkillFolders } from './skillLibrary';
@@ -421,6 +422,8 @@ const COLUMN_NAME: Record<TaskStatus, string> = { waiting: 'Aguardar', todo: 'A 
 export interface TaskServiceDeps {
   /** Pasta do projeto (null: projeto não encontrado). */
   projectPath: (projectId: string) => Promise<string | null>;
+  /** Nome de exibição do projeto (o apelido, ou o da pasta): a fila da máquina o mostra. Sem ele, o pedido vai sem projeto. */
+  projectName?: (projectId: string) => Promise<string | null>;
   /** Projetos onde procurar tarefas quando chega um aviso de uma conversa (aprovou, terminou…). */
   projectIds: () => Promise<string[]>;
   readProfile: (projectId: string, staffId: string) => Promise<StaffProfile | null>;
@@ -4275,8 +4278,14 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (!place) throw new TaskError('o projeto não é um repositório git');
     const command = await detectTest(dir);
     if (!command) throw new TaskError('não achei testes neste projeto (npm test, composer test ou phpunit)');
-    const tests = await runTests(place.path, command);
+    const tests = await runTests(place.path, command, undefined, command, undefined, undefined, undefined, { info: await this.queueInfo(projectId, task, 'cartão') });
     return this.change(projectId, taskId, (t) => ({ ...t, tests, updatedAt: new Date().toISOString() }));
+  }
+
+  /** Quem pede a validação na fila da máquina: projeto (nome de exibição), card, título, funcionário e o tipo. O que não se conhece fica de fora. */
+  private async queueInfo(projectId: string, task: Task, kind: 'prova' | 'cartão' | 'mescla'): Promise<HolderInfo> {
+    const project = await this.deps.projectName?.(projectId).catch(() => null);
+    return { project: project ?? undefined, taskId: task.id, title: task.title, staffId: task.staffId ?? undefined, kind };
   }
 
   /** Pede ao Codex uma segunda opinião sobre o diff da tarefa e guarda no cartão (só quando você pede). */
@@ -4440,7 +4449,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     try {
       // Na fila do projeto (ver `inProjectQueue`): o clique do dono também não mescla por cima de uma mescla automática, nem de um commit, em andamento.
       const scope = scopeConfigOf(await this.flowOf(projectId));
-      const m = await this.inProjectQueue(dir, () => mergeCode(dir, place, task.title, { skipTests, upTo: deliveredAt(task), ci, scope }));
+      const info = await this.queueInfo(projectId, task, 'mescla');
+      const m = await this.inProjectQueue(dir, () => mergeCode(dir, place, task.title, { skipTests, upTo: deliveredAt(task), ci, scope, info }));
       return await this.finishMerge(projectId, taskId, m, undefined, byOwner);
     } catch (err) {
       if (err instanceof CodeError && err.tests) await this.change(projectId, taskId, (t) => ({ ...t, tests: err.tests }));
@@ -6838,7 +6848,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (!marked?.autoMerge?.merging) return;
     // Os testes são obrigatórios e a mescla automática nunca os pula (sem `skipTests`): sem testes ou com teste vermelho, não entra.
     const scope = scopeConfigOf(await this.flowOf(projectId));
-    const result = await mergeCode(dir, place, task.title, { upTo: sha, ci: await this.deps.githubCi?.(projectId), scope }).then(
+    const info = await this.queueInfo(projectId, task, 'mescla');
+    const result = await mergeCode(dir, place, task.title, { upTo: sha, ci: await this.deps.githubCi?.(projectId), scope, info }).then(
       (merged) => ({ merged }),
       (err: unknown) => ({ err }),
     );
@@ -9058,9 +9069,10 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const base = this.deps.runTests ?? runTests;
       const run = (c: string, cmd: string, timeoutMs: number, queueAs: string, wait?: HeavyWaitFn, o?: HeavyRunOpts) => base(c, cmd, timeoutMs, queueAs, wait, undefined, undefined, o);
       const scope = scopeConfigOf(await this.flowOf(projectId));
+      const info = await this.queueInfo(projectId, task, 'prova');
       // A repetição (com `prior`) mantém a vez de quando a prova chegou e espera a vez sem teto (em segundo plano); a primeira, numa chamada que não pode ficar presa, tem teto.
       const { proofs, testRun } = await generateProofs(
-        { projectDir: dir, cwd, changed: task.changedFiles ?? [], baseSha: await proofBaseSha(dir, place, task.codeAt?.base), onWait, ci: await this.deps.githubCi?.(projectId), scope, arrivedAt: prior ? Date.parse(prior.since) : undefined, waitMaxMs: prior ? undefined : PROOF_INLINE_WAIT_MS },
+        { projectDir: dir, cwd, changed: task.changedFiles ?? [], baseSha: await proofBaseSha(dir, place, task.codeAt?.base), onWait, ci: await this.deps.githubCi?.(projectId), scope, arrivedAt: prior ? Date.parse(prior.since) : undefined, waitMaxMs: prior ? undefined : PROOF_INLINE_WAIT_MS, info },
         { run },
       );
       return { proofs, tests: testRun };

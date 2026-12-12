@@ -67,17 +67,28 @@ describe('fila de validação: quem pega a vaga livre', () => {
     const pending: Promise<unknown>[] = [acquire({ ...base, key: 'segura', rank: RANK.merge, arrivedAt: T0 })];
     pending.push(
       acquire({ ...base, key: 'terminal', rank: RANK.terminal, arrivedAt: T0 }).then((g) => {
-        if (g.acquired) terminalAt = (t - T0) / 60_000;
+        // `waitedMs` é o relógio simulado até a vez (a chamada começou em T0): não depende de quando este `then` roda.
+        if (g.acquired) terminalAt = g.waitedMs / 60_000;
       }),
     );
-    await sleep(30);
+    // Espera o registro de cada espera aparecer na fila (e a vaga mudar de mãos), em vez de contar com um tempo fixo.
+    const queued = (k: string) => fs.stat(path.join(dir, 'espera', `${createHash('sha256').update(k).digest('hex').slice(0, 32)}.json`)).then(() => true, () => false);
+    const until = async (ok: () => Promise<boolean>) => {
+      for (let i = 0; i < 5_000 && !(await ok()); i++) await sleep(2);
+    };
+    await until(() => queued('terminal'));
     for (let m = 1; m <= 40 && terminalAt < 0; m++) {
       t = T0 + m * 60_000;
       pending.push(acquire({ ...base, key: `mescla-${m}`, rank: RANK.merge, arrivedAt: t })); // chega mais uma mescla antes de a vaga sair
-      await sleep(30); // a mescla já está na fila quando a vaga for solta
+      await until(() => queued(`mescla-${m}`));
       const h = await currentHolder(dir, { now: t, alive });
       if (h) await release(dir, h.key); // a vez passa a quem está na frente agora
-      await sleep(30);
+      // A vaga solta fica livre um instante: só conta como passada quando outro a pega (não quando ninguém a segura).
+      await until(async () => {
+        if (terminalAt >= 0) return true;
+        const cur = await currentHolder(dir, { now: t, alive });
+        return cur !== null && cur.key !== h?.key;
+      });
     }
     ctl.abort();
     await Promise.allSettled(pending);
@@ -103,6 +114,16 @@ describe('fila de validação: quem pega a vaga livre', () => {
     await acquire({ dir, key: 'c', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity });
     expect(await currentHolder(dir)).not.toHaveProperty('info');
     await release(dir, 'c');
+  });
+
+  it('withHeavyLock leva quem e o quê à trava que pega; sem `info`, a trava sai sem o campo', async () => {
+    const dir = await dirOf();
+    let seen: unknown = null;
+    const info = { project: 'Painel', taskId: 't-47034f', title: 'Fila', staffId: 'ada-215f', kind: 'mescla' as const };
+    await withHeavyLock('npm test', async () => (seen = await currentHolder(dir)), { label: 'testes', leaseMs: 60_000, dir, info });
+    expect(seen).toMatchObject({ info });
+    await withHeavyLock('npm test', async () => (seen = await currentHolder(dir)), { label: 'testes', leaseMs: 60_000, dir });
+    expect(seen).not.toHaveProperty('info');
   });
 
   it('a entrada de quem já morreu na fila não segura a vez de quem vem depois', async () => {
