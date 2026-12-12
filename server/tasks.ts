@@ -2848,13 +2848,16 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   }
 
   /**
-   * A conversa de trabalho da tarefa perdeu o histórico no motor (`deps.sessionLost`): o motor que ela usava, ou null se ela existe (ou não deu para conferir: a retomada segue como sempre).
-   * Só a de trabalho de card comum e aberto, sem processo vivo e fora de um turno.
+   * A conversa de trabalho da tarefa não serve mais ao card, e o motor dela (o da entrada da sessão) é o motor que devolve: ou a ficha (ou o secundário da tarefa) trocou de motor com a
+   * sessão aberta, ou ela perdeu o histórico no motor (`deps.sessionLost`). Devolve o motor da conversa antiga, ou null se ela segue (ou não deu para conferir: a retomada segue como sempre).
+   * Só a de trabalho de card comum e aberto, sem processo vivo e fora de um turno. A avulsa não entra aqui (ver `StaffService.chatSpawn`).
    */
   private async lostEngine(task: Task, profile: StaffProfile | null): Promise<Engine | null> {
     const sid = task.sessionId;
-    if (!sid || !this.deps.sessionLost || task.autoCreated || isClosed(task) || this.deps.isSessionWorking?.(sid)) return null;
+    if (!sid || task.autoCreated || isClosed(task) || this.deps.isSessionWorking?.(sid)) return null;
     const engine = workEngineOf(task, sid, profile);
+    if (profile && engine !== (task.fallback?.engine ?? primaryEngine(profile))) return engine;
+    if (!this.deps.sessionLost) return null;
     return (await this.deps.sessionLost(sid, engine).catch(() => false)) ? engine : null;
   }
 
@@ -2892,7 +2895,10 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       return null;
     }
     if (override) this.deps.setOverride?.(sessionId, override);
-    const note = `conversa anterior perdida: aberta nova${why ? ` (${why})` : ''}, com o contexto do card`;
+    const note =
+      from === to.engine
+        ? `conversa anterior perdida: aberta nova${why ? ` (${why})` : ''}, com o contexto do card`
+        : `a ficha trocou de motor (${from === 'codex' ? 'Codex' : 'Claude'} → ${to.engine === 'codex' ? 'Codex' : 'Claude'}): a sessão ${old} não foi retomada; aberta ${sessionId}, com o contexto do card`;
     const out = await this.adoptWork(projectId, task, old, sessionId, profile, to.engine, note, leaveWait ? { status: 'doing', waitReason: null, engineStop: undefined, waitCut: undefined } : {});
     this.lostSwaps.set(task.id, Date.now());
     return out;
@@ -2905,9 +2911,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   private async backToPrimary(projectId: string, task: Task, text: string, opts: { images?: string[]; origin?: string } = {}, profile?: StaffProfile): Promise<{ sessionId: string; task: Task } | null> {
     if (!task.staffId) return null;
     let who = profile ?? null;
-    // Conversa perdida (o motor não acha mais o histórico): retomá-la só dá erro, então a mensagem vai numa conversa nova com o contexto do card (ver `replaceLost`). Vale também para o que a
+    // Conversa perdida (o motor não acha mais o histórico) ou de motor que a ficha trocou: retomá-la não serve, então a mensagem vai numa conversa nova com o contexto do card (ver `replaceLost`). Vale também para o que a
     // conversa nova não leva (imagem): a mensagem vai sem elas, com o aviso, em vez de ir para uma conversa que não abre.
-    if (this.deps.sessionLost && task.sessionId) {
+    if (task.sessionId) {
       who ??= await this.deps.readProfile(projectId, task.staffId);
       const lost = who ? await this.lostEngine(task, who) : null;
       if (who && lost) {
@@ -2930,7 +2936,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (where?.role !== 'work' || where.auto || where.projectId !== projectId) return false;
     const task = await this.fresh(projectId, where.taskId);
     // No secundário, ou com a conversa perdida (o motor não acha mais o histórico: abre uma nova com o contexto do card, ver `replaceLost`).
-    if (!task?.staffId || task.sessionId !== sessionId || !(task.fallback || (await this.lostEngine(task, null)))) return false;
+    if (!task?.staffId || task.sessionId !== sessionId) return false;
+    const who = await this.deps.readProfile(projectId, task.staffId);
+    if (!task.fallback && !(await this.lostEngine(task, who))) return false;
     return this.locked(projectId, task.staffId, `voltar-ao-principal ${task.id}`, async () => {
       const now = await this.fresh(projectId, task.id);
       if (now?.sessionId !== sessionId) return false;
@@ -8693,11 +8701,15 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const name = worker?.name ?? 'O responsável';
     const engine = ENGINE_LABEL[s.engine];
     const use = tarefaMcpOn(manager);
+    // A conversa é de outro motor do que o card roda agora (a ficha trocou com ela aberta): mensagem nela não serve. O aviso manda devolver a tarefa para "A fazer", que abre conversa nova no motor atual.
+    const runs = t.fallback?.engine ?? (worker ? primaryEngine(worker) : s.engine);
+    const moved = s.engine !== runs;
+    const back = `peça ao dono para mover a tarefa para “A fazer” no quadro: abre conversa nova no ${ENGINE_LABEL[runs]}, com o contexto do card`;
     return [
       `[MyCo] O turno de ${name} na tarefa “${titleOf(t)}” (id \`${t.id}\`) terminou em erro do ${engine}: “${untrustedLine(s.error, 200)}”. Não há entrega: a tarefa NÃO foi para revisão. Está em Aguardar, com o motivo, e a fila dele andou.`,
       s.why === 'auth'
-        ? `É erro de login do ${engine}: só o dono resolve, entrando de novo no ${engine} (o Claudio’s Club já o avisou na caixa de entrada dele). Enquanto isso não há o que fazer. Depois que ele entrar de novo, retome a tarefa com uma mensagem na conversa dela${t.sessionId && t.staffId ? `: \`${post('chat/send', `{"sessionId": "${t.sessionId}", "staffId": "${t.staffId}", "text": "<continue de onde parou>"}`)}\`` : '.'}`
-        : `Você decide: retome com uma mensagem na conversa da tarefa${t.sessionId && t.staffId ? ` (\`${post('chat/send', `{"sessionId": "${t.sessionId}", "staffId": "${t.staffId}", "text": "<continue de onde parou>"}`)}\`)` : ''}, ou peça o cancelamento, com o motivo${use ? `, ${cancelWith(use, 'tarefa_pedir_cancelamento', t.id, '<por que, em uma frase>', post(`tasks/${t.id}/cancel-request`, '{"reason": "<por que, em uma frase>"}'))}` : `: \`${post(`tasks/${t.id}/cancel-request`, '{"reason": "<por que, em uma frase>"}')}\``}.`,
+        ? `É erro de login do ${engine}: só o dono resolve, entrando de novo no ${engine} (o Claudio’s Club já o avisou na caixa de entrada dele). Enquanto isso não há o que fazer. Depois que ele entrar de novo, ${moved ? back : 'retome a tarefa com uma mensagem na conversa dela'}${!moved && t.sessionId && t.staffId ? `: \`${post('chat/send', `{"sessionId": "${t.sessionId}", "staffId": "${t.staffId}", "text": "<continue de onde parou>"}`)}\`` : '.'}`
+        : `Você decide: ${moved ? back : 'retome com uma mensagem na conversa da tarefa'}${!moved && t.sessionId && t.staffId ?` (\`${post('chat/send', `{"sessionId": "${t.sessionId}", "staffId": "${t.staffId}", "text": "<continue de onde parou>"}`)}\`)` : ''}, ou peça o cancelamento, com o motivo${use ? `, ${cancelWith(use, 'tarefa_pedir_cancelamento', t.id, '<por que, em uma frase>', post(`tasks/${t.id}/cancel-request`, '{"reason": "<por que, em uma frase>"}'))}` : `: \`${post(`tasks/${t.id}/cancel-request`, '{"reason": "<por que, em uma frase>"}')}\``}.`,
     ].join('\n\n');
   }
 
