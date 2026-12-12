@@ -19,6 +19,8 @@ const WAIT_DIR = 'espera';
 export const RANK = Object.freeze({ merge: 0, proof: 1, terminal: 2 });
 /** Trava que não dá para ler (ainda sendo escrita): vale por tanto tempo, depois é lixo. */
 const UNREADABLE_MS = 5_000;
+/** O pedido negado no teto guarda a vez este tempo: a mesma conversa, pedindo o mesmo comando de novo, volta com a vez de quando chegou (ponytail: 2 min de vaga parada no pior caso, quando a conversa não repete; a fila nunca fica presa além disso). */
+export const REPEAT_MS = 120_000;
 
 /** Espera `ms`; com `signal`, acaba antes se ele abortar (o timer sai junto, sem segurar o processo). */
 const sleep = (ms, signal) =>
@@ -138,10 +140,12 @@ export async function acquire({
   await fs.mkdir(dir, { recursive: true });
   const file = path.join(dir, LOCK_FILE);
   const started = now();
-  const me = { key, rank, since: arrivedAt ?? started, pid: waiterPid, label: String(label).slice(0, 120) };
+  const me = { key, owner, rank, since: arrivedAt ?? started, pid: waiterPid, label: String(label).slice(0, 120) };
   let notified = null; // a chave de quem segura a vez que `onWait` já ouviu: avisa de novo só quando a trava muda de mãos
+  let keep = false; // negada no teto: a vez fica guardada para a repetição da mesma conversa (ver `repeatOf`)
   // Com folga aleatória (as esperas não batem juntas na trava), sem passar do limite de espera.
   const pause = () => sleep(Math.max(10, Math.min(pollMs + Math.random() * pollMs * 0.5, maxWaitMs - (now() - started))), signal);
+  if (owner) me.since = Math.min(me.since, await repeatOf(dir, me, started, alive));
   await enlist(dir, me);
   try {
     for (;;) {
@@ -152,7 +156,10 @@ export async function acquire({
       const again = !!owner && lock?.rec?.owner === owner;
       if (lock && !again && !(await staleness(file, lock, at, alive))) {
         const holder = lock.rec ?? { key: '', owner: null, pid: 0, label: '', since: at, expiresAt: at + UNREADABLE_MS };
-        if (now() - started >= maxWaitMs) return { acquired: false, waitedMs: now() - started, holder };
+        if (now() - started >= maxWaitMs) {
+          keep = !!owner;
+          return { acquired: false, waitedMs: now() - started, holder };
+        }
         if (notified !== holder.key) {
           notified = holder.key;
           onWait?.(holder);
@@ -161,9 +168,12 @@ export async function acquire({
         continue;
       }
       // Vaga livre, órfã ou da mesma conversa: só pega quem está na frente da fila (a própria conversa não espera a fila).
-      const first = again ? null : await blocker(dir, me, alive);
+      const first = again ? null : await blocker(dir, me, alive, at);
       if (first) {
-        if (now() - started >= maxWaitMs) return { acquired: false, waitedMs: now() - started, holder: first };
+        if (now() - started >= maxWaitMs) {
+          keep = !!owner;
+          return { acquired: false, waitedMs: now() - started, holder: first };
+        }
         await pause();
         continue;
       }
@@ -178,7 +188,9 @@ export async function acquire({
       await pause();
     }
   } finally {
-    await delist(dir, key);
+    // Negada no teto: o registro fica (com o dono vivo e a hora de quando "seen" pela última vez) para a repetição; qualquer outro fim sai da fila.
+    if (keep) await fs.writeFile(waitFile(dir, me.key), JSON.stringify({ ...me, pid, kept: true, seen: now() })).catch(() => {});
+    else await delist(dir, key);
   }
 }
 
@@ -193,13 +205,32 @@ const delist = (dir, key) => fs.unlink(waitFile(dir, key)).catch(() => {});
 
 const waitFile = (dir, key) => path.join(dir, WAIT_DIR, `${createHash('sha256').update(String(key)).digest('hex').slice(0, 32)}.json`);
 
+/** O registro negado ainda guarda a vez: o dono vivo e visto há menos de `REPEAT_MS`. Os de espera normal valem pelo processo que espera (ver `blocker`). */
+const fresh = (rec, at, alive) => alive(rec.pid) && at - rec.seen <= REPEAT_MS;
+
+/**
+ * A vez guardada de um pedido negado da mesma conversa, com o mesmo comando: tira o registro e devolve quando chegou (`Infinity`: nenhum).
+ */
+async function repeatOf(dir, me, at, alive) {
+  let since = Infinity;
+  for (const name of await fs.readdir(path.join(dir, WAIT_DIR)).catch(() => [])) {
+    if (!name.endsWith('.json')) continue;
+    const file = path.join(dir, WAIT_DIR, name);
+    const rec = await fs.readFile(file, 'utf8').then((raw) => JSON.parse(raw), () => null);
+    if (!rec?.kept || rec.owner !== me.owner || rec.label !== me.label || rec.key === me.key || !fresh(rec, at, alive)) continue;
+    since = Math.min(since, Number(rec.since));
+    await fs.unlink(file).catch(() => {});
+  }
+  return since;
+}
+
 /** Ordem da fila: menor `rank`, depois quem chegou antes (`since`), e a chave como último desempate. Negativo: `a` vem antes de `b`. */
 const order = (a, b) => Number(a.rank) - Number(b.rank) || Number(a.since) - Number(b.since) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 
 /**
- * Quem está na frente de `me` na fila e ainda espera (null: `me` é o primeiro). Espera de processo morto é tirada aqui; arquivo ilegível (gravação em curso) não conta.
+ * Quem está na frente de `me` na fila e ainda espera (null: `me` é o primeiro). Espera de processo morto (ou negada sem repetir a tempo) é tirada aqui; arquivo ilegível (gravação em curso) não conta.
  */
-async function blocker(dir, me, alive) {
+async function blocker(dir, me, alive, at) {
   const names = await fs.readdir(path.join(dir, WAIT_DIR)).catch(() => []);
   let first = null;
   for (const name of names) {
@@ -207,7 +238,7 @@ async function blocker(dir, me, alive) {
     const file = path.join(dir, WAIT_DIR, name);
     const rec = await fs.readFile(file, 'utf8').then((raw) => JSON.parse(raw), () => null);
     if (!rec || typeof rec !== 'object' || rec.key === me.key) continue;
-    if (!alive(rec.pid)) {
+    if (rec.kept ? !fresh(rec, at, alive) : !alive(rec.pid)) {
       await fs.unlink(file).catch(() => {});
       continue;
     }

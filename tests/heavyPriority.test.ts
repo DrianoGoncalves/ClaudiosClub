@@ -52,6 +52,43 @@ describe('fila de validação: quem pega a vaga livre', () => {
     await release(dir, 'vez');
   });
 
+  it('a repetição do pedido negado (mesma conversa, mesmo comando) mantém a vez de quando chegou', async () => {
+    const dir = await dirOf();
+    await acquire({ dir, key: 'segura', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity });
+    // A conversa 1 é negada no teto (150 ms) e repete o mesmo comando com chave nova, depois que a conversa 2 já está na fila.
+    const negada = await acquire({ dir, key: 'c1-1', owner: 'conv-1', label: 'npm test', pid: process.pid, leaseMs: 60_000, maxWaitMs: 150, pollMs: 20 });
+    expect(negada.acquired).toBe(false);
+    const order: string[] = [];
+    const outra = acquire({ dir, key: 'c2-1', owner: 'conv-2', label: 'npm test', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity, pollMs: 20 }).then(async () => {
+      order.push('conv-2');
+      await release(dir, 'c2-1');
+    });
+    await sleep(30);
+    const repete = acquire({ dir, key: 'c1-2', owner: 'conv-1', label: 'npm test', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity, pollMs: 20 }).then(async () => {
+      order.push('conv-1');
+      await release(dir, 'c1-2');
+    });
+    await sleep(100);
+    await release(dir, 'segura');
+    await Promise.all([outra, repete]);
+    expect(order).toEqual(['conv-1', 'conv-2']);
+  });
+
+  it('o registro negado de quem não repetiu a tempo (ou de processo morto) não segura a vez', async () => {
+    const dir = await dirOf();
+    await acquire({ dir, key: 'segura', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity });
+    const stale = path.join(dir, 'espera', `${createHash('sha256').update('antigo').digest('hex').slice(0, 32)}.json`);
+    await fs.mkdir(path.dirname(stale), { recursive: true });
+    // Negado há mais que `REPEAT_MS`, com o dono vivo: não repetiu a tempo, então a vez é de quem vem depois.
+    await fs.writeFile(stale, JSON.stringify({ key: 'antigo', owner: 'conv-1', label: 'npm test', rank: RANK.terminal, since: 1, pid: process.pid, kept: true, seen: 1 }));
+    const pending = acquire({ dir, key: 'vez', owner: 'conv-2', label: 'npm test', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity, pollMs: 20, arrivedAt: 5 });
+    await sleep(100);
+    await release(dir, 'segura');
+    expect((await pending).acquired).toBe(true);
+    await expect(fs.stat(stale)).rejects.toMatchObject({ code: 'ENOENT' });
+    await release(dir, 'vez');
+  });
+
   it('o teto da espera desta chamada: passou, `HeavyAbortedError`, o comando não roda e a vaga segue de quem segurava', async () => {
     const dir = await dirOf();
     await acquire({ dir, key: 'segura', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity });
