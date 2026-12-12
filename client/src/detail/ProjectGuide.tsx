@@ -8,6 +8,32 @@ import { ShowcaseBlock } from './ShowcaseBlock';
 
 type Busy = GuideAction | 'create' | null;
 
+const GITIGNORE = '.gitignore';
+
+/**
+ * Aviso "o SPEC.md vai para o git": a palavra `.gitignore` vira botão que abre o do projeto no editor de Arquivos.
+ * Sem `onOpenGitignore` (não há .gitignore, ou nada para abrir arquivo) o texto fica puro. O caminho vem do servidor.
+ */
+export function GuideGitAlert({ path, onOpenGitignore }: { path: string; onOpenGitignore?: () => void }) {
+  const text = t('detail.guideGitAlert', { path });
+  const at = text.lastIndexOf(GITIGNORE);
+  return (
+    <p className="guide-alert small" role="note">
+      {onOpenGitignore && at >= 0 ? (
+        <>
+          {text.slice(0, at)}
+          <button type="button" className="link" title={t('detail.guideGitignoreOpen')} onClick={onOpenGitignore}>
+            {GITIGNORE}
+          </button>
+          {text.slice(at + GITIGNORE.length)}
+        </>
+      ) : (
+        text
+      )}
+    </p>
+  );
+}
+
 /**
  * Guia do projeto (SPEC.md): a equipe lê em caso de dúvida. Cria a partir do modelo ou abre no editor de Arquivos.
  * Um funcionário (`staff`) também pode testá-lo, conferi-lo com o código ou, sem guia, escrever um rascunho.
@@ -140,9 +166,10 @@ export function ProjectGuide({
           <>
             <p className="muted small">{t('detail.guideExists', { path: guide.path })}</p>
             {guide.isGit && !guide.ignored && (
-              <p className="guide-alert small" role="note">
-                {t('detail.guideGitAlert', { path: guide.path })}
-              </p>
+              <GuideGitAlert
+                path={guide.path}
+                onOpenGitignore={onOpen && guide.gitignore?.exists ? () => onOpen(guide.gitignore!.path) : undefined}
+              />
             )}
             {whoPicker()}
             <p className="actions guide-actions">
