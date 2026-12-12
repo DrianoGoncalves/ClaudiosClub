@@ -6609,7 +6609,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * vai a "pronto" com o sha em `merged`, como a mescla automática que encontra o commit já lá (`integratedSha`); nunca sem o commit estar no HEAD do principal. (2) Com a conclusão por IA escolhida e o código
    * numa worktree por mesclar (card aprovado ANTES de ela ser ligada): entra pelo mesmo caminho e gate da aprovação (grava `Task.autoMerge`, e a varredura mescla na vez do projeto, com os testes). Também
    * reabre a mescla que parou por principal sujo no gate de antes (`LEGACY_DIRTY_STOP`: contava os arquivos do dono; hoje só os da mescla travam, e a causa se resolve sozinha), e a que parou por um motivo que passa (`TaskAutoMerge.stopped.code`: política desligada que voltou a mandar a IA concluir; worktree
-   * do card que, depois da entrega, só recebeu merge da base, conferida por `syncedTip`): tira a parada e deixa a mescla seguir a fila; uma vez por causa (`TaskAutoMerge.resumed`), nunca em laço. A parada antiga, sem
+   * do card que, depois da entrega, só recebeu merge da base, conferida por `syncedTip`; falta de testes: o projeto passou a ter comando de teste ou o modo CI, ver `testsNow`): tira a parada e deixa a mescla seguir a fila; uma vez por causa (`TaskAutoMerge.resumed`), nunca em laço. A parada antiga, sem
    * código, é reconhecida pelo texto (`stopCodeOf`); as demais (entrega que mudou de verdade, conflito, teste vermelho, veredito que não vale mais) seguem terminais.
    * Roda no tick (`onlyChanged`) e quando a política passa a mandar a IA concluir (`applyFlow`, tudo de novo). Custo do tick: sem candidato (o normal), nenhuma leitura além do quadro já guardado; com candidato,
    * um `rev-parse HEAD` por projeto e, por card, só se a assinatura mudou (HEAD do principal, entrega, veredito, política), no máximo `MERGE_RECONCILE_PER_TICK` cards por rodada, um de cada vez: um `merge-base
@@ -6628,6 +6628,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const on = flow.source === 'stored' && flow.completion === 'ai' && flow.completionChosen;
     const owner = flow.completion === 'owner';
     let mainHead: string | undefined;
+    let testable: ReturnType<TaskService['testsNow']> | undefined;
     let looked = 0;
     let touched = false;
     for (const t of candidates) {
@@ -6645,6 +6646,15 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
             if (!on || am.byOwner || am.sha !== deliveredAt(t)) continue;
             sig = at;
             note = 'mescla automática retomada: a parada por política desligada não vale mais';
+          } else if (code === 'no-tests') {
+            if (am.sha !== deliveredAt(t)) continue;
+            // ponytail: sem limite de frequência, o `detectTest` (leitura de arquivo) e o modo CI (2 a 3 leituras de git) rodam a cada tick enquanto houver card parado assim; limitar se pesar.
+            // Só aqui, com card parado por falta de testes: sem ele, o tick não olha o projeto. A mescla segue exigindo testes verdes (ou o CI do GitHub, no modo CI), nunca os pula.
+            testable ??= this.testsNow(projectId, dir);
+            const found = await testable;
+            if (!found) continue;
+            sig = at;
+            note = found === 'local' ? 'mescla automática retomada: o projeto passou a ter comando de testes (a mescla segue exigindo testes verdes)' : 'mescla automática retomada: o projeto passou a deixar os testes para o CI do GitHub (modo CI do projeto)';
           } else {
             if (am.sha !== deliveredAt(t)) continue;
             mainHead ??= await headOf(dir);
@@ -6706,6 +6716,12 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (conclusive && signature) this.mergeChecked.set(key, signature);
     }
     if (touched) this.mergeSoon(projectId);
+  }
+
+  /** Onde os testes da mescla rodam hoje: `local` (o projeto tem comando de teste, `detectTest`), `ci` (modo CI: ficam para o CI do GitHub, como `mergeSoon` já passa a `mergeCode`) ou null (nenhum: a mescla recusaria de novo). */
+  private async testsNow(projectId: string, dir: string): Promise<'local' | 'ci' | null> {
+    if (await detectTest(dir).catch(() => null)) return 'local';
+    return (await this.deps.githubCi?.(projectId).catch(() => false)) ? 'ci' : null;
   }
 
   /**
@@ -6846,7 +6862,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       return this.bounceMerge(projectId, task, am, 'os testes ficaram vermelhos com a mescla', `a mescla automática falhou: os testes ficaram vermelhos com o seu código sobre o principal de agora. Nada foi mesclado. A saída:${out}Corrija (traga o branch principal para a sua worktree, se preciso), rode os testes e entregue de novo.`, tests);
     }
     // Recusa que repetir não muda (sem commit de entrega, sem testes no projeto): para na hora, sem tentativas.
-    if (err instanceof CodeError && (err.code === 'no-delivery' || err.code === 'no-tests')) return this.stopMerge(projectId, task, am, err.code === 'no-tests' ? `${detail} (a mescla automática exige testes verdes e nunca os pula)` : detail, tests, err.message === WORKTREE_CHANGED ? 'worktree' : undefined);
+    if (err instanceof CodeError && (err.code === 'no-delivery' || err.code === 'no-tests')) return this.stopMerge(projectId, task, am, err.code === 'no-tests' ? `${detail} (a mescla automática exige testes verdes e nunca os pula)` : detail, tests, err.code === 'no-tests' ? 'no-tests' : err.message === WORKTREE_CHANGED ? 'worktree' : undefined);
     // Principal com mudança sem commit num arquivo que a mescla altera (ou uma mescla do dono em andamento): causa que sai sozinha quando o dono commita ou guarda, então espera sem contar tentativa
     // nem parar no teto; a mescla roda quando ficar limpo (o tick, o fim de cada commit automático). Nunca vira parada definitiva.
     if (err instanceof CodeError && err.code === 'main-dirty') return this.waitDirty(projectId, task, am, await this.dirtyDetail(projectId, err, task));
@@ -6920,7 +6936,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   }
 
   /** A mescla automática parou: o card fica em "revisão" com o motivo (a caixa mostra), os dependentes e quem pediu sabem. */
-  private async stopMerge(projectId: string, task: Task, am: TaskAutoMerge, detail: string, tests: TestRun | null = null, code?: 'policy' | 'worktree'): Promise<void> {
+  private async stopMerge(projectId: string, task: Task, am: TaskAutoMerge, detail: string, tests: TestRun | null = null, code?: StopCode): Promise<void> {
     let stopped = null as Task | null;
     await this.change(projectId, task.id, (t) => {
       if (!stillAsked(t, am) || t.autoMerge!.stopped) return t;
@@ -11287,8 +11303,12 @@ const LEGACY_DIRTY_STOP = /^desisti depois de \d+ tentativas: o projeto principa
 /** A parada por política (`TaskAutoMerge.stopped.code` `policy`): o texto que `autoMergeOne` grava, e com ele se reconhece a parada antiga, gravada sem código. */
 const POLICY_STOP = 'a política de fluxo do projeto não manda mais a IA concluir: a mescla fica com você';
 const WORKTREE_STOP = WORKTREE_CHANGED.slice(0, WORKTREE_CHANGED.indexOf(':'));
-/** O motivo que o tick reavalia numa parada da mescla automática: o `code` gravado, ou (parada antiga, sem ele) o do texto, só para os dois motivos. Qualquer outra parada é terminal: undefined. */
-const stopCodeOf = (s: NonNullable<TaskAutoMerge['stopped']>): 'policy' | 'worktree' | undefined => s.code ?? (s.detail.startsWith(POLICY_STOP) ? 'policy' : s.detail.startsWith(WORKTREE_STOP) ? 'worktree' : undefined);
+/** O começo do texto da recusa `no-tests` de `mergeCode` (a parada antiga, sem código, é reconhecida por ele). */
+const NO_TESTS_STOP = 'não achei testes neste projeto';
+type StopCode = NonNullable<NonNullable<TaskAutoMerge['stopped']>['code']>;
+/** O motivo que o tick reavalia numa parada da mescla automática: o `code` gravado, ou (parada antiga, sem ele) o do texto, só para os três motivos. Qualquer outra parada é terminal: undefined. */
+const stopCodeOf = (s: NonNullable<TaskAutoMerge['stopped']>): StopCode | undefined =>
+  s.code ?? (s.detail.startsWith(POLICY_STOP) ? 'policy' : s.detail.startsWith(WORKTREE_STOP) ? 'worktree' : s.detail.startsWith(NO_TESTS_STOP) ? 'no-tests' : undefined);
 /** Quantos aprovados parados o tick confere por rodada (ver `reconcileMerges`): o custo de git por rodada tem teto, e o resto fica para a seguinte. */
 const MERGE_RECONCILE_PER_TICK = 4;
 
