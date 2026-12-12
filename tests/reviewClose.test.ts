@@ -8,6 +8,7 @@ import { ChatManager } from '../server/chat/manager';
 import { TaskService } from '../server/tasks';
 import type { StaffProfile } from '../shared/model';
 import { removeTemp } from './support/tmp';
+import { BLOCK } from './support/reviewText';
 
 // A conversa de revisão é de um tiro só (t-dd474c): com o veredito gravado, o processo dela fecha pelo caminho seguro da t-073009 (sem virar erro
 // "saiu com código 1") em vez de ficar vivo até o reap. Parada: fecha na hora; trabalhando: ao fim do turno. Nunca com re-pedido marcado nem a conversa
@@ -114,7 +115,7 @@ describe.each(['claude', 'codex'] as const)('conversa de revisão, revisor no %s
   it('reprovada: o ajuste vai para a conversa de trabalho (que segue aberta) e a de revisão fecha', async () => {
     const b = await board(`reprovada-${engine}`, engine);
     const { id, work, review } = await delivered(b);
-    b.h.said.set(review, 'REPROVADO\n🔴 a.ts:1 quebrou');
+    b.h.said.set(review, 'REPROVADO\n🔴 a.ts:1 quebrou' + BLOCK);
     await b.svc.onTurnDone(review);
     expect(await b.get(id)).toMatchObject({ status: 'doing', review: { verdict: 'rejected' } });
     expect(b.h.sentTo.filter((m) => m.session === work && /reprovou/.test(m.text))).toHaveLength(1);
@@ -125,7 +126,7 @@ describe.each(['claude', 'codex'] as const)('conversa de revisão, revisor no %s
     const b = await board(`guardado-${engine}`, engine);
     const { id, review } = await delivered(b);
     b.h.busyStaff.add('ana-1');
-    b.h.said.set(review, 'REPROVADO\n🔴 a.ts:1 quebrou');
+    b.h.said.set(review, 'REPROVADO\n🔴 a.ts:1 quebrou' + BLOCK);
     await b.svc.onTurnDone(review);
     const t = await b.get(id);
     expect(t.status).toBe('review');
@@ -180,7 +181,7 @@ describe.each(['claude', 'codex'] as const)('conversa de revisão, revisor no %s
     expect(b.h.closeCalls).toEqual([review]); // conferiu de novo e desistiu
   });
 
-  it('sem veredito não fecha, e o re-pedido ainda chega à conversa dela; com o veredito do re-pedido, fecha', async () => {
+  it('sem veredito não fecha, e o re-pedido abre uma conversa NOVA (a velha não recebe nada); com o veredito dela, fecha a nova', async () => {
     const b = await board(`reask-${engine}`, engine);
     const { id, review } = await delivered(b);
     b.h.said.set(review, 'Vou olhar com calma.');
@@ -188,12 +189,15 @@ describe.each(['claude', 'codex'] as const)('conversa de revisão, revisor no %s
     expect((await b.get(id)).review).toMatchObject({ verdict: null, reaskAt: expect.any(String) });
     expect(b.h.closeCalls).toEqual([]);
     await b.svc.tick(later(11));
-    expect(b.h.sentTo.filter((m) => m.session === review && REASKED.test(m.text))).toHaveLength(1);
+    expect(b.h.sentTo.filter((m) => m.session === review && REASKED.test(m.text))).toEqual([]);
+    const again = b.h.sent.filter((s) => s.staffId === 'rev-1' && s.reviewOnly).at(-1)!.session;
+    expect(again).not.toBe(review);
+    expect((await b.get(id)).review).toMatchObject({ sessionId: again, reasked: true });
     expect(b.h.closeCalls).toEqual([]);
-    b.h.said.set(review, 'APROVADO\n🟢 a.ts:2 nome');
-    await b.svc.onTurnDone(review);
-    expect(await b.get(id)).toMatchObject({ status: 'done', review: { verdict: 'approved', reasked: true } });
-    expect(b.h.closeCalls).toEqual([review]);
+    b.h.said.set(again, 'APROVADO\n🟢 a.ts:2 nome');
+    await b.svc.onTurnDone(again);
+    expect(await b.get(id)).toMatchObject({ status: 'done', review: { sessionId: again, verdict: 'approved', reasked: true } });
+    expect(b.h.closeCalls).toEqual([again]);
   });
 
   it('re-pedido marcado e ainda não enviado (`reaskAt`): não fecha, mesmo com o veredito de agora', async () => {
@@ -266,7 +270,7 @@ describe.each(['claude', 'codex'] as const)('conversa de revisão, revisor no %s
   it('a conversa de uma rodada anterior (a tarefa foi entregue de novo) não decide nem fecha por um turno velho', async () => {
     const b = await board(`velha-${engine}`, engine);
     const { id, work, review: first } = await delivered(b);
-    b.h.said.set(first, 'REPROVADO\n🔴 a.ts:1 quebrou');
+    b.h.said.set(first, 'REPROVADO\n🔴 a.ts:1 quebrou' + BLOCK);
     await b.svc.onTurnDone(first);
     expect(b.h.closeCalls).toEqual([first]);
     await b.svc.onTurnDone(work); // nova entrega: outra conversa de revisão

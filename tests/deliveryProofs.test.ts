@@ -10,7 +10,7 @@ import { FAILURES_MAX, PROOFS_BUDGET_MS, RELATED_MAX, generateProofs, normalizeC
 import { HeavyAbortedError, withHeavyLock } from '../server/heavyQueue';
 import { readBaseline, putBaseline, recordSuite, suiteKey, tscKey, fileKey } from '../server/proofBaseline';
 import { ensureWorktree } from '../server/staff/worktree';
-import { locateCode, mergeCode, runTests } from '../server/taskCode';
+import { DIRECT_TESTS_MAX, locateCode, mergeCode, runTests } from '../server/taskCode';
 import { TaskService } from '../server/tasks';
 import { removeTemp } from './support/tmp';
 
@@ -131,6 +131,41 @@ describe('descoberta: o que rodar em cada projeto', () => {
     } finally {
       delete process.env.MYCO_FULL_TESTS;
     }
+  });
+
+  it('modo CI: o tsc do projeto inteiro não roda na entrega (fica para o CI do lote), mesmo numa worktree sem o workflow (o modo vem do checkout principal); com comando próprio no proofs.json, roda', async () => {
+    const dir = path.join(root, 'tipos-ci');
+    await write(dir, 'package.json', JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { typecheck: 'tsc --noEmit', test: 'vitest run' } }));
+    expect(await typecheckPlan(dir, ['src/a.ts'], {}, true)).toEqual({ kind: 'na', reason: 'o tsc do projeto inteiro fica para o CI do GitHub (uma vez por lote, depois da mescla)' });
+    expect(await typecheckPlan(dir, ['src/a.ts'], {})).toEqual({ kind: 'run', command: 'npm run typecheck' }); // fora do modo CI: roda
+    expect(await typecheckPlan(dir, ['src/a.ts'], { typecheck: 'npx tsc -p leve.json' }, true)).toEqual({ kind: 'run', command: 'npx tsc -p leve.json' });
+  });
+
+  it('modo CI com workflows: tema vazio (nenhum teste direto, só sobraria o `related`) fica para o CI, "indisponível"; fora do modo CI, o `related` de sempre', async () => {
+    const dir = path.join(root, 'tema-vazio-ci');
+    await write(dir, 'package.json', JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { test: 'vitest run' } }));
+    await write(dir, '.github/workflows/ci.yml', 'on: push\n');
+    await write(dir, 'src/sozinho.ts', 'export {};\n');
+    expect((await testsPlan(dir, ['src/sozinho.ts'], {}, true)).plan).toEqual({ kind: 'unavailable', reason: 'nenhum teste direto do tema do card: a suíte inteira fica para o CI do GitHub' });
+    expect((await testsPlan(dir, ['src/sozinho.ts'], {})).plan).toEqual({ kind: 'run', command: 'npx vitest related src/sozinho.ts --run --passWithNoTests --maxWorkers=2' });
+    // Com teste direto (o tema), roda na máquina mesmo no modo CI.
+    await write(dir, 'tests/sozinho.test.ts', "import '../src/sozinho';\n");
+    expect((await testsPlan(dir, ['src/sozinho.ts'], {}, true)).plan).toEqual({ kind: 'run', command: 'npx vitest run tests/sozinho.test.ts --passWithNoTests --maxWorkers=2' });
+    // Mudança de configuração (a suíte inteira cobriria): fica para o CI, mesmo numa worktree sem o workflow.
+    const wt = path.join(root, 'tema-vazio-ci-wt');
+    await write(wt, 'package.json', JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { test: 'vitest run' } }));
+    await write(wt, 'vitest.config.ts', 'export default {};\n');
+    expect((await testsPlan(wt, ['vitest.config.ts'], {}, true)).plan).toMatchObject({ kind: 'unavailable', reason: expect.stringContaining('fica para o CI do GitHub') });
+  });
+
+  it('mais testes diretos que o teto, no modo CI e com workflows: "indisponível", ficam para o CI (nada roda); fora do modo CI, roda local', async () => {
+    const dir = path.join(root, 'testes-ci');
+    await write(dir, 'package.json', JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { test: 'vitest run' } }));
+    await write(dir, '.github/workflows/ci.yml', 'on: push\n');
+    await write(dir, 'src/a.ts', 'export {};\n');
+    for (let i = 0; i < DIRECT_TESTS_MAX + 1; i++) await write(dir, `tests/t${i}.test.ts`, "import '../src/a';\n");
+    expect((await testsPlan(dir, ['src/a.ts'], {}, true)).plan).toEqual({ kind: 'unavailable', reason: `${DIRECT_TESTS_MAX + 1} testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: ficam para o CI do GitHub` });
+    expect((await testsPlan(dir, ['src/a.ts'], {})).plan).toMatchObject({ kind: 'run' });
   });
 
   it('o `test` do projeto que não é o vitest nem o jest simples (flag, `&&`) não vira "relacionados": "não se aplica" com o comando dito', async () => {
@@ -300,7 +335,7 @@ describe('baseline por falha: nova, já falhava na base', () => {
     expect(inBase.map((c) => c.command).sort()).toEqual(['npm run typecheck', 'npx vitest run tests/lib.test.ts']);
     expect(new Set(inBase.map((c) => c.cwd)).size).toBe(1);
     expect(inBase.every((c) => c.linked)).toBe(true);
-    expect(calls.find((c) => !c.inBase && c.command.startsWith('npx vitest related'))!.command).toBe('npx vitest related src/lib.ts --run --passWithNoTests --maxWorkers=2');
+    expect(calls.find((c) => !c.inBase && c.command.endsWith('--maxWorkers=2'))!.command).toBe('npx vitest run tests/lib.test.ts --passWithNoTests --maxWorkers=2'); // o teste direto (importa ../src/lib), não o `related`
 
     // Saiu limpo: a pasta e a worktree da base sumiram, e o `node_modules` do projeto (que a junção apontava) segue inteiro.
     expect(await exists(path.join(r.dir, '.claude', 'worktrees', `myco-base-${r.base.slice(0, 12)}`))).toBe(false);
@@ -520,7 +555,7 @@ describe('tempo limitado e não bloqueante: indisponível, nunca reprovação', 
     const r = await repo('tempo-base');
     let n = 0;
     const run: RunFn = async (cwd, command, _t, _q, _w, signal) => {
-      if (!cwd.includes('myco-base-')) return command.startsWith('npx vitest related') ? failing(['tests/lib.test.ts > a']) : tr({ ok: true, exitCode: 0 });
+      if (!cwd.includes('myco-base-')) return command === 'npx vitest run tests/lib.test.ts --passWithNoTests --maxWorkers=2' ? failing(['tests/lib.test.ts > a']) : tr({ ok: true, exitCode: 0 });
       n++;
       return new Promise((resolve) => signal!.addEventListener('abort', () => resolve(tr({ aborted: true }))));
     };
@@ -718,7 +753,7 @@ describe('na entrega (TaskService): quem recebe prova, e a paridade entre os mot
       runTests: async (_cwd, command) => {
         ran.push(command);
         if (command === 'npm run typecheck') return typeErr(['src/feature.ts: TS2322 tipo errado'], { ms: 3000, command });
-        if (command.startsWith('npx vitest related')) return failing(['tests/feature.test.ts > soma'], { ms: 2000, command });
+        if (command === 'npx vitest run tests/feature.test.ts --passWithNoTests --maxWorkers=2') return failing(['tests/feature.test.ts > soma'], { ms: 2000, command });
         return failing(['tests/feature.test.ts > soma'], { ms: 1000, command }); // a nova rodada só dos arquivos que falharam: falha de novo
       },
     });
@@ -744,12 +779,12 @@ describe('na entrega (TaskService): quem recebe prova, e a paridade entre os mot
     const c = await club(`gestor-${engine}`, engine, { requested: true, reviewer: true });
     const t = await c.deliver();
     expect(c.ran[0]).toBe('npm run typecheck'); // o tsc e os relacionados saem juntos; nunca a suíte inteira
-    expect(c.ran).toContain('npx vitest related src/feature.ts --run --passWithNoTests --maxWorkers=2');
+    expect(c.ran).toContain('npx vitest run tests/feature.test.ts --passWithNoTests --maxWorkers=2'); // o teste direto (importa ../src/feature)
     expect(c.ran).not.toContain('npm test');
     const review = c.sent.at(-1)!;
     expect(review).toContain('[Revisão da tarefa "Corrigir o X"]');
     expect(review).toContain('- Tipos (tsc) (`npm run typecheck`, código de saída 2, 3 s): 1 erro de tipos.');
-    expect(review).toContain('- Testes relacionados aos arquivos alterados (`npx vitest related src/feature.ts --run --passWithNoTests --maxWorkers=2`, código de saída 1, 2 s): 5 passaram, 1 falhou (de 6).');
+    expect(review).toContain('- Testes relacionados aos arquivos alterados (`npx vitest run tests/feature.test.ts --passWithNoTests --maxWorkers=2`, código de saída 1, 2 s): 5 passaram, 1 falhou (de 6).');
     expect(review).toContain('`src/feature.ts: TS2322 tipo errado`');
     expect(review).toContain('`tests/feature.test.ts > soma`');
     expect(review).toContain('Prova "não se aplica" não reprova. Prova "indisponível" por limitação do projeto'); // a rubrica nova, no pedido

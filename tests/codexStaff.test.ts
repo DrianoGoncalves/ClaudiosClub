@@ -7,7 +7,8 @@ import type { ToolAdapter } from '../server/adapters/types';
 import { StaffError, StaffService, type StaffServiceOptions } from '../server/staff/service';
 import { UsageStopError } from '../server/usageStop';
 import { readSeal, sealFile, writeSeal } from '../server/staff/seal';
-import { fichaFile, memoryFile, profileFile, readProfile, saveChatChoice, saveProfile, StaffInputSchema } from '../server/staff/store';
+import { fichaFile, listProjectStaff, memoryFile, profileFile, readProfile, saveChatChoice, saveProfile, StaffInputSchema } from '../server/staff/store';
+import { mayUseSession, ReplyLedger } from '../server/chat/reach';
 import { removeTemp } from './support/tmp';
 
 // Ficha com engine codex: o que o servidor aceita ao salvar, o que recusa ao abrir a conversa e o esforço `ultra` (só do Codex).
@@ -633,7 +634,7 @@ describe('contratação e mensagens: quem chama é o dono do token, não o que o
     expect(dono).toMatchObject({ reportsTo: [b.id], autonomy: 'bypassPermissions' });
   });
 
-  it('mayReach: a sandbox só fala com a própria conversa e com as de quem reporta a ela', async () => {
+  it('a sandbox fala com a própria conversa e com a linha direta, nos dois sentidos (regra em server/chat/reach.ts)', async () => {
     const svc = service();
     const gestor = await boss(svc, 'Gestor Reach', { engine: 'codex' });
     const outro = await boss(svc, 'Outro Reach', { engine: 'codex' });
@@ -644,7 +645,20 @@ describe('contratação e mensagens: quem chama é o dono do token, não o que o
     await saveProfile(projectPath, { ...(await readProfile(projectPath, alheio.id))!, sessions: [{ id: 'sess-alheio', startedAt: 'x' }] });
     await saveProfile(projectPath, { ...(await readProfile(projectPath, gestor.id))!, sessions: [{ id: `sess-${gestor.id}`, startedAt: 'x' }, { id: 'sess-gestor-velha', startedAt: 'x' }] });
     const me = callerOf(gestor);
-    const may = (target: { sessionId: string | null; staffId: string | null }, caller: Who = me) => svc.mayReach('proj-id', caller, target);
+    // A mesma regra que a rota usa, com as fichas lidas do disco como a rota as lê.
+    const replies = new ReplyLedger();
+    const may = (target: { sessionId: string | null; staffId: string | null }, caller: Who = me) =>
+      mayUseSession(
+        'chat/send',
+        caller,
+        target,
+        'proj-id',
+        replies,
+        {
+          staff: async () => (await listProjectStaff(projectPath, 'proj-id')).map((s) => ({ id: s.id, reportsTo: s.reportsTo, sessions: s.sessions.map((x) => x.id) })),
+          tasks: async () => [],
+        },
+      );
     // A própria conversa (a do token), com ou sem o funcionário dela junto.
     expect(await may({ sessionId: me.sessionId, staffId: null })).toBe(true);
     expect(await may({ sessionId: me.sessionId, staffId: gestor.id })).toBe(true);
@@ -661,11 +675,13 @@ describe('contratação e mensagens: quem chama é o dono do token, não o que o
     expect(await may({ sessionId: 'sess-nao-existe', staffId: null })).toBe(false);
     expect(await may({ sessionId: null, staffId: null })).toBe(false);
     expect(await may({ sessionId: null, staffId: gestor.id })).toBe(false);
+    // A linha direta vale nos dois sentidos: o subordinado responde ao gestor (a resposta do carimbo sobe).
+    expect(await may({ sessionId: `sess-${gestor.id}`, staffId: gestor.id }, callerOf(sub))).toBe(true);
     // O gestor de fora não alcança o sub dele, e conversa sem ficha não alcança ninguém.
     expect(await may({ sessionId: 'sess-sub', staffId: sub.id }, callerOf(outro))).toBe(false);
     expect(await may({ sessionId: null, staffId: sub.id }, { staffId: null, sessionId: 's-livre', engine: 'codex' })).toBe(false);
-    // Projeto que não existe.
-    expect(await svc.mayReach('outro-projeto', me, { sessionId: me.sessionId, staffId: null })).toBe(false);
+    // Sem a ficha do projeto (ele não existe), ninguém de fora alcança.
+    expect(await mayUseSession('chat/send', me, { sessionId: 'sess-sub', staffId: sub.id }, 'outro-projeto', replies, { staff: async () => [], tasks: async () => [] })).toBe(false);
   });
 
   it('a ficha do Codex cita o 127.0.0.2 (codexUrl) e a do Claude, o 127.0.0.1; os dois mandam o x-myco-token nos curl', async () => {
