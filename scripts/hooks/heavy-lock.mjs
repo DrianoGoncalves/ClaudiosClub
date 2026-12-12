@@ -82,6 +82,26 @@ async function staleness(file, lock, now, alive) {
   return !(typeof expiresAt === 'number' && expiresAt > now) || !alive(pid);
 }
 
+const INFO_KINDS = new Set(['prova', 'revisão', 'mescla', 'terminal']);
+
+/**
+ * Quem pede e o quê, só o que se conhece (projeto, funcionário, card, título, tipo): o resto (comando, caminho, variável de ambiente) não entra no registro, que a fila mostra.
+ * Vazio = `undefined` (o registro não leva o campo).
+ */
+export function infoOf(info) {
+  if (!info || typeof info !== 'object') return undefined;
+  const text = (v, max) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
+  const out = {
+    project: text(info.project, 80),
+    staffId: text(info.staffId, 60),
+    taskId: text(info.taskId, 40),
+    title: text(info.title, 120),
+    kind: INFO_KINDS.has(info.kind) ? info.kind : undefined,
+  };
+  const kept = Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined));
+  return Object.keys(kept).length ? kept : undefined;
+}
+
 /**
  * Tenta pegar a trava. Devolve `null` quando pegou, ou o registro de quem a segura. `undefined`: tirou uma órfã, tente de novo já.
  * `owner` igual ao do registro (com outra `key`): a chamada anterior do mesmo dono já acabou (negada ou interrompida, sem hook de saída):
@@ -135,6 +155,7 @@ export async function acquire({
   signal,
   rank = RANK.terminal,
   arrivedAt,
+  info,
   waiterPid = process.pid,
   now = () => Date.now(),
   alive = pidAlive,
@@ -142,7 +163,7 @@ export async function acquire({
   await fs.mkdir(dir, { recursive: true });
   const file = path.join(dir, LOCK_FILE);
   const started = now();
-  const me = { key, owner, rank, since: arrivedAt ?? started, pid: waiterPid, label: String(label).slice(0, 120) };
+  const me = { key, owner, rank, since: arrivedAt ?? started, pid: waiterPid, label: String(label).slice(0, 120), info: infoOf(info) };
   let notified = null; // a chave de quem segura a vez que `onWait` já ouviu: avisa de novo só quando a trava muda de mãos
   let keep = false; // negada no teto: a vez fica guardada para a repetição da mesma conversa (ver `repeatOf`)
   // Com folga aleatória (as esperas não batem juntas na trava), sem passar do limite de espera.
@@ -179,7 +200,7 @@ export async function acquire({
         await pause();
         continue;
       }
-      const rec = { key, owner, pid, label: me.label, since: at, expiresAt: at + leaseMs };
+      const rec = { key, owner, pid, label: me.label, since: at, expiresAt: at + leaseMs, ...(me.info && { info: me.info }) };
       const holder = await attempt(file, rec, at, alive);
       if (holder === null) return { acquired: true, waitedMs: now() - started, holder: null };
       if (holder === undefined) {

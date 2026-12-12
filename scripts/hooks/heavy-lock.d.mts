@@ -9,8 +9,19 @@ export const AGING_MS: number;
 /** A prioridade na fila (menor pega antes): mescla 0, prova 1, terminal 2 (padrão). */
 export const RANK: Readonly<{ merge: 0; proof: 1; terminal: 2 }>;
 
+/** Quem pede e o quê, só o que se conhece (`infoOf`). */
+export interface HolderInfo {
+  project?: string;
+  staffId?: string;
+  taskId?: string;
+  title?: string;
+  kind?: 'prova' | 'revisão' | 'mescla' | 'terminal';
+}
+
 /** O que fica no arquivo da trava. */
 export interface HeavyHolder {
+  /** Quem pediu e o quê, quando conhecido (ausente quando não). */
+  info?: HolderInfo;
   /** A chamada que a pegou (quem pega solta com a mesma). */
   key: string;
   /** Quem pediu: a conversa (`<id>` ou `<id>:<agent>`), ou null (o servidor). */
@@ -41,6 +52,8 @@ export interface AcquireOptions {
   rank?: number;
   /** Quando a espera começou (ms): empate de prioridade pela chegada; a volta de uma prova mantém a vez. Padrão: agora. */
   arrivedAt?: number;
+  /** Quem pede e o quê (ver `HolderInfo`); o que não for conhecido fica de fora. */
+  info?: HolderInfo;
   /** O processo que espera (morto = sai da fila). Padrão: o processo atual. */
   waiterPid?: number;
   now?: () => number;

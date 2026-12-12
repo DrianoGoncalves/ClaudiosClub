@@ -55,6 +55,26 @@ describe('fila de validação: quem pega a vaga livre', () => {
     expect(order).toEqual(['terminal', 'mescla']);
   });
 
+  it('a trava e a espera gravam quem e o quê quando conhecidos; comando, caminho e token nunca entram', async () => {
+    const dir = await dirOf();
+    const info = { project: 'Painel', staffId: 'ada-215f', taskId: 't-1', title: 'Fila', kind: 'prova' as const, command: 'npm test -- x', token: 'segredo' };
+    await acquire({ dir, key: 'a', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity, label: 'npm test', info });
+    const holder = await currentHolder(dir);
+    expect(holder?.info).toEqual({ project: 'Painel', staffId: 'ada-215f', taskId: 't-1', title: 'Fila', kind: 'prova' });
+    expect(JSON.stringify(holder)).not.toMatch(/segredo|npm test -- x/);
+    // Quem espera: o registro leva o mesmo quadro, e o que não é conhecido fica de fora (sem `info` quando nada é).
+    const waiting = acquire({ dir, key: 'b', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity, pollMs: 20, info: { project: 'Painel', kind: 'terminal' } });
+    await sleep(60);
+    const file = (await fs.readdir(path.join(dir, 'espera')))[0] ?? '';
+    expect(JSON.parse(await fs.readFile(path.join(dir, 'espera', file), 'utf8')).info).toEqual({ project: 'Painel', kind: 'terminal' });
+    await release(dir, 'a');
+    await waiting;
+    await release(dir, 'b');
+    await acquire({ dir, key: 'c', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity });
+    expect(await currentHolder(dir)).not.toHaveProperty('info');
+    await release(dir, 'c');
+  });
+
   it('a entrada de quem já morreu na fila não segura a vez de quem vem depois', async () => {
     const dir = await dirOf();
     await acquire({ dir, key: 'segura', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity });

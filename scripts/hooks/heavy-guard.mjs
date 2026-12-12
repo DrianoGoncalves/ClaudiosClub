@@ -53,6 +53,8 @@ async function pre(ev, command) {
     owner: owner || null,
     pid: Number(ownerPid) > 0 ? Number(ownerPid) : process.ppid,
     label: command.replace(/\s+/g, ' ').trim(),
+    // Quem é (o ambiente da conversa: funcionário e projeto, quando o Club os põe); o comando não vai no registro.
+    info: { project: process.env.MYCO_PROJECT, staffId: process.env.MYCO_STAFF_ID, kind: 'terminal' },
     leaseMs: leaseMs(ev.tool_input),
     maxWaitMs: WAIT_MAX_MS,
     onWait: (holder) => (who = holder.label ? ` (${holder.label.slice(0, 80)})` : ''), // chamado de novo se a trava mudar de mãos: `who` é sempre o de agora
