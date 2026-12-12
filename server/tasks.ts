@@ -22,6 +22,7 @@ import type { LimitHit } from './chat/usageLimit';
 import { RESUME_TEXT } from './chat/items';
 import { isSessionMissingError } from './chat/sessionLost';
 import { BRIEF_RULES, REVIEW_RUBRIC } from './deliveryRules';
+import { checkDeliveryPrints, citedPrints, printBlock, touchesScreen } from './printCheck';
 import { failureBlock } from './testFailures';
 import { failureWeight, generateProofs, proofBaseSha, proofsBlock, unavailableProofs } from './deliveryProofs';
 import { maskSecretQuery } from './chat/secrets';
@@ -663,6 +664,8 @@ export const START_DEADLINE_MS = 5_000;
 
 /** Esperas entre as repetições do registro do card automático quando o quadro está preso por outro processo (ver `onCodeEdit`). */
 export const EDIT_RETRY_WAITS_MS = [1_500, 4_000];
+/** Conversas cuja última edição de tela fica em memória (ver `TaskService.screenEdits`); passando disso, sai a mais antiga. */
+const SCREEN_EDITS_MAX = 2000;
 /** Prazo das rotas que esperam a vez do funcionário (a edição, o cancelamento, a resposta à dúvida…, ver `lockedWithDeadline`): a vez não chegou nele, a operação é recusada (503) sem gravar. */
 export const LOCK_DEADLINE_MS = 8_000;
 /** O começo de uma tarefa que passa disto escreve o tempo de cada etapa no log. */
@@ -796,6 +799,12 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   private readonly slotStarting = new Map<string, string>();
   /** Avisos de arquivo em comum em andamento (ver `noteOverlaps`): fora da fila de edições, para a edição e o fim do turno não esperarem por eles. */
   private readonly overlapRuns = new Set<Promise<void>>();
+  /**
+   * Conversa → a última edição de arquivo de tela (fora teste e doc, ver `touchesScreen`) que o Club viu nela, para a checagem do print velho (ver `recordDelivery`). Por conversa, e não por
+   * arquivo, porque a conversa de trabalho é de UMA tarefa: a edição de outra tarefa no mesmo arquivo não entra na conta dela. Não grava o quadro a cada edição (ver SPEC, Desempenho): a hora
+   * só vai ao quadro na entrega. Some no reinício, sem custo (sem hora, a checagem não se aplica).
+   */
+  private readonly screenEdits = new Map<string, { ms: number; file: string }>();
 
   constructor(private readonly deps: TaskServiceDeps) {}
 
@@ -4549,6 +4558,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       task.acceptance && `Critério de aceite (confira a entrega contra ele):\n${task.acceptance}`,
       // O que o executor disse ao entregar (as provas fora do diff: prints, tsc), em todas as rodadas; ver `deliveryReport`.
       deliveryReport(task, profile?.name ?? 'O executor'),
+      // Os prints que ele citou, resolvidos na cópia do código da tarefa, com a hora do arquivo e os avisos (print velho, caminho que não existe ali, outra hora na outra cópia): ver `printCheck`.
+      printBlock(await checkDeliveryPrints(dir, task, place).catch(() => null)),
       where,
       files,
       own,
@@ -5734,7 +5745,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    */
   onCodeEdit(ev: CodeEdit): Promise<void> {
     // Uma de cada vez por conversa (e o fim do turno espera pela fila, ver `workDone`): duas edições juntas nunca abrem dois cards.
-    const run = (this.edits.get(ev.sessionId) ?? Promise.resolve()).then(() => this.recordEditRetrying(ev));
+    const at = Date.now(); // a hora em que a edição chegou (só edição que deu certo): a fila de registro abaixo pode demorar
+    const run = (this.edits.get(ev.sessionId) ?? Promise.resolve()).then(() => this.recordEditRetrying(ev, at));
     const tail = run.catch(() => {});
     this.edits.set(ev.sessionId, tail);
     void tail.then(() => {
@@ -5744,10 +5756,10 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   }
 
   /** `recordEdit` refeito quando o quadro estava preso por outro processo. É seguro repetir: a falha vem da gravação (nada foi gravado) e o registro é idempotente. */
-  private async recordEditRetrying(ev: CodeEdit): Promise<void> {
+  private async recordEditRetrying(ev: CodeEdit, at: number): Promise<void> {
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this.recordEdit(ev);
+        return await this.recordEdit(ev, at);
       } catch (err) {
         const wait = EDIT_RETRY_WAITS_MS[attempt];
         if (!(err instanceof StateBusyError) || wait === undefined) throw err;
@@ -5756,12 +5768,13 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     }
   }
 
-  private async recordEdit(ev: CodeEdit): Promise<void> {
+  private async recordEdit(ev: CodeEdit, at: number): Promise<void> {
     const dir = await this.deps.projectPath(ev.projectId);
     if (!dir) return;
     // Primeiro o que é barato: memória, ficha e o que está fora do projeto saem aqui, sem tocar no quadro.
     const files = [...new Set(ev.files.map((f) => codePath(f, ev.cwd, dir)).filter((f): f is string => !!f))];
     if (!files.length) return;
+    this.noteScreenEdit(ev.sessionId, files, at);
     const where = await this.whereOwned(ev.sessionId);
     // O trabalho de uma tarefa comum: a edição entra na lista dela, que é a prova de "nada editado ainda" da dúvida escalada (ver `releasesStaff`).
     if (where?.role === 'work' && !where.auto) return this.noteTaskEdit(where.projectId, where.taskId, ev.sessionId, dir, files);
@@ -5818,6 +5831,25 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const after = await readActiveTasks(dir);
       await this.noteOverlaps(ev.projectId, after, after.find((t) => t.id === seen.card!.id) ?? seen.card, files);
     }
+  }
+
+  /** Guarda em memória a hora da edição de tela mais recente desta conversa (`files` já sem o que fica fora do projeto). Só teste, doc e texto: não deixam print velho. */
+  private noteScreenEdit(sessionId: string, files: string[], at: number): void {
+    const file = files.filter(touchesScreen).at(-1);
+    if (!file) return;
+    this.screenEdits.delete(sessionId); // reinsere no fim: o teto abaixo tira a conversa mais antiga
+    this.screenEdits.set(sessionId, { ms: at, file });
+    if (this.screenEdits.size > SCREEN_EDITS_MAX) this.screenEdits.delete(this.screenEdits.keys().next().value!);
+  }
+
+  /** A última edição de tela das conversas de trabalho da tarefa (as de revisão e deploy não são dela), ou null se o Club não viu nenhuma neste processo. */
+  private lastEditOf(t: Task): TaskDelivery['lastEdit'] | null {
+    let last: { ms: number; file: string } | undefined;
+    for (const id of new Set([t.sessionId, ...(t.sessions ?? []).filter((s) => s.role === 'work').map((s) => s.id)])) {
+      const e = id ? this.screenEdits.get(id) : undefined;
+      if (e && (!last || e.ms > last.ms)) last = e;
+    }
+    return last ? { at: new Date(last.ms).toISOString(), file: last.file } : null;
   }
 
   /** Junta `files` à lista da tarefa comum cuja conversa de trabalho é `sessionId` (só enquanto a tarefa está aberta e a conversa é a atual dela). Sem novidade, não grava. */
@@ -7064,6 +7096,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * segue (e mostra só a lista), e o aviso que não foi é do gestor perder, não da fila. Devolve o card como ficou.
    */
   private async afterDelivery(projectId: string, staffId: string, sessionId: string, delivered: Task): Promise<Task | null> {
+    // Antes das provas (que levam minutos): quem entregou sabe do print velho a tempo de regravá-lo, e o pedido de revisão confere de novo na hora em que sai. Fora da vez e da espera de ninguém.
+    if (citedPrints(delivered.delivery?.summary ?? '').length) this.later(this.warnPrints(projectId, staffId, sessionId, delivered));
     // Provas (tsc e testes relacionados): todo card que editou código e vai para revisão, seja a de quem pediu o card (gestor) ou a automática do quadro (card do dono); sem revisão nenhuma, segue sem prova.
     const wantProofs = !!delivered.requestedBy || (!!delivered.changedFiles?.length && !!(await this.reviewerOf(projectId, delivered).catch(() => null)));
     return wantProofs ? this.settleProofs(projectId, staffId, sessionId, delivered, undefined) : delivered;
@@ -7161,6 +7195,27 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   /** As rodadas de provas repetidas pelo tick que ainda estão rodando; resolve quando não há mais nenhuma (os testes esperam por isto). */
   async proofsSettled(): Promise<void> {
     while (this.proofRuns.size) await Promise.all([...this.proofRuns]);
+  }
+
+  /**
+   * Os prints que a entrega cita têm aviso (print anterior à última edição da tarefa, caminho que não existe na cópia do código dela, outra hora na outra cópia; ver `printCheck`)? Quem entregou o
+   * recebe na conversa dele, como aviso da plataforma (`sendNotice`: não tira a tarefa da revisão). O pedido de revisão leva os mesmos avisos. É conselho: sem `sendNotice`, com o projeto pausado ou
+   * com erro de envio, nada se repete e nada segura a entrega.
+   */
+  private async warnPrints(projectId: string, staffId: string, sessionId: string, task: Task): Promise<void> {
+    const send = this.deps.sendNotice;
+    const dir = await this.deps.projectPath(projectId);
+    if (!send || !dir) return;
+    const profile = await this.deps.readProfile(projectId, staffId).catch(() => null);
+    const place = await locateTaskCode(dir, task, !!profile?.worktree).catch(() => null);
+    const { warnings } = await checkDeliveryPrints(dir, task, place);
+    if (!warnings.length || (await this.paused(projectId).catch(() => true))) return;
+    const text = [
+      '[MyCo] Aviso da plataforma sobre os prints desta entrega (não precisa responder):',
+      ...warnings.map((w) => `- ${w}`),
+      'O pedido de revisão leva os mesmos avisos, conferidos de novo na hora em que sai: se o print está velho, regrave-o no mesmo caminho.',
+    ].join('\n');
+    await send(projectId, sessionId, staffId, text);
   }
 
   /** A fase em que a entrega está agora (ver `DeliveryPhase`), só para o estado da fila (`queueStates`). `holder`: em `heavy-wait`, quem segura a fila da suíte. */
@@ -8758,7 +8813,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     // `fallback`: o que ele disse ao terminar o turno sem código (`Task.noCode.summary`), se a conversa já não tem o texto (fechada depois).
     const full = this.deps.lastText?.(sessionId) || fallback || '';
     const notes = parseDeliveryNotes(full);
-    const delivery: TaskDelivery = { at: new Date().toISOString(), summary: fitDeliverySummary(full), ...(notes && { notes }) };
+    // A hora da última edição de tela da própria tarefa, para o print velho (ver `printCheck`). Sem edição vista neste processo, a da entrega anterior segue valendo (é um piso: nada mais novo se sabe).
+    const lastEdit = this.lastEditOf(task) ?? task.delivery?.lastEdit;
+    const delivery: TaskDelivery = { at: new Date().toISOString(), summary: fitDeliverySummary(full), ...(notes && { notes }), ...(lastEdit && { lastEdit }) };
     // A mesma escrita guarda a resposta do executor à última reprovação (a entrega é a resposta dele ao ajuste): `withReply` lê a entrega de ANTES.
     return (await this.change(projectId, task.id, (t) => ({ ...withReply(t, full, delivery.at), delivery }))) ?? task;
   }
