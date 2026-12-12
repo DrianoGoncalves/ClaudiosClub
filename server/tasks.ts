@@ -186,6 +186,8 @@ const SAFE_NAME = /^[^"`$\\\r\n\0]+$/;
 const ENQUEUE_PER_TICK = 5;
 /** A nota do histórico quando o fim do turno leva a tarefa para "revisão" (ver `workDone` e `reviewLost`). */
 const TURN_ENDED = 'turno terminou';
+/** A nota do histórico quando a resposta a uma mensagem devolve o card à "revisão" e a revisão guardada não vale para a entrega: o pedido de revisão sai de novo (ver `holdReply` e `reviewLost`). */
+const REPLY_REVIEW = 'resposta à mensagem, sem edição nem entrega nova: a revisão guardada não vale para esta entrega, revisão pedida de novo';
 /** O motivo de Aguardar quando a conversa parou sem terminar e não há o que revisar (ver `orphan`). */
 const NOTHING_TO_REVIEW = 'a conversa parou sem terminar e nada foi alterado: não há o que revisar';
 /** Motivo do cancelamento: o que passa disso é cortado (vai para a caixa, o histórico e o aviso a quem pediu). */
@@ -3263,20 +3265,25 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     let opened = 0;
     for (const t of tasks) {
       if (!reviewLost(t) || opened >= REVIEWS_PER_TICK) continue;
-      const key = `review:${projectId}:${t.id}`;
-      if (this.inFlight.has(key)) continue;
-      this.inFlight.add(key);
-      opened++;
-      try {
-        // Relê com a chave na mão: o estado pode ter mudado desde o começo do tick.
-        const fresh = ((await this.list(projectId)) ?? []).find((x) => x.id === t.id);
-        if (!fresh || !reviewLost(fresh) || !(await this.reviewerOf(projectId, fresh))) continue;
-        // Os testes desta entrega nunca rodaram: os guardados são de uma anterior e diriam ao revisor que não precisa rodar.
-        const stale = !!fresh.delivery && ((fresh.tests && fresh.tests.at < fresh.delivery.at) || (fresh.proofs && fresh.proofs.at < fresh.delivery.at));
-        await this.autoReview(projectId, stale ? ((await this.change(projectId, t.id, (x) => ({ ...x, tests: undefined, proofs: undefined }))) ?? fresh) : fresh);
-      } finally {
-        this.inFlight.delete(key);
-      }
+      if (await this.askLostReview(projectId, t.id)) opened++;
+    }
+  }
+
+  /** O pedido de revisão de uma entrega perdida (`reviewLost`), na chave da entrega: devolve false se ela já está em andamento (outro aviso do mesmo fim de turno, o tick) e nada foi tentado. Só com revisor (`reviewerOf`). */
+  private async askLostReview(projectId: string, taskId: string): Promise<boolean> {
+    const key = `review:${projectId}:${taskId}`;
+    if (this.inFlight.has(key)) return false;
+    this.inFlight.add(key);
+    try {
+      // Relê com a chave na mão: o estado pode ter mudado desde o começo do tick.
+      const fresh = ((await this.list(projectId)) ?? []).find((x) => x.id === taskId);
+      if (!fresh || !reviewLost(fresh) || !(await this.reviewerOf(projectId, fresh))) return true;
+      // Os testes desta entrega nunca rodaram: os guardados são de uma anterior e diriam ao revisor que não precisa rodar.
+      const stale = !!fresh.delivery && ((fresh.tests && fresh.tests.at < fresh.delivery.at) || (fresh.proofs && fresh.proofs.at < fresh.delivery.at));
+      await this.autoReview(projectId, stale ? ((await this.change(projectId, taskId, (x) => ({ ...x, tests: undefined, proofs: undefined }))) ?? fresh) : fresh);
+      return true;
+    } finally {
+      this.inFlight.delete(key);
     }
   }
 
@@ -7148,23 +7155,49 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * (`reopened.edited`) e o texto final não é uma entrega no formato (`looksLikeDelivery`: sem linha "- `arquivo`: por quê" nem "Critério de pronto"). Uma resposta curta ("Aviso visto", uma
    * pergunta, uma explicação) não pode virar a entrega: gravaria o resumo por cima do que o card tinha (prova, testes, contrastes), abriria outra rodada de revisão e avisaria quem pediu de novo.
    * Aqui o card volta para "revisão" como estava (a entrega, a revisão e o que ela guardava: `reopened.kept`), com uma nota, sem resumo novo, sem rodada e sem aviso, e a fila dele anda.
+   * Isso só vale se a revisão guardada vale para a entrega (`replyKeepsReview`: aprovada, ou com decisão ou revisão em andamento). Se não vale (a tarefa foi entregue de novo e a revisão ficou `superseded`,
+   * reprovada sem a decisão aplicada, ou sem veredito e sem conversa viva), o card volta com a revisão invalidada e a nota `REPLY_REVIEW`, e o pedido de revisão da entrega que existe sai pelo mesmo caminho
+   * de uma entrega (`askLostReview` -> `autoReview`: revisor de `reviewerOf`, rodada contada como sempre, limite de rodadas levado a quem pediu). O tick refaz o pedido se o processo cair no meio (`reviewLost`).
    * Limite: edição por comando de shell que o Club não vê, com resposta fora do formato, também cai aqui; a revisão lê o diff do que a tarefa alterou. Devolve true se o card voltou.
    */
   private async holdReply(projectId: string, task: Task, sessionId: string): Promise<boolean> {
     const staffId = task.staffId;
     const r = task.reopened;
     if (!staffId || !r || r.edited || task.status !== 'doing' || task.sessionId !== sessionId || !task.delivery || looksLikeDelivery(this.deps.lastText?.(sessionId) ?? '')) return false;
+    // Sem revisor (`reviewerOf`) o card é de quem decide por desenho, e a entrega já foi dita a quem pediu: não há revisão a pedir.
+    const reviewer = await this.reviewerOf(projectId, task).catch(() => null);
     let back = false;
+    let ask = false;
     await this.locked(projectId, staffId, `resposta ${task.id}`, () =>
       this.change(projectId, task.id, (t) => {
         // Na vez dele, de novo: editou, saiu de "fazendo" ou o turno voltou a rodar enquanto esperava.
         if (t.status !== 'doing' || t.sessionId !== sessionId || t.reopened?.at !== r.at || t.reopened.edited || !t.delivery || this.turnRunning(sessionId)) return t;
         back = true;
-        return moved({ ...t, ...t.reopened.kept, runId: null }, 'review', 'auto', 'resposta à mensagem, sem edição nem entrega nova: a entrega anterior segue valendo');
+        const restored = { ...t, ...t.reopened.kept, runId: null };
+        if (!reviewer || this.replyKeepsReview(restored)) return moved(restored, 'review', 'auto', 'resposta à mensagem, sem edição nem entrega nova: a entrega anterior segue valendo');
+        ask = true;
+        return moved(supersedeReview(restored), 'review', 'auto', REPLY_REVIEW);
       }),
     );
     if (back) void this.kick(projectId, staffId);
+    // Fora da vez dele (a revisão abre uma conversa): como a entrega, depois de liberar a fila.
+    if (ask) await this.askLostReview(projectId, task.id).catch(() => {});
     return back;
+  }
+
+  /**
+   * A revisão guardada do card que volta por resposta (`holdReply`) ainda responde pela entrega, ou há decisão ou trabalho de revisão pendente? Então nada se pede de novo. Vale: o limite de revisões
+   * esperando decisão (`capWait`) ou aceito (`capAccepted`), a espera pelo dono, a mescla automática (a aprovação que a pediu), o retry e a espera de provas (o tick os leva adiante), a revisão APROVADA
+   * desta entrega, a que não conseguiu revisar (`protocolFail`: parada para o dono), o SEM ENTREGA com o pedido repetido marcado e a revisão sem veredito cuja conversa ainda trabalha. Não vale: sem revisão,
+   * `superseded` (entrega nova depois dela), de entrega anterior, reprovada (a reprovação não foi aplicada: não há ajuste nem nova entrega) e sem veredito com a conversa parada.
+   */
+  private replyKeepsReview(t: Task): boolean {
+    const at = t.delivery?.at ?? null;
+    if (t.capWait || capAcceptedHere(t) || t.proofWait || t.held?.length || t.reviewRetry || t.reviewMiss?.retryPending || t.ownerGate?.deliveryAt === at || t.autoMerge?.verdict.deliveryAt === at) return true;
+    const live = liveReview(t);
+    if (!live) return false;
+    if (live.verdict === 'approved' || live.protocolFail) return true;
+    return !live.verdict && !live.doneAt && this.deps.isSessionWorking?.(live.sessionId) === true;
   }
 
   /**
@@ -10312,14 +10345,17 @@ const onDelivery = (t: Task, deliveryAt: string | null): boolean => t.status ===
  */
 function reviewLost(t: Task): boolean {
   const d = t.delivery;
-  if (t.status !== 'review' || !d || t.reviewRetry || (t.reviewRounds ?? 0) >= AUTO_REVIEW_ROUNDS) return false;
+  if (t.status !== 'review' || !d || t.reviewRetry) return false;
+  const entered = enteredReview(t);
+  // A volta por resposta (`holdReply`) sem revisão que valha também entra, e no limite de rodadas também: o `autoReview` leva a decisão a quem pediu (`capWait`), uma vez (a nota do limite, abaixo).
+  const replied = entered?.by === 'auto' && entered.note === REPLY_REVIEW;
+  if ((t.reviewRounds ?? 0) >= AUTO_REVIEW_ROUNDS && !replied) return false;
   // Esperando as provas (o tick as repete e, rodadas, pede a revisão) ou com o ajuste das provas guardado para o responsável: o pedido de revisão ainda não é devido.
   if (t.proofWait || t.held?.length) return false;
   if (liveReview(t)) return false;
   // O pedido já foi decidido para esta entrega: falhou de vez ("não começou") ou parou no limite (a nota do limite, de qualquer época, fica com o dono).
   if (t.history.some((h) => h.at >= d.at && (h.note?.startsWith('revisão automática não começou') || CAP_NOTE.test(h.note ?? '')))) return false;
-  const entered = enteredReview(t);
-  return entered?.by === 'auto' && entered.note === TURN_ENDED;
+  return entered?.by === 'auto' && (entered.note === TURN_ENDED || replied);
 }
 
 /** A última entrada da tarefa em "revisão" no histórico (a primeira da sequência final de entradas "revisão"), ou undefined. */
@@ -11089,7 +11125,7 @@ function keptText(t: Task, items: TaskContestItem[]): string {
 
 /** O que a mensagem em "revisão" marca ao devolver o card a "fazendo" (`Task.reopened`): a hora e o que a revisão guardava, para o caso de o turno ser só uma resposta (ver `holdReply`). */
 function reopenedFrom(t: Task): NonNullable<Task['reopened']> {
-  const kept = { ...(t.ownerGate && { ownerGate: t.ownerGate }), ...(t.autoMerge && { autoMerge: t.autoMerge }), ...(t.reviewRetry && { reviewRetry: t.reviewRetry }) };
+  const kept = { ...(t.ownerGate && { ownerGate: t.ownerGate }), ...(t.autoMerge && { autoMerge: t.autoMerge }), ...(t.reviewRetry && { reviewRetry: t.reviewRetry }), ...(t.capWait && { capWait: t.capWait }) };
   return { at: new Date().toISOString(), ...(Object.keys(kept).length && { kept }) };
 }
 
