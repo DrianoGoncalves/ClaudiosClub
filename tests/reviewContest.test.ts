@@ -5,8 +5,9 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ESCALATE_AFTER_MS } from '../server/retryPolicy';
 import { contestItems, keptContestIds, parseContestAnswer, replyLineFor } from '../server/reviewBlockers';
-import { TaskService, stuckState } from '../server/tasks';
+import { TaskConflictError, TaskError, TaskForbiddenError, TaskService, stuckState } from '../server/tasks';
 import type { Engine, Rejection, StaffProfile } from '../shared/model';
+import { BLOCK } from './support/reviewText';
 import { removeTemp } from './support/tmp';
 
 // Contestação da reprovação (t-973be5): o card reprovado cujo executor reentrega SEM editar nada nessa rodada não volta a "revisão" como rodada nova. Fica em "fazendo" com `Task.contest`, o revisor
@@ -99,6 +100,7 @@ async function club(dirName: string, reviewerEngine: Engine = 'claude', opts: { 
   const b = {
     dir,
     h,
+    people,
     svc: make(),
     restart() {
       b.svc = make();
@@ -490,11 +492,18 @@ describe('contestação: o que não muda e as bordas', () => {
     expect(t.reviewRounds).toBe(1);
   });
 
-  it('reprovação sem bloco válido: um item só (GERAL), e o revisor responde GERAL', async () => {
+  it('reprovação gravada sem bloco válido (card de antes da t-8934b8): um item só (GERAL), e o revisor responde GERAL', async () => {
     const b = await club('geral');
     const { id, work } = await begin(b);
     const review = await deliver(b, id, work, 'Fiz a tela.');
-    await answer(b, review, 'REPROVADO\n🔴 a.ts:1 quebra com lista vazia');
+    await answer(b, review, 'REPROVADO\n🔴 a.ts:1 quebra com lista vazia' + BLOCK);
+    // O Club não produz mais reprovação sem bloco (vira falha de protocolo, não rejeição): o card legado a tinha gravada assim, e a contestação segue lendo.
+    const file = path.join(b.dir, '.myco', 'tasks.json');
+    const raw = JSON.parse(await fs.readFile(file, 'utf8')) as { tasks?: Array<Record<string, any>> } | Array<Record<string, any>>;
+    const legacy = (Array.isArray(raw) ? raw : raw.tasks!).find((t) => t.id === id)!;
+    legacy.rejections[0] = { ...legacy.rejections[0], block: 'absent', blockers: [], raw: '🔴 a.ts:1 quebra com lista vazia' };
+    await fs.writeFile(file, JSON.stringify(raw));
+    b.restart();
     const { t, session } = await contested(b, id, work, 'Já estava feito: a prova está em .myco/prints/x.png');
     expect(t.contest!.items).toEqual([{ id: 'GERAL', where: '(texto do revisor)', problem: expect.stringContaining('a.ts:1 quebra com lista vazia'), answer: 'Já estava feito: a prova está em .myco/prints/x.png' }]);
     await answer(b, session, 'GERAL: RETIRADO — vi o print');
@@ -514,6 +523,187 @@ describe('contestação: o que não muda e as bordas', () => {
     await b.svc.onTurnDone(work);
     expect((await b.get(id)).status).toBe('review');
     expect(contestsTo(b)).toHaveLength(0);
+  });
+});
+
+const callerOf = (staffId: string) => ({ staffId, projectId: 'p', sessionId: `c-${staffId}`, engine: 'claude' as const, sandbox: false });
+
+/** O card em impasse, pedido pela Giovana: a Ana contestou, o Rui manteve R1 e R2 e a Ana contestou de novo sem editar (o segundo impasse). Os dois avisos ficam em `b.h.notified`. */
+async function impasse(b: Club) {
+  const { id, work } = await rejected(b, true);
+  const { session } = await contested(b, id, work);
+  await answer(b, session, 'R1: MANTIDO — o print é de outra tela, rode tests/a.test.ts\nR2: MANTIDO — falta o teste');
+  b.h.said.set(work, 'R1: feito — insisto, o print prova\nR2: feito — o teste existe');
+  await b.svc.onTurnDone(work);
+  const t = await b.get(id);
+  expect(t.status).toBe('waiting');
+  return { id, work };
+}
+
+describe('impasse: quem pediu a tarefa decide pela API, sem depender do dono (t-a4664c)', () => {
+  it('o card em Aguardar leva o impasse (os dois lados) e o aviso a quem pediu mostra a rota, a ferramenta e o dono como alternativa', async () => {
+    const b = await club('i0');
+    const { id } = await impasse(b);
+    const t = await b.get(id);
+    expect(t.impasse).toMatchObject({ round: 1, why: 'repeated', reviewer: { staffId: 'rev-1', name: 'Rui' }, items: [{ id: 'R1', reason: 'o print é de outra tela, rode tests/a.test.ts' }, { id: 'R2' }] });
+    const text = b.h.notified.at(-1)!.text;
+    expect(text).toContain(`/tasks/${id}/impasse`);
+    expect(text).toContain('"decision": "accept"');
+    expect(text).toContain('"decision": "return"');
+    expect(text).toContain('mcp__myco-tarefa__tarefa_decidir_impasse');
+    expect(text).toContain('mcp__myco-tarefa__tarefa_pedir_cancelamento');
+    expect(text).toContain(`/tasks/${id}/cancel-request`);
+    expect(text).toContain('sem depender do dono');
+    expect(text).not.toContain('só o dono dá o card por pronto');
+    expect(text).toContain('O dono também pode decidir pelo quadro');
+  });
+
+  it('gestor no Codex: o aviso leva só o curl (o MCP é do Claude), com a mesma rota', async () => {
+    const b = await club('i0-codex');
+    b.people['gio-1'] = profile('gio-1', 'Giovana', { role: 'Orquestradora', engine: 'codex' });
+    const { id } = await impasse(b);
+    const text = b.h.notified.at(-1)!.text;
+    expect(text).toContain(`http://127.0.0.2:4848/api/projects/p/tasks/${id}/impasse`);
+    expect(text).not.toContain('mcp__myco-tarefa');
+  });
+
+  it('1) "accept": o responsável tem razão, o card segue o approve de sempre (aqui sem worktree: pronto), com quem decidiu, a decisão e o motivo no histórico', async () => {
+    const b = await club('i1');
+    const { id, work } = await impasse(b);
+    const sentBefore = toWork(b, work).length;
+    const out = await b.svc.decideImpasse('p', id, callerOf('gio-1'), false, { decision: 'accept', reason: 'o print de 22/11 prova a lista vazia' });
+    expect(out).toMatchObject({ status: 'done', reviewRounds: 1, reworkRounds: 1 });
+    expect(out!.impasse).toBeUndefined();
+    expect(out!.waitReason ?? null).toBeNull();
+    const notes = out!.history.map((h) => h.note ?? '');
+    const decision = notes.findIndex((n) => n === 'impasse: Giovana decidiu que o responsável tem razão (R1, R2): o print de 22/11 prova a lista vazia; a aprovação segue');
+    expect(decision).toBeGreaterThan(-1);
+    expect(notes.indexOf('aprovada por Giovana')).toBeGreaterThan(decision);
+    expect(out!.history.at(decision)!.status).toBe('review');
+    // Nenhuma reprovação nova nem ajuste ao responsável: a decisão é a aprovação.
+    expect(out!.rejections).toHaveLength(1);
+    expect(toWork(b, work)).toHaveLength(sentBefore);
+  });
+
+  it('1b) o dono, pelo Claudio’s Club (sem token), também decide', async () => {
+    const b = await club('i1b');
+    const { id } = await impasse(b);
+    const out = await b.svc.decideImpasse('p', id, null, true, { decision: 'accept', reason: 'conferi o código' });
+    expect(out).toMatchObject({ status: 'done' });
+    expect(out!.history.map((h) => h.note ?? '')).toContain('impasse: o usuário decidiu que o responsável tem razão (R1, R2): conferi o código; a aprovação segue');
+  });
+
+  it('2) "return": os itens em disputa vão ao responsável como ajuste, o card volta a "fazendo", a rodada conta e o motivo fica no histórico', async () => {
+    const b = await club('i2');
+    const { id, work } = await impasse(b);
+    const sentBefore = toWork(b, work).length;
+    const out = await b.svc.decideImpasse('p', id, callerOf('gio-1'), false, { decision: 'return', reason: 'rode tests/a.test.ts de verdade' });
+    expect(out).toMatchObject({ status: 'doing', reviewRounds: 1, reworkRounds: 2 });
+    expect(out!.impasse).toBeUndefined();
+    expect(out!.history.map((h) => h.note ?? '')).toContain('impasse: Giovana decidiu que o revisor tem razão (R1, R2): rode tests/a.test.ts de verdade; os itens voltam ao responsável');
+    const sent = toWork(b, work);
+    expect(sent).toHaveLength(sentBefore + 1);
+    const msg = sent.at(-1)!.text;
+    expect(msg).toContain('[Revisão da tarefa "Tela"]');
+    expect(msg).toContain('Giovana (quem pediu a tarefa) decidiu o impasse da reprovação 1 a favor de Rui');
+    expect(msg).toContain('- [ ] R1 · a.ts:1 — quebra com lista vazia');
+    expect(msg).toContain('- [ ] R2 · b.ts:2 — sem teste');
+    expect(msg).toContain('Como provar: rodar tests/a.test.ts e ficar verde');
+    expect(msg).toContain('Revisor: o print é de outra tela, rode tests/a.test.ts');
+    expect(msg).toContain('rode tests/a.test.ts de verdade');
+    // Os itens ficam como mantidos nesta reprovação: contestar de novo sem editar volta ao mesmo impasse, a quem pediu.
+    expect(out!.rejections).toHaveLength(1);
+    expect(out!.rejections!.at(-1)!.contested!.items.map((i) => [i.id, i.decision])).toEqual([['R1', 'keep'], ['R2', 'keep']]);
+    b.h.said.set(work, 'R1: feito — insisto\nR2: feito — insisto');
+    await b.svc.onTurnDone(work);
+    expect((await b.get(id)).status).toBe('waiting');
+    expect((await b.get(id)).impasse).toBeDefined();
+    // Com edição, é entrega normal: rodada nova de revisão.
+    const c = await club('i2b');
+    const x = await impasse(c);
+    await c.svc.decideImpasse('p', x.id, callerOf('gio-1'), false, { decision: 'return', reason: 'edite' });
+    await edit(c, x.work);
+    c.h.said.set(x.work, 'R1: feito — a.ts:1\nR2: feito — b.ts:2');
+    await c.svc.onTurnDone(x.work);
+    expect(await c.get(x.id)).toMatchObject({ status: 'review', reviewRounds: 2 });
+  });
+
+  it('3) o responsável, o revisor e outro funcionário levam 403 e nada muda; card fora do impasse, 409; corpo inválido, 400; id inexistente, null', async () => {
+    const b = await club('i3');
+    const { id, work } = await rejected(b, true);
+    const contesting = await contested(b, id, work);
+    const before = JSON.stringify(await b.svc.list('p'));
+    // Card em "fazendo" (contestação aberta): quem pediu leva 409.
+    await expect(b.svc.decideImpasse('p', id, callerOf('gio-1'), false, { decision: 'accept', reason: 'x' })).rejects.toBeInstanceOf(TaskConflictError);
+    await answer(b, contesting.session, 'R1: MANTIDO — a\nR2: MANTIDO — b');
+    b.h.said.set(work, 'R1: feito — x\nR2: feito — y');
+    await b.svc.onTurnDone(work);
+    const waiting = JSON.stringify(await b.svc.list('p'));
+    expect(before).not.toBe(waiting);
+    for (const who of ['ana-1', 'rev-1', 'bia-1']) {
+      await expect(b.svc.decideImpasse('p', id, callerOf(who), false, { decision: 'accept', reason: 'tento' }), who).rejects.toBeInstanceOf(TaskForbiddenError);
+    }
+    await expect(b.svc.decideImpasse('p', id, null, false, { decision: 'accept', reason: 'sem token' })).rejects.toBeInstanceOf(TaskForbiddenError);
+    await expect(b.svc.decideImpasse('p', id, { ...callerOf('gio-1'), projectId: 'outro' }, false, { decision: 'accept', reason: 'token de outro projeto' })).rejects.toBeInstanceOf(TaskForbiddenError);
+    expect(JSON.stringify(await b.svc.list('p'))).toBe(waiting);
+    for (const body of [{}, { decision: 'accept' }, { decision: 'accept', reason: '  ' }, { decision: 'approve', reason: 'x' }, { decision: 'accept', reason: 'x', extra: 1 }, null]) {
+      await expect(b.svc.decideImpasse('p', id, callerOf('gio-1'), false, body), JSON.stringify(body)).rejects.toBeInstanceOf(TaskError);
+    }
+    expect(JSON.stringify(await b.svc.list('p'))).toBe(waiting);
+    expect(await b.svc.decideImpasse('p', 't-000000', callerOf('gio-1'), false, { decision: 'accept', reason: 'x' })).toBeNull();
+    // Decidido uma vez, a segunda decisão (o mesmo gestor de novo) é 409.
+    await b.svc.decideImpasse('p', id, callerOf('gio-1'), false, { decision: 'accept', reason: 'conferi' });
+    await expect(b.svc.decideImpasse('p', id, callerOf('gio-1'), false, { decision: 'return', reason: 'de novo' })).rejects.toBeInstanceOf(TaskConflictError);
+  });
+
+  it('card pedido pelo dono (sem gestor): nenhum funcionário decide pela rota (403); o dono, pelo quadro, segue como antes', async () => {
+    const b = await club('i3b');
+    const { id, work } = await rejected(b, false);
+    const { session } = await contested(b, id, work);
+    await answer(b, session, 'R1: MANTIDO — a\nR2: MANTIDO — b');
+    b.h.said.set(work, 'R1: feito — x\nR2: feito — y');
+    await b.svc.onTurnDone(work);
+    expect((await b.get(id)).impasse).toBeDefined();
+    await expect(b.svc.decideImpasse('p', id, callerOf('gio-1'), false, { decision: 'accept', reason: 'tento' })).rejects.toBeInstanceOf(TaskForbiddenError);
+    expect(await b.svc.decideImpasse('p', id, null, true, { decision: 'return', reason: 'edite' })).toMatchObject({ status: 'doing' });
+  });
+
+  it('o dono devolve o card pelo quadro: o impasse some junto com o Aguardar', async () => {
+    const b = await club('i4');
+    const { id } = await impasse(b);
+    const moved = await b.svc.update('p', id, { status: 'doing' });
+    expect(moved!.status).toBe('doing');
+    expect(moved!.impasse).toBeUndefined();
+    await expect(b.svc.decideImpasse('p', id, callerOf('gio-1'), false, { decision: 'accept', reason: 'tarde' })).rejects.toBeInstanceOf(TaskConflictError);
+  });
+
+  it('a contestação que o revisor não decidiu (30 min) também vira impasse decidível por quem pediu', async () => {
+    const b = await club('i5');
+    const { id, work } = await rejected(b, true);
+    await contested(b, id, work);
+    await b.svc.tick(later(31));
+    const t = await b.get(id);
+    expect(t).toMatchObject({ status: 'waiting', impasse: { why: 'undecided', reviewer: { staffId: 'rev-1' } } });
+    expect(t.impasse!.items.map((i) => i.id)).toEqual(['R1', 'R2']);
+    expect((await b.svc.decideImpasse('p', id, callerOf('gio-1'), false, { decision: 'accept', reason: 'o responsável provou' }))!.status).toBe('done');
+  });
+
+  it('f-ad0206: o R1 mantido na reprovação 1, depois editado e reprovado de novo na rodada 2, abre contestação (o revisor lê a resposta nova), não Aguardar', async () => {
+    const b = await club('i6');
+    const { id, work } = await rejected(b, true);
+    const { session } = await contested(b, id, work);
+    await answer(b, session, 'R1: MANTIDO — o print é de outra tela\nR2: RETIRADO — achei o teste');
+    // A Ana edita, reentrega (rodada 2) e o Rui reprova de novo com o mesmo R1.
+    await edit(b, work);
+    const review2 = await deliver(b, id, work, 'R1: feito — corrigi a.ts:1');
+    await answer(b, review2, ['REPROVADO', '', '🔴 a.ts:1 ainda quebra', '', block('R1 | a.ts:1 | ainda quebra com lista vazia | rodar tests/a.test.ts e ficar verde')].join('\n'));
+    expect((await b.get(id)).rejections).toHaveLength(2);
+    // Contestação sem edição: a primeira desta reprovação, então o revisor confere; nada de Aguardar.
+    const { t } = await contested(b, id, work, 'R1: feito — a prova é a mesma, está em .myco/prints/lista-vazia.png');
+    expect(t.status).toBe('doing');
+    expect(t.contest).toMatchObject({ round: 2, items: [{ id: 'R1' }] });
+    expect(t.impasse).toBeUndefined();
+    expect(contestsTo(b)).toHaveLength(2);
   });
 });
 
