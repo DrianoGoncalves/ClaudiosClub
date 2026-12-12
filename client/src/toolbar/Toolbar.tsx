@@ -140,28 +140,28 @@ export function usageLevel(pct: number): 'low' | 'mid' | 'high' {
   return pct >= 90 ? 'high' : pct >= 70 ? 'mid' : 'low';
 }
 
-const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
 
-/** Uma casa decimal, como o ritmo aparece na tela: a cor sai deste mesmo número. */
-const round1 = (n: number): number => Math.round(n * 10) / 10;
+/** Duas casas decimais, como o ritmo aparece na tela: a cor sai deste mesmo número. */
+const round2 = (n: number): number => Math.round(n * 100) / 100;
 
-export type WeekPace = { value: number; perDay: boolean; level: 'slack' | 'even' | 'tight' };
+export type WeekPace = { value: number; perHour: boolean; level: 'slack' | 'even' | 'tight' };
 
 /**
- * O que resta da cota de 7 dias. Com 1 dia ou mais até o reset: a média por dia que falta (`perDay`).
- * Nas últimas 24h "por dia" não vale: mostra o total até reiniciar. A cor sai sempre do ritmo real
- * (o que resta ÷ dias que faltam, sem fingir que falta 1 dia), arredondado como na tela.
+ * O que resta da cota de 7 dias. Com 1 hora ou mais até o reset: a média por hora que falta (`perHour`).
+ * Na última hora "por hora" não vale: mostra o total até reiniciar. A cor sai sempre do ritmo real
+ * (o que resta ÷ horas que faltam, sem fingir que falta 1 hora), arredondado como na tela.
  */
 export function weekPace(pct: number, resetMs: number): WeekPace {
   const left = Math.max(0, 100 - pct);
-  const days = resetMs / DAY_MS;
-  const rate = round1(left / days);
-  return days >= 1 ? { value: rate, perDay: true, level: paceLevel(rate) } : { value: round1(left), perDay: false, level: paceLevel(rate) };
+  const hours = resetMs / HOUR_MS;
+  const rate = round2(left / hours);
+  return hours >= 1 ? { value: rate, perHour: true, level: paceLevel(rate) } : { value: round2(left), perHour: false, level: paceLevel(rate) };
 }
 
-/** Ritmo da cota de 7 dias: 14%/dia ou mais sobra (listra verde), de 7 até abaixo de 14 aperta (amarela), abaixo de 7 está apertado (vermelha). */
-export function paceLevel(perDay: number): 'slack' | 'even' | 'tight' {
-  return perDay >= 14 ? 'slack' : perDay >= 7 ? 'even' : 'tight';
+/** Ritmo da cota de 7 dias: 0,58%/h ou mais sobra (listra verde), de 0,29 até abaixo de 0,58 aperta (amarela), abaixo de 0,29 está apertado (vermelha). */
+export function paceLevel(perHour: number): 'slack' | 'even' | 'tight' {
+  return perHour >= 0.58 ? 'slack' : perHour >= 0.29 ? 'even' : 'tight';
 }
 
 function UsageMeter({ limit, now, service, name }: { limit: UsageLimit; now: number; service: 'claude' | 'codex'; name?: string }) {
@@ -177,8 +177,8 @@ function UsageMeter({ limit, now, service, name }: { limit: UsageLimit; now: num
   const pace =
     week === null
       ? null
-      : week.perDay
-        ? t('toolbar.pacePerDay', { n: week.value.toLocaleString(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }) })
+      : week.perHour
+        ? t('toolbar.pacePerHour', { n: week.value.toLocaleString(locale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) })
         : t('toolbar.paceUntilReset', { n: week.value.toLocaleString(locale(), { maximumFractionDigits: 1 }) });
   return (
     <span className={`meter meter-${level} meter-${service}`} title={`${name ? `${name} · ` : ''}${label}: ${expired ? '—' : `${Math.round(pct)}%`} ${left}${pace ? ` · ${pace}` : ''}`}>
