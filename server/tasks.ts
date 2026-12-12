@@ -38,7 +38,8 @@ import { backupTasks, BoardCorruptError, type BoardFile, boardFilePath, boardRea
 import { writeAtomic } from './staff/store';
 import { cancelWith, impasseWith, limitWith, tarefaMcpOn, tarefaToolName } from './staff/tarefaText';
 import { assertOwner, ownsProject } from './projectOwner';
-import { abortStaleMerge, checkpointHolds, checkpointOutcome, CodeError, codeTouchedSince, commitExists, commitsToMerge, detectTest, dropReviewRef, formatLimit, headOf, integratedSha, locateCode, mergeCode, mergeCollision, readCode, REVIEW_DIFF_MAX, reviewRefHolds, reviewRefShas, runTests, snapshotDelivery, unresolvedFiles, type CodePlace, type SnapshotResult } from './taskCode';
+import { abortStaleMerge, checkpointHolds, checkpointOutcome, CodeError, codeTouchedSince, commitExists, commitsToMerge, detectTest, dropReviewRef, formatLimit, headOf, integratedSha, locateCode, mergeCode, mergeCollision, mergeTestsNote, readCode, REVIEW_DIFF_MAX, reviewRefHolds, reviewRefShas, runTests, snapshotDelivery, syncedTip, testScope, unresolvedFiles, WORKTREE_CHANGED, type CodePlace, type SnapshotResult } from './taskCode';
+import { scopeConfigOf } from './testScope';
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
 import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
 import { UsageStopError } from './usageStop';
@@ -593,10 +594,13 @@ export interface TaskServiceDeps {
    * rota não grava (os testes de antes).
    */
   flow?: FlowPolicies;
-  /** O projeto está marcado para usar o CI do GitHub (ver githubCiSetting.ts)? Sem a marca (ou sem ele), nada da entrega nem da mescla vai para o CI. Não lança. */
+  /**
+   * O projeto está no modo CI (ver ciMode.ts: origin no GitHub, workflow, sem `testarLocal`, branch não protegido e o CI rodando)? Então a entrega roda só os testes do tema, sem o tsc do
+   * projeto inteiro, e a mescla não roda teste na máquina. Sem ele (ou false), tudo roda na máquina como antes. Não lança.
+   */
   githubCi?: (projectId: string) => Promise<boolean>;
-  /** Uma mescla entrou no principal (ver ciPush.ts): empurra o branch e acompanha o CI em segundo plano. Não pode lançar nem esperar. */
-  afterMerge?: (projectId: string, merge: { base: string; sha: string; taskId: string; title: string }) => void;
+  /** Uma mescla entrou no principal (ver ciPush.ts): empurra o branch e acompanha o CI em segundo plano. `ci`: os testes não rodaram na máquina. Não pode lançar nem esperar. */
+  afterMerge?: (projectId: string, merge: { base: string; sha: string; taskId: string; title: string; ci?: string }) => void;
 }
 
 /**
@@ -4327,7 +4331,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const ci = await this.deps.githubCi?.(projectId);
     try {
       // Na fila do projeto (ver `inProjectQueue`): o clique do dono também não mescla por cima de uma mescla automática, nem de um commit, em andamento.
-      const m = await this.inProjectQueue(dir, () => mergeCode(dir, place, task.title, { skipTests, upTo: deliveredAt(task), ci }));
+      const scope = scopeConfigOf(await this.flowOf(projectId));
+      const m = await this.inProjectQueue(dir, () => mergeCode(dir, place, task.title, { skipTests, upTo: deliveredAt(task), ci, scope }));
       return await this.finishMerge(projectId, taskId, m, undefined, byOwner);
     } catch (err) {
       if (err instanceof CodeError && err.tests) await this.change(projectId, taskId, (t) => ({ ...t, tests: err.tests }));
@@ -4356,11 +4361,13 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         return noted(t, `mesclado em ${m.base} (${m.sha}) depois de cancelada: a tarefa continua cancelada`);
       }
       if (valid && !valid(t)) return noted({ ...t, autoMerge: undefined }, `mesclado em ${m.base} (${m.sha}), mas a tarefa mudou durante a mescla (entrega nova ou fora de revisão): o código entrou e ela segue como está`);
-      return moved({ ...t, tests: m.tests ?? t.tests ?? null, merged: { at: new Date().toISOString(), sha: m.sha, branch: m.branch, base: m.base }, autoMerge: undefined }, 'done', 'auto', `mesclado em ${m.base} (${m.sha})${m.ci ? `; testes: ${m.ci}` : ''}`);
+      // Testes reduzidos ao tema do card: o histórico diz, com os números e que a suíte inteira fica no CI do PR.
+      const testsNote = mergeTestsNote(m);
+      return moved({ ...t, tests: m.tests ?? t.tests ?? null, merged: { at: new Date().toISOString(), sha: m.sha, branch: m.branch, base: m.base }, autoMerge: undefined }, 'done', 'auto', `mesclado em ${m.base} (${m.sha})${m.ci ? `; testes: ${m.ci}` : ''}${testsNote ? `. ${testsNote}` : ''}`);
     }, byOwner ? 'close' : undefined);
     if (settled) return out;
     // O código entrou no principal (mesmo se a tarefa mudou ou foi cancelada no meio): empurra o branch, em segundo plano (ver ciPush.ts).
-    this.deps.afterMerge?.(projectId, { base: m.base, sha: m.sha, taskId, title: out?.title ?? '' });
+    this.deps.afterMerge?.(projectId, { base: m.base, sha: m.sha, taskId, title: out?.title ?? '', ...(m.ci && { ci: m.ci }) });
     if (cancelledMeanwhile) throw new TaskConflictError(`a tarefa foi cancelada durante a mescla: o código já entrou em ${m.base} (${m.sha}), mas ela continua cancelada`);
     await this.wakeDependents(projectId, taskId);
     if (out?.status === 'done') await this.settleRequester(projectId, out, `mesclada em ${m.base}, foi para pronto`, null);
@@ -6438,7 +6445,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * Dois caminhos, nesta ordem, por card: (1) a entrega (`Task.checkpoint`) JÁ está no principal (a mescla foi feita por fora, ou o Club caiu antes de gravar) e a política não reserva a conclusão ao dono:
    * vai a "pronto" com o sha em `merged`, como a mescla automática que encontra o commit já lá (`integratedSha`); nunca sem o commit estar no HEAD do principal. (2) Com a conclusão por IA escolhida e o código
    * numa worktree por mesclar (card aprovado ANTES de ela ser ligada): entra pelo mesmo caminho e gate da aprovação (grava `Task.autoMerge`, e a varredura mescla na vez do projeto, com os testes). Também
-   * reabre a mescla que parou por principal sujo no gate de antes (`LEGACY_DIRTY_STOP`: contava os arquivos do dono; hoje só os da mescla travam, e a causa se resolve sozinha).
+   * reabre a mescla que parou por principal sujo no gate de antes (`LEGACY_DIRTY_STOP`: contava os arquivos do dono; hoje só os da mescla travam, e a causa se resolve sozinha), e a que parou por um motivo que passa (`TaskAutoMerge.stopped.code`: política desligada que voltou a mandar a IA concluir; worktree
+   * do card que, depois da entrega, só recebeu merge da base, conferida por `syncedTip`): tira a parada e deixa a mescla seguir a fila; uma vez por causa (`TaskAutoMerge.resumed`), nunca em laço. A parada antiga, sem
+   * código, é reconhecida pelo texto (`stopCodeOf`); as demais (entrega que mudou de verdade, conflito, teste vermelho, veredito que não vale mais) seguem terminais.
    * Roda no tick (`onlyChanged`) e quando a política passa a mandar a IA concluir (`applyFlow`, tudo de novo). Custo do tick: sem candidato (o normal), nenhuma leitura além do quadro já guardado; com candidato,
    * um `rev-parse HEAD` por projeto e, por card, só se a assinatura mudou (HEAD do principal, entrega, veredito, política), no máximo `MERGE_RECONCILE_PER_TICK` cards por rodada, um de cada vez: um `merge-base
    * --is-ancestor` (mais um `log` se achou) e as leituras de arquivo da worktree. O card parado que nada mudou não custa git.
@@ -6446,7 +6455,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   private async reconcileMerges(projectId: string, onlyChanged = false): Promise<void> {
     const dir = await this.deps.projectPath(projectId);
     if (!dir || this.deps.closing?.()) return;
-    const stopped = (x: Task) => !!x.autoMerge?.stopped && LEGACY_DIRTY_STOP.test(x.autoMerge.stopped.detail);
+    const stopped = (x: Task) => !!x.autoMerge?.stopped && (LEGACY_DIRTY_STOP.test(x.autoMerge.stopped.detail) || !!stopCodeOf(x.autoMerge.stopped));
     const candidates = (await readActiveTasks(dir)).filter((x) => x.status === 'review' && (stopped(x) || approvedIdle(x)));
     // O que já não é candidato (pronto, mesclado, com pedido) sai do guardado; o map não cresce com o quadro.
     const live = new Set(candidates.map((x) => `${projectId}:${x.id}`));
@@ -6463,8 +6472,36 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (am?.stopped) {
         if (!(on || am.byOwner) || !verdictHolds(t, am)) continue;
         const at = am.stopped.at;
+        const code = LEGACY_DIRTY_STOP.test(am.stopped.detail) ? undefined : stopCodeOf(am.stopped);
+        let note = 'mescla automática retomada: o principal sujo só trava a mescla nos arquivos dela';
+        let resumed: TaskAutoMerge['resumed'];
+        if (code) {
+          // A parada que o Club reavalia (ver `TaskAutoMerge.stopped`): só retoma se a causa sumiu, e uma vez por causa (`sig`). Terminal: o resto (entrega mudou de verdade, conflito, teste vermelho…) nem chega aqui.
+          let sig: string | null;
+          if (code === 'policy') {
+            if (!on || am.byOwner || am.sha !== deliveredAt(t)) continue;
+            sig = at;
+            note = 'mescla automática retomada: a parada por política desligada não vale mais';
+          } else {
+            if (am.sha !== deliveredAt(t)) continue;
+            mainHead ??= await headOf(dir);
+            // Custo: o git desta conferência só roda de novo se o principal andou ou a parada é outra (a worktree de um card parado não muda sozinha).
+            const key = `${projectId}:${t.id}`;
+            const seen = mainHead ? [mainHead, at, t.delivery?.at ?? ''].join('|') : null;
+            if (onlyChanged && seen && this.mergeChecked.get(key) === seen) continue;
+            if (onlyChanged && ++looked > MERGE_RECONCILE_PER_TICK) break;
+            const profile = await this.deps.readProfile(projectId, t.staffId!).catch(() => null);
+            const place = await locateTaskCode(dir, t, !!profile?.worktree).catch(() => null);
+            sig = place ? await syncedTip(dir, place, am.sha) : null;
+            if (seen) this.mergeChecked.set(key, seen);
+            if (!sig) continue;
+            note = 'mescla automática retomada: a parada por worktree mudada (só recebeu merge da base depois da entrega) não vale mais';
+          }
+          if (am.resumed?.code === code && am.resumed.sig === sig) continue;
+          resumed = { code, sig, at: new Date().toISOString() };
+        }
         const out = await this.change(projectId, t.id, (x) =>
-          x.status === 'review' && x.autoMerge?.stopped?.at === at ? noted({ ...x, autoMerge: { ...x.autoMerge, stopped: undefined, retry: undefined, wait: undefined, merging: undefined } }, 'mescla automática retomada: o principal sujo só trava a mescla nos arquivos dela') : x,
+          x.status === 'review' && x.autoMerge?.stopped?.at === at ? noted({ ...x, autoMerge: { ...x.autoMerge, stopped: undefined, retry: undefined, wait: undefined, merging: undefined, ...(resumed ? { resumed } : {}) } }, note) : x,
         );
         touched ||= !!out?.autoMerge && !out.autoMerge.stopped;
         continue;
@@ -6588,7 +6625,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       };
     }
     // O pedido do dono ("Aprovar entrega") não depende da política de conclusão: o clique é a aprovação.
-    if (!am.byOwner && !(await this.autoMergeOn(projectId))) return () => this.stopMerge(projectId, task, am, 'a política de fluxo do projeto não manda mais a IA concluir: a mescla fica com você');
+    if (!am.byOwner && !(await this.autoMergeOn(projectId))) return () => this.stopMerge(projectId, task, am, POLICY_STOP, null, 'policy');
     if (!am.sha) return () => this.stopMerge(projectId, task, am, 'a entrega não tem commit gravado: a mescla automática foi recusada (não leva o branch inteiro)');
     const profile = task.staffId ? await this.deps.readProfile(projectId, task.staffId) : null;
     const place = await locateTaskCode(dir, task, !!profile?.worktree).catch(() => null);
@@ -6621,7 +6658,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const marked = await this.change(projectId, taskId, (t) => (valid(t) ? { ...t, autoMerge: { ...t.autoMerge!, merging: new Date().toISOString(), wait: t.autoMerge!.wait?.why === 'main-dirty' ? t.autoMerge!.wait : undefined } } : t));
     if (!marked?.autoMerge?.merging) return;
     // Os testes são obrigatórios e a mescla automática nunca os pula (sem `skipTests`): sem testes ou com teste vermelho, não entra.
-    const result = await mergeCode(dir, place, task.title, { upTo: sha, ci: await this.deps.githubCi?.(projectId) }).then(
+    const scope = scopeConfigOf(await this.flowOf(projectId));
+    const result = await mergeCode(dir, place, task.title, { upTo: sha, ci: await this.deps.githubCi?.(projectId), scope }).then(
       (merged) => ({ merged }),
       (err: unknown) => ({ err }),
     );
@@ -6654,7 +6692,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       return this.bounceMerge(projectId, task, am, 'os testes ficaram vermelhos com a mescla', `a mescla automática falhou: os testes ficaram vermelhos com o seu código sobre o principal de agora. Nada foi mesclado. A saída:${out}Corrija (traga o branch principal para a sua worktree, se preciso), rode os testes e entregue de novo.`, tests);
     }
     // Recusa que repetir não muda (sem commit de entrega, sem testes no projeto): para na hora, sem tentativas.
-    if (err instanceof CodeError && (err.code === 'no-delivery' || err.code === 'no-tests')) return this.stopMerge(projectId, task, am, err.code === 'no-tests' ? `${detail} (a mescla automática exige testes verdes e nunca os pula)` : detail, tests);
+    if (err instanceof CodeError && (err.code === 'no-delivery' || err.code === 'no-tests')) return this.stopMerge(projectId, task, am, err.code === 'no-tests' ? `${detail} (a mescla automática exige testes verdes e nunca os pula)` : detail, tests, err.message === WORKTREE_CHANGED ? 'worktree' : undefined);
     // Principal com mudança sem commit num arquivo que a mescla altera (ou uma mescla do dono em andamento): causa que sai sozinha quando o dono commita ou guarda, então espera sem contar tentativa
     // nem parar no teto; a mescla roda quando ficar limpo (o tick, o fim de cada commit automático). Nunca vira parada definitiva.
     if (err instanceof CodeError && err.code === 'main-dirty') return this.waitDirty(projectId, task, am, await this.dirtyDetail(projectId, err, task));
@@ -6728,11 +6766,11 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   }
 
   /** A mescla automática parou: o card fica em "revisão" com o motivo (a caixa mostra), os dependentes e quem pediu sabem. */
-  private async stopMerge(projectId: string, task: Task, am: TaskAutoMerge, detail: string, tests: TestRun | null = null): Promise<void> {
+  private async stopMerge(projectId: string, task: Task, am: TaskAutoMerge, detail: string, tests: TestRun | null = null, code?: 'policy' | 'worktree'): Promise<void> {
     let stopped = null as Task | null;
     await this.change(projectId, task.id, (t) => {
       if (!stillAsked(t, am) || t.autoMerge!.stopped) return t;
-      return (stopped = noted({ ...(tests ? { ...t, tests } : t), autoMerge: { ...t.autoMerge!, merging: undefined, wait: undefined, stopped: { detail, at: new Date().toISOString() } } }, `mescla automática parou: ${detail}`));
+      return (stopped = noted({ ...(tests ? { ...t, tests } : t), autoMerge: { ...t.autoMerge!, merging: undefined, wait: undefined, stopped: { detail, at: new Date().toISOString(), ...(code ? { code } : {}) } } }, `mescla automática parou: ${detail}`));
     });
     if (stopped) await this.announceMergeStopped(projectId, stopped);
   }
@@ -8743,6 +8781,41 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     }
   }
 
+  /** Uma nota no histórico de cada card de `taskIds` (o resultado do CI do lote, ver ciPush.ts). Uma gravação só. Card que não existe mais é ignorado. */
+  async ciNote(projectId: string, taskIds: string[], note: string): Promise<void> {
+    const wanted = new Set(taskIds);
+    if (!wanted.size) return;
+    await this.mutate(projectId, (tasks) => (tasks.some((t) => wanted.has(t.id)) ? tasks.map((t) => (wanted.has(t.id) ? noted(t, note) : t)) : tasks));
+  }
+
+  /**
+   * A prova local dos cards mesclados sem teste na máquina cujo CI do GitHub não chegou a rodar (ver ciPush.ts): os testes ligados aos arquivos que eles alteraram (`testScope`, como a mescla fora
+   * do modo CI), no checkout do projeto, na fila pesada; o resultado vai para cada card (nota e `tests`). Sem lista de arquivos ou sem comando de testes: nada roda (`ok` null) e a nota diz que o
+   * card ficou sem prova. Nunca roda a suíte inteira só por falta de lista. Não lança.
+   */
+  async ciLocalProof(projectId: string, taskIds: string[], reason: string): Promise<{ ok: boolean | null; summary: string }> {
+    try {
+      const dir = await this.deps.projectPath(projectId);
+      if (!dir) return { ok: null, summary: 'projeto não encontrado' };
+      const wanted = new Set(taskIds);
+      const files = [...new Set((await readTasks(dir)).filter((t) => wanted.has(t.id)).flatMap((t) => t.changedFiles ?? []))];
+      // Só os testes do tema (`ci: true`): sem eles (tema vazio, acima do teto, suíte inteira por configuração), a prova não roda; nunca a suíte inteira na fila pesada.
+      const scope = files.length ? await testScope(dir, files, { ci: true }) : null;
+      const command = scope && 'command' in scope ? scope.command : null;
+      if (!command) {
+        const why = !files.length ? 'os cards não têm lista de arquivos alterados' : scope && 'ci' in scope ? 'sem testes diretos do tema dentro do teto (a suíte inteira não roda na máquina)' : 'o projeto não tem comando de testes';
+        await this.ciNote(projectId, taskIds, `o CI do GitHub não rodou (${reason}) e a prova local não rodou: ${why}`);
+        return { ok: null, summary: why };
+      }
+      const tests = await (this.deps.runTests ?? runTests)(dir, command, undefined, 'npm test');
+      const summary = tests.ok ? `passou (\`${oneLine(command, 160)}\`)` : tests.timedOut ? `passou do tempo-limite (\`${oneLine(command, 160)}\`)` : `FALHOU (\`${oneLine(command, 160)}\`)`;
+      await this.mutate(projectId, (tasks) => tasks.map((t) => (wanted.has(t.id) ? noted({ ...t, tests }, `o CI do GitHub não rodou (${reason}): prova local ${summary}`) : t)));
+      return { ok: tests.timedOut ? null : tests.ok, summary };
+    } catch (err) {
+      return { ok: null, summary: `erro ao rodar a prova local: ${oneLine(err instanceof Error ? err.message : String(err), 160)}` };
+    }
+  }
+
   /**
    * As provas da entrega (ver deliveryProofs.ts): a checagem de tipos e os testes RELACIONADOS aos arquivos alterados, no checkout onde está o código da entrega (a worktree do card ou do funcionário, ou o próprio
    * projeto), com cada falha comparada com a base. Nunca roda a suíte inteira (ela roda na junção). `onWait`: a rodada espera a vez da fila de validação pesada (ver `HeavyWaitFn`). `tests`: a rodada dos relacionados, para
@@ -8757,7 +8830,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const cwd = place?.path ?? dir;
       const base = this.deps.runTests ?? runTests;
       const run = (c: string, cmd: string, timeoutMs: number, queueAs: string, wait?: HeavyWaitFn, signal?: AbortSignal) => base(c, cmd, timeoutMs, queueAs, wait, signal);
-      const { proofs, testRun } = await generateProofs({ projectDir: dir, cwd, changed: task.changedFiles ?? [], baseSha: await proofBaseSha(dir, place), onWait, ci: await this.deps.githubCi?.(projectId) }, { run });
+      const scope = scopeConfigOf(await this.flowOf(projectId));
+      const { proofs, testRun } = await generateProofs({ projectDir: dir, cwd, changed: task.changedFiles ?? [], baseSha: await proofBaseSha(dir, place), onWait, ci: await this.deps.githubCi?.(projectId), scope }, { run });
       return { proofs, tests: testRun };
     } catch (err) {
       return { proofs: unavailableProofs(`erro ao gerar as provas: ${oneLine(err instanceof Error ? err.message : String(err), 200)}`), tests: null };
@@ -10945,6 +11019,11 @@ function blocksMerge(o: Task, end: string, inRange: ReadonlySet<string>): boolea
 /** A parada de antes do gate por colisão: "desisti depois de N tentativas: o projeto principal tem N arquivos alterados sem commit" (a contagem de sujos do dono, que hoje nem trava a mescla). Só esta se reabre (ver `reconcileMerges`). */
 const LEGACY_DIRTY_STOP = /^desisti depois de \d+ tentativas: o projeto principal tem \d+ arquivos? alterados? sem commit/;
 
+/** A parada por política (`TaskAutoMerge.stopped.code` `policy`): o texto que `autoMergeOne` grava, e com ele se reconhece a parada antiga, gravada sem código. */
+const POLICY_STOP = 'a política de fluxo do projeto não manda mais a IA concluir: a mescla fica com você';
+const WORKTREE_STOP = WORKTREE_CHANGED.slice(0, WORKTREE_CHANGED.indexOf(':'));
+/** O motivo que o tick reavalia numa parada da mescla automática: o `code` gravado, ou (parada antiga, sem ele) o do texto, só para os dois motivos. Qualquer outra parada é terminal: undefined. */
+const stopCodeOf = (s: NonNullable<TaskAutoMerge['stopped']>): 'policy' | 'worktree' | undefined => s.code ?? (s.detail.startsWith(POLICY_STOP) ? 'policy' : s.detail.startsWith(WORKTREE_STOP) ? 'worktree' : undefined);
 /** Quantos aprovados parados o tick confere por rodada (ver `reconcileMerges`): o custo de git por rodada tem teto, e o resto fica para a seguinte. */
 const MERGE_RECONCILE_PER_TICK = 4;
 
