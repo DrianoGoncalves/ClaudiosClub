@@ -1239,6 +1239,11 @@ export interface Task {
    * (`queuedForce`). Sai ao usar ou quando o card muda de coluna.
    */
   cutAck?: boolean;
+  /**
+   * Você levou o card de "Revisão" para "A fazer" pela tela, com ou sem motivo: o que a retomada leva ao responsável (ver `TaskReturned`). Só o servidor grava, e só a partir da tela;
+   * sai quando o card deixa "a fazer".
+   */
+  returned?: TaskReturned;
   /** Motivo de estar em Aguardar (opcional, texto puro, até 200 caracteres). Limpo ao sair da coluna. */
   waitReason?: string | null;
   /** Mensagens suas nesta conversa esperando o funcionário terminar outra tarefa. */
@@ -1435,6 +1440,19 @@ export interface TaskCapItem {
   /** arquivo:linha */
   where: string;
   problem: string;
+}
+
+/** A volta de "Revisão" para "A fazer" pelo dono (`Task.returned`): o que `moved()` apagaria ao sair de Revisão e a retomada precisa dizer. */
+export interface TaskReturned {
+  at: string;
+  /** O motivo do dono (texto livre, até 1000 caracteres). Ausente = voltou sem motivo. */
+  reason?: string;
+  /** O estado que segurava o card em Revisão (limite de revisões, provas, mescla parada, sem veredito…), como `stuckState` o diz. Ausente = não estava parado. */
+  blocked?: string;
+  /** Os 🔴 da última reprovação ainda em aberto (vazio sem reprovação, com a entrega vigente aprovada ou com o item retirado na contestação). */
+  items: TaskCapItem[];
+  /** As rodadas de revisão estavam no limite e voltaram a `AUTO_REVIEW_ROUNDS - 1` (a próxima entrega tem UMA revisão automática); `Task.capReopens` contou a volta. */
+  roundsReset?: true;
 }
 
 /** O limite de revisões automáticas esperando a decisão de quem pediu (`Task.capWait`). */
