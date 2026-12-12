@@ -559,7 +559,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="modal-backdrop is-screen" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal tasks-modal" role="dialog" aria-label={t('tasks.dialogLabel', { name: projectName })}>
         <header className="tasks-head">
           <div className="tasks-head-title">

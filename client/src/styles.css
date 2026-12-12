@@ -13,6 +13,8 @@
   --btn-lh: 16px;
   --btn-pad: 4px 12px;
   --btn-h: 28px;
+  /* Respiro da tela: o do header ao topo (margem do Panel do React Flow, 15px). O editor de arquivo e o quadro de tarefas ocupam o resto da tela com esta mesma folga nos quatro lados. */
+  --screen-gap: 15px;
   /* Camadas acima de tudo: o modal de pergunta/aviso (lib/DialogHost) cobre menus (30), avisos (40) e a tela de espera (100). */
   --z-dialog: 200;
   /* Papel de fábrica (`-base`): o fundo escolhido (geral/aba) troca só `--board`, `--board-dot` e
@@ -620,7 +622,7 @@ textarea.q-field { resize: vertical; }
 .bn-progress { height: 4px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, var(--muted) 28%, transparent); }
 .bn-progress-fill { display: block; height: 100%; border-radius: 2px; background: var(--ink-green); }
 /* Quadro de tarefas. */
-.modal.tasks-modal { width: min(100%); height: min(820px, calc(100vh - 32px)); display: flex; flex-direction: column; position: relative; overflow: hidden; }
+.modal.tasks-modal { width: 100%; height: 100%; max-height: none; display: flex; flex-direction: column; position: relative; overflow: hidden; }
 .tasks-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .tasks-head-actions { display: inline-flex; gap: 8px; }
 /* Título + Pausar/Retomar projeto: o controle do projeto fica junto do nome dele, e as ações do quadro (Agendamentos, Nova tarefa, ×) não perdem espaço no celular. */
@@ -798,7 +800,9 @@ textarea.q-field { resize: vertical; }
 }
 @media (min-width: 1280px) { .sched-body { grid-template-columns: minmax(360px, 440px) minmax(0, 1fr); } }
 /* ---- arquivos do projeto: árvore | editor; no celular, um de cada vez ---- */
-.modal.files-modal { width: min(1280px, 100%); height: min(820px, calc(100vh - 32px)); display: flex; flex-direction: column; overflow: hidden; }
+/* Quadro e editor de arquivo: tela cheia menos o respiro do header (`--screen-gap`). */
+.modal-backdrop.is-screen { padding: var(--screen-gap); }
+.modal.files-modal { width: 100%; height: 100%; max-height: none; display: flex; flex-direction: column; overflow: hidden; }
 .files-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(200px, 280px) minmax(0, 1fr); gap: 10px; }
 .files-tree { min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: 10px; padding: 6px 0; background: var(--card); }
 .files-list { list-style: none; margin: 0; padding: 0; }
