@@ -780,9 +780,24 @@ export interface FlowPolicy extends FlowGates {
   source: 'default' | 'stored';
   /** Tetos acumulados por tarefa. Campo ausente usa o padrão global, 0 desliga o teto. */
   taskLimits?: Partial<TaskLimits>;
+  /** Os testes da entrega e da mescla em projeto que roda a suíte inteira no CI (ver `TestScopeConfig`). Ausente = desligado: o `related` de sempre. */
+  testScope?: TestScopeConfig;
   /** O dono escolheu a conclusão (um preset, ou `completion` no corpo): só então 'ai' sem revisor vira aviso na caixa. Sempre false na política virtual. */
   completionChosen: boolean;
 }
+
+/**
+ * Declaração do dono (só pela tela/API dele, em `~/.myco/flow-policies.json`, onde o agente não grava): `suiteInCi` = a suíte inteira é obrigatória em outro lugar (o CI do PR antes da `main`). Só com
+ * ela a entrega e a mescla reduzem os testes ao tema do card quando o `related` passa de `cap` arquivos de teste (padrão `TEST_SCOPE_DEFAULTS.cap`); `hubFanout` (padrão `TEST_SCOPE_DEFAULTS.hubFanout`) é
+ * quantos testes importando direto um arquivo o tornam "central" (ele não puxa importadores para o tema). Sem `suiteInCi`, nada muda.
+ */
+export interface TestScopeConfig {
+  suiteInCi: boolean;
+  cap?: number;
+  hubFanout?: number;
+}
+
+export const TEST_SCOPE_DEFAULTS = { cap: 100, hubFanout: 40 } as const;
 
 export interface TaskLimits {
   conversations: number;
@@ -1385,8 +1400,14 @@ export interface TaskAutoMerge {
   /** Esperando para tentar de novo: o motivo, e quando; `retry` só conta as falhas que se repetem (testes cortados no tempo, falha de git), com teto. Principal sujo num arquivo da mescla e card aberto no caminho esperam sem `retry` e sem teto. */
   wait?: { why: 'open-card' | 'main-dirty' | 'retry'; detail: string; since: string };
   retry?: RetryState;
-  /** A mescla automática parou e só o dono segue (mescla pelo card): o motivo e quando. */
-  stopped?: { detail: string; at: string };
+  /**
+   * A mescla automática parou e só o dono segue (mescla pelo card): o motivo e quando. `code`: o motivo que o Club reavalia no tick e retoma sozinho quando a causa some (`policy`: a política deixou de mandar
+   * a IA concluir; `worktree`: a worktree do card só recebeu merge da base depois da entrega). Sem `code` (parada antiga, ou motivo que não se retoma) é terminal; as antigas dos dois motivos são
+   * reconhecidas pelo texto de `detail`.
+   */
+  stopped?: { detail: string; at: string; code?: 'policy' | 'worktree' };
+  /** A última retomada de uma parada com `code` (`code`, e `sig`: o que a causa era na hora, a parada retomada para `policy`, a ponta da worktree para `worktree`): a mesma causa não retoma outra vez (sem laço). */
+  resumed?: { code: 'policy' | 'worktree'; sig: string; at: string };
   /**
    * O pedido é do DONO ("Aprovar entrega" num card de worktree por card): vale sem veredito de revisão nem a política de conclusão por IA, e a junção que não pôde rodar (principal sujo nos arquivos
    * do card, testes cortados) espera aqui, com o motivo em `wait`, e roda sozinha depois; `verdict` é só o da revisão que havia (pode não existir).
@@ -2059,6 +2080,23 @@ export interface TestRun {
   aborted?: boolean;
   /** O comando não abriu (erro do sistema): `output` é a mensagem do erro. */
   spawnFailed?: boolean;
+  /** A rodada foi reduzida aos testes do tema do card (ver `TestReduction`); ausente = o comando de sempre. Reduzida não é falha. */
+  reduced?: TestReduction;
+}
+
+/**
+ * Teste reduzido ao tema do card (server/testScope.ts): o `vitest related` pedia mais arquivos de teste do que o teto e o projeto declara que a suíte inteira roda no CI do PR (`TestScopeConfig.suiteInCi`).
+ * Rodam só os testes que o card criou ou alterou e os que importam direto o código alterado, menos o dos arquivos "centrais".
+ */
+export interface TestReduction {
+  /** Quantos arquivos de teste o `related` pediria (estimado pelo grafo de imports do Club, não pelo vitest). */
+  related: number;
+  /** Quantos arquivos de teste do tema rodaram (0 = tema vazio: nada rodou). */
+  ran: number;
+  /** O teto que estava valendo. */
+  cap: number;
+  /** Os arquivos alterados tratados como centrais (importados direto por mais testes que o limite): não puxaram importadores. */
+  central: string[];
 }
 
 export interface TestCounts {
@@ -2108,6 +2146,8 @@ export interface DeliveryProof {
   baseSha?: string;
   /** De onde veio o baseline: `suite` = a última suíte completa no mesmo sha, `checkout` = rodada num checkout destacado, `cache` = rodada anterior de só estes arquivos. */
   baseFrom?: 'suite' | 'checkout' | 'cache';
+  /** Só nos testes: a prova foi reduzida ao tema do card (rodou, ou ficou `unavailable` por tema vazio). Reduzida não é falha. */
+  reduced?: TestReduction;
 }
 
 /** As provas da entrega: a hora em que foram geradas (comparada com `delivery.at` para saber se são desta entrega). */
