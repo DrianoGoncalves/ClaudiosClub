@@ -19,6 +19,9 @@ import { OwnerBadge, ReviewWho } from './ReviewWho';
 import { ReviewerChip } from './ReviewerChip';
 import { ReviewIcon } from '../icons';
 import { ownerAsks, footerPlan, type AskCard } from './detailActions';
+import { ApproveSummary } from './ApproveSummary';
+import { approveSummary } from './approveLines';
+import { OwnerRejectForm } from './OwnerRejectForm';
 import { NeedsYouStrip, TaskDetailFooter } from './TaskDetailParts';
 import { nextActionOf, type NextGo } from './nextAction';
 import { GrowTextarea } from './GrowTextarea';
@@ -1475,6 +1478,8 @@ function TaskDetail({
         chatLabel={who ? t('tasks.openChat', { who: who.name }) : null}
         delegate={<ReviewDelegate bare projectId={projectId} task={task} staff={byHierarchy(staff)} onChanged={onChanged} onOpenStaff={onOpenStaff} />}
         delegateLabel={task.review ? t('tasks.reviewDelegateAgain') : t('tasks.reviewDelegate')}
+        reject={<OwnerRejectForm projectId={projectId} task={task} onChanged={onChanged} />}
+        summary={<ApproveSummary lines={approveSummary(task, (id) => nameOf(id) ?? id)} />}
         onStart={onStart}
         onReopen={onReopen}
         onApprove={() => onMove('done')}

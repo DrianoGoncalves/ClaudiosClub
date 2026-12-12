@@ -1132,12 +1132,36 @@ textarea.q-field { resize: vertical; }
 .action-bar-item { width: 100%; text-align: left; }
 .action-bar-item:not(.is-danger) { border-color: transparent; background: none; }
 .action-bar-panel .task-review select { max-width: 100%; font-size: var(--fs-md); min-height: var(--btn-h); }
+/* Resumo antes de aprovar (tasks/ApproveSummary.tsx): três linhas acima da barra, o tom no ícone e no texto. */
+.approve-summary { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 2px; font-size: var(--fs-md); }
+.approve-sum-line { display: grid; grid-template-columns: 14px minmax(0, 1fr); column-gap: 6px; align-items: start; line-height: 1.35; overflow-wrap: anywhere; }
+.approve-sum-icon { display: inline-grid; place-items: center; height: 1.35em; }
+.approve-sum-line.is-ok { color: var(--ink-green); }
+.approve-sum-line.is-warn { color: var(--warn); }
+.approve-sum-line.is-fail { color: var(--danger); }
+.approve-sum-items { grid-column: 2; list-style: none; margin: 0; padding: 0; color: var(--ink); }
+.approve-sum-items li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.approve-sum-items li.muted { color: var(--muted); }
+/* "Reprovar" do dono (tasks/OwnerRejectForm.tsx): só o ícone na barra; o formulário abre acima, na largura da barra. */
+.action-bar .owner-reject > summary.is-reject, .owner-reject-form .btn-secondary.is-reject:not(:disabled) { color: var(--danger); border-color: var(--danger); }
+.owner-reject-form { display: grid; gap: 8px; min-width: 0; }
+.owner-reject-field { display: grid; gap: 4px; }
+.owner-reject-form :is(textarea, input) { width: 100%; box-sizing: border-box; min-width: 0; font: inherit; font-size: var(--fs-md); color: var(--ink); background: var(--board); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+.owner-reject-form textarea { resize: vertical; }
+.owner-reject-form :is(.error, .muted) { margin: 0; font-size: var(--fs-md); }
+.owner-reject-item { display: grid; gap: 6px; margin: 0; padding: 6px 8px 8px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+.owner-reject-where { display: flex; gap: 6px; align-items: center; }
+.owner-reject-where input { flex: 1 1 auto; min-width: 0; }
+.owner-reject-btns { display: flex; gap: 8px; justify-content: space-between; align-items: center; }
+.owner-reject-form .btn-icon { flex: none; min-width: 44px; display: inline-grid; place-items: center; }
 @media (max-width: 640px) {
   .action-bar > .btn-primary { flex: 1 0 100%; }
   /* As secundárias dividem a linha com o "⋯" (o texto quebra em duas linhas, sem estourar o rodapé). */
   .action-bar > .btn-secondary, .action-bar > .action-bar-pop:not(.action-bar-more) { flex: 1 1 0; min-width: 0; }
   .action-bar > .btn-secondary, .action-bar > .action-bar-pop:not(.action-bar-more) > summary { line-height: 1.2; padding: 4px 8px; font-size: var(--fs-md); text-align: center; }
   .action-bar-why { flex: 1 1 100%; text-align: left; }
+  /* O ícone do Reprovar não estica como as secundárias de texto. */
+  .action-bar > .owner-reject { flex: 0 0 auto; }
 }
 @media (max-width: 640px) {
   .task-detail-body :is(input:not([type='checkbox']), textarea, select) { font-size: var(--fs-lg); }
