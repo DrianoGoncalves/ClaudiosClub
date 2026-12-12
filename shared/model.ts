@@ -1404,12 +1404,12 @@ export interface TaskAutoMerge {
   retry?: RetryState;
   /**
    * A mescla automática parou e só o dono segue (mescla pelo card): o motivo e quando. `code`: o motivo que o Club reavalia no tick e retoma sozinho quando a causa some (`policy`: a política deixou de mandar
-   * a IA concluir; `worktree`: a worktree do card só recebeu merge da base depois da entrega). Sem `code` (parada antiga, ou motivo que não se retoma) é terminal; as antigas dos dois motivos são
-   * reconhecidas pelo texto de `detail`.
+   * a IA concluir; `worktree`: a worktree do card só recebeu merge da base depois da entrega; `no-tests`: o projeto não tinha comando de teste e passou a ter, ou a deixar os testes para o CI do GitHub).
+   * Sem `code` (parada antiga, ou motivo que não se retoma) é terminal; as antigas dos três motivos são reconhecidas pelo texto de `detail`.
    */
-  stopped?: { detail: string; at: string; code?: 'policy' | 'worktree' };
-  /** A última retomada de uma parada com `code` (`code`, e `sig`: o que a causa era na hora, a parada retomada para `policy`, a ponta da worktree para `worktree`): a mesma causa não retoma outra vez (sem laço). */
-  resumed?: { code: 'policy' | 'worktree'; sig: string; at: string };
+  stopped?: { detail: string; at: string; code?: 'policy' | 'worktree' | 'no-tests' };
+  /** A última retomada de uma parada com `code` (`code`, e `sig`: o que a causa era na hora, a parada retomada para `policy` e `no-tests`, a ponta da worktree para `worktree`): a mesma causa não retoma outra vez (sem laço). */
+  resumed?: { code: 'policy' | 'worktree' | 'no-tests'; sig: string; at: string };
   /**
    * O pedido é do DONO ("Aprovar entrega" num card de worktree por card): vale sem veredito de revisão nem a política de conclusão por IA, e a junção que não pôde rodar (principal sujo nos arquivos
    * do card, testes cortados) espera aqui, com o motivo em `wait`, e roda sozinha depois; `verdict` é só o da revisão que havia (pode não existir).
