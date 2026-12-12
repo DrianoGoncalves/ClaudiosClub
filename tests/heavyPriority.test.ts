@@ -55,6 +55,36 @@ describe('fila de validação: quem pega a vaga livre', () => {
     expect(order).toEqual(['terminal', 'mescla']);
   });
 
+  it('critério 3: com mescla chegando sem parar, o terminal pega a vaga em 2 prazos (relógio e vivo injetados)', async () => {
+    const dir = await dirOf();
+    const T0 = 1_700_000_000_000;
+    let t = T0; // relógio simulado: cada passo do laço é um minuto
+    const now = () => t;
+    const alive = () => true;
+    const ctl = new AbortController();
+    const base = { dir, pid: process.pid, leaseMs: 10 * 3_600_000, maxWaitMs: Infinity, pollMs: 5, now, alive, signal: ctl.signal };
+    let terminalAt = -1;
+    const pending: Promise<unknown>[] = [acquire({ ...base, key: 'segura', rank: RANK.merge, arrivedAt: T0 })];
+    pending.push(
+      acquire({ ...base, key: 'terminal', rank: RANK.terminal, arrivedAt: T0 }).then((g) => {
+        if (g.acquired) terminalAt = (t - T0) / 60_000;
+      }),
+    );
+    await sleep(30);
+    for (let m = 1; m <= 40 && terminalAt < 0; m++) {
+      t = T0 + m * 60_000;
+      pending.push(acquire({ ...base, key: `mescla-${m}`, rank: RANK.merge, arrivedAt: t })); // chega mais uma mescla antes de a vaga sair
+      await sleep(30); // a mescla já está na fila quando a vaga for solta
+      const h = await currentHolder(dir, { now: t, alive });
+      if (h) await release(dir, h.key); // a vez passa a quem está na frente agora
+      await sleep(30);
+    }
+    ctl.abort();
+    await Promise.allSettled(pending);
+    // Envelhece em 2 prazos (26 min): antes disso as mesclas passam; no minuto 26 o terminal fica na classe 0, com a chegada mais antiga.
+    expect(terminalAt).toBe(26);
+  });
+
   it('a trava e a espera gravam quem e o quê quando conhecidos; comando, caminho e token nunca entram', async () => {
     const dir = await dirOf();
     const info = { project: 'Painel', staffId: 'ada-215f', taskId: 't-1', title: 'Fila', kind: 'prova' as const, command: 'npm test -- x', token: 'segredo' };
