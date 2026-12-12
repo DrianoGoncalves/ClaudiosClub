@@ -29,7 +29,23 @@ export interface RoleTemplate {
   servers?: boolean;
   /** Já vem com "pode contratar subfuncionários" marcado. */
   canHire?: boolean;
+  /** Nichos em que o cargo aparece na tela "Ver cargos" (ids de NICHES; um cargo pode estar em vários). */
+  niches?: Niche[];
 }
+
+/** Nichos de trabalho: lista fixa (o usuário não cria nicho). Os textos vêm da i18n (`roles.niche.<id>`). */
+export const NICHES = ['software-factory', 'sites', 'ecommerce', 'ai-product', 'infra', 'data-bi'] as const;
+export type Niche = (typeof NICHES)[number];
+
+/** Cargos prontos de cada nicho; o orquestrador entra em todos. */
+export const BUILTIN_NICHES: Record<Niche, string[]> = {
+  'software-factory': ['orquestrador', 'produto', 'planejador', 'desenvolvedor', 'dados', 'frontend', 'design-system', 'ia', 'testador', 'revisor', 'seguranca', 'infra', 'documentacao'],
+  sites: ['orquestrador', 'web-designer', 'frontend', 'design-system', 'trafego'],
+  ecommerce: ['orquestrador', 'web-designer', 'frontend', 'desenvolvedor', 'trafego', 'seguranca', 'dados'],
+  'ai-product': ['orquestrador', 'ia', 'desenvolvedor', 'dados', 'seguranca', 'testador'],
+  infra: ['orquestrador', 'infra', 'seguranca', 'dados'],
+  'data-bi': ['orquestrador', 'dados', 'ia', 'desenvolvedor'],
+};
 
 /** Como o cargo aparece para você: pronto ou seu, editado ou não, e se é o padrão. */
 export interface RoleEntry extends RoleTemplate {
@@ -48,7 +64,7 @@ const IMPLEMENTER = { pickExecutors: true, playbook: 'plan-big-execute-small' } 
 // quem passar cada pedido (a 1ª frase da missão é o que ele vê da pessoa, ver server/staff/ficha.ts).
 // Modelo e esforço na medida do papel: o modelo grande só onde se decide (planejar, coordenar);
 // quem executa ou revisa fica no médio, e o trabalho mecânico vai para agents menores.
-export const BUILTIN_ROLES: RoleTemplate[] = [
+const RAW_ROLES: RoleTemplate[] = [
   {
     // Padrão orquestrador → equipe e executores: o modelo grande divide e confere; quem é da área
     // faz o que é da área, e os agents em modelos menores (ferramenta Agent) o mecânico sem dono.
@@ -72,10 +88,12 @@ export const BUILTIN_ROLES: RoleTemplate[] = [
       'Delegue a execução pelo roteiro: a sua conversa é a mais longa da equipe, e cada arquivo que você lê fica nela',
       'Na primeira conversa num projeto, peça ao agent pesquisador um mapa curto (umas cinco linhas: o que é, como rodar, onde ficam as partes, se tem testes) e guarde na memória',
       'Diga que está pronto só depois de conferir, e conte como ver funcionando: o endereço, o arquivo ou o passo a passo',
+      'Critério de pronto proporcional ao risco: cada prova exigida precisa de um método viável de comprovação no ambiente de quem faz a tarefa (não peça teclado virtual aberto em navegador sem janela); mudança visual pequena pede 1 print em 360 px, não a matriz completa de tamanhos e temas; não peça tsc nem testes quando o Claudio’s Club já os anexa ao pedido de revisão',
       'Prioridade: a ordem pedida pelo usuário vence. Sem ela, só passa na frente o bug que perde dados, expõe uma falha de segurança ou trava um fluxo essencial, explicando o impacto; reordene apenas as tarefas que você pediu, sem mexer na posição das de outros. Bug cosmético e melhoria não furam a fila: registre como pendência para o usuário decidir',
       'Não interrompa uma tarefa em andamento para encaixar outra; se esperar puder agravar um incidente grave, avise o usuário na hora e proponha o que fazer',
       'A fila é da pessoa: as tarefas de uma pessoa andam uma por vez, na ordem de entrada; as de pessoas diferentes rodam juntas, e só blockedBy ordena entre elas. Use blockedBy só com dependência real (uma precisa da outra pronta para ser feita ou conferida); mexer no mesmo assunto não basta. Tarefas nos mesmos arquivos vão para a mesma pessoa, cuja fila as serializa. Na mesma pessoa, na dúvida, sem dependência. Bug pequeno de que a tarefa precisa vai dentro dela, sem abrir outra',
       'Se a equipe tiver quem audita segurança, chame só para autenticação, tokens, segredos, sandbox, rotas novas da API, dependências de produção e antes de publicar versão; não para tela, texto ou CSS',
+      'Tag de versão criada à mão (git tag -a): a mensagem leva o resumo e o bloco "Tarefas:" com uma linha "- t-xxxxxx Título" por card da versão (é dele que o histórico da tela Versão lista os cards). E o título de todo commit de um card leva "(t-xxxxxx)" no fim, com o id do card',
     ],
     doneWhen:
       'O pedido entregue e conferido, com um resumo em linguagem simples: o que mudou, como ver funcionando, o que ficou pendente e o que depende do usuário.',
@@ -106,7 +124,7 @@ export const BUILTIN_ROLES: RoleTemplate[] = [
     role: 'Arquiteto(a) de software',
     mission:
       'Decidir como construir antes de começar: arquitetura, contratos entre as partes e planos de implementação com arquivos, passos, riscos e estimativa.',
-    autonomy: 'plan',
+    autonomy: 'manual',
     model: 'opus',
     effort: 'high',
     rules: [
@@ -392,3 +410,6 @@ export const BUILTIN_ROLES: RoleTemplate[] = [
     doneWhen: 'A documentação bate com o código atual, os exemplos foram conferidos e você listou o que mudou.',
   },
 ];
+
+/** Os cargos prontos já com os nichos do código (BUILTIN_NICHES). */
+export const BUILTIN_ROLES: RoleTemplate[] = RAW_ROLES.map((r) => ({ ...r, niches: NICHES.filter((n) => BUILTIN_NICHES[n].includes(r.id)) }));

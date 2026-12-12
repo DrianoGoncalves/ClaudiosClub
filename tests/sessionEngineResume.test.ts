@@ -101,6 +101,39 @@ describe('retomada no motor em que a sessão abriu', () => {
   });
 });
 
+describe('registro ilegível na retomada', () => {
+  // Antes: a leitura que falhava (ex.: EPERM no Windows, enquanto o Club grava) virava "sem registro" e a retomada ia no motor da ficha: `--resume` de uma sessão do Codex no Claude.
+  it('registro com conteúdo inválido: a retomada segue a ficha, como antes do registro, e avisa no log', async () => {
+    const broken = path.join(root, 'sessions-broken.json');
+    await fs.writeFile(broken, '{ não é json');
+    const logs: string[] = [];
+    const svc = service({ sessionsFile: broken, log: (line: string) => logs.push(line) });
+    const p = (await svc.hire('proj-id', { ...base, name: 'Resume Registro Invalido', model: 'sonnet' }, true))!.profile;
+    const sid = randomUUID();
+    const spawn = (await svc.chatSpawn('proj-id', sid, p.id))!;
+    expect(spawn.engine).toBeUndefined();
+    expect(optionOf(spawn.args, '--resume')).toBe(sid);
+    expect(logs.some((l) => l.includes('conteúdo inválido'))).toBe(true);
+  });
+
+  it('registro bloqueado (aqui, um diretório no lugar do arquivo): a retomada erra e não troca de motor', async () => {
+    const blocked = path.join(root, 'sessions-dir');
+    await fs.mkdir(blocked, { recursive: true });
+    const svc = service({ sessionsFile: blocked });
+    const p = (await svc.hire('proj-id', { ...base, name: 'Resume Registro Bloqueado', model: 'sonnet' }, true))!.profile;
+    await expect(svc.chatSpawn('proj-id', randomUUID(), p.id)).rejects.toThrow('registro de conversas');
+  });
+
+  it('conversa sem entrada no registro (anterior ao registro) segue a ficha, como antes', async () => {
+    const svc = service();
+    const p = (await svc.hire('proj-id', { ...base, name: 'Resume Sem Registro', model: 'sonnet' }, true))!.profile;
+    const sid = randomUUID();
+    const spawn = (await svc.chatSpawn('proj-id', sid, p.id))!;
+    expect(spawn.engine).toBeUndefined();
+    expect(optionOf(spawn.args, '--resume')).toBe(sid);
+  });
+});
+
 describe('aviso de parada do motor', () => {
   it('cita o motor da sessão que falhou (Codex ou Claude), não o da ficha', () => {
     const codex: TurnCapHit = { kind: 'engine', why: 'error', engine: 'codex', error: 'sessão não encontrada' };
@@ -108,5 +141,29 @@ describe('aviso de parada do motor', () => {
     expect(capText(codex)).toContain('O Codex terminou o turno com erro');
     expect(capText(codex)).not.toContain('Claude');
     expect(capText(claude)).toContain('O Claude terminou o turno com erro');
+  });
+});
+
+describe('Codex desligado com a conversa dele numa ficha que agora é do Claude', () => {
+  it('a recusa fala desta conversa (abriu no Codex) e do que fazer; numa ficha do Codex segue o aviso de antes', async () => {
+    const on = service();
+    const off = service({ codexEnabled: async () => false });
+    const claude = (await on.hire('proj-id', { ...base, name: 'Ficha Claude Codex Off', model: 'sonnet' }, true))!.profile;
+    const sid = await registerSession('codex', claude.id);
+    const err = await off.chatSpawn('proj-id', sid, claude.id).catch((e: unknown) => e);
+    expect((err as Error).message).toBe(
+      'Esta conversa abriu no Codex, que está desligado nas configurações. A ficha agora usa o Claude: abra uma conversa nova (ela sai no Claude) ou ligue "Usar o Codex (GPT)".',
+    );
+    const codex = (await on.hire('proj-id', { ...base, name: 'Ficha Codex Codex Off', engine: 'codex', model: 'gpt-6-sol' }, true))!.profile;
+    const sidCodex = await registerSession('codex', codex.id);
+    const errCodex = await off.chatSpawn('proj-id', sidCodex, codex.id).catch((e: unknown) => e);
+    expect((errCodex as Error).message).toBe(
+      'O Codex está desligado nas configurações: ligue "Usar o Codex (GPT)" para abrir conversas de quem roda no Codex (ou troque o motor da ficha para o Claude).',
+    );
+  });
+
+  it('codexBlocked: o motivo com o Codex desligado, null com ele ligado', async () => {
+    expect(await service({ codexEnabled: async () => false }).codexBlocked()).toContain('desligado nas configurações');
+    expect(await service().codexBlocked()).toBeNull();
   });
 });

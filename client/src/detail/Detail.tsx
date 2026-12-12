@@ -30,6 +30,7 @@ import { BrowserCheck } from '../staff/BrowserCheck';
 import type { StaffFormTab } from '../staff/HireForm';
 import { TeamTemplateApply } from '../staff/TeamTemplatePicker';
 import { ModelObsoleteNote } from '../staff/ModelObsoleteNote';
+import { DelegationBlock } from '../staff/DelegationBlock';
 import { StaffHistory } from '../staff/StaffHistory';
 import { TeamFile } from '../staff/TeamFile';
 import { MAX_INPUT_BYTES, PROJECT_IMAGE_MAX, shrinkImage } from '../lib/shrinkImage';
@@ -48,6 +49,7 @@ import { isLoss, RANKING_PERIODS, type RankingGroup, type RankingRow, rankingRow
 import { t, locale } from '../i18n';
 import { ServerLog } from '../office/ServerLog';
 import { ArchiveIcon, ArchiveRestoreIcon, CopyIcon, GhostIcon, MessageIcon, PencilIcon, PlusIcon, PowerIcon } from '../icons';
+import { forProject } from '../tasks/openTaskCard';
 import { PausedTag } from '../tasks/ProjectPauseBar';
 import { OpenTerminalButton } from './OpenTerminalButton';
 import { employeeBarPlan, PlanBar, projectBarPlan, useArchiveAction } from './PanelBars';
@@ -133,6 +135,8 @@ export function EmployeePanel(props: {
   onInboxChanged?: () => void | Promise<void>;
   /** A equipe do projeto: quem pode receber o card criado pelo balão de follow-up. */
   team?: ReadonlyArray<Pick<StaffProfile, 'id' | 'name'>>;
+  /** O id do balão "Aberta pela tarefa" da conversa abre o card dela no quadro (projeto, tarefa). */
+  onOpenTask?: (projectId: string, taskId: string) => void;
   /**
    * Editando pelo RH: as mesmas abas do "Mais", mas no lugar da conversa, com o seletor de projeto (a mesma pessoa em
    * outros projetos) e o "Conversar", que abre o painel dela no chat do projeto escolhido.
@@ -558,6 +562,12 @@ export function EmployeePanel(props: {
         </p>
       )}
       {s && <p className="muted small mono">{t('detail.sessionId', { id: s.id })}</p>}
+      {staff && (
+        <>
+          <h4>{t('delegation.title')}</h4>
+          <DelegationBlock key={staff.id} projectId={staff.projectId} staffId={staff.id} />
+        </>
+      )}
       {staff && staff.servers.length > 0 && (
         <>
           <h4>{t('detail.servers')}</h4>
@@ -726,6 +736,7 @@ export function EmployeePanel(props: {
         onDismissAlert={props.onDismissAlert}
         onInboxChanged={props.onInboxChanged}
         team={props.team}
+        onOpenTask={forProject(project.id, props.onOpenTask)}
       />
     </Suspense>
   );
@@ -1349,7 +1360,7 @@ export function RankingPanel({
   onOpenTask?: (projectId: string, taskId: string) => void;
 }) {
   const [limit, setLimit] = useState(10);
-  const [period, setPeriod] = useState('90');
+  const [period, setPeriod] = useState('1');
   const [report, setReport] = useState<SavingsReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Carrega ao abrir e ao trocar o período, e rebusca: a cada 5 s enquanto os transcripts são lidos,

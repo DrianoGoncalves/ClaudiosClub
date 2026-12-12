@@ -497,3 +497,13 @@ export function UndoIcon({ size = 16 }: { size?: number }) {
     </svg>
   );
 }
+
+/** Lupa: buscas (Grep, Glob, pesquisa na web). */
+export function SearchIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} aria-hidden="true" {...base}>
+      <circle cx="11" cy="11" r="8" />
+      <path d="m21 21-4.3-4.3" />
+    </svg>
+  );
+}

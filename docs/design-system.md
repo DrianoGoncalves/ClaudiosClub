@@ -31,6 +31,8 @@ Dona: Belchior (design system). Aplicar nas telas é do front-end. Tokens e clas
 - Fonte: `--fs-xs` 8px, `--fs-sm` 10px, `--fs-md` 12px, `--fs-lg` 16px, `--fs-xl` 18px, `--fs-xxl` 32px. Toda `font-size` (e o tamanho no shorthand `font:`) vem desses tokens; px fixo falha em `tests/buttonContrast.test.ts`.
 - Botão e campo: `--btn-font`, `--btn-lh`, `--btn-pad`, `--btn-h`. Selects, inputs e botões de ícone usam `--btn-h` como altura.
 
+- Respiro da tela: `--screen-gap` (15px, o do header ao topo). Quadro de tarefas e editor de arquivo ocupam a tela menos esse respiro nos quatro lados (`.modal-backdrop.is-screen`); não usar número solto.
+
 ## Contraste (WCAG AA ≥ 4,5:1)
 Texto da primária: `--on-ink-blue` sobre `--ink-blue` (claro 7,2:1; escuro 9,9:1). Destrutiva: `--danger` sobre `--card`/`--panel`/`--board`. Medido e travado em `tests/buttonContrast.test.ts`. Mexeu em token de botão → rode o teste.
 
@@ -60,10 +62,11 @@ Faltou uma parte = espera muda. Se a parte não se aplica, escreva isso ("sem a�
 
 ### Tons (tokens de `client/src/styles.css`)
 - Andando/informativo: `--tone-info` / `--tone-info-ink`.
-- Esperando o Club (fila, retry): `--muted` para o texto; `--tone-wait` só em A fazer (ver regra de laranja).
+- Esperando o Club (fila, retry): `--ink` para o texto (o `--muted` não dá 4,5:1 sobre o cartão colorido); `--tone-wait` / `--tone-wait-ink` só em A fazer (ver regra de laranja).
 - Precisa do usuário: `--tone-action` / `--tone-action-ink`.
 - Sem sinal há > 5 min: `--tone-action-ink` (atenção). Erro de fato: `--tone-error` / `--tone-error-ink`.
-- Texto sempre em `-ink` (contraste AA nos 2 temas). Nunca cor hex solta.
+- Texto de espera sempre em token de texto (`--ink` ou `-ink` do tom; contraste AA nos 2 temas), nunca `--muted`. Nunca cor hex solta.
+
 
 ### Componente
 Linha única de espera: a definir (ainda não existe no código; ao criar, registrar aqui o nome e as props). Até lá, tela nova segue as 4 partes e os tokens acima.
