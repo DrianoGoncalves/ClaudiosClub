@@ -20,8 +20,9 @@ afterAll(() => removeTemp(root));
 // O navegador do funcionário não abre a tela do Club (scripts/hooks/club-guard.mjs e o --blocked-origins do Codex).
 
 const hook = fileURLToPath(new URL('../scripts/hooks/club-guard.mjs', import.meta.url));
+// MYCO_HOME próprio: o hook lê o registro de origens vivas (`<MYCO_HOME>/run/origins`); sem isolar, o Club que roda na máquina de quem testa (porta 4848) entra na conta.
 const run = (input: unknown, port = '4848', stage = 'pre') =>
-  execFileSync(process.execPath, [hook, stage], { input: JSON.stringify(input), env: { ...process.env, MYCO_PORT: port } }).toString();
+  execFileSync(process.execPath, [hook, stage], { input: JSON.stringify(input), env: { ...process.env, MYCO_PORT: port, MYCO_HOME: root } }).toString();
 const denied = (out: string) => out !== '' && JSON.parse(out).hookSpecificOutput?.permissionDecision === 'deny';
 
 describe('club-guard: o navegador do funcionário não abre o Claudio’s Club', () => {
