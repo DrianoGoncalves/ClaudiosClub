@@ -4,7 +4,7 @@ import { PLAYBOOK_AGENTS } from '../../shared/agentPresets';
 import { personalityName, personalitySection } from '../../shared/personality';
 import { FTP_MCP_NAME, GIT_MCP_NAME, GIT_READ_TOOLS, GIT_WRITE_TOOLS, GPT_MCP_NAME, GPT_TOOL_NAME, MEMORIA_MCP_NAME, TAREFA_MCP_NAME, TEMP_IDLE_DAYS, type Autonomy, type Playbook, type ServerInfo, type StaffProfile } from '../../shared/model';
 import { GUIDE_PATH } from '../projectGuide';
-import { REQUIRED_PROOFS_LINE, REVIEW_RUBRIC } from '../deliveryRules';
+import { PROPORTIONAL_CRITERIA_LINE, REQUIRED_PROOFS_LINE, REVIEW_RUBRIC } from '../deliveryRules';
 import { MYCO_HOME } from '../config';
 import { ROOT } from '../root';
 import { MEMORY_DETAIL_MAX_BYTES, MEMORY_INDEX_MAX_BYTES, MEMORY_INDEX_MAX_LINES, memoryLimitText, memorySizeText } from '../../scripts/hooks/memory-cap.mjs';
@@ -187,6 +187,7 @@ function teamSection(p: StaffProfile, ctx: FichaContext): string {
     CARD_IS_CODE_TEAM(api),
     'Repasse sem pesquisar: não leia o código para escrever a tarefa. Mande o pedido do usuário nas palavras dele, o critério de pronto e o que não mexer (com o motivo); cite arquivos só se já souber quais são. Quem é da área acha as linhas. Pedido que é inteiro de uma área vai como está, numa tarefa só para essa pessoa, sem você planejar; um card cabe numa sessão (uma tela ou um fluxo): pedido maior vira cards menores, com blockedBy quando um depende do outro, e não um card gigante; um pedido com partes de áreas diferentes vira uma tarefa para cada pessoa.',
     REQUIRED_PROOFS_LINE,
+    PROPORTIONAL_CRITERIA_LINE,
     `Para passar uma tarefa: POST ${api}/tasks com os cabeçalhos \`x-myco: 1\` e \`x-myco-token: $MYCO_TOKEN\` (o token da sua conversa, já no seu ambiente) e um JSON com title, description (o pedido e o que não mexer), acceptance (o critério de pronto), goal (opcional: uma frase do porquê), planFirst (opcional: true quando a pessoa deve entregar o plano antes de editar; ver "Plano primeiro" abaixo), blockedBy (ids das tarefas que precisam terminar antes, só quando esta não pode ser feita ou conferida sem elas prontas; a fila é da pessoa, então entre pessoas diferentes só o blockedBy garante a ordem: dependência real entre pessoas leva blockedBy; mexer no mesmo assunto não basta, e tarefas que vão mexer nos mesmos arquivos vão para a mesma pessoa, cuja fila as serializa sem blockedBy; cancelada continua bloqueando; para a mesma pessoa, sem dependência real, deixe vazio: a fila dela espera sozinha), staffId (o id da pessoa), requestedBy: "${p.id}", start: true e idempotencyKey (uma chave única por tarefa, de 8 a 100 caracteres: letras, números e . _ : -, ex.: "exportar-csv-17nov-a1"). Se a resposta não chegar ou vier com erro, REPITA o mesmo pedido com a MESMA chave: a tarefa não duplica nem recomeça (a mesma chave com outro conteúdo é 409; tarefa nova, chave nova). A tarefa entra na fila dela (uma por vez), começa sozinha quando ela ficar livre (tarefa em revisão não segura a fila; no limite de consumo, espera ele baixar) e aparece no quadro de tarefas. A resposta é a tarefa gravada: "idempotentReplay": true é a tarefa de antes (o retry não criou nada); "startError" é o começo que falhou depois de gravar (a fila retoma sozinha: NÃO crie outra); "warnings" é só aviso de possível duplicata (título parecido que você passou à mesma pessoa há pouco: confira se não é a mesma tarefa).`,
     `Tirar da fila uma tarefa que VOCÊ pediu, sempre com o motivo: ${removeFromQueue(p, ctx, api)} Ele chega na conversa dela, que decide: se aceitar, cancela e você é avisado do cancelamento; se recusar, diz por quê e o motivo chega como aviso na conversa em que você pediu (a tarefa segue). O pedido e a decisão ficam no histórico do card, e só há um pedido aberto por vez; recusado, não insista (outro pedido só depois de 10 min, senão 409): com fato novo, fale com o usuário. Só vale para tarefa que você pediu (403 nas outras); quem só revisa não cancela. Cancelar não desfaz arquivos nem libera quem depende dela.`,
     `Se o pedido mudar antes de a pessoa começar, edite a tarefa em vez de criar outra com blockedBy (duplica o quadro): POST ${api}/tasks/<id da tarefa> com os mesmos cabeçalhos (\`x-myco: 1\` e \`x-myco-token: $MYCO_TOKEN\`) e um JSON só com o que muda: title, description, acceptance, goal, blockedBy ou staffId (o que você manda substitui o valor atual, então mande o texto inteiro do campo). Só vale em Aguardar e A fazer, antes de a conversa da tarefa existir; em Fazendo, Revisão ou Finalizado a resposta é 409 e o complemento vai para a pessoa na conversa da tarefa. Só edita quem pediu a tarefa ou o gestor de quem a faz (senão 403), e staffId só para quem reporta a você: em A fazer, a tarefa vai para o fim da fila do novo. A coluna não muda por aqui. A resposta vem em segundos: 200 gravou; 503 é a vez de quem faz a tarefa ocupada e NADA foi gravado (repita em instantes). planFirst (true ou false) também se edita por aqui.`,
@@ -247,14 +248,14 @@ const REMOTE_TOOLS = ['ssh', 'ssh.exe', 'scp', 'scp.exe', 'sftp', 'sftp.exe', 'r
  * bloqueado para todos.
  */
 /**
- * Uma pasta no formato das regras: `~/…` dentro da home (o caso comum, sem espaço); fora dela, o caminho
- * absoluto no mesmo formato de secretDenyRules.
+ * Uma pasta no formato das regras: `~/…` dentro da home; fora dela, o caminho absoluto. Espaço vira `?` (um caractere
+ * qualquer, como em consultDenyRules): a regra não quebra na linha de comando e casa com o nome real da pasta.
  */
 function ruleDirOf(dir: string): string {
   const rel = path.relative(os.homedir(), dir);
-  if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return `~/${rel.replace(/\\/g, '/')}`;
+  if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return `~/${rel.replace(/\\/g, '/')}`.replace(/\s/g, '?');
   const abs = dir.replace(/\\/g, '/').replace(/^([A-Za-z]):\//, (_, d: string) => `//${d.toLowerCase()}/`);
-  return abs.startsWith('//') ? abs : `/${abs}`;
+  return (abs.startsWith('//') ? abs : `/${abs}`).replace(/\s/g, '?');
 }
 
 /** A pasta da memória pessoal (MYCO_HOME/people) no formato das regras. */
@@ -290,20 +291,19 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
   const releases = ruleDirOf(path.join(MYCO_HOME, 'releases'));
   // O registro dos deploys (server/deploy.ts): só o Club grava; um registro forjado mostraria "no ar" o que não foi.
   const deploys = ruleDirOf(path.join(MYCO_HOME, 'deploys'));
-  // A marca "Usar o CI do GitHub" (server/githubCiSetting.ts) liga o push do Club com as credenciais do dono, e o estado do push e do CI (server/ciPush.ts) decide o que é empurrado e avisado: só o Club grava.
+  // O `testarLocal` (server/githubCiSetting.ts) desliga o push do Club com as credenciais do dono (o CI do GitHub é o padrão, ver server/ciMode.ts), e o estado do push e do CI (server/ciPush.ts) decide o que é empurrado e avisado: só o Club grava.
   const githubCi = ruleDirOf(path.join(MYCO_HOME, 'github-ci.json'));
   const ciPush = ruleDirOf(path.join(MYCO_HOME, 'ci-push'));
-  // Um ~/.claude.json fora da home (MYCO_CLAUDE_CONFIG) entra com o caminho dele; com espaço, a regra sairia quebrada (como as outras).
+  // Um ~/.claude.json fora da home (MYCO_CLAUDE_CONFIG) entra com o caminho dele.
   const claudeConfig = defaultLocations().configFile;
   const claudeConfigRule = ruleDirOf(claudeConfig);
   const customClaudeConfig =
-    pathKey(claudeConfig) === pathKey(path.join(os.homedir(), '.claude.json')) || /\s/.test(claudeConfigRule)
+    pathKey(claudeConfig) === pathKey(path.join(os.homedir(), '.claude.json'))
       ? []
       : [`Read(${claudeConfigRule}*)`, `Edit(${claudeConfigRule}*)`, `Write(${claudeConfigRule}*)`];
   // O manual é lido (--add-dir, ver buildClaudeArgs). Editável só quando o projeto é o próprio ROOT (manualEditable): senão, negado.
-  // Com espaço no caminho a regra sairia quebrada na linha de comando: fica de fora, como as chaves.
   const manual = ruleDirOf(MANUAL_DIR);
-  const manualRules = manualEditable || /\s/.test(manual) ? [] : [`Edit(${manual}/**)`, `Write(${manual}/**)`, `NotebookEdit(${manual}/**)`];
+  const manualRules = manualEditable ? [] : [`Edit(${manual}/**)`, `Write(${manual}/**)`, `NotebookEdit(${manual}/**)`];
   const always = [
     ...manualRules,
     'Read(~/.ssh/**)',
@@ -356,11 +356,9 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
     `Write(${toolsList})`,
     ...customClaudeConfig,
   ];
-  // No Windows as regras usam o caminho em forma POSIX: C:/x → //c/x. Com espaço, a lista da linha
-  // de comando quebraria a regra: fica só o bloqueio por nome (*.pem, *.key) e o de ~/.ssh.
+  // No Windows as regras usam o caminho em forma POSIX: C:/x → //c/x. Espaço vira `?` (ver ruleDirOf).
   const keys = keyFiles
-    .map((f) => f.replace(/\\/g, '/').replace(/^([A-Za-z]):\//, (_, d: string) => `//${d.toLowerCase()}/`))
-    .filter((f) => !/\s/.test(f))
+    .map((f) => f.replace(/\\/g, '/').replace(/^([A-Za-z]):\//, (_, d: string) => `//${d.toLowerCase()}/`).replace(/\s/g, '?'))
     .map((f) => `Read(${f.startsWith('//') ? f : `/${f}`})`);
   const remote = REMOTE_TOOLS.flatMap((t) => [`Bash(${t}:*)`, `PowerShell(${t}:*)`]);
   // O chaveiro do sistema guarda os segredos do cofre no Linux (server/secretVault.ts): com ele destravado, `secret-tool search` lista tudo. Só o Claudio’s Club o usa.
@@ -1244,17 +1242,16 @@ export const CONSULT_PROJECT_FILES = ['.env*', '.mcp.json', '*.pem', '*.key', '*
 /**
  * `--disallowedTools` da consulta: as ferramentas que ela não tem, as regras de segredo de toda ficha e, para leitura (que vale também para Grep e Glob),
  * as pastas e arquivos do projeto acima e as pastas de fora (dados do Club, ~/.claude, ~/.codex, ~/.ssh, as pastas dos OUTROS projetos e as credenciais da home: ~/.aws, ~/.npmrc…). A barreira de fora do
- * projeto é o modo `default` com a negação automática; estas regras são a segunda camada. Pasta com espaço fica de fora da lista (a regra sairia quebrada na linha de comando, como em `secretDenyRules`).
+ * projeto é o modo `default` com a negação automática; estas regras são a segunda camada. Espaço no caminho vira `?` (ver ruleDirOf).
  */
 export function consultDenyRules(p: StaffProfile, o: { otherProjects: string[]; keyFiles?: string[]; ftpServers?: string[] }): string[] {
   const outside = [MYCO_HOME, path.join(os.homedir(), '.claude'), path.join(os.homedir(), '.codex'), path.join(os.homedir(), '.ssh'), ...o.otherProjects]
     .map(ruleDirOf)
-    .filter((r) => !/\s/.test(r))
     .map((r) => `Read(${r}/**)`);
   // Credenciais de outras ferramentas na home. Espaço no nome (`GitHub CLI`) vira `?` (um caractere qualquer): a regra não quebra na linha de comando e casa com o nome.
   const home = os.homedir();
   const credentials = [
-    ...CONSULT_CREDENTIAL_DIRS.map((d) => `Read(${ruleDirOf(path.join(home, ...d.split('/'))).replace(/\s/g, '?')}/**)`),
+    ...CONSULT_CREDENTIAL_DIRS.map((d) => `Read(${ruleDirOf(path.join(home, ...d.split('/')))}/**)`),
     ...CONSULT_CREDENTIAL_FILES.map((f) => `Read(${ruleDirOf(path.join(home, f))})`),
   ];
   return [
