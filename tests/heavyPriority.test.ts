@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { RANK, acquire, currentHolder, release } from '../scripts/hooks/heavy-lock.mjs';
+import { AGING_MS, RANK, acquire, currentHolder, release } from '../scripts/hooks/heavy-lock.mjs';
 import { HeavyAbortedError, withHeavyLock } from '../server/heavyQueue';
 
 // A fila de validação pesada com prioridade (mescla > prova > terminal) e o tempo: o orçamento de execução começa quando a vez chega, e o teto da espera desiste sem tirar a vaga.
@@ -30,11 +30,29 @@ describe('fila de validação: quem pega a vaga livre', () => {
         await release(dir, key);
       });
     // Chegam nesta ordem (o `arrivedAt` diz quando cada uma começou a esperar): terminal, prova A, mescla, prova B.
-    const all = [waiter('terminal', RANK.terminal, 1), waiter('prova-A', RANK.proof, 2), waiter('mescla', RANK.merge, 3), waiter('prova-B', RANK.proof, 4)];
+    const t0 = Date.now() - 60_000; // chegadas de um minuto atrás: nenhuma envelheceu (ver `AGING_MS`)
+    const all = [waiter('terminal', RANK.terminal, t0 + 1), waiter('prova-A', RANK.proof, t0 + 2), waiter('mescla', RANK.merge, t0 + 3), waiter('prova-B', RANK.proof, t0 + 4)];
     await sleep(100);
     await release(dir, 'segura');
     await Promise.all(all);
     expect(order).toEqual(['mescla', 'prova-A', 'prova-B', 'terminal']);
+  });
+
+  it('quem espera 2 prazos sobe para a classe da mescla: a chegada decide, e a mescla que chega depois fica atrás', async () => {
+    const dir = await dirOf();
+    await acquire({ dir, key: 'segura', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity });
+    const order: string[] = [];
+    const waiter = (key: string, rank: number, arrivedAt: number) =>
+      acquire({ dir, key, pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity, pollMs: 20, rank, arrivedAt }).then(async () => {
+        order.push(key);
+        await release(dir, key);
+      });
+    // O terminal chegou há mais de `AGING_MS` (envelheceu: vai à classe 0); a mescla chegou agora, na classe 0 também, mas depois.
+    const all = [waiter('terminal', RANK.terminal, Date.now() - AGING_MS - 1_000), waiter('mescla', RANK.merge, Date.now())];
+    await sleep(100);
+    await release(dir, 'segura');
+    await Promise.all(all);
+    expect(order).toEqual(['terminal', 'mescla']);
   });
 
   it('a entrada de quem já morreu na fila não segura a vez de quem vem depois', async () => {

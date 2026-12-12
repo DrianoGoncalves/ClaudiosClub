@@ -21,6 +21,8 @@ export const RANK = Object.freeze({ merge: 0, proof: 1, terminal: 2 });
 const UNREADABLE_MS = 5_000;
 /** O pedido negado no teto guarda a vez este tempo: a mesma conversa, pedindo o mesmo comando de novo, volta com a vez de quando chegou (ponytail: 2 min de vaga parada no pior caso, quando a conversa não repete; a fila nunca fica presa além disso). */
 export const REPEAT_MS = 120_000;
+/** Pedido que espera isto (2 prazos do hook, 13 min cada) sobe para a classe 0 (a da mescla): dentro dela, a ordem é a de chegada, então quem envelheceu passa à frente das chegadas novas. */
+export const AGING_MS = 2 * 13 * 60_000;
 
 /** Espera `ms`; com `signal`, acaba antes se ele abortar (o timer sai junto, sem segurar o processo). */
 const sleep = (ms, signal) =>
@@ -224,8 +226,11 @@ async function repeatOf(dir, me, at, alive) {
   return since;
 }
 
-/** Ordem da fila: menor `rank`, depois quem chegou antes (`since`), e a chave como último desempate. Negativo: `a` vem antes de `b`. */
-const order = (a, b) => Number(a.rank) - Number(b.rank) || Number(a.since) - Number(b.since) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+/** A classe de um registro agora: quem espera `AGING_MS` vira a 0 (a da mescla). */
+const rankAt = (rec, at) => (Number(rec.rank) > 0 && at - Number(rec.since) >= AGING_MS ? 0 : Number(rec.rank));
+
+/** Ordem da fila: menor classe (`rankAt`), depois quem chegou antes (`since`), e a chave como último desempate. Negativo: `a` vem antes de `b`. */
+const order = (a, b, at) => rankAt(a, at) - rankAt(b, at) || Number(a.since) - Number(b.since) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 
 /**
  * Quem está na frente de `me` na fila e ainda espera (null: `me` é o primeiro). Espera de processo morto (ou negada sem repetir a tempo) é tirada aqui; arquivo ilegível (gravação em curso) não conta.
@@ -242,7 +247,7 @@ async function blocker(dir, me, alive, at) {
       await fs.unlink(file).catch(() => {});
       continue;
     }
-    if (order(rec, me) < 0 && (!first || order(rec, first) < 0)) first = rec;
+    if (order(rec, me, at) < 0 && (!first || order(rec, first, at) < 0)) first = rec;
   }
   return first;
 }
