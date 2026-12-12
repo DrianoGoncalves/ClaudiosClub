@@ -2102,6 +2102,11 @@ export interface TestRun {
   /** A nova rodada só dos arquivos que falharam (ver `isolateFailures`); só na validação da entrega. */
   isolated?: TestIsolation;
   /**
+   * Só na mescla (ver `runMergeTests`): esta rodada É a repetição, uma vez, só dos arquivos que falharam, e passou. Os ids (`arquivo > suíte > teste`) são as falhas da primeira rodada, que não
+   * se repetiram: testes instáveis, que não mudam o veredito.
+   */
+  flaky?: string[];
+  /**
    * A rodada foi cortada no tempo-limite (`limitMs`) sem terminar: `ok` é false, mas NÃO é falha de teste, e o resultado não diz nada sobre o código.
    * Ausente = a suíte terminou (passou ou falhou). Quem mostra o resultado separa "tempo esgotado" de "falhou".
    */
