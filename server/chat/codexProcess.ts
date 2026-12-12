@@ -15,7 +15,7 @@ import { contextUsed, isModelUnavailable, isToolCall, itemFromCodex, parseCodexF
 import { isPasswordPolicyFailure } from '../codexPasswordPolicy';
 import { isSandboxFailure } from '../engineCapability';
 import { CONTINUE_TEXT } from './autoContinue';
-import { hasCheckpoint, RESTART_PREFIX, RESUME_TEXT, RESUME_TEXT_V1, RETRY_TEXT, stripCheckpoint } from './items';
+import { hasCheckpoint, RESTART_PREFIX, RESUME_TEXT, RESUME_TEXT_V1, RETRY_TEXT, staffSenderName, stripCheckpoint } from './items';
 import { ChatProcess, type ChatProcessOptions } from './process';
 import { CodexSubagentWatch, firstLineOf } from './codexSubagents';
 import { killTree } from './registry';
@@ -263,6 +263,8 @@ export class CodexProcess extends ChatProcess {
       ...(queued && { queued }),
       ...(images.length && { images: images.length }),
       ...(files.length && { files: files.map((f) => f.name) }),
+      ...(fromStaff && { fromStaff }),
+      ...(fromStaff && staffSenderName(notice) && { fromStaffName: staffSenderName(notice) }),
     });
     const job: Job = { prompt, text, itemId: id };
     this.waitingReply = true;
