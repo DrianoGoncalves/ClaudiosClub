@@ -27,9 +27,10 @@ const PAIR = 'http://127.0.0.1:5175/api/pair?code=mwp4h60q.WisPwZXvUwJjjSGc_JMjh
 async function club(dirName: string) {
   const dir = path.join(root, dirName);
   await fs.mkdir(dir, { recursive: true });
-  const people: Record<string, StaffProfile> = { 'ana-1': profile('ana-1', 'Ana'), 'gio-1': profile('gio-1', 'Giovana') };
+  const people: Record<string, StaffProfile> = { 'ana-1': profile('ana-1', 'Ana'), 'gio-1': profile('gio-1', 'Giovana'), 'rev-1': profile('rev-1', 'Rui') };
   const h = {
     notified: [] as Array<{ staffId: string; text: string }>,
+    sent: [] as Array<{ staffId: string; session: string }>,
     working: new Set<string>(),
     live: {} as Record<string, { busy: boolean; background: BackgroundTask[] }>,
     texts: {} as Record<string, string>,
@@ -40,7 +41,11 @@ async function club(dirName: string) {
     projectPath: async () => dir,
     projectIds: async () => ['p'],
     readProfile: async (_p, id) => people[id] ?? null,
-    send: async (_p, staffId) => `${staffId}-${++h.n}`,
+    send: async (_p, staffId) => {
+      const session = `${staffId}-${++h.n}`;
+      h.sent.push({ staffId, session });
+      return session;
+    },
     branchFor: async () => null,
     isWorking: (_p, _s, except) => {
       const skip = typeof except === 'string' ? [except] : [...(except ?? [])];
@@ -73,8 +78,8 @@ const live = (b: Club, work: string, busy: boolean) => {
 };
 
 /** A tarefa da Ana, pedida pela Giovana, começada: a conversa de trabalho está no turno. */
-async function comecar(b: Club, title = 'Tela') {
-  const task = (await b.svc.create('p', { title, description: 'Ajuste a tela', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
+async function comecar(b: Club, title = 'Tela', reviewerId: string | null = null) {
+  const task = (await b.svc.create('p', { title, description: 'Ajuste a tela', staffId: 'ana-1', reviewerId }, 'gio-1', 'gio-s'))!;
   await b.svc.start('p', task.id);
   const work = (await b.get(task.id)).sessionId!;
   live(b, work, true);
@@ -89,8 +94,8 @@ async function fim(b: Club, work: string, text: string) {
 }
 
 /** O card entregue (o turno 1 editou `src/a.ts`) e já em revisão, com a entrega completa gravada. */
-async function entregue(b: Club, title: string) {
-  const { id, work } = await comecar(b, title);
+async function entregue(b: Club, title: string, reviewerId: string | null = null) {
+  const { id, work } = await comecar(b, title, reviewerId);
   await b.svc.onCodeEdit({ sessionId: work, projectId: 'p', staffId: 'ana-1', engine: 'claude', cwd: b.dir, files: [path.join(b.dir, 'src', 'a.ts')], request: 'x' });
   await fim(b, work, FULL);
   const t = await b.get(id);
@@ -199,6 +204,128 @@ describe('(1) resposta a mensagem ou aviso não sobrescreve a entrega', () => {
     expect(t.status).toBe('review');
     expect(t.delivery?.summary).toBe('Discordo do ponto 2: o teste cobre o caso.');
     expect(t.rejections?.[0]?.reply?.text).toBe('Discordo do ponto 2: o teste cobre o caso.');
+  });
+});
+
+// t-52a539 (casos t-94bce0 e t-1ff57a): o card que volta à Revisão só com a resposta não pode ficar sem revisão em andamento nem decisão pendente.
+describe('(1b) a revisão guardada não vale para a entrega: a volta por resposta pede revisão de novo', () => {
+  const toReviewer = (b: Club) => b.h.sent.filter((s) => s.staffId === 'rev-1');
+  const doneReview = (verdict: 'approved' | 'rejected' | null, extra: Record<string, unknown> = {}) => ({ verdict, doneAt: new Date().toISOString(), ...extra });
+
+  /** Entrega com revisor (a revisão 1 foi pedida), a revisão guardada vira `patch` e chega a mensagem; o turno que vem só responde. */
+  async function respondido(dirName: string, patch: (t: Task) => Partial<Task>, reply = NOTICE_REPLY) {
+    const b = await club(dirName);
+    const { id, work, first } = await entregue(b, dirName, 'rev-1');
+    expect(first.review?.sessionId).toBeDefined();
+    expect(first.reviewRounds).toBe(1);
+    const asked = toReviewer(b).length;
+    expect(asked).toBe(1);
+    await b.patch(id, patch(first));
+    const notified = b.h.notified.length;
+    await mensagem(b, work);
+    expect((await b.get(id)).status).toBe('doing');
+    await fim(b, work, reply);
+    return { b, id, first, asked, notified, t: await b.get(id) };
+  }
+
+  for (const [name, patch] of [
+    ['superseded', (t: Task) => ({ review: { ...t.review!, superseded: true } })],
+    ['reprovada', (t: Task) => ({ review: { ...t.review!, ...doneReview('rejected') } })],
+    ['sem veredito (conversa parada)', (t: Task) => ({ review: { ...t.review!, doneAt: new Date().toISOString(), verdict: null } })],
+    ['de entrega anterior', (t: Task) => ({ review: { ...t.review!, at: new Date(Date.parse(t.delivery!.at) - 60_000).toISOString() } })],
+  ] as const) {
+    it(`revisão guardada ${name}: a revisão da entrega atual é pedida, sem mudar a entrega nem avisar de novo`, async () => {
+      const { b, t, first, asked, notified } = await respondido(`b-${name.slice(0, 6)}`, patch);
+      expect(t.status).toBe('review');
+      expect(t.delivery).toEqual(first.delivery); // a resposta não vira entrega
+      expect(toReviewer(b)).toHaveLength(asked + 1); // revisão nova, no mesmo caminho da entrega
+      expect(t.review).toMatchObject({ staffId: 'rev-1', sessionId: toReviewer(b)[1]!.session });
+      expect(t.review!.superseded).toBeFalsy();
+      expect(t.review!.at >= t.delivery!.at).toBe(true);
+      expect(t.reviewRounds).toBe(2); // a rodada conta como a de uma entrega
+      expect(t.history.some((h) => h.note?.includes('revisão pedida de novo'))).toBe(true);
+      expect(b.h.notified).toHaveLength(notified); // quem pediu espera o desfecho da revisão, como sempre
+      expect(t.reopened).toBeUndefined();
+    });
+  }
+
+  it('o servidor cai depois da volta e antes do pedido: o tick pede a revisão, uma vez', async () => {
+    const { b, id, t: back } = await respondido('b-tick', (f) => ({ review: { ...f.review!, superseded: true } }));
+    expect(toReviewer(b)).toHaveLength(2);
+    // O processo caiu entre a volta e o pedido: o card tem a volta no histórico e a revisão invalidada, sem a nova.
+    await b.patch(id, { review: { ...back.review!, superseded: true }, reviewRounds: 1 } as Partial<Task>);
+    await b.svc.tick(new Date());
+    const t = await b.get(id);
+    expect(toReviewer(b)).toHaveLength(3);
+    expect(t.review).toMatchObject({ staffId: 'rev-1', sessionId: toReviewer(b)[2]!.session });
+    expect(t.reviewRounds).toBe(2);
+    await b.svc.tick(new Date(Date.now() + 60_000)); // uma vez por volta
+    expect(toReviewer(b)).toHaveLength(3);
+  });
+
+  it('no limite de rodadas o pedido vai a quem pediu (limite esperando decisão), sem revisão nova', async () => {
+    const { b, t, asked, notified } = await respondido('b-limite', (f) => ({ review: { ...f.review!, ...doneReview('rejected') }, reviewRounds: 3 }));
+    expect(t.status).toBe('review');
+    expect(t.capWait).toBeDefined();
+    expect(toReviewer(b)).toHaveLength(asked);
+    expect(b.h.notified.length).toBeGreaterThan(notified); // quem pediu recebe a decisão a tomar
+  });
+
+  it('o limite já esperando decisão antes da mensagem volta como estava: sem aviso novo nem revisão', async () => {
+    const b = await club('b-limite-antes');
+    const { id, work, first } = await entregue(b, 'Limite antes', 'rev-1');
+    await b.patch(id, { review: { ...first.review!, ...doneReview('rejected') }, reviewRounds: 3 } as Partial<Task>);
+    await b.svc.tick(new Date()); // não pede nada: o limite já foi
+    const capped = await b.get(id);
+    const asked = toReviewer(b).length;
+    await b.patch(id, { capWait: { to: 'manager', since: new Date().toISOString(), deliveryAt: capped.delivery!.at } } as unknown as Partial<Task>);
+    const notified = b.h.notified.length;
+    await mensagem(b, work);
+    await fim(b, work, NOTICE_REPLY);
+    const t = await b.get(id);
+    expect(t.status).toBe('review');
+    expect(t.capWait).toBeDefined();
+    expect(toReviewer(b)).toHaveLength(asked);
+    expect(b.h.notified).toHaveLength(notified);
+  });
+
+  it('revisão aprovada e válida: volta como estava, sem rodada nova e sem aviso', async () => {
+    const { b, t, first, asked, notified } = await respondido('b-aprovada', (f) => ({ review: { ...f.review!, ...doneReview('approved') } }));
+    expect(t.status).toBe('review');
+    expect(t.review).toEqual({ ...first.review, verdict: 'approved', doneAt: expect.any(String) });
+    expect(t.delivery).toEqual(first.delivery);
+    expect(t.reviewRounds).toBe(first.reviewRounds);
+    expect(toReviewer(b)).toHaveLength(asked);
+    expect(b.h.notified).toHaveLength(notified);
+    expect(t.history.at(-1)?.note).toContain('a entrega anterior segue valendo');
+  });
+
+  it('revisão sem veredito com a conversa dela ainda trabalhando: é revisão em andamento, não se pede outra', async () => {
+    const b = await club('b-andamento');
+    const { id, work, first } = await entregue(b, 'Andamento', 'rev-1');
+    const reviewSession = first.review!.sessionId;
+    (b.svc as unknown as { deps: { isSessionWorking?: (s: string) => boolean } }).deps.isSessionWorking = (s) => s === reviewSession;
+    const asked = toReviewer(b).length;
+    await mensagem(b, work);
+    await fim(b, work, NOTICE_REPLY);
+    const t = await b.get(id);
+    expect(t.status).toBe('review');
+    expect(t.review?.sessionId).toBe(reviewSession);
+    expect(toReviewer(b)).toHaveLength(asked);
+    expect(t.history.at(-1)?.note).toContain('a entrega anterior segue valendo');
+  });
+
+  it('a espera do dono guardada (aprovação pedida a ele) volta junto e não abre revisão', async () => {
+    const b = await club('b-dono');
+    const { id, work, first } = await entregue(b, 'Dono', 'rev-1');
+    const gate = { deliveryAt: first.delivery!.at, since: new Date().toISOString(), why: 'approved' as const, by: 'Rui' };
+    await b.patch(id, { ownerGate: gate, review: { ...first.review!, superseded: true } } as Partial<Task>);
+    const asked = toReviewer(b).length;
+    await mensagem(b, work);
+    await fim(b, work, NOTICE_REPLY);
+    const t = await b.get(id);
+    expect(t.ownerGate).toEqual(gate);
+    expect(toReviewer(b)).toHaveLength(asked);
   });
 });
 

@@ -552,12 +552,12 @@ textarea.q-field { resize: vertical; }
 .chat-elsewhere { border: 1px dashed var(--ink-blue); border-radius: 10px; padding: 8px 12px; font-size: var(--fs-md); }
 .chat-elsewhere p { margin: 0 0 6px; }
 /* "Assumir aqui" ao lado do "Trazer": secundário, mas do mesmo tamanho do primário. */
-.chat-elsewhere .btn-secondary { font-size: var(--fs-md); padding: 5px 12px; margin-left: 8px; }
+.chat-elsewhere .btn-secondary { font-size: var(--fs-md);  margin-left: 8px; }
 /* Caixa do chat: um campo só (texto em cima; anexar à esquerda, Parar e Enviar à direita, embaixo). */
 .chat-input { position: relative; display: flex; flex-direction: column; gap: 2px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
 .chat-input:focus-within { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40%, transparent); border-color: var(--ink-blue); }
 .chat-input textarea { font: inherit; font-size: var(--fs-md); line-height: 1.2; color: var(--ink); background: transparent; border: 0; outline: 0; padding: 4px 4px; resize: none; field-sizing: content; min-height: calc(2 * 1.4em + 8px); max-height: 40vh; overflow-y: auto; }
-.chat-actions { display: flex; align-items: center; gap: 6px; }
+.chat-actions { display: flex; align-items: center; gap: 8px; padding: 0 4px 4px; }
 .chat-actions .chat-attach { margin-right: auto; border-color: transparent; }
 .chat-actions .chat-attach:focus-within { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40%, transparent); }
 .chat-actions :is(.chat-attach, .chat-stop, .chat-send) { width: var(--btn-h); height: var(--btn-h); padding: 0; display: inline-grid; place-items: center; }
