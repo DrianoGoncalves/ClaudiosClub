@@ -1,6 +1,7 @@
 // Hook do Claude Code que o Claudio’s Club põe em todo funcionário (launch.ts, staffSettings), no Bash e no PowerShell: a fila de
 // validação pesada por máquina (suíte completa de testes, tsc do projeto inteiro): uma por vez, as outras esperam aqui, antes de o
-// comando rodar. Teste de um arquivo passa direto. A lógica (o que é pesado, a trava e o prazo) está em heavy-lock.mjs.
+// comando rodar. Toda rodada de testes espera a vez, com arquivo ou filtro também; só o que não roda teste (`vitest list`, versão, ajuda) passa direto.
+// A lógica (o que é pesado, a trava e o prazo) está em heavy-lock.mjs.
 //   uso: node heavy-guard.mjs <pasta da trava> pre|post [pid do dono [prazo da trava em segundos]]
 //   pre:  espera a vez (até WAIT_MAX_MS) e pega a trava; quem esperou ouve disso na tela (`systemMessage`) e na resposta (`additionalContext`). Passou do prazo: NEGA (com quem segura e desde quando), nunca segue sem trava.
 //   post: solta a trava (PostToolUse e PostToolUseFailure: comando que falha, como teste vermelho, só dispara o segundo).
