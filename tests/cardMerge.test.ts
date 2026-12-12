@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { FlowPolicies } from '../server/flowPolicy';
 import { readBaseline } from '../server/proofBaseline';
+import { CI_MERGE_REASON } from '../server/taskCode';
 import { TaskService, readTasks } from '../server/tasks';
 import type { StaffProfile, Task } from '../shared/model';
 import { removeTemp } from './support/tmp';
@@ -87,7 +88,7 @@ async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean; ci?
       lastText: (session) => texts.get(session) ?? null,
       notify: async () => {},
       flow: policies,
-      // A marca "Usar o CI do GitHub": só com ela os testes grandes demais ficam para o CI (ver `testScope`).
+      // O modo CI do projeto (ver server/ciMode.ts): a mescla não roda teste na máquina, e a entrega só o tema.
       githubCi: async () => !!opts.markCi,
     });
   const svc = mk();
@@ -451,17 +452,17 @@ describe('testes escopados na junção do card', () => {
     expect(await suites(p.dir)).toEqual([]);
   });
 
-  it('mudança que pede a suíte inteira, com a marca "Usar o CI do GitHub" e workflows: junta sem rodar teste e a nota diz que ficam para o CI', async () => {
+  it('no modo CI do projeto (server/ciMode.ts): junta sem rodar teste na máquina e a nota diz que ficaram para o CI do lote', async () => {
     const p = await proj('para-o-ci', { vitest: true, ci: true, markCi: true });
     const a = await p.start('ana-1', 'A');
-    const ra = await p.deliver(a, { 'tsconfig.json': '{}\n' });
+    const ra = await p.deliver(a, { 'src.ts': 'export const x = 2;\n' });
     const before = (await p.get(ra.id)).tests ?? null;
 
     const done = await p.approveByOwner(ra.id);
     expect(done?.status).toBe('done');
     expect((await p.get(ra.id)).tests ?? null).toEqual(before);
-    expect(done!.history.some((h) => h.note === 'mesclado em main (' + done!.merged!.sha + '); testes: mudança que pede a suíte inteira (configuração mudada): a suíte fica para o CI do GitHub')).toBe(true);
-    expect(await fs.readFile(path.join(p.dir, 'tsconfig.json'), 'utf8')).toBe('{}\n');
+    expect(done!.history.some((h) => h.note === `mesclado em main (${done!.merged!.sha}); testes: ${CI_MERGE_REASON}`)).toBe(true);
+    expect(await fs.readFile(path.join(p.dir, 'src.ts'), 'utf8')).toBe('export const x = 2;\n');
   });
 });
 
