@@ -9,7 +9,7 @@ import { cacheTtlOf } from './contextPolicy';
 import { claudeEditedFile, claudeToolCommand, claudeToolFile } from './codeEdits';
 import { classifyDenial, denialNotice } from './denial';
 import { claudeDenied, type DeniedInfo } from './denied';
-import { hasCheckpoint, inputText, resultText, stripCheckpoint, toolSummary } from './items';
+import { hasCheckpoint, inputText, resultText, staffSenderName, stripCheckpoint, toolSummary } from './items';
 import { ASK_TOOL, cleanAnswers, forManager, parseQuestions } from './questions';
 import { PERMISSION_TIMEOUT_LIMIT } from './projectPermissions';
 import { killTree } from './registry';
@@ -558,6 +558,7 @@ export class ChatProcess {
       ...(images.length && { images: images.length }),
       ...(files.length && { files: files.map((f) => f.name) }),
       ...(fromStaff && { fromStaff }),
+      ...(fromStaff && staffSenderName(notice) && { fromStaffName: staffSenderName(notice) }),
     });
     this.waitingReply = true;
     this.streamError = null;
