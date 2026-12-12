@@ -10,6 +10,7 @@ import { changedFiles } from './taskCode';
 // o modelo e lê o estado; editar é com o usuário, no editor dele.
 
 export const GUIDE_PATH = 'SPEC.md';
+const GITIGNORE_PATH = '.gitignore';
 /** Última conferência do guia (draft ou drift): o HEAD da hora e a data. Fica na pasta do Club do projeto. */
 export const GUIDE_CHECK_PATH = path.join('.myco', 'guide.json');
 
@@ -39,6 +40,8 @@ export interface GuideStatus {
   changedSince?: number;
   /** Vitrine (VITRINE.html): existe, e a última conferência dela (base válida, ver showcase.json). */
   showcase: ShowcaseStatus;
+  /** O .gitignore da raiz do projeto: a tela só linka para ele se existir. */
+  gitignore: { path: string; exists: boolean };
 }
 
 export interface ShowcaseStatus {
@@ -133,7 +136,8 @@ export async function guideStatus(root: string): Promise<GuideStatus> {
   // check-ignore -q: código 0 = ignorado; 1 = não ignorado (o execFile devolve erro nos dois casos de falha).
   const ignored = inside ? (await git(root, ['check-ignore', '-q', GUIDE_PATH])) !== null : false;
   const showcase: ShowcaseStatus = { path: SHOWCASE_PATH, exists: await hasShowcase(root) };
-  const status: GuideStatus = { path: GUIDE_PATH, exists, isGit: inside, ignored, showcase };
+  const gitignore = { path: GITIGNORE_PATH, exists: await fs.stat(path.join(root, GITIGNORE_PATH)).then((st) => st.isFile(), () => false) };
+  const status: GuideStatus = { path: GUIDE_PATH, exists, isGit: inside, ignored, showcase, gitignore };
   const base = inside ? await validCheck(root) : null;
   if (base) {
     status.lastCheck = base;
