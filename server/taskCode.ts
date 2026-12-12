@@ -9,6 +9,7 @@ import { recordSuite } from './proofBaseline';
 import { forgetRun, killRunTree, recordRun } from './testRuns';
 import { worktreeFor } from './staff/worktree';
 import { ISOLATED_TIMEOUT_MS, retryFailedOnce, TestScan } from './testFailures';
+import { findGreen, fingerprint, recordLedger, reusedRun, type LedgerProbe } from './testLedger';
 import { CODE_FILE, RELATED_MAX_CHARS, SAFE_TEST_ARG, TEST_CONFIG_FILE, decideScope, reductionText, type ScopeConfig } from './testScope';
 
 // O código de uma tarefa: onde está (worktree do funcionário ou o próprio projeto), o que mudou,
@@ -169,7 +170,7 @@ export async function mergeCode(
   projectPath: string,
   place: CodePlace,
   title: string,
-  opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number; ci?: boolean; scope?: ScopeConfig | null; exec?: TestExec } = {},
+  opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number; ci?: boolean; scope?: ScopeConfig | null; exec?: TestExec; taskId?: string } = {},
 ): Promise<MergeResult> {
   if (place.where !== 'worktree' || !place.branch) throw new CodeError('só dá para mesclar o trabalho de uma worktree');
   if (place.card) return mergeCard(projectPath, place, title, opts);
@@ -250,7 +251,7 @@ export async function mergeCode(
  * então só vale a rodada do comando inteiro do projeto (`full`).
  */
 async function rememberSuite(projectPath: string, tests: TestRun | null, rev: string, full: string | null): Promise<void> {
-  if (!tests || tests.command !== full) return;
+  if (!tests || tests.command !== full || tests.reused) return;
   const sha = (await git(projectPath, ['rev-parse', '--verify', rev]).catch(() => '')).trim();
   if (sha) await recordSuite(projectPath, sha, tests).catch(() => {});
 }
@@ -471,7 +472,7 @@ async function mergeCard(
   projectPath: string,
   place: CodePlace,
   title: string,
-  opts: { skipTests?: boolean; upTo?: string | null; testTimeoutMs?: number; ci?: boolean; scope?: ScopeConfig | null; exec?: TestExec },
+  opts: { skipTests?: boolean; upTo?: string | null; testTimeoutMs?: number; ci?: boolean; scope?: ScopeConfig | null; exec?: TestExec; taskId?: string },
 ): Promise<MergeResult> {
   const branch = place.branch!;
   const end = await validEnd(place, opts.upTo);
@@ -530,13 +531,27 @@ async function mergeCard(
       // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
       if ('ci' in scope) tests = null;
       else {
-        const ran = await runMergeTests(place.path, scope.command ?? test, { timeoutMs: opts.testTimeoutMs, exec: opts.exec, retry: !retried });
-        tests = ran.run;
-        retried ||= ran.retried;
-        for (const id of ran.flaky) flaky.add(id);
-        console.log(`[mescla] ${place.branch}: testes do card em ${Math.round(tests.ms / 1000)} s de execução (a espera pela vez não entra)`);
-        // O que a redução rodou é a 1ª rodada: a repetição só leva os arquivos que falharam.
-        if (scope.reduced) tests = { ...tests, reduced: { ...scope.reduced, ran: ran.files ?? scope.reduced.ran } };
+        const command = scope.command ?? test;
+        // Uma execução verde do próprio Club na MESMA árvore, comando exato, dependências e ambiente (a da entrega, ou a de uma tentativa anterior desta junção) vale: não roda de novo (ver testLedger.ts).
+        // Dúvida (worktree suja, árvore que não dá para ler, livro ilegível): roda como sempre.
+        const tree = await cleanTree(place.path);
+        const probe = tree ? await ledgerProbe(place.path, command, tree).catch(() => null) : null;
+        const found = probe ? await findGreen(projectPath, probe, { taskId: opts.taskId }) : null;
+        if (found && 'hit' in found) {
+          tests = reusedRun(found.hit);
+          console.log(`[mescla] ${place.branch}: testes reaproveitados da execução ${found.hit.id.slice(0, 8)} (${found.hit.source}, árvore ${found.hit.tree.slice(0, 12)})`);
+          if (scope.reduced) tests = { ...tests, reduced: { ...scope.reduced, ran: tests.files ?? scope.reduced.ran } };
+        } else {
+          const ran = await runMergeTests(place.path, command, { timeoutMs: opts.testTimeoutMs, exec: opts.exec, retry: !retried });
+          tests = { ...ran.run, notReusedWhy: found ? found.miss : 'a árvore testada ou o ambiente não puderam ser conferidos (worktree com mudança sem commit, sem git ou dependências ilegíveis)' };
+          retried ||= ran.retried;
+          for (const id of ran.flaky) flaky.add(id);
+          console.log(`[mescla] ${place.branch}: testes do card em ${Math.round(tests.ms / 1000)} s de execução (a espera pela vez não entra)`);
+          // Verde entra no livro; vermelha de verdade tira a verde da mesma chave. Só a rodada do comando da chave: a repetição dos arquivos que falharam (outro comando) não vale pelo todo.
+          if (probe && tests.command === command) await recordLedger(projectPath, probe, tests, { source: 'merge', taskId: opts.taskId });
+          // O que a redução rodou é a 1ª rodada: a repetição só leva os arquivos que falharam.
+          if (scope.reduced) tests = { ...tests, reduced: { ...scope.reduced, ran: ran.files ?? scope.reduced.ran } };
+        }
       }
       if (tests && !tests.ok) {
         if (tests.timedOut) throw new CodeError(`os testes passaram do tempo-limite de ${formatLimit(tests.limitMs ?? TEST_TIMEOUT_MS)} no worktree do card: nada foi mesclado (não é falha de teste: confira se a máquina está cheia e tente de novo)`, 'tests-timeout', tests);
@@ -678,9 +693,14 @@ async function scopedTests(dir: string, files: readonly string[] | null | undefi
   // (ex.: o CSS que o teste da tela lê): roda esses. Nenhum citando: o `related` (passa sem rodar nada), e não a suíte.
   const code = rel.filter((f) => CODE_FILE.test(f));
   let tests: string[];
+  // A lista do `vitest related` (quando nenhum teste direto serve): o construtor ÚNICO que a entrega e a mescla usam, então a lista da entrega (`changedFiles`, na ordem das edições, com repetição) e a da mescla (o diff do git,
+  // com docs e o que mais mudou) dão a mesma string quando o código é o mesmo, e o livro das execuções (testLedger.ts) compara o comando exato. Com código na lista: só o código que existe, em ordem alfabética (o `related`
+  // só segue o grafo de imports do código); sem código (só docs/CSS): a lista inteira, em ordem.
+  let seed = [...rel].sort();
   if (code.length) {
     const present = await Promise.all(code.map((f) => fs.access(path.join(dir, f)).then(() => true, () => false)));
     if (!present.some(Boolean)) return { command: full };
+    seed = code.filter((_, i) => present[i]).sort();
     // Só os testes diretos: os da própria lista (existentes) e os de `tests/` que citam o nome de algum arquivo mudado. O `related` de um arquivo do núcleo
     // puxava quase a suíte inteira (25+ min nesta máquina), estourava o tempo-limite e travava a fila. Nenhum teste direto: o `related`, para não ficar sem rodar nada.
     const listed = rel.filter((f) => f.endsWith('.test.ts'));
@@ -695,7 +715,7 @@ async function scopedTests(dir: string, files: readonly string[] | null | undefi
   }
   const command = tests.length
     ? `npx vitest run ${tests.join(' ')} --passWithNoTests --maxWorkers=2`
-    : `npx vitest related ${rel.join(' ')} --run --passWithNoTests --maxWorkers=2`;
+    : `npx vitest related ${seed.join(' ')} --run --passWithNoTests --maxWorkers=2`;
   if (tests.length > DIRECT_TESTS_MAX) return { command: command.length > RELATED_MAX_CHARS ? full : command, big: `${tests.length} testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: ficam para o CI do GitHub` };
   if (command.length > RELATED_MAX_CHARS) return suite('lista longa demais para a linha de comando');
   return tests.length ? { command, direct: true } : { command, related: true };
@@ -781,8 +801,13 @@ export function runTests(
   graceMs = SUMMARY_GRACE_MS,
   o: HeavyRunOpts = {},
 ): Promise<TestRun> {
+  const queuedAt = Date.now();
   // A folga só vale para o comando que é UMA chamada do vitest (ver `singleVitestRun`): em qualquer outro o resumo não é o fim do comando.
-  return withHeavyLock(queueAs, async (held, runSignal) => spawnTests(dir, command, timeoutMs, held, runSignal, (await singleVitestRun(dir, command)) ? graceMs : null), {
+  // `waitMs`: do pedido até a vez chegar (a fila de validação pesada); o `ms` da rodada não o conta.
+  return withHeavyLock(queueAs, async (held, runSignal) => {
+    const waitMs = Date.now() - queuedAt;
+    return { ...(await spawnTests(dir, command, timeoutMs, held, runSignal, (await singleVitestRun(dir, command)) ? graceMs : null)), waitMs };
+  }, {
     label: `testes de ${path.basename(dir)}`,
     leaseMs: timeoutMs + LEASE_MARGIN_MS,
     onWait,
@@ -857,9 +882,12 @@ export async function runMergeTests(
 ): Promise<{ run: TestRun; flaky: string[]; retried: boolean; files?: number }> {
   const timeoutMs = o.timeoutMs ?? TEST_TIMEOUT_MS;
   const exec = o.exec ?? testExec(o.graceMs);
-  return withHeavyLock(
+  const queuedAt = Date.now();
+  let waitMs = 0;
+  const res = await withHeavyLock(
     'npm test',
     async (held, signal) => {
+      waitMs = Date.now() - queuedAt;
       const first = await exec(dir, command, timeoutMs, held, signal);
       let retried = false;
       const again =
@@ -873,6 +901,8 @@ export async function runMergeTests(
     },
     { label: `testes de ${path.basename(dir)}`, leaseMs: timeoutMs + ISOLATED_TIMEOUT_MS + LEASE_MARGIN_MS, ...MERGE_RUN },
   );
+  // A espera da vez (a fila de validação pesada) vai na rodada: é a medida da mescla (`TestRun.waitMs`).
+  return { ...res, run: { ...res.run, waitMs } };
 }
 
 /**
@@ -1029,6 +1059,17 @@ export async function changedFiles(dir: string, from: string, to?: string | null
 async function dirtyCount(dir: string): Promise<number> {
   const out = await git(dir, ['status', '--porcelain', '--', '.', ...NOT_MYCO]).catch(() => '');
   return out.split(/\r?\n/).filter(Boolean).length;
+}
+
+/** A árvore git (hash do tree) do HEAD de `dir`, só com a worktree limpa (fora de `.myco`): suja ou sem git é null, porque o que rodou então não é o que o commit guarda. */
+export async function cleanTree(dir: string): Promise<string | null> {
+  if (await dirtyCount(dir)) return null;
+  return (await git(dir, ['rev-parse', '--verify', 'HEAD^{tree}']).catch(() => '')).trim() || null;
+}
+
+/** A chave de uma rodada de `command` em `dir` (ver testLedger.ts): a árvore dada, o comando exato e o fingerprint das dependências e do ambiente de `dir`. */
+export async function ledgerProbe(dir: string, command: string, tree: string): Promise<LedgerProbe> {
+  return { tree, command, ...(await fingerprint(dir)) };
 }
 
 // ---- o snapshot da entrega para o revisor (ver `snapshotDelivery`) ----
