@@ -46,7 +46,7 @@ import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf
 import { UsageStopError } from './usageStop';
 import { AUTO_MERGE_MAX_TRIES, BACKGROUND_WAIT_MS, ESCALATE_AFTER_MS, HELD_MAX_FAILS, OUTCOME_HOLD_MAX_MS, PERMISSION_STUCK_MS, PROOF_MAX_TRIES, PermanentError, REASK_AFTER_MS, REVIEW_WAIT_MS, failedRetry, isTransient, nextRetry, queuedRetry, retryDue } from './retryPolicy';
 import { BLOCKERS_FORMAT, CONTEST_FORMAT, REJECTIONS_MAX, REPLY_MAX, citedIds, contestItems, doubtIsAboutRejection, fitReviewText, keptContestIds, nextBlockerId, parseBlockers, parseContestAnswer, priorBlockers, type ParsedBlock } from './reviewBlockers';
-import type { CommitLeftovers, CommitLeftoversDone, DeliveryPhase, DeliveryProofs, FlowGates, FlowPolicy, QueueColumn, QueueDelivery, QueueReview, QueueWait, Rejection, ReviewBlocker, StaffQueue, TaskAutoMerge, TaskCommitLeft, TaskContest, TaskContestItem, TaskImpasse, TaskOwnerGate, TaskPlanAi, TaskPlanApproval, TaskProofWait } from '../shared/model';
+import type { CommitLeftovers, CommitLeftoversDone, DeliveryPhase, DeliveryProofs, FlowGates, FlowPolicy, HeavyQueueWho, QueueColumn, QueueDelivery, QueueReview, QueueWait, Rejection, ReviewBlocker, StaffQueue, TaskAutoMerge, TaskCommitLeft, TaskContest, TaskContestItem, TaskImpasse, TaskOwnerGate, TaskPlanAi, TaskPlanApproval, TaskProofWait } from '../shared/model';
 import { FlowPolicyInput, applyFlowInput, legacyPolicy, ownerGateOf, type FlowPolicies } from './flowPolicy';
 import { DEFAULT_TASK_LIMITS, isTaskBudgetReason, taskBudgetReason, type TaskBudgets, type TaskBudgetUsage } from './taskBudgets';
 import type { HolderInfo } from '../scripts/hooks/heavy-lock.mjs';
@@ -736,6 +736,8 @@ interface DeliveryActivity {
   holder?: string;
   /** Desde quando `holder` segura a fila da suíte (ISO). */
   holderSince?: string;
+  /** Quem segura, estruturado (ver `HeavyQueueWho`). */
+  holderInfo?: HeavyQueueWho;
 }
 
 export class TaskService {
@@ -7183,7 +7185,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   private async settleProofs(projectId: string, staffId: string, sessionId: string, delivered: Task, prior: TaskProofWait | undefined): Promise<Task | null> {
     const at = delivered.delivery?.at ?? null;
     this.deliveryPhase(projectId, delivered.id, staffId, 'tests');
-    const made = await this.deliveryProofs(projectId, delivered, (wait) => this.deliveryPhase(projectId, delivered.id, staffId, wait ? 'heavy-wait' : 'tests', wait?.holder, wait?.holderSince), prior);
+    const made = await this.deliveryProofs(projectId, delivered, (wait) => this.deliveryPhase(projectId, delivered.id, staffId, wait ? 'heavy-wait' : 'tests', wait?.holder, wait?.holderSince, wait?.holderInfo), prior);
     const hold = made ? proofHold(made.proofs) : null;
     const tries = (prior?.tries ?? 0) + (hold && hold.kind !== 'queue' ? 1 : 0);
     const exhausted = !!hold && tries >= PROOF_MAX_TRIES;
@@ -7288,12 +7290,20 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   }
 
   /** A fase em que a entrega está agora (ver `DeliveryPhase`), só para o estado da fila (`queueStates`). `holder`: em `heavy-wait`, quem segura a fila da suíte. */
-  private deliveryPhase(projectId: string, taskId: string, staffId: string, phase: DeliveryPhase, holder?: string, holderSince?: string): void {
+  private deliveryPhase(projectId: string, taskId: string, staffId: string, phase: DeliveryPhase, holder?: string, holderSince?: string, holderInfo?: HolderInfo): void {
     const key = `${projectId}:${taskId}`;
     const prev = this.deliveries.get(key);
     // A espera pela fila avisa de novo quando quem segura a vez muda: a espera é a mesma, e começou quando começou.
     const since = phase === 'heavy-wait' && prev?.phase === 'heavy-wait' ? prev.since : new Date().toISOString();
-    this.deliveries.set(key, { staffId, phase, since, startedAt: prev?.startedAt ?? since, ...(holder && { holder }), ...(holder && holderSince && { holderSince }) });
+    this.deliveries.set(key, {
+      staffId,
+      phase,
+      since,
+      startedAt: prev?.startedAt ?? since,
+      ...(holder && { holder }),
+      ...(holder && holderSince && { holderSince }),
+      ...(holder && holderInfo && { holderInfo: { ...holderInfo, ...(holderSince && { since: holderSince }) } }),
+    });
   }
 
   /**

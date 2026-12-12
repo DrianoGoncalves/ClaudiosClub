@@ -74,6 +74,8 @@ export function pidAlive(pid: number): boolean;
 export function currentHolder(dir: string, o?: { now?: number; alive?: (pid: number) => boolean }): Promise<HeavyHolder | null>;
 export function acquire(o: AcquireOptions): Promise<AcquireResult>;
 export function release(dir: string, key: string): Promise<void>;
+/** Quem espera a vez na máquina, na ordem da fila: projeto, card, título, funcionário, tipo e `since` (ISO). Sem comando, caminho nem pid. */
+export function waitingOrder(dir: string, o?: { now?: number; alive?: (pid: number) => boolean }): Promise<Array<HolderInfo & { since: string }>>;
 /** O comando (texto de uma chamada de terminal) espera a vez na fila de validação pesada? Qualquer rodada de testes, ou o tsc do projeto. */
 export function isHeavyCommand(command: unknown, depth?: number): boolean;
 /** O comando roda a suíte inteira de testes (sem arquivo nem filtro) ou o tsc do projeto? */

@@ -38,6 +38,23 @@ const sleep = (ms, signal) =>
   });
 
 /** O processo existe (o mesmo critério de server/chat/registry.ts). */
+/**
+ * Quem espera a vez na máquina (todos os projetos), na ordem da fila: só projeto, card, título, funcionário, tipo e desde quando (nada de comando, caminho nem pid).
+ * Espera de processo morto e negada sem repetir a tempo não conta (a mesma regra de `blocker`).
+ */
+export async function waitingOrder(dir, { now = Date.now(), alive = pidAlive } = {}) {
+  const names = await fs.readdir(path.join(dir, WAIT_DIR)).catch(() => []);
+  const recs = [];
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    const rec = await fs.readFile(path.join(dir, WAIT_DIR, name), 'utf8').then((raw) => JSON.parse(raw), () => null);
+    if (!rec || typeof rec !== 'object' || !Number.isFinite(Number(rec.since)) || (rec.kept ? !fresh(rec, now, alive) : !alive(rec.pid))) continue;
+    recs.push(rec);
+  }
+  recs.sort((a, b) => order(a, b, now));
+  return recs.map((rec) => ({ ...(rec.info ?? {}), since: new Date(Number(rec.since)).toISOString() }));
+}
+
 export function pidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {

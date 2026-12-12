@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { AGING_MS, RANK, acquire, currentHolder, release } from '../scripts/hooks/heavy-lock.mjs';
+import { AGING_MS, RANK, acquire, currentHolder, release, waitingOrder } from '../scripts/hooks/heavy-lock.mjs';
 import { HeavyAbortedError, withHeavyLock } from '../server/heavyQueue';
 
 // A fila de validação pesada com prioridade (mescla > prova > terminal) e o tempo: o orçamento de execução começa quando a vez chega, e o teto da espera desiste sem tirar a vaga.
@@ -124,6 +124,39 @@ describe('fila de validação: quem pega a vaga livre', () => {
     expect(seen).toMatchObject({ info });
     await withHeavyLock('npm test', async () => (seen = await currentHolder(dir)), { label: 'testes', leaseMs: 60_000, dir });
     expect(seen).not.toHaveProperty('info');
+  });
+
+  it('quem espera recebe, no aviso, quem segura (projeto, card, título, funcionário e tipo), e a lista da máquina traz só isso, na ordem da fila', async () => {
+    const dir = await dirOf();
+    const prova = { project: 'Painel', taskId: 't-1', title: 'Fila', staffId: 'ada-215f', kind: 'prova' as const };
+    await acquire({ dir, key: 'segura', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity, label: 'npm test', info: prova });
+    const waits: unknown[] = [];
+    const pending = withHeavyLock('npm test', async () => 1, { label: 'testes', leaseMs: 60_000, dir, onWait: (w) => waits.push(w) });
+    await sleep(60);
+    expect(waits[0]).toMatchObject({ holderInfo: prova });
+    // Três esperas de projetos diferentes: a lista da máquina tem as três na ordem da fila, sem comando (que leva um segredo), sem pid nem caminho.
+    const ctl = new AbortController();
+    const now = Date.now();
+    const base = { dir, leaseMs: 60_000, maxWaitMs: Infinity, pollMs: 20, signal: ctl.signal };
+    const others = [
+      acquire({ ...base, key: 'terminal-x', pid: process.pid, label: 'npm test -- --token=SEGREDO', rank: RANK.terminal, arrivedAt: now - 120_000, info: { project: 'Outro', staffId: 'leo', kind: 'terminal' } }),
+      acquire({ ...base, key: 'mescla-x', pid: process.pid, label: 'npm test', rank: RANK.merge, arrivedAt: now - 30_000, info: { project: 'Outro', taskId: 't-9', title: 'Mescla de outro', kind: 'mescla' } }),
+      acquire({ ...base, key: 'prova-x', pid: process.pid, label: 'npx vitest run', rank: RANK.proof, arrivedAt: now - 60_000, info: prova }),
+    ];
+    // Espera as quatro esperas (as três e a do `withHeavyLock` da linha de cima) aparecerem: a máquina pode estar cheia.
+    let list = await waitingOrder(dir);
+    for (let i = 0; i < 500 && list.length < 4; i++) {
+      await sleep(10);
+      list = await waitingOrder(dir);
+    }
+    // A do `withHeavyLock` não tem `info` (o servidor sem projeto): não tem tipo.
+    expect(list.map((w) => w.kind)).toEqual(['mescla', 'prova', 'terminal', undefined]);
+    expect(list[0]).toEqual({ project: 'Outro', taskId: 't-9', title: 'Mescla de outro', kind: 'mescla', since: new Date(now - 30_000).toISOString() });
+    expect(JSON.stringify(list)).not.toMatch(/SEGREDO|vitest|token|pid|\\/);
+    ctl.abort();
+    await Promise.all(others);
+    await release(dir, 'segura');
+    await pending;
   });
 
   it('a entrada de quem já morreu na fila não segura a vez de quem vem depois', async () => {

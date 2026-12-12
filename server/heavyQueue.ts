@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { RANK, acquire, currentHolder, isHeavyCommand, release } from '../scripts/hooks/heavy-lock.mjs';
+import { RANK, acquire, currentHolder, isHeavyCommand, release, waitingOrder } from '../scripts/hooks/heavy-lock.mjs';
 import type { HolderInfo } from '../scripts/hooks/heavy-lock.mjs';
 import { mycoHomeOf } from './mycoHome';
 
@@ -23,7 +23,12 @@ export const HEAVY_RANK: Readonly<{ merge: number; proof: number; terminal: numb
  * Quem pediu a validação sabe que ela está esperando a vez: `{ since, holder }` ao começar a esperar (`holder`: o nome de quem segura a fila agora) e `null` quando a espera acaba
  * (a vez chegou, o prazo passou ou a fila falhou). Só informa: erro aqui não derruba a validação (ver `safely`).
  */
-export type HeavyWaitFn = (wait: { since: string; holder: string; holderSince?: string } | null) => void;
+export type HeavyWaitFn = (wait: { since: string; holder: string; holderSince?: string; holderInfo?: HolderInfo } | null) => void;
+
+/** Quem espera a vez na máquina, todos os projetos, na ordem da fila: só projeto, card, título, funcionário, tipo e desde quando (ver `waitingOrder`). */
+export function heavyWaiting(dir: string = heavyLockDir()) {
+  return waitingOrder(dir);
+}
 
 /** `signal` abortado antes de a validação rodar, ou a espera passou do teto dela: a vez foi desistida, nada rodou. */
 export class HeavyAbortedError extends Error {
@@ -115,7 +120,7 @@ export async function withHeavyLock<T>(
           const since = new Date().toISOString();
           const holderSince = Number.isFinite(holder.since) ? new Date(holder.since).toISOString() : undefined;
           console.log(`[fila] ${o.label}: esperando a vez (outra validação pesada roda: ${holder.label || 'sem nome'}${holderSince ? `, desde ${holderSince}` : ''})`);
-          safely(() => o.onWait?.({ since, holder: holder.label || 'sem nome', ...(holderSince && { holderSince }) }));
+          safely(() => o.onWait?.({ since, holder: holder.label || 'sem nome', ...(holderSince && { holderSince }), ...(holder.info && { holderInfo: holder.info }) }));
         },
       });
       held = got.acquired;
