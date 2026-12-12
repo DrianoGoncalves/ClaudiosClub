@@ -378,6 +378,8 @@ Se o principal bate o limite e a ficha tem motor secundário, a tarefa segue nel
 - O detalhe escreve a volta (**Voltou ao {motor} em {data e hora}…**), e o **Histórico** guarda a nota "motor principal liberado: voltou ao {motor} em conversa nova, com o resumo da anterior".
 - Se a conversa nova não abrir, a tarefa segue no secundário (o selo continua) e o histórico diz o motivo.
 
+**Quando é a ficha que troca de motor** (o dono muda Codex ↔ Claude com a tarefa aberta e a conversa de trabalho dela é do motor antigo): o Club não retoma a conversa antiga. A retomada abre uma **conversa nova no motor atual**, com o contexto do card, e o **Histórico** guarda a nota "a ficha trocou de motor ({antigo} → {novo}): a sessão {id} não foi retomada; aberta {id novo}, com o contexto do card". Vale para o card comum e aberto, sem turno em andamento; a conversa avulsa não entra (ela segue numa conversa nova pelo aviso **Conversa em outro motor**). Se o turno terminar em erro (inclusive o de login) com a conversa ainda de outro motor, o aviso ao funcionário não manda retomar por mensagem: orienta pedir ao dono para **mover a tarefa para "A fazer"** no quadro, o que abre conversa nova no motor atual.
+
 Regras da troca e da volta: `06-consumo-e-motores.md`.
 
 ### O que aparece em "Inbox"
