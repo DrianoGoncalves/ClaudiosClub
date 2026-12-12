@@ -27,7 +27,7 @@ Fontes: `client/src/staff/HireForm.tsx`, `AgentForm.tsx`, `agentRoles.ts`, `Play
 
 ## Cargos prontos
 
-Um cargo é um modelo de ficha: preenche o formulário, e cada campo continua editável naquele funcionário. Para mudar o modelo de um cargo, vá em **Configurações** → **Cargos** (**Cargos para contratar**): ali ficam o cargo padrão e o botão **Ver cargos**, que abre uma tela cheia com um card por cargo (nome, missão, modelo e se é pronto, editado ou seu). Use os filtros do topo (**Todos**, os nichos como **Fábrica de software**, **Sites e landing pages**, **E-commerce**, **Produto com IA**, **Infra e servidores**, **Dados e BI**, e **Meus cargos**); um mesmo cargo pode aparecer em mais de um nicho. Clique no card para **editar** (inclusive os nichos do cargo); no card também ficam **padrão** (o que já vem marcado ao contratar) e **tirar** ou **voltar ao original**; **Novo cargo** fica no topo da tela. Salve com **Salvar cargo**; **Voltar** ou Esc fecham a tela. A mudança vale para os próximos contratados.
+Um cargo é um modelo de ficha: preenche o formulário, e cada campo continua editável naquele funcionário. Para mudar o modelo de um cargo, vá em **Configurações** → **Cargos** (**Cargos para contratar**): ali ficam o cargo padrão e o botão **Ver cargos**, que abre uma tela cheia com um card por cargo: selo com o ícone do cargo, nome, missão e chips com o motor (Claude), o modelo, o esforço e se é pronto, editado ou seu; o cargo padrão leva a marca **padrão**. Num cargo pronto que você editou, o modelo ou o esforço que mudou aparece destacado em laranja e, ao passar o mouse, mostra o valor original. Use os filtros do topo (**Todos**, os nichos como **Fábrica de software**, **Sites e landing pages**, **E-commerce**, **Produto com IA**, **Infra e servidores**, **Dados e BI**, e **Meus cargos**); um mesmo cargo pode aparecer em mais de um nicho. Clique no card para **editar** (inclusive os nichos do cargo); no card também ficam **padrão** (o que já vem marcado ao contratar) e **tirar** ou **voltar ao original**; **Novo cargo** fica no topo da tela. Salve com **Salvar cargo**; **Voltar** ou Esc fecham a tela. A mudança vale para os próximos contratados.
 
 | Cargo | Modelo | Esforço | Autonomia |
 | --- | --- | --- | --- |
@@ -149,7 +149,18 @@ Cuidados:
 
 - Cada funcionário tem uma memória própria, que atravessa as conversas: decisões e o porquê, convenções, pendências e onde parou. Ele lê no início de cada conversa e atualiza ao fechar um assunto. Ela é curta (cerca de 60 linhas).
 - **Memória pessoal**: na ficha de quem já existe, a seção **Memória pessoal** tem o botão **Editar a memória pessoal**. Ela vale em todos os projetos da pessoa, só para o que serve de um projeto para o outro. Tem limite de linhas e de bytes; se passar, resuma antes de **Salvar memória**.
-- O funcionário lê a memória pessoal, mas não a altera. Se ela estiver errada, edite-a na ficha ou peça ao funcionário que aponte o erro.
+- Logo abaixo, a seção **Sugestões para a memória** mostra o que vale limpar. Ela só carrega quando você a abre, olha o índice e os detalhes da memória do projeto e a memória pessoal, e mostra o total no título. Cada sugestão traz a gravidade (alta, média ou baixa), a frase do motivo e a linha (ou "arquivo inteiro"). Vem agrupada por arquivo, com a gravidade mais alta primeiro. Sem nada a limpar, aparece "A memória está em ordem". Os tipos:
+
+  | Tipo | O que significa | Gravidade |
+  |---|---|---|
+  | Perto do teto | A memória usa 80% ou mais do limite de linhas ou de bytes (ou já passou dele: aí a próxima gravação maior é recusada). Resuma o que já não vale. | Baixa (perto); média (passou) |
+  | Possível segredo | Parece uma senha, chave ou token escrito na memória. A memória vai ao prompt e pode ir ao git: tire e guarde no cofre. O aviso nunca mostra o valor. | Alta |
+  | Referência morta | Cita tarefa ou follow-up que não existe no quadro, ou fechado há mais de 14 dias, um detalhe que sumiu da pasta da memória, ou um arquivo que não existe no projeto. Tire a citação ou troque pelo assunto. Não vale para a memória pessoal (ela serve a vários projetos). | Média |
+  | O git já conta | Hash de commit na linha: o git já guarda isso. Escreva o assunto ou a tarefa e tire o hash. | Baixa |
+  | Detalhe órfão | Um arquivo de detalhe que o índice não cita: ninguém o acha lendo só o índice. Cite-o numa linha, ou apague-o se não vale mais. | Baixa |
+
+- O avaliador **só sugere**: não grava, não apaga e não muda nada sozinho. Quem limpa é uma pessoa. Na memória pessoal, o ícone de lápis leva o editor à linha, e você resume e usa **Salvar memória**. O arquivo da memória do projeto não tem editor na tela: abra-o pelo caminho mostrado. O próprio funcionário também lê as sugestões da ficha dele e limpa a memória dele.
+- Se a memória pessoal estiver errada, edite-a na ficha ou peça ao funcionário que a corrija.
 
 ## Gestor e equipe
 

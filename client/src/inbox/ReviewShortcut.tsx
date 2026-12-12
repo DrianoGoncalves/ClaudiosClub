@@ -3,6 +3,7 @@ import type { StaffProfile, Task } from '../../../shared/model';
 import { t } from '../i18n';
 import { ReviewIcon } from '../icons';
 import { reviewerChoice } from '../tasks/reviewPick';
+import { ReviewerSelect } from '../tasks/ReviewerSelect';
 import { askReview } from './delegateReview';
 
 // O seletor do atalho "Delegar revisão" da caixa: o do painel do card (tasks/ReviewDelegate), no espaço do item.
@@ -28,13 +29,7 @@ export function ReviewShortcutForm({ id, projectId, task, reviewers, onAsked }: 
   return (
     <div className="inbox-review-pick" id={id}>
       <div className="inbox-review-row">
-        <select value={reviewer} onChange={(e) => setPicked(e.target.value)} aria-label={t('tasks.whoReviews')}>
-          {reviewers.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name} — {s.role}
-            </option>
-          ))}
-        </select>
+        <ReviewerSelect reviewers={reviewers} value={reviewer} onChange={setPicked} />
         <button className="btn-secondary btn-with-icon" disabled={busy || !reviewer} onClick={() => void askReview(projectId, task, reviewers, reviewer, { setBusy, setError, onAsked })}>
           <ReviewIcon />
           {busy ? t('tasks.reviewDelegating') : task.review ? t('tasks.reviewDelegateAgain') : t('tasks.reviewDelegate')}

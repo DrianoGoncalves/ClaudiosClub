@@ -1145,7 +1145,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <div class="split">
       <div>
         <p><span class="path"><b>Configurações</b><i>›</i><b>Cargos</b></span> (<b class="ui">Cargos para contratar</b>)</p>
-        <p>Ali ficam o cargo padrão e o botão <b class="ui">Ver cargos</b>, que abre uma tela cheia com um card por cargo (nome, missão, modelo e se é pronto, editado ou seu). Volte com <b class="ui">Voltar</b> ou Esc.</p>
+        <p>Ali ficam o cargo padrão e o botão <b class="ui">Ver cargos</b>, que abre uma tela cheia com um card por cargo: selo com o ícone do cargo, nome, missão e chips com o motor (Claude), o modelo, o esforço e se é pronto, editado ou seu; o cargo padrão leva a marca <b class="ui">padrão</b>. Num cargo pronto que você editou, o modelo ou o esforço que mudou aparece destacado em laranja e, ao passar o mouse, mostra o valor original. Volte com <b class="ui">Voltar</b> ou Esc.</p>
         <ul>
           <li><b>Filtros</b> no topo: <b class="ui">Todos</b>, os nichos (<b class="ui">Fábrica de software</b>, <b class="ui">Sites e landing pages</b>, <b class="ui">E-commerce</b>, <b class="ui">Produto com IA</b>, <b class="ui">Infra e servidores</b>, <b class="ui">Dados e BI</b>) e <b class="ui">Meus cargos</b>. Um mesmo cargo pode aparecer em mais de um nicho.</li>
           <li>Clique no card para <b class="ui">editar</b>: muda o modelo e os <b>nichos</b> do cargo (seleção múltipla).</li>
@@ -1274,8 +1274,17 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
           <li>Na ficha de quem já existe, a seção <b class="ui">Memória pessoal</b> tem o botão <b class="ui">Editar a memória pessoal</b>.</li>
           <li>Ela vale em <b>todos os projetos</b> da pessoa, só para o que serve de um projeto para o outro.</li>
           <li>Tem limite de linhas e de bytes; se passar, resuma antes de <b class="ui">Salvar memória</b>.</li>
+          <li>Logo abaixo, a seção <b class="ui">Sugestões para a memória</b> mostra o que vale limpar. Ela só carrega quando você a abre, olha o índice e os detalhes da memória do projeto e a memória pessoal, e mostra o total no título. Cada sugestão traz a gravidade (alta, média ou baixa), o motivo e a linha (ou "arquivo inteiro"), agrupada por arquivo, com a gravidade mais alta primeiro. Sem nada a limpar, aparece "A memória está em ordem".</li>
         </ul>
-        <div class="note warn"><svg class="i ico"><use href="#i-alert"/></svg><div><p>O funcionário lê a memória pessoal, mas <b>não a altera</b>. Se ela estiver errada, edite-a na ficha ou peça ao funcionário que aponte o erro.</p></div></div>
+        <h4>Tipos de sugestão</h4>
+        <ul>
+          <li><b>Perto do teto</b> (baixa): a memória usa 80% ou mais do limite de linhas ou de bytes. Se já passou do limite (média), a próxima gravação maior é recusada. Resuma o que já não vale.</li>
+          <li><b>Possível segredo</b> (alta): parece senha, chave ou token escrito na memória. A memória vai ao prompt e pode ir ao git: tire e guarde no cofre. O aviso nunca mostra o valor.</li>
+          <li><b>Referência morta</b> (média): cita tarefa ou follow-up que não existe no quadro ou fechado há mais de 14 dias, um detalhe que sumiu da pasta da memória, ou um arquivo que não existe no projeto. Tire a citação ou troque pelo assunto. Não vale para a memória pessoal, que serve a vários projetos.</li>
+          <li><b>O git já conta</b> (baixa): hash de commit na linha. Escreva o assunto ou a tarefa e tire o hash.</li>
+          <li><b>Detalhe órfão</b> (baixa): arquivo de detalhe que o índice não cita. Cite-o numa linha, ou apague-o se não vale mais.</li>
+        </ul>
+        <div class="note"><svg class="i ico"><use href="#i-alert"/></svg><div><p>O avaliador <b>só sugere</b>: não grava, não apaga e não muda nada sozinho. Quem limpa é uma pessoa: você, no ícone de lápis (leva o editor da memória pessoal à linha) e em <b class="ui">Salvar memória</b>, ou o próprio funcionário, que também lê as sugestões da ficha dele e limpa a memória dele. O arquivo da memória do projeto não tem editor na tela: abra-o pelo caminho mostrado.</p></div></div>
       </div>
       <figure class="mock panel" role="img" aria-label="Memória pessoal: botão Editar a memória pessoal e, aberto, o texto com Salvar memória">
         <div class="mock-b m-col">
@@ -1778,6 +1787,8 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <ul>
         <li>Quando a conversa de um funcionário cai por uma <b>falha passageira</b> (API sobrecarregada, erro 5xx, limite de taxa, queda de conexão), ou o processo cai no meio do turno, o Club <b>retoma sozinho</b>. A conversa sem ficha (<b>Freela</b>) fica de fora: é sua.</li>
         <li>Espera <b>30 s, 2 min e 8 min</b> (com variação de até 20%) e faz até <b>3 tentativas</b> por turno (1, quando o processo caiu sem causa conhecida). A mensagem pede para conferir o que já foi feito antes de seguir.</li>
+        <li>Esgotadas as tentativas, a tarefa vai para <b>Aguardar</b>. Arrastá-la de volta para <b>A fazer</b> (ou escrever na conversa) <b>devolve as 3 tentativas</b> e limpa o aviso de parada: se a falha voltar, conta de novo desde a tentativa 1, com 30 s de espera.</li>
+        <li>O motivo da queda vem no histórico com o <b>erro real</b>. “Falha de conexão com a API” só aparece quando o erro mostra a rede ou a API (por exemplo, DNS fora do ar); uma falha passageira sem esse sinal diz isso e traz o texto do erro.</li>
         <li>No <b>Codex</b>, se o primeiro turno caiu antes de a conversa ser gravada, a retomada (esta, o “continue” do limite e a do reinício) leva junto o <b>pedido original</b>: o funcionário não volta numa conversa vazia perguntando qual é a tarefa.</li>
         <li>O aviso mostra a tentativa e a contagem até a hora, por segundo, na hora do seu navegador. Para <b>cancelar</b>, mande uma mensagem na conversa.</li>
         <li>Para desligar: <b class="ui">Configurações</b> → <b class="ui">Conversa</b> → <b class="ui">Retomar sozinho quando a conversa cair por falha passageira</b> (nível <b>Avançado</b>; padrão ligado). Desligado, a conversa fica parada até você mandar mensagem.</li>
@@ -2257,6 +2268,22 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li><b>A espera não conta nos 10 minutos</b> dos testes do Club nem no tempo do cartão. Limite da espera: 30 minutos no Club e 13 no terminal do funcionário; depois disso o comando roda mesmo assim, sem trava.</li>
       <li><b>Onde aparece</b>: no quadro, uma bolinha laranja no topo de <b>Fazendo</b> diz, ao passar o mouse ou tocar, “testes de … esperando a vez (a suíte de … roda agora)”, desde que horas e quantos cartões esperam atrás (ver <a href="#estado-fila">Estado da fila de cada funcionário</a>). No terminal do funcionário aparece “Esperei N s a vez…”, e o Club registra <code>[fila] … esperando a vez</code> no log do servidor.</li>
     </ul>
+    <h4 id="ci-github">Usar o CI do GitHub (push depois da mescla)</h4>
+    <p>No <b>detalhe do projeto</b>, a seção <b class="ui">Usar o CI do GitHub</b> tem um botão <b class="ui">Ligada/Desligada</b>, por projeto, <b>desligado por padrão e só pela tela</b> (um funcionário não consegue ligar). Fica no computador (<code>~/.myco/github-ci.json</code>), fora do repositório. Serve a projeto que usa o GitHub Actions e tem a suíte pesada demais para esta máquina.</p>
+    <ul>
+      <li><b>Desligada</b>: nada vai para o CI. Os testes da entrega e da mescla rodam aqui, como sempre, e o Club nunca faz push sozinho.</li>
+      <li><b>Ligada, com <code>.github/workflows</code></b>: os testes grandes demais para a máquina (mais de 15 testes diretos, ou mudança de configuração que pede a suíte inteira) <b>não rodam aqui</b>: a mescla segue e a nota do cartão diz “ficam para o CI do GitHub”. Sem workflows, tudo roda aqui mesmo com a marca ligada.</li>
+      <li><b>Push depois da mescla</b> (só com a marca ligada): depois que uma tarefa (ou a pasta de trabalho de um funcionário) é mesclada no branch atual do projeto, o Club empurra esse branch com <code>git push origin &lt;branch&gt;</code>, em segundo plano, sem atrasar a fila.
+        <ul>
+          <li><b>Nunca com force. Nunca em <code>main</code>, <code>master</code> nem no branch padrão do GitHub</b> (nesse caso o aviso diz para publicar por PR).</li>
+          <li><b>Agrupado</b>: no máximo um push a cada 10 minutos por projeto; as mesclas desse intervalo saem juntas no push seguinte. Falha de rede: tenta três vezes com espera crescente e, se não der, tenta de novo na próxima janela.</li>
+          <li><b>Recusado</b> (o remoto tem commits que você não tem, falta de credencial, projeto sem <code>origin</code> no GitHub): o Club <b>não insiste</b> e deixa um <b>aviso na caixa</b>. O mesmo motivo só avisa de novo depois de 6 horas.</li>
+        </ul>
+      </li>
+      <li><b>CI do commit empurrado</b>: o Club acompanha as checagens daquele commit pelo login do <code>gh</code> desta máquina. <b>Vermelho</b>: aviso na caixa com o link da checagem que falhou e os <b>cards mesclados desde o último CI verde</b>. Verde: nada a avisar (e a lista de cards zera). Sem nenhuma checagem em 15 minutos: aviso de que o branch parece não ter CI. Checagem que não termina em 90 minutos: aviso. Sem login do <code>gh</code>, sem acesso ou sem rede: aviso de que não dá para acompanhar o CI daqui.</li>
+      <li><b>A tela</b> mostra, junto do botão, se o <code>origin</code> é do GitHub, se há workflows, o último push, se há mescla esperando o próximo push, o commit em acompanhamento e quantos cards entraram desde o último CI verde.</li>
+      <li>Nenhum token aparece em tela, aviso ou log.</li>
+    </ul>
     <h4 id="estado-fila">Estado da fila de cada funcionário</h4>
     <p>No topo das colunas <b>Fazendo</b> e <b>Revisão</b>, o quadro mostra uma bolinha por funcionário ocupado, para você ver por que a fila dele não anda sem investigar. Passe o mouse, use o teclado (Tab) ou toque na bolinha para ler a frase; toque fora, <code>Esc</code> ou rolar a fecha. Com o filtro por funcionário, só a dele. Atualiza sozinho a cada poucos segundos. Os cartões em <b>Fazendo</b> e <b>Revisão</b> também mostram o retrato (ou as iniciais) do responsável ao lado do nome; nas outras colunas fica o ícone de pessoa.</p>
     <ul>
@@ -2270,11 +2297,12 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <p>Opção do projeto, <b>ligada por padrão</b> (só um <code>false</code> gravado em <code>.myco/board.json</code>, na chave <code>cardWorktree</code>, a desliga). Cada card que edita código trabalha numa <b>cópia git só dele</b>, na pasta <code>.claude/worktrees/myco-card-{id}</code>, no branch <code>myco-card/{id}</code>, criada a partir do HEAD do projeto quando o card começa. O funcionário não mexe na pasta principal. <code>node_modules</code> e <code>vendor</code> entram na cópia por junção (sem copiar), e só se o git os ignora. Cada card ganha uma porta própria da faixa 43000–43999 para servidor de tela. A cópia nasce e morre com o card: ela é diferente da <b class="ui">Trabalhar numa worktree própria</b> da ficha, que é uma só por funcionário e serve a todos os cards dele.</p>
     <ul>
       <li><b>Aprovar = juntar</b>: o código só entra no projeto quando a entrega é aprovada. O Club traz o HEAD do projeto para a cópia do card (por merge), roda os testes <b>na cópia</b>, e só então move o projeto, sem tocar nele antes. Se o projeto andou durante os testes (commit seu, outro card junto), atualiza e testa de novo.</li>
+      <li><b>Testes reduzidos ao tema do card</b> (só no projeto em que <b>você</b> declarou, na política de fluxo, que a suíte inteira roda no CI do PR: <code>testScope.suiteInCi</code> na rota <code>flow-policy</code>, só pelo Club): quando os testes ligados aos arquivos do card passam do teto (100 arquivos de teste), a entrega e a junção rodam só os testes que o card criou ou alterou e os que importam direto o código alterado, sem puxar os de arquivo central (importado direto por mais de 40 testes). A prova e o histórico dizem “reduzida”, quantos arquivos o <code>related</code> pedia, quantos rodaram e que a suíte inteira fica no CI. Tema vazio: a prova da entrega sai <b>indisponível</b> (nunca verde) e a junção segue sem teste, com o motivo no histórico. Sem a declaração, nada muda.</li>
       <li><b>Quem aprova</b>: o <b class="ui">Aprovar entrega</b> do dono (em <b class="ui">Revisão</b>, ou arrastando para <b class="ui">Finalizado</b>) já vale como pedido de junção, que roda na hora, sem veredito nem política de conclusão. A aprovação do revisor só junta sozinha quando a política de fluxo do projeto escolheu a conclusão por IA; senão a tarefa fica em <b class="ui">Revisão</b> (“aprovada; falta mesclar a worktree”) esperando o seu <b class="ui">Aprovar entrega</b>. Sem testes no projeto a junção não roda (o Club recusa, e os testes se confirmam pelo <b class="ui">Mesclar</b>); sem commit de entrega gravado, também não.</li>
       <li><b>Conflito</b> com o que está no projeto: o projeto não é tocado. O conflito fica aberto na cópia do card, com os marcadores nos arquivos, e o card <b>volta ao funcionário</b> (<b class="ui">Fazendo</b>) com a lista dos arquivos. Ele resolve, commita, roda os testes e entrega de novo.</li>
       <li><b>Teste vermelho</b> com o projeto dentro: nada entra. O card volta ao funcionário (<b class="ui">Fazendo</b>) com a saída dos testes.</li>
       <li><b>Testes além do tempo-limite</b> ou falha passageira de git: não é falha de teste. O Club tenta de novo sozinho, com espera crescente, até um teto.</li>
-      <li><b>Mudança sua, sem commit, em arquivo do card</b>: o card <b>não vai a Finalizado</b>. Fica em <b class="ui">Revisão</b> com o motivo (os arquivos) e a junção espera, sem teto, até você commitar ou guardar a mudança; ela roda sozinha depois. Mudança sua em arquivo que o card não toca não impede nada.</li>
+      <li><b>Mudança sua, sem commit, em arquivo do card</b>: o card <b>não vai a Finalizado</b>. Fica em <b class="ui">Revisão</b> com o motivo (os arquivos) e a junção espera, sem teto, até você commitar ou guardar a mudança; ela roda sozinha depois. Passada <b>1 h</b> de espera, a caixa avisa: o card aparece como parado, sem botão, com o motivo (os arquivos e de quem são) e quantos cards esperam por ele. O aviso some sozinho quando a junção entra ou o principal fica limpo. Mudança sua em arquivo que o card não toca não impede nada.</li>
       <li><b>Sem testes</b> ou <b>sem commit de entrega</b>: a junção para com o motivo; repetir não resolveria.</li>
       <li><b>Card sem mudança de código</b> (análise, pesquisa): não há o que juntar. A aprovação o leva direto a <b class="ui">Finalizado</b> e a cópia é apagada.</li>
       <li><b>Junto</b>: a cópia e o branch são apagados (o branch só sai se já está todo no projeto). Se a pasta está em uso (no Windows, arquivo aberto), o motivo fica no card e o Club tenta apagar de novo sozinho.</li>
@@ -2437,7 +2465,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <p>Ficam embaixo das rotinas. Somem quando não há nenhum.</p>
     <div class="cards c2">
       <div class="card"><h4><span class="tag">Despertador</span></h4><p>Pedido pelo próprio funcionário. Na hora marcada ele recebe a mensagem e volta ao trabalho.</p></div>
-      <div class="card"><h4><span class="tag">Continuar após o limite</span></h4><p>Automático. O limite de uso da assinatura acabou no meio de uma conversa. O “continue” é enviado quando o limite voltar.</p></div>
+      <div class="card"><h4><span class="tag">Continuar após o limite</span></h4><p>Automático. O limite de uso da assinatura acabou no meio de uma conversa. O “continue” é enviado quando o limite voltar. Se o projeto estiver pausado nessa hora, o aviso diz que ele sai quando a pausa acabar (sem horário), e sai na primeira conferência depois da pausa.</p></div>
     </div>
     <ol class="legend">
       <li><span><b>Quem</b>: o nome do funcionário (<b class="ui">Freela</b> para conversa sem ficha).</span></li>
@@ -2598,7 +2626,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <ul>
           <li>Linha <b>Claude</b>: barras <b class="ui">5h</b> e <b class="ui">7d</b>, com a porcentagem e o tempo até reiniciar.</li>
           <li>Passe o mouse para ver “reinicia em {tempo}” (ou “reiniciou”) e “lido {tempo atrás}”. O link abre o uso do Claude numa nova aba.</li>
-          <li>Sinal <b>+</b> no ícone do Claude: a <b class="ui">Otimizar assinatura</b> está ativa (<a href="#travas">ver tabela abaixo</a>).</li>
+          <li>Sinal <b>+</b> no ícone do Claude: a <b class="ui">Otimizar assinatura</b> está ativa, em esforço extra alto; <b>++</b> quando está em esforço máximo (<a href="#travas">ver tabela abaixo</a>).</li>
           <li>Linha <b>Codex</b>: as mesmas barras 5h e 7d. Só aparece com <b class="ui">Usar o Codex (GPT)</b> ligado.</li>
         </ul>
         <p><b>Cores:</b></p>
@@ -2637,7 +2665,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <tbody>
         <tr><td data-label="Item">Trava de consumo: 5 horas e Trava de consumo: 7 dias</td><td data-label="O que faz">Passando da porcentagem definida, o Club <b>pergunta antes</b> de conversar ou abrir sessão. Vazio = sem trava. Cada ficha pode ter a sua.</td></tr>
         <tr><td data-label="Item">Continuar sozinho quando o limite de uso voltar</td><td data-label="O que faz">Se o limite acabar no meio de uma conversa, ela manda “continue” assim que o limite voltar.</td></tr>
-        <tr><td data-label="Item">Otimizar assinatura</td><td data-label="O que faz">Nas 72 h antes do reset da cota de 7 dias, se no seu ritmo ia sobrar cota (30% faltando 3 dias, caindo até 10% no último dia), as conversas vão para o Opus em esforço máximo e os agents pensam mais, até a folga acabar. Espera se o limite de 5 h passar de 50%. As respostas ficam mais lentas.</td></tr>
+        <tr><td data-label="Item">Otimizar assinatura</td><td data-label="O que faz">Até o reset da cota de 7 dias, se a sobra passa de 14,2% da cota por dia (o que resta, dividido pelos dias que faltam), as conversas sobem para o esforço extra alto; passando de 28,4% por dia, para o máximo. O modelo não muda, e os agents pensam mais. Volta sozinho quando a folga acaba. Espera se o limite de 5 h passar de 50%. As respostas ficam mais lentas.</td></tr>
         <tr><td data-label="Item">Orçamento por projeto</td><td data-label="O que faz">Porcentagem da cota de 7 dias que cada projeto pode usar. Passando dela, o Club pergunta antes de conversar nesse projeto. Vazio = sem orçamento.</td></tr>
       </tbody>
     </table></div>
@@ -2928,7 +2956,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <div class="note warn"><svg class="i ico"><use href="#i-alert"/></svg><div><p>A segunda opinião <b>envia o diff para a OpenAI</b>.</p></div></div>
       </li>
       <li>
-        <p class="st">Com o Codex <b>desligado</b>, as conversas de quem roda no Codex <b>não abrem</b>. Se a ficha já é do Claude, o que você escrever numa conversa antiga do Codex segue numa <b>conversa nova no Claude</b>, com o resumo da antiga (aviso <b class="ui">Conversa em outro motor</b>). A antiga fica no histórico. Conversa de tarefa não muda: a mensagem diz que ela abriu no Codex.</p>
+        <p class="st">Com o Codex <b>desligado</b>, as conversas de quem roda no Codex <b>não abrem</b>. Se a ficha já é do Claude, o que você escrever numa conversa antiga do Codex segue numa <b>conversa nova no Claude</b>, com o resumo da antiga (se a antiga não tinha mensagem nenhuma, a nova traz só o aviso e a sua mensagem; aviso <b class="ui">Conversa em outro motor</b>). A antiga fica no histórico. Conversa de tarefa não muda: a mensagem diz que ela abriu no Codex.</p>
       </li>
     </ol>
   </article>

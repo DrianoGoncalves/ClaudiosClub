@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import type { BackgroundTask, ChatItem, TurnRetryNotice } from '../../shared/model';
 import { writeAtomic } from '../staff/store';
 import type { RetryInfo } from './autoContinue';
-import type { ExitCause } from './exitCause';
+import { scrubSecrets, type ExitCause } from './exitCause';
 import { wakeClock } from './wake';
 
 // Retomada automática de um turno que caiu por causa passageira (API sobrecarregada, 5xx, limite de taxa, falha de conexão) ou
@@ -59,11 +59,11 @@ export interface Transient {
 // Tudo que não vale tentar de novo: autenticação, permissão, cobrança e cota, pedido ou modelo inválido, conteúdo, limite de uso da
 // assinatura (que tem o fluxo próprio, ver usageLimit.ts) e o que é do próprio turno (máximo de turnos, de orçamento, de saída).
 const NOT_TRANSIENT =
-  /unauthori[sz]ed|authenticat|invalid[ _-]?api[ _-]?key|\b40[1-4]\b|forbidden|permission|credit balance|billing|insufficient[ _]quota|quota|usage[ _]limit|(?<!rate[ _-])limit reached|hit your (?:\w+ )?limit|\bresets? (?:at|in)\b|weekly|invalid[ _]request|prompt is too long|context[ _](?:length|window)|content[ _]policy|refus|model[ _]not[ _]found|max[ _](?:output|turns|budget)/i;
+  /unauthori[sz]ed|authenticat|invalid[ _-]?api[ _-]?key|\b40[1-4]\b|forbidden|permission|credit balance|billing|insufficient[ _]quota|quota|usage[ _]limit|(?<!rate[ _-])limit reached|hit your (?:\w+ )?limit|\bresets? (?:at|in)\b|weekly|invalid[ _]request|prompt is too long|context[ _](?:length|window)|content[ _]policy|(?<!conn)refus|model[ _]not[ _]found|max[ _](?:output|turns|budget)/i;
 const TRANSIENT_STATUS = new Set([408, 429, 500, 502, 503, 504, 529]);
 const TRANSIENT_KIND = /\b(?:server_error|overloaded(?:_error)?|api_error|timeout(?:_error)?|rate_limit(?:_error)?)\b/i;
 const TRANSIENT_TEXT =
-  /overloaded|\b(?:500|502|503|504|529)\b|service unavailable|bad gateway|gateway time-?out|internal server error|high demand|temporar(?:y|ily) (?:error|unavailable)|request timed out|timed out|connection (?:error|reset|closed|lost)|\bECONN(?:RESET|ABORTED)\b|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed|stream disconnected|network error|rate[ _-]?limit/i;
+  /overloaded|\b(?:500|502|503|504|529)\b|service unavailable|bad gateway|gateway time-?out|internal server error|high demand|temporar(?:y|ily) (?:error|unavailable)|request timed out|timed out|connection (?:error|reset|closed|lost)|\bECONN(?:RESET|REFUSED|ABORTED)\b|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|unable to connect|socket hang up|fetch failed|stream disconnected|network error|rate[ _-]?limit/i;
 /** `API Error: 529 …`, `last status: 503`, `"status":429`. */
 const TEXT_STATUS = /(?:API Error:?|last status:?|status["']?\s*[:=]?)\s*(\d{3})\b/i;
 
@@ -108,12 +108,20 @@ function retryAfterOf(text: string): number | null {
   return null;
 }
 
-function labelOf(status: number | null, hay: string): string {
+/** O erro diz que a rede ou a chamada à API falhou (não só que "algo estourou o tempo"): só então o rótulo é "falha de conexão". */
+const NETWORK_TEXT =
+  /\bENOTFOUND\b|\bECONN(?:RESET|REFUSED|ABORTED)\b|ETIMEDOUT|\bEAI_AGAIN\b|\bENETUNREACH\b|\bEHOSTUNREACH\b|socket hang up|fetch failed|connection (?:error|reset|closed|lost|refused)|network error|unable to connect|stream disconnected|request timed out/i;
+const API_KIND = /\b(?:server_error|api_error|overloaded(?:_error)?)\b/i;
+
+function labelOf(status: number | null, kind: string, hay: string, e: TurnError): string {
   if (status === 529 || /overloaded/i.test(hay)) return 'API sobrecarregada';
   if (status === 429 || /rate[ _-]?limit/i.test(hay)) return 'limite de taxa da API';
   if (status !== null && status >= 500) return `erro ${status} da API`;
   if (/high demand/i.test(hay)) return 'API com muita demanda';
-  return 'falha de conexão com a API';
+  if (status === 408 || NETWORK_TEXT.test(hay) || /\btimeout(?:_error)?\b/i.test(kind)) return 'falha de conexão com a API';
+  if (API_KIND.test(hay)) return 'erro da API';
+  // Passageira, mas sem nenhum sinal de que a rede ou a API falhou (um MCP, um gancho ou o próprio processo estourou o tempo): o erro real vai no rótulo, e ele não acusa a conexão.
+  return `falha passageira sem sinal de rede ou da API ("${scrubSecrets(errorLine(e))}")`;
 }
 
 /**
@@ -128,7 +136,7 @@ export function classifyTurnError(e: TurnError): Transient | null {
   if (status !== null ? !TRANSIENT_STATUS.has(status) : !(TRANSIENT_KIND.test(kind) || TRANSIENT_TEXT.test(text))) return null;
   const retryAfterMs = retryAfterOf(`${e.text}\n${text}`);
   if (retryAfterMs !== null && retryAfterMs > MAX_RETRY_AFTER_MS) return null;
-  return { retryAfterMs, label: labelOf(status, hay) };
+  return { retryAfterMs, label: labelOf(status, kind, hay, e) };
 }
 
 const ERROR_LINE_MAX = 160;

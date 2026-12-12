@@ -53,7 +53,7 @@ import { touchedFiles } from './chatChanges';
 import { uncommittedByConversation } from './uncommitted';
 import { searchConversations } from './chatSearch';
 import { searchFiles } from './fileSearch';
-import { CodeError, detectTest, locateCode, mergeCode, readCode, runTests } from './taskCode';
+import { CodeError, detectTest, hasGithubCi, locateCode, mergeCode, readCode, runTests } from './taskCode';
 import { ChatRegistry } from './chat/registry';
 import { sweepTestRuns } from './testRuns';
 import { AutoContinue } from './chat/autoContinue';
@@ -68,7 +68,7 @@ import { MCP_TOOLS_FILE } from './staff/mcpTools';
 import { CodexPasswordPolicy } from './codexPasswordPolicy';
 import { managerPlanItemIds, withInboxWait } from './inboxWait';
 import { commitInboxAlerts, commitWaitingCount, resolveBy, withCommitLeft } from './commitLeft';
-import { blockedInboxItem, codexSandboxInboxItem, commitInboxItem, deniedInboxItem, followUpInboxItem, heavyGuardOffInboxItem, notStartedInboxItem, permissionInboxItem, questionInboxItem, secretInboxItem, stuckInboxItem, taskQuestionInboxItem, versionPauseEndId, versionPauseItems, withoutSecretHint } from './inboxItems';
+import { blockedInboxItem, codexSandboxInboxItem, commitInboxItem, deniedInboxItem, followUpInboxItem, heavyGuardOffInboxItem, mergeWaitAlerts, mergeWaitInboxItem, notStartedInboxItem, permissionInboxItem, questionInboxItem, secretInboxItem, stuckInboxItem, taskQuestionInboxItem, versionPauseEndId, versionPauseItems, withoutSecretHint } from './inboxItems';
 import { InboxResolver, resolvedLast, settleWithin } from './inboxResolved';
 import { capText } from './chat/turnCap';
 import { TurnRetryLedger } from './chat/turnRetry';
@@ -98,7 +98,7 @@ import {
 } from './projectFiles';
 import { openEditorRoute } from './openInEditor';
 import { openProjectTerminalRoute } from './openProjectTerminal';
-import { actingStaff, requesterSessionOf, SANDBOX_HOST, SessionTokens, type Caller } from './callers';
+import { actingStaff, personalAccessError, requesterSessionOf, SANDBOX_HOST, SessionTokens, type Caller } from './callers';
 import { isUnverifiedOrigin, staffOrigin, type OriginDeps } from './chat/origin';
 import { RequesterAskLimiter } from './chat/requesterAsk';
 import { mayUseSession, ReplyLedger, SESSION_REFUSAL, SESSION_ROUTES, type SessionRoute } from './chat/reach';
@@ -125,8 +125,11 @@ import { ProjectPauses } from './projectPause';
 import { ReleaseError, ReleaseService, type ReleaseDeps } from './release';
 import { createSafeTools, githubRepoOf } from './staff/gitSafe';
 import { CiService } from './ciStatus';
+import { CiPusher } from './ciPush';
+import { GithubCiInput, GithubCiSettings, testarLocalOf } from './githubCiSetting';
+import { pushAllowed, resolveCiMode, type CiModeDeps } from './ciMode';
 import { DeployError, DeployService } from './deploy';
-import { parsePrUrl } from '../shared/ci';
+import { parsePrUrl, type CiMode, type GithubCiView } from '../shared/ci';
 import { FlowPolicies, publishOf } from './flowPolicy';
 import { TaskBudgets } from './taskBudgets';
 import { deliverToAsker } from './consult/deliver';
@@ -160,9 +163,10 @@ import type { Worktree } from './staff/worktree';
 import { StateBusyError } from './atomicWrite';
 import { BoardCorruptError, boardIncidents, boardIncidentSummary, dismissBoardIncident } from './boardGuard';
 import { lastRetentionRun, nextRetentionDelay, retentionPreview, runRetentionSweep, setRetentionDeletion, type RetentionDeps } from './retentionSweep';
-import { readPersonMemory, savePersonMemory } from './staff/personalMemory';
+import { editPersonMemory, parsePersonalEdit, readPersonMemory, readPersonMemoryVersion, savePersonMemory } from './staff/personalMemory';
+import { memoryReviewAccessError, memoryReviewOf } from './staff/memoryReview';
 import { writeOwnerFile } from './ownerEdits';
-import { START_DEADLINE_MS, TaskBusyError, TaskConflictError, TaskError, TaskForbiddenError, TaskService, cancelRequest, commitAlerts, deleteRequest, followUpAlerts, notStartedTasks, ownAlerts, readTasks, reasonRequest, stuckDependencies } from './tasks';
+import { START_DEADLINE_MS, TaskBusyError, TaskConflictError, TaskError, TaskForbiddenError, TaskService, cancelRequest, commitAlerts, deleteRequest, followUpAlerts, notStartedTasks, ownAlerts, readTasks, reasonRequest, stuckDependencies, stuckState } from './tasks';
 import { retainedSessionIds } from './retention';
 import { listRoles, removeRole, restoreBuiltins, RoleError, saveRole, setDefaultRole } from './roles';
 import { ROOT } from './root';
@@ -491,6 +495,23 @@ async function dismissVersionPause(id: string): Promise<boolean> {
  * projeto (o agente não grava ali); só a rota `flow-policy`, pela tela, a muda.
  */
 const flowPolicies = new FlowPolicies(path.join(MYCO_HOME, 'flow-policies.json'));
+/** O `testarLocal` de cada projeto (ver server/githubCiSetting.ts): em `~/.myco`, fora do projeto; só a rota `github-ci`, pela tela, o muda. */
+const githubCiSettings = new GithubCiSettings(path.join(MYCO_HOME, 'github-ci.json'));
+/** Onde ficam os testes pesados de cada projeto: no CI do GitHub ou na máquina (ver server/ciMode.ts). Só a entrega, a mescla e a tela perguntam. */
+const ciModeDeps: CiModeDeps = {
+  testarLocal: (projectId) => githubCiSettings.testarLocal(projectId),
+  // Em funções: `projectPathOf`, `releaseTools` e `ciPusher` nascem mais abaixo, e só são chamados depois da subida.
+  projectPath: (projectId) => projectPathOf(projectId),
+  repoOf: (projectId) => ciRepoOf(projectId),
+  hasWorkflow: hasGithubCi,
+  currentBranch: async (dir) => {
+    const name = (await releaseTools.git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => '')).trim();
+    return name && name !== 'HEAD' ? name : null;
+  },
+  defaultBranch: (projectId) => originDefaultBranch(projectId),
+  temporary: (projectId) => ciPusher.temporary(projectId),
+};
+const ciModeOf = (projectId: string): Promise<CiMode> => resolveCiMode(projectId, ciModeDeps);
 const autoContinue = new AutoContinue({
   file: path.join(MYCO_HOME, 'auto-continue.json'),
   enabled: async () => (await readConfig()).autoContinue,
@@ -572,6 +593,8 @@ const chats: ChatManager = new ChatManager({
   // A conversa de uma tarefa fica onde está: o quadro (revisão, ajustes, mescla) segue por ela.
   keepSession: (sessionId) => tasks.isTaskSession(sessionId),
   denialTask: (sessionId) => tasks.denialTask(sessionId),
+  projectPermissions: async (projectId) => (await flowPolicies.get(projectId))?.permissions,
+  countPermissionTimeout: (sessionId) => tasks.countPermissionTimeout(sessionId),
   heavyGuardOff: (sessionId) => tasks.noteHeavyGuardOff(sessionId),
   transcriptsDir: defaultTranscripts,
   // O histórico do Codex não diz o projeto: o snapshot só o lê da conversa que o servidor prova ser do projeto (ver sessionScope).
@@ -795,6 +818,7 @@ const tasks = new TaskService({
     return s.loggedIn && s.subscription;
   },
   releaseAuthStop: (sessionId) => chats.releaseAuthStop(sessionId),
+  resetTurnState: (sessionId) => chats.resetTurnState(sessionId),
   restartCut: (projectId, sessionId) => chats.restartCut(projectId, sessionId),
   setOverride: (sessionId, override) => chats.setOverride(sessionId, override),
   // A conversa de trabalho perdeu o histórico no motor (sem transcript nem rollout, e sem processo vivo)? Então a retomada abre conversa nova com o contexto do card (ver chat/sessionLost.ts).
@@ -832,6 +856,8 @@ const tasks = new TaskService({
   // Versão aberta: só as tarefas dela saem da fila e mesclam (ver server/release.ts). `releases` vem logo abaixo; a pergunta só acontece depois da subida.
   releaseScope: (projectId) => releases.scope(projectId),
   flow: flowPolicies,
+  githubCi: async (projectId) => (await ciModeOf(projectId)).mode === 'ci',
+  afterMerge: (projectId, m) => void ciPusher.afterMerge(projectId, m),
   budgets: new TaskBudgets(path.join(MYCO_HOME, 'task-budgets')),
 });
 // Versão com escopo (ver server/release.ts): o git e o gh sem hooks do projeto e com ambiente controlado, como o MCP de git; push e tag só pelos botões do dono.
@@ -860,8 +886,35 @@ async function githubToken(): Promise<string | null> {
   ghToken = { value: /^[A-Za-z0-9_]{20,255}$/.test(out) ? out : null, at: Date.now() };
   return ghToken.value;
 }
+/** O branch padrão do origin do projeto (o `origin/HEAD` local); null = não sei. */
+async function originDefaultBranch(projectId: string): Promise<string | null> {
+  const dir = await projectPathOf(projectId);
+  const head = dir ? (await releaseTools.git(dir, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']).catch(() => '')).trim() : '';
+  return head.replace(/^origin\//, '') || null;
+}
 // Status do CI do GitHub (ver server/ciStatus.ts).
 const ci = new CiService({ client: githubCi, repoOf: ciRepoOf, token: githubToken });
+// Projeto no modo CI (ver server/ciMode.ts): depois da mescla, empurra o lote (sem force, nunca main/master) e acompanha o CI do commit; recusa e CI vermelho viram aviso na Caixa, e o CI que não
+// pôde rodar leva o projeto aos testes locais temporários, com a prova local dos cards do lote (ver server/ciPush.ts).
+const ciPusher = new CiPusher({
+  stateDir: path.join(MYCO_HOME, 'ci-push'),
+  enabled: (projectId) => pushAllowed(projectId, ciModeDeps),
+  projectPath: projectPathOf,
+  repoOf: ciRepoOf,
+  defaultBranch: originDefaultBranch,
+  git: releaseTools.git,
+  ci: (projectId, sha) => ci.commit(projectId, sha),
+  diagnose: (projectId, st) => ci.diagnose(projectId, st),
+  isPrivate: (projectId) => ci.isPrivate(projectId),
+  localProof: (projectId, ids, reason) => tasks.ciLocalProof(projectId, ids, reason),
+  noteCards: (projectId, ids, note) => tasks.ciNote(projectId, ids, note),
+  notify: (projectId, text) => releases.addNotice(projectId, text),
+});
+/** O CI do GitHub do projeto para a tela: o modo, o `testarLocal` e o push e o CI (ver shared/ci.ts `GithubCiView`). */
+async function githubCiView(projectId: string): Promise<GithubCiView> {
+  const [mode, testarLocal, push] = await Promise.all([ciModeOf(projectId), githubCiSettings.testarLocal(projectId), ciPusher.view(projectId)]);
+  return { ...push, enabled: !testarLocal, testarLocal, mode: mode.mode, why: mode.mode === 'local' ? mode.why : null, reason: mode.mode === 'local' ? mode.reason : null };
+}
 const releases: ReleaseService = new ReleaseService({
   // Fora do projeto (o agente não grava ali; a ficha nega a escrita), como a política de fluxo.
   stateDir: path.join(MYCO_HOME, 'releases'),
@@ -891,6 +944,8 @@ const releases: ReleaseService = new ReleaseService({
   tools: releaseTools,
   onScopeLifted: (projectId) => void tasks.tick(new Date(), projectId).catch(() => {}),
   ci: (projectId, sha) => ci.commit(projectId, sha),
+  // O motivo que a caixa já dá para uma tarefa parada (a regra única de `stuckState`): a versão mostra o mesmo texto e avisa uma vez.
+  waitingOf: (task) => stuckState(task)?.reason ?? null,
 });
 // Deploy como código (ver server/deploy.ts e docs/deploy.md): dispara o deploy.yml do projeto e acompanha; sem ele, o "Pedir deploy" segue pela conversa SSH.
 const deploys = new DeployService({
@@ -1202,6 +1257,19 @@ function actorOf(caller: Caller | null, declared: string | undefined): string | 
   const who = actingStaff(caller, declared);
   if (who.error) throw new BadRequest(who.error);
   return who.staffId;
+}
+
+/**
+ * A pessoa da ficha dona do token (a conversa de quem chama). Sem token de funcionário com ficha, ou de outro projeto, 403: quem chama não
+ * escolhe ficha, pessoa nem arquivo. A ficha sem personId ganha um só para ela (ver `personOf`).
+ */
+async function ownPerson(projectId: string, caller: Caller | null, write: boolean): Promise<{ personId: string }> {
+  const refused = personalAccessError(caller, projectId, write);
+  if (refused) throw new Forbidden(refused);
+  if (!caller?.staffId) throw new Forbidden('só um funcionário, com o token da conversa dele (x-myco-token), mexe na própria memória pessoal');
+  const who = await staff.personOf(projectId, caller.staffId);
+  if (!who) throw new BadRequest('a sua ficha não existe mais neste projeto');
+  return who;
 }
 
 /**
@@ -1536,6 +1604,33 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       return saved;
     },
   ],
+  // Memória pessoal pela própria conversa (o MCP `myco-memoria`, com o token da conversa): a pessoa é a da ficha dona do token. Só o dono dela edita;
+  // a consulta (sem token) e a outra ficha levam 403. Depois de gravar, as conversas dessa pessoa reabrem com a memória nova.
+  ['GET', new RegExp(`^/api/projects/${ID}/personal-memory$`), async ({ params: [pid], caller }) => readPersonMemoryVersion((await ownPerson(pid!, caller, false)).personId)],
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/personal-memory$`),
+    async ({ params: [pid], body, caller }) => {
+      const { personId } = await ownPerson(pid!, caller, true);
+      const saved = await editPersonMemory(personId, parsePersonalEdit(body));
+      chats.personChanged(await staff.sessionsOfPerson(personId));
+      return { text: saved.text, status: saved.status, revision: saved.revision };
+    },
+  ],
+  // Sugestões de limpeza da memória da ficha e da pessoal (server/staff/memoryReview.ts): só leitura, sem IA, calculada a cada pedido. Quem lê é a própria
+  // ficha (o token da conversa dela) ou o Claudio’s Club (a tela). Ficha sem arquivo: null (404).
+  [
+    'GET',
+    new RegExp(`^/api/projects/${ID}/staff/${ID}/memory-review$`),
+    async ({ params: [pid, sid], caller, fromBrowser }) => {
+      const refused = memoryReviewAccessError(caller, fromBrowser, pid!, sid!);
+      if (refused) throw new Forbidden(refused);
+      const dir = await projectPathOf(pid!);
+      const profile = dir ? await readProfile(dir, sid!) : null;
+      if (!dir || !profile) return null;
+      return { sugestoes: await memoryReviewOf({ projectPath: dir, staffId: sid!, tasks: await readTasks(dir), personId: profile.personId ?? null }) };
+    },
+  ],
   // Garante o personId da ficha (gera se faltar) para a tela poder editar a memória. Grava o JSON: só pelo navegador.
   [
     'POST',
@@ -1675,7 +1770,7 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     'POST',
     new RegExp(`^/api/projects/${ID}/chat/${ID}/wake/cancel$`),
     async ({ params: [pid, sid], caller }) => {
-      await checkReach(caller, pid!, { sessionId: sid!, staffId: null }, 'chat/wake');
+      await checkReach(caller, pid!, { sessionId: sid!, staffId: null }, 'chat/wake/cancel');
       const done = await chats.cancelWake(pid!, sid!, 'staff');
       return done === null ? null : { ok: done };
     },
@@ -1759,7 +1854,10 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       const b = parse(StaffRef.extend({ skipTests: z.boolean().default(false) }), body);
       const { dir, place, profile } = await chatPlace(pid!, b.staffId);
       // A pasta de trabalho inteira, sem tarefa e pelo clique do dono: o único caminho que mescla o branch todo (`wholeBranch`); a mescla de uma tarefa vai até o commit da entrega.
-      return mergeCode(dir, place, `Trabalho de ${profile?.name ?? 'funcionário'}`, { skipTests: b.skipTests, wholeBranch: true });
+      const title = `Trabalho de ${profile?.name ?? 'funcionário'}`;
+      const merged = await mergeCode(dir, place, title, { skipTests: b.skipTests, wholeBranch: true, ci: (await ciModeOf(pid!)).mode === 'ci' });
+      void ciPusher.afterMerge(pid!, { base: merged.base, sha: merged.sha, taskId: null, title, ...(merged.ci && { ci: merged.ci }) });
+      return merged;
     },
   ],
   // "Voltar até aqui": desfaz as edições de arquivo feitas desde aquela mensagem sua.
@@ -1947,6 +2045,21 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     if (policy) await releases.publishModeChanged(id!, publishOf(policy));
     return policy;
   })],
+  // O CI do GitHub do projeto (ver server/ciMode.ts, server/githubCiSetting.ts e server/ciPush.ts): `GithubCiView` (modo, motivo, temporário, push e CI). Ler é livre; gravar `{ testarLocal }`
+  // (ou, do toggle antigo, `{ enabled }` = `testarLocal: !enabled`) só pela tela (403 a quem não é ela): sem testarLocal, o Club empurra o lote depois da mescla. O funcionário nem tem estas
+  // rotas na lista de apiPolicy.ts.
+  ['GET', new RegExp(`^/api/projects/${ID}/github-ci$`), ({ params: [id] }) => githubCiView(id!)],
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/github-ci$`),
+    async ({ params: [id], body, fromBrowser }) => {
+      if (!fromBrowser) throw new Forbidden('só pelo Claudio’s Club: o CI do GitHub liga um push com as credenciais do dono');
+      const b = parse(GithubCiInput, body);
+      if (!(await projectPathOf(id!))) throw new BadRequest('projeto não encontrado');
+      await githubCiSettings.setTestarLocal(id!, testarLocalOf(b));
+      return githubCiView(id!);
+    },
+  ],
   // Um escritor por vez no checkout principal: `{ singleWriter }` (ver server/boardConfig.ts e TaskService.writeSlot). Como o commit automático: ler é livre, gravar só pela tela (o serviço
   // responde 403 a quem não é a tela) e o funcionário nem tem este POST na lista de apiPolicy.ts.
   ['GET', new RegExp(`^/api/projects/${ID}/board-writer$`), ({ params: [id] }) => tasks.boardWriter(id!)],
@@ -3499,17 +3612,19 @@ async function getInbox(): Promise<InboxItem[]> {
   // Também as tarefas que só você destrava (ver ownAlerts): dúvida escalada ('question') e revisão ou ajuste parados ('stuck').
   // E os follow-ups de revisão que esperam você (ver followUpAlerts): tarefa que você pediu, ou o gestor não pôde receber ('followUp').
   // E o commit automático de tarefa pronta que falhou ou foi parcial (ver commitAlerts): kind 'error', some ao ignorar.
-  const stuck = boards.map(({ p, tasks: all }) => ({ p, rows: stuckDependencies(all), forgotten: notStartedTasks(all), own: ownAlerts(all), followUps: followUpAlerts(all), commits: commitInboxAlerts(commitAlerts(all)) }));
-  if (stuck.some((s) => s.rows.length || s.forgotten.length || s.own.length || s.followUps.length || s.commits.length)) {
+  const stuck = boards.map(({ p, tasks: all }) => ({ p, rows: stuckDependencies(all), forgotten: notStartedTasks(all), own: ownAlerts(all), followUps: followUpAlerts(all), commits: commitInboxAlerts(commitAlerts(all)), merges: mergeWaitAlerts(all) }));
+  if (stuck.some((s) => s.rows.length || s.forgotten.length || s.own.length || s.followUps.length || s.commits.length || s.merges.length)) {
     const staffNames = new Map((await staff.listAll(boardProjects)).map((s) => [`${s.projectId}:${s.id}`, s.name]));
     const nameOf = (projectId: string, staffId: string | null) => (staffId ? (staffNames.get(`${projectId}:${staffId}`) ?? '') : '');
-    for (const { p, rows, forgotten, own, followUps, commits } of stuck) {
+    for (const { p, rows, forgotten, own, followUps, commits, merges } of stuck) {
       if (hidden({ projectId: p.id, staffId: null, sessionId: '' })) continue;
       for (const a of own) {
         const w = { projectId: p.id, projectName: p.name, sessionId: '', staffId: a.task.staffId, name: nameOf(p.id, a.task.staffId) };
         out.push(a.state.humanAction === 'answer' ? taskQuestionInboxItem(a, w) : stuckInboxItem(a, w));
       }
       for (const a of followUps) out.push(followUpInboxItem(a, { projectId: p.id, projectName: p.name, sessionId: '', name: nameOf(p.id, a.task.staffId) }, nameOf(p.id, a.followUp.by), nameOf(p.id, a.followUp.staffId ?? null)));
+      // Junção parada há mais de 1 h por arquivo sujo no principal (ver mergeWaitAlerts): um aviso por card, some quando a espera acaba.
+      for (const a of merges) out.push(mergeWaitInboxItem(a, { projectId: p.id, projectName: p.name, sessionId: '', staffId: a.task.staffId, name: nameOf(p.id, a.task.staffId) }));
       // Commit automático: as sobras (ou, no aviso de erro, os arquivos da tarefa) já sem mudança no git = resolvido (consulta ao git em paralelo, com cache e prazo, ver InboxResolver.commit).
       // Os que esperam outro card (`waiting`) não são item: ficam só no estado da tarefa e na contagem (`/api/inbox/commit-waiting`).
       const commitItems = await Promise.all(commits.map((a) => resolver.commit(commitInboxItem(a, { projectId: p.id, projectName: p.name, sessionId: '', name: nameOf(p.id, a.task.staffId) }), p.path, resolveBy(a.task))));
@@ -3923,6 +4038,8 @@ server.listen(PORT, HOST, () => {
         setInterval(() => void releases.sweep().catch(() => {}), 60_000).unref();
         // Deploy como código: acompanha só os deploys que rodam (uma rodada por vez, ver DeployService.sweep).
         setInterval(() => void deploys.sweep().catch(() => {}), 60_000).unref();
+        // Push do branch depois da mescla (janela de 10 min) e acompanhamento do CI do commit empurrado (uma rodada por vez, ver CiPusher.sweep).
+        setInterval(() => void ciPusher.sweep().catch(() => {}), 60_000).unref();
         // Recolha das árvores de teste de servidor morto (uma rodada por vez, ver sweepTestRuns; no Unix não faz nada).
         setInterval(() => void sweepTestRuns().catch(() => {}), 60_000).unref();
       }).catch((err) => console.error('[retomar] falhou:', err));

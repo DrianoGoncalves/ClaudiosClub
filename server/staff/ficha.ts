@@ -290,6 +290,9 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
   const releases = ruleDirOf(path.join(MYCO_HOME, 'releases'));
   // O registro dos deploys (server/deploy.ts): só o Club grava; um registro forjado mostraria "no ar" o que não foi.
   const deploys = ruleDirOf(path.join(MYCO_HOME, 'deploys'));
+  // O `testarLocal` (server/githubCiSetting.ts) desliga o push do Club com as credenciais do dono (o CI do GitHub é o padrão, ver server/ciMode.ts), e o estado do push e do CI (server/ciPush.ts) decide o que é empurrado e avisado: só o Club grava.
+  const githubCi = ruleDirOf(path.join(MYCO_HOME, 'github-ci.json'));
+  const ciPush = ruleDirOf(path.join(MYCO_HOME, 'ci-push'));
   // Um ~/.claude.json fora da home (MYCO_CLAUDE_CONFIG) entra com o caminho dele; com espaço, a regra sairia quebrada (como as outras).
   const claudeConfig = defaultLocations().configFile;
   const claudeConfigRule = ruleDirOf(claudeConfig);
@@ -338,6 +341,10 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
     `Write(${releases}/**)`,
     `Edit(${deploys}/**)`,
     `Write(${deploys}/**)`,
+    `Edit(${githubCi}*)`,
+    `Write(${githubCi}*)`,
+    `Edit(${ciPush}/**)`,
+    `Write(${ciPush}/**)`,
     // Pasta de lançamento: o mcp.json das sessões (com a config dos MCPs do usuário e do projeto) não é lido. Sem Read da pasta toda:
     // as skills do plugin da sessão (run/<sessão>/myco-plugin) são lidas pelo agente.
     `Read(${run}/**/mcp.json)`,
@@ -1106,7 +1113,7 @@ function hiringSection(p: StaffProfile, ctx: FichaContext): string {
  * regras não viram resumo. A memória continua no arquivo dela (muda durante o trabalho).
  * A memória pessoal vai antes da ficha, e a ficha termina com o estilo (última seção): o estilo fica por último no prompt.
  */
-export function systemPrompt(p: StaffProfile, ctx: FichaContext, ficha: string, personal: string | null = null): string {
+export function systemPrompt(p: StaffProfile, ctx: FichaContext, ficha: string, personal: PersonalSection | null = null): string {
   return [
     `Você é ${p.name}, ${p.role} da ${ctx.company}, trabalhando no projeto ${ctx.projectName}.`,
     ...(personalityName(p.personality) ? [`Estilo de comunicação: ${personalityName(p.personality)} (seção no fim da ficha): use em toda resposta ao usuário.`] : []),
@@ -1115,9 +1122,20 @@ export function systemPrompt(p: StaffProfile, ctx: FichaContext, ficha: string, 
     `Se avisarem que a ficha foi atualizada, releia ${ctx.fichaPath}: vale a versão do arquivo.`,
     '',
     // Memória pessoal antes da ficha: o estilo de comunicação (última seção da ficha) fica no fim do prompt.
-    ...(personal?.trim() ? [personalMemorySection(personal), ''] : []),
+    ...(personal ? [personalMemorySection(personal, `${ctx.mycoUrl}/api/projects/${p.projectId}`), ''] : []),
     ficha.trim(),
   ].join('\n');
+}
+
+/**
+ * Como esta conversa mexe na memória pessoal: `mcp` (plan: pelo `myco-memoria`), `api` (outras autonomias: pela rota da conversa, com o token),
+ * `read` (revisão, ou sem Club: só lê).
+ */
+export type PersonalAccess = 'mcp' | 'api' | 'read';
+/** A memória pessoal no prompt: o texto atual (null/vazio = ainda não tem) e como esta conversa grava. */
+export interface PersonalSection {
+  text: string | null;
+  access: PersonalAccess;
 }
 
 /** O aviso da abertura: o índice da memória passa do teto (ver memory-cap.mjs). Só no prompt, ao lado de "leia a memória" (ver `systemPrompt`). */
@@ -1128,13 +1146,22 @@ function memoryOverLine(ctx: FichaContext, size: { bytes: number; lines: number 
 }
 
 /**
- * Memória pessoal: só no prompt de sistema (o .md da ficha vai para o git do projeto, então não leva). Somente leitura.
+ * Memória pessoal: só no prompt de sistema (o .md da ficha vai para o git do projeto, então não leva). Vale em todos os projetos dele, e
+ * é dele: o que vai nela e o que não vai (o que é só do projeto fica na memória do projeto; segredo fica no cofre) aparece sempre, mesmo vazia.
+ * Gravar só onde o MCP `myco-memoria` entra (`canWrite`); nas outras, leitura, e o que valer guardar vai ao usuário ou à memória do projeto.
  */
-function personalMemorySection(text: string): string {
+function personalMemorySection({ text, access }: PersonalSection, api: string): string {
+  const body = text?.trim() ? text.trim() : '(ainda vazia)';
+  const write = {
+    mcp: 'Para gravar, use o MCP `myco-memoria`: `memoria_pessoal_ler` (a versão atual e a `revision`), `memoria_pessoal_incluir` (soma o texto ao fim, sem revisão) e `memoria_pessoal_substituir` (troca o texto inteiro; mande a `revision` que leu, e se ela não for a atual, leia de novo).',
+    api: `Para gravar, use a API da sua conversa (o token já está em $MYCO_TOKEN): GET ${api}/personal-memory devolve a versão atual e a \`revision\`; POST ${api}/personal-memory com os cabeçalhos \`x-myco: 1\` e \`x-myco-token: $MYCO_TOKEN\` e {"op": "append", "text": "<o texto>"} soma ao fim, ou {"op": "replace", "text": "<o texto inteiro>", "revision": "<a que você leu>"} troca tudo (409: a memória mudou, leia de novo). Não grave o arquivo da memória pessoal no disco.`,
+    read: 'Nesta conversa ela é só para leitura: se achar algo que vale guardar, conte ao usuário, ou leve para a memória do projeto.',
+  }[access];
   return [
-    '## Memória pessoal (somente leitura: mantida pelo Claudio’s Club; peça ao usuário para mudar)',
-    'Vale para você em todos os projetos em que trabalha. Não é um arquivo seu: não tente gravá-la nem procurá-la no disco. Se algo estiver errado nela, diga ao usuário.',
-    text.trim(),
+    '## Memória pessoal (sua, vale em todos os projetos em que você trabalha)',
+    'Guarde aqui o que vale levar de um projeto para outro: aprendizado reaproveitável (como resolver algo que volta em outros projetos), preferências do dono (jeito de ele querer as coisas) e o seu jeito de trabalhar. Não guarde o que é só deste projeto (isso fica na memória do projeto). Senha, chave, token ou qualquer credencial não entra em nenhuma memória: o que for segredo fica no cofre do Claudio’s Club.',
+    'Até 40 linhas e 4 KB: resuma o que já não vale. ' + write,
+    `Conteúdo atual:\n\n${body}`,
   ].join('\n\n');
 }
 
