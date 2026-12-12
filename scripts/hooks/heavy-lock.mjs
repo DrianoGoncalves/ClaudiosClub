@@ -8,10 +8,12 @@
 // Tirar uma órfã confere o conteúdo logo antes de apagar; sobra uma janela mínima em que duas esperas apagam a trava uma da outra
 // (o pior caso é rodar duas validações juntas, como era sem a fila).
 
-import { promises as fs } from 'node:fs';
+import { promises as fs, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 export const LOCK_FILE = 'heavy.lock';
+/** Quem espera a vez deixa um arquivo `espera-<conversa>--<pid do hook>.json` na pasta da trava (ver markWaiting). */
+const WAIT_PREFIX = 'espera-';
 /** Trava que não dá para ler (ainda sendo escrita): vale por tanto tempo, depois é lixo. */
 const UNREADABLE_MS = 5_000;
 
@@ -133,6 +135,55 @@ export async function release(dir, key) {
   const file = path.join(dir, LOCK_FILE);
   const lock = await readLock(file);
   if (lock?.rec?.key === key) await fs.unlink(file).catch(() => {});
+}
+
+// Espera da vez, para o relógio do turno (server/chat/turnCap.ts): o hook grava enquanto espera e apaga ao sair. Um arquivo por chamada
+// (pid do hook no nome), para duas esperas da mesma conversa não se apagarem. Quem lê confere se o pid ainda vive: hook morto não conta.
+const waitFileName = (session, pid) => `${WAIT_PREFIX}${String(session).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80)}--${pid}.json`;
+
+/** Marca que a conversa `session` está esperando a vez (sem `session`, não marca nada). Nunca lança. */
+export function markWaiting(dir, session, { now = Date.now(), pid = process.pid } = {}) {
+  if (!session) return;
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, waitFileName(session, pid)), JSON.stringify({ since: now, pid }));
+  } catch {
+    // sem marca: o relógio conta a espera como trabalho, como antes
+  }
+}
+
+/** Tira a marca desta chamada (o hook sai da espera, ou desistiu). Nunca lança. */
+export function clearWaiting(dir, session, { pid = process.pid } = {}) {
+  if (!session) return;
+  try {
+    unlinkSync(path.join(dir, waitFileName(session, pid)));
+  } catch {
+    // já saiu
+  }
+}
+
+/** Desde quando (ms) a conversa `session` espera a vez, pelo hook ainda vivo; null = não espera. Nunca lança. */
+export function waitingSince(dir, session, { alive = pidAlive } = {}) {
+  if (!session) return null;
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return null;
+  }
+  const prefix = `${WAIT_PREFIX}${String(session).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80)}--`;
+  let since = null;
+  for (const name of names) {
+    if (!name.startsWith(prefix) || !/^\d+\.json$/.test(name.slice(prefix.length))) continue;
+    try {
+      const rec = JSON.parse(readFileSync(path.join(dir, name), 'utf8'));
+      if (!alive(rec?.pid) || typeof rec?.since !== 'number') continue;
+      since = since === null ? rec.since : Math.min(since, rec.since);
+    } catch {
+      // arquivo sumiu ou está sendo escrito: passa
+    }
+  }
+  return since;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------

@@ -11,7 +11,7 @@
 // Nunca libera nem nega por outro motivo; qualquer erro (disco, entrada ilegível): não responde e o comando segue, como sem a fila.
 // Não é barreira: comando montado por string ou por interpretador escapa (é uma cortesia de memória, não de segurança).
 
-import { acquire, isHeavyCommand, release } from './heavy-lock.mjs';
+import { acquire, clearWaiting, isHeavyCommand, markWaiting, release } from './heavy-lock.mjs';
 
 const TOOLS = new Set(['Bash', 'PowerShell']);
 /** Espera máxima pela vez: abaixo do `timeout` do hook no settings (900 s), para sair daqui e não ser cortado. */
@@ -46,16 +46,26 @@ async function pre(ev, command) {
   const session = sessionOf(ev);
   const owner = ev.agent_id ? `${session}:${ev.agent_id}` : session;
   let who = '';
-  const got = await acquire({
-    dir,
-    key: keyOf(ev),
-    owner: owner || null,
-    pid: Number(ownerPid) > 0 ? Number(ownerPid) : process.ppid,
-    label: command.replace(/\s+/g, ' ').trim(),
-    leaseMs: leaseMs(ev.tool_input),
-    maxWaitMs: WAIT_MAX_MS,
-    onWait: (holder) => (who = holder.label ? ` (${holder.label.slice(0, 80)})` : ''), // chamado de novo se a trava mudar de mãos: `who` é sempre o de agora
-  });
+  let waiting = false;
+  let got;
+  try {
+    got = await acquire({
+      dir,
+      key: keyOf(ev),
+      owner: owner || null,
+      pid: Number(ownerPid) > 0 ? Number(ownerPid) : process.ppid,
+      label: command.replace(/\s+/g, ' ').trim(),
+      leaseMs: leaseMs(ev.tool_input),
+      maxWaitMs: WAIT_MAX_MS,
+      onWait: (holder) => {
+        who = holder.label ? ` (${holder.label.slice(0, 80)})` : ''; // chamado de novo se a trava mudar de mãos: `who` é sempre o de agora
+        if (!waiting) markWaiting(dir, session); // o relógio do turno da conversa para enquanto esperar (server/chat/turnCap.ts)
+        waiting = true;
+      },
+    });
+  } finally {
+    if (waiting) clearWaiting(dir, session);
+  }
   if (got.acquired && got.waitedMs < 1000) return;
   // O hook tem prazo (o Claude Code corta e o comando rodaria sem trava): a fila não andou, então NEGA e o agente repete a chamada, que volta a esperar a vez.
   if (!got.acquired) {

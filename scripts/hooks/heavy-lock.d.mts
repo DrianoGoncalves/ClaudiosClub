@@ -47,6 +47,12 @@ export function pidAlive(pid: number): boolean;
 export function currentHolder(dir: string, o?: { now?: number; alive?: (pid: number) => boolean }): Promise<HeavyHolder | null>;
 export function acquire(o: AcquireOptions): Promise<AcquireResult>;
 export function release(dir: string, key: string): Promise<void>;
+/** Marca que a conversa `session` espera a vez (o hook do terminal, enquanto `acquire` espera). */
+export function markWaiting(dir: string, session: string | null | undefined, o?: { now?: number; pid?: number }): void;
+/** Tira a marca desta chamada (pid do hook: o padrão é o processo atual). */
+export function clearWaiting(dir: string, session: string | null | undefined, o?: { pid?: number }): void;
+/** Desde quando (ms) a conversa espera a vez, pelo hook ainda vivo; null = não espera. */
+export function waitingSince(dir: string, session: string | null | undefined, o?: { alive?: (pid: number) => boolean }): number | null;
 /** O comando (texto de uma chamada de terminal) espera a vez na fila de validação pesada? Qualquer rodada de testes, ou o tsc do projeto. */
 export function isHeavyCommand(command: unknown, depth?: number): boolean;
 /** O comando roda a suíte inteira de testes (sem arquivo nem filtro) ou o tsc do projeto? */

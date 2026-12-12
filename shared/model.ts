@@ -2762,7 +2762,8 @@ export interface TurnRetryNotice {
  * Fica na caixa (e põe a tarefa em Aguardar) até você mandar mensagem nova.
  */
 export type TurnCapHit =
-  | { kind: 'tools' | 'minutes'; limit: number }
+  | { kind: 'tools'; limit: number }
+  | { kind: 'minutes'; limit: number; queueMin?: number }
   | { kind: 'restart'; action: string }
   | { kind: 'retry'; why: 'exhausted'; attempts: number; error: string }
   | { kind: 'retry'; why: 'cut'; action: string; error: string }
