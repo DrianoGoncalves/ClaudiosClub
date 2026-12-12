@@ -109,10 +109,13 @@ async function scriptsOf(dir: string): Promise<Record<string, unknown>> {
   }
 }
 
-export async function typecheckPlan(cwd: string, changed: string[], cfg: ProofConfig): Promise<Plan> {
+export async function typecheckPlan(cwd: string, changed: string[], cfg: ProofConfig, ci = false): Promise<Plan> {
   if (cfg.typecheck === false) return { kind: 'na', reason: 'desligado em `.myco/proofs.json`' };
   if (typeof cfg.typecheck === 'string') return { kind: 'run', command: cfg.typecheck };
   if (!changed.some((f) => TS_FILE.test(f))) return { kind: 'na', reason: changed.length ? 'nenhum arquivo TypeScript foi alterado' : 'a tarefa não tem lista de arquivos alterados' };
+  // Modo CI do projeto (server/ciMode.ts, que já conferiu o workflow no checkout principal: `cwd` pode ser a worktree de um card nascido antes dele): o tsc do projeto inteiro (o mais pesado
+  // da entrega) não roda na máquina; roda uma vez por lote no CI do GitHub, depois da mescla. Um comando próprio em `.myco/proofs.json` (acima) continua valendo: é escolha do projeto.
+  if (ci) return { kind: 'na', reason: 'o tsc do projeto inteiro fica para o CI do GitHub (uma vez por lote, depois da mescla)' };
   const scripts = await scriptsOf(cwd);
   const name = TYPECHECK_SCRIPTS.find((n) => typeof scripts[n] === 'string' && (scripts[n] as string).trim());
   if (name) return { kind: 'run', command: `npm run ${name}` };
@@ -152,7 +155,7 @@ export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig
   if (files.length > RELATED_MAX) return { plan: { kind: 'unavailable', reason: `${files.length} arquivos alterados: lista grande demais para rodar só os relacionados (a suíte inteira não roda na entrega, só na junção da worktree, quando há)` }, onlyFiles: null };
   if (vitest) {
     // O mesmo comando da mescla (`testScope`): os testes diretos (`vitest run`) ou, sem nenhum, o `vitest related`, com no máximo 2 processos (SPEC "Desempenho" 9).
-    // Acima do teto de testes diretos, com o projeto marcado para usar o CI do GitHub (`ci`) e com workflows: ficam para o CI. Se ele cair para a suíte inteira (vitest fora das dependências, linha grande demais), ela não roda na entrega, só com `MYCO_FULL_TESTS=1`.
+    // No modo CI do projeto (`ci`, ver server/ciMode.ts) e com workflows: só o tema roda; acima do teto de testes diretos, ou com o tema vazio, ficam para o CI. Se ele cair para a suíte inteira (vitest fora das dependências, linha grande demais), ela não roda na entrega, só com `MYCO_FULL_TESTS=1`.
     const scope = await testScope(cwd, files, { ci });
     if ('ci' in scope) return { plan: { kind: 'unavailable', reason: scope.ci }, onlyFiles: null };
     const command = scope.command;
@@ -261,7 +264,7 @@ export interface ProofInput {
   baseSha: string | null;
   /** A fase de espera da fila de validação pesada: quem pediu mostra "esperando a vez" (só a rodada da entrega espera). */
   onWait?: HeavyWaitFn;
-  /** O projeto está marcado para usar o CI do GitHub (ver `testScope`)? Sem a marca, nada da entrega vai para o CI. */
+  /** O projeto está no modo CI (ver server/ciMode.ts)? Então o tsc do projeto inteiro e os testes além do tema ficam para o CI do GitHub (ver `typecheckPlan` e `testScope`). */
   ci?: boolean;
 }
 
@@ -351,7 +354,7 @@ export async function generateProofs(input: ProofInput, deps: ProofDeps): Promis
   const startedAt = Date.now();
   const left = () => Math.max(1000, budgetMs - (Date.now() - startedAt));
   try {
-    const [tscPlan, tests] = await Promise.all([typecheckPlan(input.cwd, changed, config), testsPlan(input.cwd, changed, config, input.ci)]);
+    const [tscPlan, tests] = await Promise.all([typecheckPlan(input.cwd, changed, config, input.ci), testsPlan(input.cwd, changed, config, input.ci)]);
     const first = async (plan: Plan, kind: 'tests' | 'typecheck', timeoutMs: number, onWait?: HeavyWaitFn): Promise<Outcome> => {
       if (plan.kind !== 'run') return { proof: { status: plan.kind, reason: plan.reason }, ids: [], run: null };
       const ran = await exec(deps.run, input.cwd, plan.command, timeoutMs, plan.command, onWait, ac.signal, budgetMs);

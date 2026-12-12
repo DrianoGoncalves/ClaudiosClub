@@ -38,7 +38,7 @@ import { backupTasks, BoardCorruptError, type BoardFile, boardFilePath, boardRea
 import { writeAtomic } from './staff/store';
 import { cancelWith, impasseWith, limitWith, tarefaMcpOn, tarefaToolName } from './staff/tarefaText';
 import { assertOwner, ownsProject } from './projectOwner';
-import { abortStaleMerge, checkpointHolds, checkpointOutcome, CodeError, codeTouchedSince, commitExists, commitsToMerge, detectTest, dropReviewRef, formatLimit, headOf, integratedSha, locateCode, mergeCode, mergeCollision, readCode, REVIEW_DIFF_MAX, reviewRefHolds, reviewRefShas, runTests, snapshotDelivery, unresolvedFiles, type CodePlace, type SnapshotResult } from './taskCode';
+import { abortStaleMerge, checkpointHolds, checkpointOutcome, CodeError, codeTouchedSince, commitExists, commitsToMerge, detectTest, dropReviewRef, formatLimit, headOf, integratedSha, locateCode, mergeCode, mergeCollision, readCode, REVIEW_DIFF_MAX, reviewRefHolds, reviewRefShas, runTests, snapshotDelivery, testScope, unresolvedFiles, type CodePlace, type SnapshotResult } from './taskCode';
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
 import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
 import { UsageStopError } from './usageStop';
@@ -593,10 +593,13 @@ export interface TaskServiceDeps {
    * rota não grava (os testes de antes).
    */
   flow?: FlowPolicies;
-  /** O projeto está marcado para usar o CI do GitHub (ver githubCiSetting.ts)? Sem a marca (ou sem ele), nada da entrega nem da mescla vai para o CI. Não lança. */
+  /**
+   * O projeto está no modo CI (ver ciMode.ts: origin no GitHub, workflow, sem `testarLocal`, branch não protegido e o CI rodando)? Então a entrega roda só os testes do tema, sem o tsc do
+   * projeto inteiro, e a mescla não roda teste na máquina. Sem ele (ou false), tudo roda na máquina como antes. Não lança.
+   */
   githubCi?: (projectId: string) => Promise<boolean>;
-  /** Uma mescla entrou no principal (ver ciPush.ts): empurra o branch e acompanha o CI em segundo plano. Não pode lançar nem esperar. */
-  afterMerge?: (projectId: string, merge: { base: string; sha: string; taskId: string; title: string }) => void;
+  /** Uma mescla entrou no principal (ver ciPush.ts): empurra o branch e acompanha o CI em segundo plano. `ci`: os testes não rodaram na máquina. Não pode lançar nem esperar. */
+  afterMerge?: (projectId: string, merge: { base: string; sha: string; taskId: string; title: string; ci?: string }) => void;
 }
 
 /**
@@ -4360,7 +4363,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     }, byOwner ? 'close' : undefined);
     if (settled) return out;
     // O código entrou no principal (mesmo se a tarefa mudou ou foi cancelada no meio): empurra o branch, em segundo plano (ver ciPush.ts).
-    this.deps.afterMerge?.(projectId, { base: m.base, sha: m.sha, taskId, title: out?.title ?? '' });
+    this.deps.afterMerge?.(projectId, { base: m.base, sha: m.sha, taskId, title: out?.title ?? '', ...(m.ci && { ci: m.ci }) });
     if (cancelledMeanwhile) throw new TaskConflictError(`a tarefa foi cancelada durante a mescla: o código já entrou em ${m.base} (${m.sha}), mas ela continua cancelada`);
     await this.wakeDependents(projectId, taskId);
     if (out?.status === 'done') await this.settleRequester(projectId, out, `mesclada em ${m.base}, foi para pronto`, null);
@@ -8687,6 +8690,41 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
             : t,
         ),
       ).catch(() => {});
+    }
+  }
+
+  /** Uma nota no histórico de cada card de `taskIds` (o resultado do CI do lote, ver ciPush.ts). Uma gravação só. Card que não existe mais é ignorado. */
+  async ciNote(projectId: string, taskIds: string[], note: string): Promise<void> {
+    const wanted = new Set(taskIds);
+    if (!wanted.size) return;
+    await this.mutate(projectId, (tasks) => (tasks.some((t) => wanted.has(t.id)) ? tasks.map((t) => (wanted.has(t.id) ? noted(t, note) : t)) : tasks));
+  }
+
+  /**
+   * A prova local dos cards mesclados sem teste na máquina cujo CI do GitHub não chegou a rodar (ver ciPush.ts): os testes ligados aos arquivos que eles alteraram (`testScope`, como a mescla fora
+   * do modo CI), no checkout do projeto, na fila pesada; o resultado vai para cada card (nota e `tests`). Sem lista de arquivos ou sem comando de testes: nada roda (`ok` null) e a nota diz que o
+   * card ficou sem prova. Nunca roda a suíte inteira só por falta de lista. Não lança.
+   */
+  async ciLocalProof(projectId: string, taskIds: string[], reason: string): Promise<{ ok: boolean | null; summary: string }> {
+    try {
+      const dir = await this.deps.projectPath(projectId);
+      if (!dir) return { ok: null, summary: 'projeto não encontrado' };
+      const wanted = new Set(taskIds);
+      const files = [...new Set((await readTasks(dir)).filter((t) => wanted.has(t.id)).flatMap((t) => t.changedFiles ?? []))];
+      // Só os testes do tema (`ci: true`): sem eles (tema vazio, acima do teto, suíte inteira por configuração), a prova não roda; nunca a suíte inteira na fila pesada.
+      const scope = files.length ? await testScope(dir, files, { ci: true }) : null;
+      const command = scope && 'command' in scope ? scope.command : null;
+      if (!command) {
+        const why = !files.length ? 'os cards não têm lista de arquivos alterados' : scope && 'ci' in scope ? 'sem testes diretos do tema dentro do teto (a suíte inteira não roda na máquina)' : 'o projeto não tem comando de testes';
+        await this.ciNote(projectId, taskIds, `o CI do GitHub não rodou (${reason}) e a prova local não rodou: ${why}`);
+        return { ok: null, summary: why };
+      }
+      const tests = await (this.deps.runTests ?? runTests)(dir, command, undefined, 'npm test');
+      const summary = tests.ok ? `passou (\`${oneLine(command, 160)}\`)` : tests.timedOut ? `passou do tempo-limite (\`${oneLine(command, 160)}\`)` : `FALHOU (\`${oneLine(command, 160)}\`)`;
+      await this.mutate(projectId, (tasks) => tasks.map((t) => (wanted.has(t.id) ? noted({ ...t, tests }, `o CI do GitHub não rodou (${reason}): prova local ${summary}`) : t)));
+      return { ok: tests.timedOut ? null : tests.ok, summary };
+    } catch (err) {
+      return { ok: null, summary: `erro ao rodar a prova local: ${oneLine(err instanceof Error ? err.message : String(err), 160)}` };
     }
   }
 
