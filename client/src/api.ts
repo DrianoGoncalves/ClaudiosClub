@@ -1125,6 +1125,8 @@ export interface ProjectGuide {
   changedSince?: number;
   /** Vitrine (VITRINE.html na raiz); ausente em servidor sem a função. */
   showcase?: { path: string; exists: boolean; lastCheck?: { sha: string; at: string } };
+  /** .gitignore da raiz (ausente em servidor sem a função): o aviso do guia só o abre se `exists`. */
+  gitignore?: { path: string; exists: boolean };
 }
 
 /** Resposta do pedido ao guia: a conversa aberta, ou nada aberto (`skipped`) com o motivo em texto. */

@@ -37,8 +37,16 @@ const GatesShape = z.object({ plan: z.enum(['owner', 'ai']), completion: z.enum(
 /** Quem publica a versão neste projeto (ver `FlowGates.publish`): sem política, sem o portão gravado ou ilegível, só o dono. */
 export const publishOf = (p: FlowPolicy | null | undefined): PublishGate => p?.publish ?? 'manual';
 
+/** `suiteInCi` liga a redução; `cap` e `hubFanout` têm limites que o `.min` mantém úteis (ver `TestScopeConfig`). */
+const TestScopeInput = z
+  .object({ suiteInCi: z.boolean(), cap: z.number().int().min(20).max(1000), hubFanout: z.number().int().min(5).max(200) })
+  .partial()
+  .strict();
+const TestScopeStored = z.object({ suiteInCi: z.boolean(), cap: z.number().int().min(20).max(1000).optional(), hubFanout: z.number().int().min(5).max(200).optional() });
+
 const Entry = GatesShape.extend({
   taskLimits: TaskLimitsInput.optional(),
+  testScope: TestScopeStored.optional(),
   mode: z.enum(['auto', 'supervised', 'manual', 'custom']),
   completionChosen: z.boolean(),
   at: z.string().datetime(),
@@ -60,12 +68,14 @@ export const FlowPolicyInput = z
     publish: z.enum(['manual', 'staff-pr', 'staff-all'], { message: "publish: use 'manual', 'staff-pr' ou 'staff-all'" }).optional(),
     doubts: z.enum(['ai', 'owner'], { message: "doubts: use 'ai' ou 'owner'" }).optional(),
     taskLimits: TaskLimitsInput.optional(),
+    testScope: TestScopeInput.optional(),
     permissions: Permissions.nullable().optional(),
   })
   .strict()
   .superRefine((v, ctx) => {
     const gates = v.plan !== undefined || v.completion !== undefined || v.commit !== undefined || v.publish !== undefined || v.doubts !== undefined || v.permissions !== undefined;
-    if (v.mode === undefined && !gates && !Object.keys(v.taskLimits ?? {}).length) ctx.addIssue({ code: 'custom', message: 'mande um preset (mode), um portão (plan, completion, commit, publish, doubts, permissions) ou taskLimits' });
+    if (v.mode === undefined && !gates && !Object.keys(v.taskLimits ?? {}).length && !Object.keys(v.testScope ?? {}).length)
+      ctx.addIssue({ code: 'custom', message: 'mande um preset (mode), um portão (plan, completion, commit, publish, doubts, permissions), taskLimits ou testScope' });
     if (v.mode !== undefined && gates) ctx.addIssue({ code: 'custom', message: 'mande um preset (mode) ou os portões, não os dois' });
   });
 export type FlowPolicyInput = z.infer<typeof FlowPolicyInput>;
@@ -83,7 +93,9 @@ const sameGates = (a: FlowGates, b: FlowGates): boolean =>
  */
 export function applyFlowInput(current: FlowPolicy, input: FlowPolicyInput): Omit<FlowPolicy, 'source'> {
   const taskLimits = input.taskLimits ? { ...current.taskLimits, ...input.taskLimits } : current.taskLimits;
-  const limits = taskLimits ? { taskLimits } : {};
+  // `testScope` mescla campo a campo sobre o vigente; sem `suiteInCi` em nenhum dos dois, fica desligado (o `related` de sempre).
+  const scope = input.testScope || current.testScope ? { ...current.testScope, ...input.testScope } : undefined;
+  const limits = { ...(taskLimits && { taskLimits }), ...(scope && { testScope: { suiteInCi: false, ...scope } }) };
   // Preset não grava prazo de permissões: a espera volta a ser indefinida até o dono definir um (`permissions`).
   if (input.mode !== undefined) return { mode: input.mode, ...FLOW_PRESETS[input.mode], publish: PUBLISH_PRESETS[input.mode], doubts: DOUBTS_PRESETS[input.mode], completionChosen: true, ...limits };
   const publish = input.publish ?? current.publish;

@@ -156,6 +156,20 @@ export async function linkDeps(projectPath: string, wtPath: string, git: GitRun)
       await git(projectPath, ['check-ignore', '-q', name]);
       await ignoreLinkName(projectPath, name, git);
       await fs.symlink(src, dest, 'junction');
+      // Fora do Windows a junção vira link simbólico, que o git vê como arquivo: `node_modules/` (com barra) não o casa. Ignora pelo nome, sem barra, no
+      // info/exclude do repositório (fora do git; `/` na frente prende à raiz). Se nem assim o git do card o ignora, o link sai.
+      if (!(await ignored(git, wtPath, name))) {
+        const exclude = path.resolve(wtPath, (await git(wtPath, ['rev-parse', '--git-path', 'info/exclude'])).trim());
+        const current = await fs.readFile(exclude, 'utf8').catch(() => '');
+        if (!current.split(/\r?\n/).includes(`/${name}`)) {
+          await fs.mkdir(path.dirname(exclude), { recursive: true });
+          await fs.appendFile(exclude, `${current && !current.endsWith('\n') ? '\n' : ''}/${name}\n`);
+        }
+        if (!(await ignored(git, wtPath, name))) {
+          await fs.unlink(dest);
+          continue;
+        }
+      }
       linked.push(name);
     } catch {
       // sem a pasta, não ignorada ou sem permissão: o card segue sem ela
@@ -163,6 +177,8 @@ export async function linkDeps(projectPath: string, wtPath: string, git: GitRun)
   }
   return linked;
 }
+
+const ignored = (git: GitRun, dir: string, name: string): Promise<boolean> => git(dir, ['check-ignore', '-q', name]).then(() => true, () => false);
 
 /**
  * Todo link simbólico e toda junção sob `root`, sem descer neles. No Windows o git SEGUE junções ao apagar a pasta (`worktree remove`, `rm -r`): a junção de `node_modules` apagou o conteúdo da
