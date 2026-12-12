@@ -52,7 +52,7 @@ const until = async (fn: () => Promise<unknown>, ms = 240_000) => {
 };
 
 const POLICY_TEXT = 'a política de fluxo do projeto não manda mais a IA concluir: a mescla fica com você';
-const OTHER_TEXT = 'não achei testes neste projeto (npm test, composer test ou phpunit) (a mescla automática exige testes verdes e nunca os pula)';
+const OTHER_TEXT = 'os testes ficaram vermelhos com a mescla; o responsável não tem conversa de trabalho para devolver'; // terminal: a retomada não a reavalia (a falta de testes é reavaliada, ver tests/autoMergeNoTests.test.ts)
 
 /** Projeto com política que pede o clique (aprovar não mescla), três funcionários com card em worktree própria e o Rui de revisor. */
 async function proj(name: string) {
