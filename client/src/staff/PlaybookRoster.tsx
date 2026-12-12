@@ -6,6 +6,8 @@ import type { RosterRow } from './agentRoles';
 
 // `forRole`: no cargo (config da empresa) não há projeto, então não diz se o agent já existe: mostra o pronto e a nota própria.
 export function PlaybookRoster({ rows, forRole = false }: { rows: RosterRow[]; forRole?: boolean }) {
+  // Roteiro sem agents (o Ponytail): não há quem ajude, então a lista não aparece.
+  if (!rows.length) return null;
   return (
     <div className="roster" role="group" aria-label={t('staff.rosterTitle')}>
       <p className="roster-title">{t('staff.rosterTitle')}</p>

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useEscape } from '../chat/usageWarning';
 import { AGENT_PRESETS } from '../../../shared/agentPresets';
 import type { Effort } from '../../../shared/model';
 import { api, type AgentSource } from '../api';
@@ -58,6 +59,7 @@ interface Props {
 }
 
 export function AgentForm({ target, onClose, onSaved }: Props) {
+  useEscape(true, onClose);
   const editing = !!target.name;
   const [loaded, setLoaded] = useState(!editing);
   const [linked, setLinked] = useState(false);

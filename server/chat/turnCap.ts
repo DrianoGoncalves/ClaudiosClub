@@ -98,6 +98,7 @@ export const presumedStop = (hit: TurnCapHit | null | undefined): boolean => hit
 
 /** O aviso do teto (ou do corte pelo reinício, ou do erro do motor), no chat e na caixa de entrada. */
 export function capText(hit: TurnCapHit): string {
+  if (hit.kind === 'permissionTimeouts') return `Turno parado após ${hit.limit} negações de permissão por prazo. Mande mensagem para seguir`;
   if (hit.kind === 'engine') {
     return hit.why === 'auth'
       ? `Erro de autenticação do ${ENGINE_NAME[hit.engine]} (${hit.error}): o turno não foi entregue. Entre de novo (${LOGIN_HINT[hit.engine]}) e mande mensagem para seguir`
@@ -114,6 +115,7 @@ export function capText(hit: TurnCapHit): string {
 
 /** O motivo curto, na tarefa que vai para Aguardar. */
 export function capReason(hit: TurnCapHit): string {
+  if (hit.kind === 'permissionTimeouts') return `turno parado após ${hit.limit} negações de permissão por prazo`;
   if (hit.kind === 'engine') {
     return hit.why === 'auth'
       ? `erro de autenticação do ${ENGINE_NAME[hit.engine]} (${hit.error}): sem entrega; o dono precisa entrar de novo no ${ENGINE_NAME[hit.engine]}`

@@ -10,10 +10,13 @@ import { claudeEditedFile, claudeToolCommand, claudeToolFile } from './codeEdits
 import { classifyDenial, denialNotice } from './denial';
 import { claudeDenied, type DeniedInfo } from './denied';
 import { hasCheckpoint, inputText, resultText, stripCheckpoint, toolSummary } from './items';
-import { ASK_TOOL, cleanAnswers, parseQuestions } from './questions';
+import { ASK_TOOL, cleanAnswers, forManager, parseQuestions } from './questions';
+import { PERMISSION_TIMEOUT_LIMIT } from './projectPermissions';
 import { killTree } from './registry';
+import { conversationCommand, conversationScopes, splitScopeMarker } from '../scopeCommand';
 import { scanSecrets, type ClassifiedSecret, type SecretSource } from './secrets';
 import { capText, TurnBudget, type TurnCaps } from './turnCap';
+import { buildExitCause } from './exitCause';
 import type { TurnContext, TurnEnd } from './turnRetry';
 import { isClaudeModelNotFound } from './modelNotFound';
 import { limitFromRateLimitEvent, limitFromText, mergeHits, type LimitHit } from './usageLimit';
@@ -37,6 +40,8 @@ export const STREAM_FLAGS = [
 ];
 
 const MAX_LOG = 5_000;
+/** Quanto esperar o escopo do systemd nascer antes de abrir a conversa sem ele. */
+const SCOPE_START_MS = 10_000;
 
 /**
  * Quantos itens a conversa aberta guarda na memória (os mais recentes). O resto já está no transcript e volta de lá no
@@ -135,6 +140,10 @@ export interface ChatProcessOptions {
   onTurnTime?: (elapsed: () => number) => (ms: number) => void;
   /** O processo saiu (`error` com o motivo, se saiu com erro). */
   onExit?: (pid: number | null, error: string | null) => void;
+  /** O escopo do systemd por conversa (padrão: o desta instância, e só no spawn padrão; os testes passam o deles junto de `spawnImpl`). */
+  scopes?: { readonly usable: boolean; fail(reason: string): void };
+  /** O processo foi aberto de novo (sem o escopo do systemd, quando o `systemd-run` falhou): o pid que o registro de órfãos guarda mudou. */
+  onRelaunch?: (pid: number | null) => void;
   /**
    * Algo com cara de segredo passou pela conversa (o tipo, o palpite de ser real e a dica mascarada; o valor nunca sai daqui). Chamado uma vez por
    * rótulo achado no texto, do mais grave ao menos grave. `file`: o arquivo da ferramenta onde ele apareceu, como o motor o deu (absoluto ou
@@ -174,6 +183,8 @@ export interface ChatProcessOptions {
   onAsk?: (requestId: string, questions: NonNullable<TaskQuestion['questions']>) => void;
   /** Plano pronto (ExitPlanMode) esperando aprovação: o texto inteiro do plano, para o card da tarefa levá-lo a quem pediu (ver `TaskService.onPlan`). */
   onPlan?: (requestId: string, plan: string) => void;
+  permissionTimeoutMs?: number;
+  onPermissionTimeout?: (turn: string, denied: DeniedInfo) => Promise<boolean>;
   /** `MYCO_TOKEN` da conversa (ver server/callers.ts): vai no ambiente, ao lado do `MYCO_SESSION_ID`, para as chamadas à API do Claudio’s Club. */
   mycoToken?: string;
   /**
@@ -206,7 +217,8 @@ export class ChatProcess {
   private streamingId: string | null = null;
   private readonly listeners = new Set<Listener>();
   /** Pedidos de permissão sem resposta: a entrada original e as sugestões de "permitir sempre". */
-  private readonly pending = new Map<string, { input: unknown; tool: string; suggestions: Suggestion[]; questions?: AskedQuestion[] }>();
+  private readonly pending = new Map<string, { input: unknown; tool: string; suggestions: Suggestion[]; questions?: AskedQuestion[]; deadline?: number; timer?: ReturnType<typeof setTimeout>; expiring?: boolean }>();
+  private permissionStopped = false;
   protected stderr = '';
   /** `stop()` já foi chamado: a saída que vem depois é nossa, não falha (no Windows o `taskkill /F` sai com código 1). */
   private closedByUs = false;
@@ -340,6 +352,19 @@ export class ChatProcess {
   }
 
   start() {
+    // No Linux com systemd do usuário, cada conversa ganha o seu escopo: o oomd mata só a mais pesada, não o Claudio’s Club inteiro (ver server/scopeCommand.ts).
+    // Só o spawn padrão: quem injeta `spawnImpl` (os testes) recebe o `claude` puro, a menos que passe `scopes`.
+    this.spawnClaude(!!this.scopes?.usable);
+  }
+
+  private get scopes() {
+    return this.opts.scopes ?? (this.opts.spawnImpl ? null : conversationScopes);
+  }
+
+  /** Lançamento embrulhado no escopo ainda sem confirmação: o que se escreveu nele (para refazer sem escopo se o `systemd-run` falhar) e o prazo. */
+  private scopeTry: { child: ChildProcessWithoutNullStreams; sent: string[]; timer: NodeJS.Timeout } | null = null;
+
+  private spawnClaude(scoped: boolean) {
     // No Unix o processo vira líder do próprio grupo: encerrar o grupo leva também os comandos que ele abriu.
     const run =
       this.opts.spawnImpl ??
@@ -355,20 +380,79 @@ export class ChatProcess {
       MYCO_SESSION_ID: this.opts.sessionId,
       ...(this.opts.mycoToken && { MYCO_TOKEN: this.opts.mycoToken }),
     };
-    const child = run('claude', [...STREAM_FLAGS, ...this.opts.args], { cwd: this.opts.cwd, env });
+    const args = [...STREAM_FLAGS, ...this.opts.args];
+    const wrapped = scoped ? conversationCommand('claude', args, this.opts.sessionId) : null;
+    const child = run(wrapped?.cmd ?? 'claude', wrapped?.args ?? args, { cwd: this.opts.cwd, env });
     this.child = child;
     this.closedByUs = false;
     this.streamError = null;
     this.apiError = null;
     this.setState({ running: true, error: null });
-    child.stdout.on('data', (chunk: Buffer) => this.onData(chunk.toString('utf8')));
-    child.stderr.on('data', (chunk: Buffer) => {
-      this.stderr = (this.stderr + chunk.toString('utf8')).slice(-2_000);
+    if (wrapped) {
+      // Sem confirmação em 10 s (o gerenciador do usuário travado), o `systemd-run` sai à força e a conversa abre sem escopo.
+      const timer = setTimeout(() => {
+        if (this.scopeTry?.child === child) child.kill('SIGKILL');
+      }, SCOPE_START_MS);
+      timer.unref();
+      this.scopeTry = { child, sent: [], timer };
+    }
+    child.stdout.on('data', (chunk: Buffer) => {
+      this.scopeConfirmed(child);
+      this.onData(chunk.toString('utf8'));
     });
-    child.on('error', (err) => this.finish(`não foi possível iniciar o claude: ${err.message}`));
-    child.on('exit', (code, signal) => this.finish(this.exitError(code), { code, signal }));
+    child.stderr.on('data', (chunk: Buffer) => {
+      let text = chunk.toString('utf8');
+      if (this.scopeTry?.child === child) {
+        const r = splitScopeMarker(text);
+        if (r.marker) this.scopeConfirmed(child);
+        text = r.text;
+      }
+      this.stderr = (this.stderr + text).slice(-2_000);
+    });
+    child.on('error', (err) => {
+      if (this.scopeFailed(child, `não foi possível iniciar o systemd-run: ${err.message}`)) return;
+      this.finish(`não foi possível iniciar o claude: ${err.message}`);
+    });
+    child.on('exit', (code, signal) => {
+      // Saiu antes de o escopo ser confirmado: foi o `systemd-run` (ele só dá exec no claude depois de criar o escopo). Espera o stderr fechar para o motivo ir ao log.
+      if (this.scopeTry?.child === child) {
+        child.once('close', () => {
+          if (!this.scopeFailed(child, this.stderr.trim().split('\n')[0] || `systemd-run saiu com código ${code ?? signal}`)) this.finish(this.exitError(code), { code, signal });
+        });
+        return;
+      }
+      if (this.child !== child) return; // um lançamento que já foi trocado pelo sem escopo
+      this.finish(this.exitError(code), { code, signal });
+    });
     // EPIPE/"write after end" no stdin de um processo que está saindo: sem ouvinte, o evento 'error' derrubaria o servidor inteiro. A saída do processo já é tratada acima.
     child.stdin?.on('error', () => undefined);
+  }
+
+  /** O escopo nasceu (a linha do `systemd-run` ou a primeira saída do claude chegou): o que se escreveu até aqui já está com o claude. */
+  private scopeConfirmed(child: ChildProcessWithoutNullStreams) {
+    const t = this.scopeTry;
+    if (!t || t.child !== child) return;
+    clearTimeout(t.timer);
+    this.scopeTry = null;
+  }
+
+  /**
+   * O `systemd-run` falhou antes de rodar o claude (ENOENT, "Failed to start transient scope", gerenciador do usuário parado, prazo): abre de novo na hora, sem
+   * escopo, e refaz as escritas que ficaram sem o claude para ler. A conversa nunca deixa de abrir por causa do escopo; as próximas abrem sem ele até a sonda
+   * seguinte dar certo. Devolve false quando não era um lançamento embrulhado pendente.
+   */
+  private scopeFailed(child: ChildProcessWithoutNullStreams, reason: string): boolean {
+    const t = this.scopeTry;
+    if (!t || t.child !== child) return false;
+    clearTimeout(t.timer);
+    this.scopeTry = null;
+    this.scopes?.fail(reason.slice(0, 200));
+    console.warn(`[chat] ${this.sessionId}: o escopo do systemd não abriu (${reason.slice(0, 200)}); abrindo sem escopo`);
+    this.stderr = '';
+    this.spawnClaude(false);
+    for (const line of t.sent) this.child?.stdin.write(line);
+    this.opts.onRelaunch?.(this.child?.pid ?? null);
+    return true;
   }
 
   /** O erro da conversa quando o processo sai: nenhum se saiu limpo ou se fomos nós que fechamos; senão o stderr, o último erro do stream, ou o código. */
@@ -588,6 +672,7 @@ export class ChatProcess {
    */
   protected startTurnBudget(): void {
     if (this.budget.active) return;
+    this.permissionStopped = false;
     this.turnKey = randomUUID().slice(0, 8);
     this.budget.begin(this.clock());
     this.finishTurnTime = this.opts.onTurnTime?.(() => this.budget.elapsedMs(this.clock()));
@@ -643,8 +728,24 @@ export class ChatProcess {
     remember?: Remember,
     reply?: { answers?: unknown; annotations?: unknown },
   ): boolean {
+    const pending = this.pending.get(requestId);
+    if (pending?.expiring || (pending?.deadline !== undefined && Date.now() >= pending.deadline)) {
+      void this.expirePermission(requestId);
+      return false;
+    }
+    return this.finishPermission(requestId, allow, message, remember, reply);
+  }
+
+  private finishPermission(
+    requestId: string,
+    allow: boolean,
+    message: string,
+    remember?: Remember,
+    reply?: { answers?: unknown; annotations?: unknown },
+  ): boolean {
     const p = this.pending.get(requestId);
     if (!p) return false;
+    clearTimeout(p.timer);
     this.pending.delete(requestId);
     this.pendingChanged();
     const asking = p.tool === ASK_TOOL;
@@ -672,6 +773,36 @@ export class ChatProcess {
       });
     }
     return true;
+  }
+
+  private async expirePermission(requestId: string): Promise<void> {
+    const pending = this.pending.get(requestId);
+    if (!pending || pending.expiring) return;
+    pending.expiring = true;
+    clearTimeout(pending.timer);
+    const tool = /^[a-zA-Z][\w-]{0,79}$/.test(pending.tool) ? pending.tool : 'ferramenta';
+    const message = 'O Claudio’s Club negou a permissão porque o prazo do projeto expirou.';
+    const denied: DeniedInfo = { tool, layer: 'permissionTimeout', hint: null, text: `Pedido de permissão para ${tool} negado por prazo expirado.` };
+    // Registra o teto antes de responder ao motor, que pode encerrar o turno logo depois da negativa.
+    const stop = await this.opts.onPermissionTimeout?.(this.turnKey, denied).catch(() => true);
+    if (this.pending.get(requestId) !== pending) return;
+    try {
+      const stopNow = stop && !this.permissionStopped;
+      if (stopNow) {
+        this.permissionStopped = true;
+        const hit: TurnCapHit = { kind: 'permissionTimeouts', limit: PERMISSION_TIMEOUT_LIMIT };
+        this.opts.onTurnCap?.(hit);
+        this.putItem({ kind: 'notice', id: `n:${randomUUID()}`, text: capText(hit), tone: 'warn', at: new Date().toISOString(), cap: hit });
+      }
+      this.finishPermission(requestId, false, message);
+      this.putItem({ kind: 'notice', id: `n:${randomUUID()}`, text: denied.text, tone: 'warn', at: new Date().toISOString() });
+      if (stopNow) {
+        for (const id of this.pending.keys()) this.finishPermission(id, false, 'O turno foi encerrado após sucessivas negações de permissão por prazo.');
+        this.interrupt();
+      }
+    } catch {
+      // O processo fechou antes da resposta. A permissão nunca é concedida.
+    }
   }
 
   /** Guarda de segredos: avisa o tipo, o palpite e a dica do que apareceu (ver secrets.ts). Vale para o Claude e para o Codex (este herda daqui). */
@@ -978,6 +1109,10 @@ export class ChatProcess {
         const requestId = typeof ev.request_id === 'string' ? ev.request_id : null;
         if (req?.subtype !== 'can_use_tool' || !requestId) return;
         const tool = req.display_name ?? req.tool_name ?? 'ferramenta';
+        if (this.permissionStopped) {
+          this.write({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response: { behavior: 'deny', message: 'O turno foi encerrado após sucessivas negações de permissão por prazo.' } } });
+          return;
+        }
         // Consulta: nada de cartão nem de pendência (não entra na caixa "precisa de mim" nem espera o dono). A negação sai antes de qualquer outra coisa.
         if (this.opts.denyPermissions) {
           this.write({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response: { behavior: 'deny', message: this.opts.denyPermissions } } });
@@ -990,7 +1125,10 @@ export class ChatProcess {
         // Pergunta com opções: as perguntas validadas viram um cartão para responder (entrada
         // que não dá para ler fica no cartão genérico).
         const questions = req.tool_name === ASK_TOOL ? parseQuestions(req.input) : null;
-        this.pending.set(requestId, { input: req.input, tool: req.tool_name ?? tool, suggestions, ...(questions && { questions }) });
+        const timeout = req.tool_name !== ASK_TOOL && req.tool_name !== 'ExitPlanMode' ? this.opts.permissionTimeoutMs : undefined;
+        const timer = timeout === undefined ? undefined : setTimeout(() => void this.expirePermission(requestId), timeout);
+        timer?.unref();
+        this.pending.set(requestId, { input: req.input, tool: req.tool_name ?? tool, suggestions, ...(questions && { questions }), ...(timeout !== undefined && { deadline: Date.now() + timeout, timer }) });
         this.pendingChanged();
         // Fim do modo plano: o plano vem inteiro em `input.plan` e vira um cartão para aprovar.
         const plan = req.tool_name === 'ExitPlanMode' ? (req.input as { plan?: unknown } | undefined)?.plan : undefined;
@@ -1006,12 +1144,21 @@ export class ChatProcess {
           ...(typeof plan === 'string' && { plan }),
           ...(questions && { questions }),
         });
-        // Só perguntas de escolha vão ao gestor: o formato dele não tem texto livre nem número (ficam com você).
-        if (questions?.every((q) => q.kind === 'choice')) {
-          this.opts.onAsk?.(requestId, questions.map((q) => ({ question: q.question, options: q.options.map((o) => o.label), ...(q.multiSelect && { multiSelect: true }) })));
-        }
+        // Quem ouve (`TaskService.onAsk`) decide pela política de fluxo do projeto para onde vai: pergunta de escolha ao gestor (política padrão); texto livre ou número só com dúvidas 'ai'.
+        if (questions) this.opts.onAsk?.(requestId, questions.map(forManager));
         // O plano da tarefa de um gestor vai a ele (a conversa segue esperando o cartão; quem decide responde por `ChatManager.answer`).
         if (typeof plan === 'string') this.opts.onPlan?.(requestId, plan);
+        return;
+      }
+      case 'control_cancel_request': {
+        const id = typeof ev.request_id === 'string' ? ev.request_id : '';
+        const pending = this.pending.get(id);
+        if (!pending || pending.deadline === undefined) return;
+        clearTimeout(pending.timer);
+        this.pending.delete(id);
+        this.pendingChanged();
+        const item = this.items.get(`p:${id}`);
+        if (item?.kind === 'permission') this.putItem({ ...item, status: 'denied' });
         return;
       }
       case 'rate_limit_event': {
@@ -1150,6 +1297,8 @@ export class ChatProcess {
               text: (error ?? this.streamError ?? (exit.signal ? `o claude foi encerrado pelo sinal ${exit.signal} no meio do turno` : `o claude saiu no meio do turno (código ${exit.code ?? '?'})`)).slice(0, 500),
               status: this.apiError?.status ?? null,
               kind: this.apiError?.kind ?? null,
+              // O turno ainda está contado aqui (`endTurnBudget` vem depois): a duração é a dele até a queda.
+              exit: buildExitCause({ code: exit.code, signal: exit.signal, stderr: this.stderr, durationMs: this.budget.active ? this.budget.elapsedMs(this.clock()) : null }),
             },
             ...this.turnContext(),
           }
@@ -1158,7 +1307,8 @@ export class ChatProcess {
     this.child = null;
     this.endTurnBudget();
     this.opts.onExit?.(pid, error);
-    for (const id of this.pending.keys()) {
+    for (const [id, pending] of this.pending) {
+      clearTimeout(pending.timer);
       const item = this.items.get(`p:${id}`);
       if (item?.kind === 'permission') this.putItem({ ...item, status: 'denied' });
     }
@@ -1180,7 +1330,10 @@ export class ChatProcess {
     if (!this.child) throw new Error('a conversa não está aberta');
     // Fechando (o stdin já terminou): escrever daria "write after end". Erro limpo, e a mensagem não some calada.
     if (this.child.stdin.writableEnded || this.child.stdin.destroyed) throw new Error('a conversa está fechando: mande de novo em instantes');
-    this.child.stdin.write(JSON.stringify(obj) + '\n');
+    const line = JSON.stringify(obj) + '\n';
+    // Escopo ainda sem confirmação: se o systemd-run falhar, a linha vai de novo ao claude que abrir sem escopo (ver scopeFailed).
+    this.scopeTry?.sent.push(line);
+    this.child.stdin.write(line);
   }
 
   protected putItem(item: ChatItem) {

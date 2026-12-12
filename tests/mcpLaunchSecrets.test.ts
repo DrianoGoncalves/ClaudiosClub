@@ -340,6 +340,42 @@ describe('o lançador não confia na linha de comando para os caminhos (--club, 
     expect(await fs.readFile(a.out, 'utf8')).toBe('do-snapshot');
   });
 
+  // f-812169: MYCO_HOME (env de uma entrada escrita à mão) apontando para o cofre real por link. O caminho escrito é o padrão, mas o real não.
+  it('MYCO_HOME com o cofre por link (junção ou symlink) para o cofre real: sai com 1 e sem valor, mesmo com o caminho igual ao padrão', async ({ skip }) => {
+    const h = await fs.mkdtemp(path.join(root, 'link-'));
+    const real = await fs.mkdtemp(path.join(root, 'real-'));
+    await fs.mkdir(path.join(real, 'secrets'));
+    await fs.writeFile(path.join(real, 'secrets', 'x.txt'), VALOR);
+    try {
+      await fs.symlink(path.join(real, 'secrets'), path.join(h, 'secrets'), process.platform === 'win32' ? 'junction' : 'dir');
+    } catch (err) {
+      skip(`sem permissão para criar link nesta máquina: ${(err as Error).message}`);
+    }
+    const p: LaunchPaths = { club: path.join(h, 'mcps.json'), vault: path.join(h, 'secrets'), runDir: path.join(h, 'run'), projects: [] };
+    const args: LaunchArgs = { headers: false, server: 'x', club: p.club, vault: p.vault };
+    expect(refuseLaunchPaths(args, p)).toContain('--vault chega por link');
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    let code: number;
+    let out: string;
+    try {
+      code = await runMcpLaunchCli(['--server', 'x', '--club', p.club, '--vault', p.vault], p);
+      out = err.mock.calls.map((c) => String(c[0])).join('');
+    } finally {
+      err.mockRestore();
+    }
+    expect(code).toBe(1);
+    expect(out).toContain('recusado');
+    expect(out).not.toContain(VALOR);
+  });
+
+  it('refuseLaunchPaths: cofre ou biblioteca dentro de uma pasta de projeto do quadro é recusado; fora dela, não', () => {
+    const base = path.join(root, 'proj');
+    const p: LaunchPaths = { club: path.join(base, 'h', 'mcps.json'), vault: path.join(base, 'h', 'secrets'), runDir: path.join(base, 'h', 'run'), projects: [base] };
+    const args: LaunchArgs = { headers: false, server: 'x', club: p.club, vault: p.vault };
+    expect(refuseLaunchPaths(args, p)).toContain('pasta de projeto do quadro');
+    expect(refuseLaunchPaths(args, { ...p, projects: [path.join(root, 'outro')] })).toBeNull();
+  });
+
   it('refuseLaunchPaths: o padrão escrito de outro jeito vale (`.`, sem --club/--vault); o que só parece com ele não', async () => {
     const p: LaunchPaths = { club: path.join(root, 'h', 'mcps.json'), vault: path.join(root, 'h', 'secrets'), runDir: path.join(root, 'h', 'run') };
     const args = (over: Partial<LaunchArgs>): LaunchArgs => ({ headers: false, server: 'x', club: p.club, vault: p.vault, ...over });
