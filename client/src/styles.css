@@ -1015,6 +1015,9 @@ textarea.q-field { resize: vertical; }
 /* Selo "precisa de você" (inbox/NeedsYouBadge.tsx) nos cartões de tarefa, funcionário e projeto: ponto + texto, ou só ponto e contagem (.is-compact). Cor só de --tone (tom action). */
 .needs-badge { display: inline-flex; align-items: center; justify-content: center; min-height: 16px; gap: 2px; justify-self: start; max-width: 100%; box-sizing: border-box; margin-right: 6px; padding: 0 4px; border: 1px solid var(--tone); border-radius: 999px; background: color-mix(in srgb, var(--tone) 22%, var(--panel)); color: var(--ink); font-family: system-ui, sans-serif; font-size: var(--fs-md); font-weight: 600; line-height: 16px; vertical-align: middle; white-space: nowrap; }
 .needs-badge.is-compact { min-width: 16px; padding: 0 2px; }
+.needs-badge.is-button { cursor: pointer; }
+.needs-badge.is-button:hover { background: color-mix(in srgb, var(--tone) 36%, var(--panel)); }
+.needs-badge.is-button:focus-visible { outline: 2px solid var(--tone); outline-offset: 2px; }
 .needs-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--tone); }
 /* Veredito da revisão: aprovada (verde) / reprovada (vermelho). */
 .task-badge.tone-done { color: var(--tone-ink); }
@@ -1350,6 +1353,14 @@ textarea.q-field { resize: vertical; }
 .plan-decide .btn-icon.plan-decide-btn.is-reject:not(:disabled) { color: var(--danger); border-color: var(--danger); }
 .inbox-plan { padding: 0 10px 8px calc(var(--inbox-kind-w) + 20px); display: grid; gap: 4px; min-width: 0; }
 .inbox-plan .inbox-fu-text { padding: 0; }
+.inbox-doubt, .inbox-perm { padding: 0 10px 8px calc(var(--inbox-kind-w) + 20px); display: grid; gap: 4px; min-width: 0; }
+.inbox-doubt-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow-y: auto; font-size: var(--fs-md); color: var(--ink); }
+.inbox-doubt .task-doubt-reply { border-top: 0; padding-top: 0; }
+.inbox-doubt .actions .btn-icon { flex: none; width: var(--btn-h); height: var(--btn-h); padding: 0; display: inline-grid; place-items: center; }
+.inbox-doubt .q-field { width: 100%; box-sizing: border-box; resize: vertical; }
+.toolbar .inbox-doubt .q-option { padding: 5px 10px 5px 30px; width: 100%; box-sizing: border-box; }
+.inbox-doubt .error, .inbox-perm .error { margin: 0; font-size: var(--fs-sm); }
+@media (max-width: 640px) { .inbox-doubt, .inbox-perm { padding-left: 14px; } }
 @media (max-width: 640px) { .plan-decide-note summary { min-height: 40px; padding: 8px 0; box-sizing: border-box; } .inbox-plan { padding-left: 14px; } }
 /* Contestação da revisão (tasks/TaskContest.tsx): ampulheta + rótulo curto; com o cartão em :hover/:focus-visible o rótulo vira o texto do estado (só troca dentro do selo, o cartão não muda de altura por fora). Cor só dos tons de alerta. */
 .task-badge.task-contest { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; color: var(--ink); }
@@ -2175,6 +2186,10 @@ a.usage:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40
 .inbox-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--waiting-ink); color: #fff; font-size: var(--fs-md); font-weight: 700; line-height: 18px; text-align: center; }
 .inbox-menu { --inbox-kind-w: 76px; position: absolute; top: calc(100% + 8px); left: 0; width: min(440px, calc(100vw - 24px)); max-height: min(70vh, 520px); display: flex; flex-direction: column; background: var(--panel-glass); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.2); overflow: hidden; font-size: var(--fs-md); z-index: 30; }
 .inbox-empty { margin: 0; padding: 14px; }
+.inbox-filter { display: flex; align-items: center; gap: 8px; padding: 8px 10px 8px 14px; border-bottom: 1px solid var(--line); font-weight: 600; }
+.inbox-filter-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-filter-clear { flex: none; width: 28px; height: 28px; padding: 0; display: grid; place-items: center; border: none; border-radius: 8px; background: none; color: var(--muted); font-size: var(--fs-xl); line-height: 1; cursor: pointer; }
+.inbox-filter-clear:hover, .inbox-filter-clear:focus-visible { color: var(--ink); background: color-mix(in srgb, var(--ink) 6%, transparent); }
 .inbox-fu-gone { margin: 0; padding: 10px 14px 0; flex: none; overflow-wrap: anywhere; }
 .inbox-list { list-style: none; margin: 0; padding: 6px; overflow-y: auto; display: grid; gap: 2px; }
 .toolbar .inbox-item { width: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: 'kind who at' 'kind topic at' 'kind summary at'; column-gap: 10px; row-gap: 2px; align-items: center; text-align: left; padding: 7px 10px; border: 1px solid transparent; border-radius: 8px; }
@@ -2200,7 +2215,7 @@ span.inbox-dismiss { display: flex; flex-wrap: wrap; justify-content: flex-end; 
 .inbox-topic { grid-area: topic; font-size: var(--fs-md); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Texto do aviso (pergunta, erro, permissão): até 2 linhas, para dar para ver se é urgente sem abrir; o resto fica no title. */
 .inbox-summary { grid-area: summary; color: var(--muted); font-size: var(--fs-md); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-.inbox-blocked .inbox-summary, .inbox-notStarted .inbox-summary, .inbox-stuck .inbox-summary, .inbox-followUp .inbox-summary, .inbox-denied .inbox-summary, .inbox-sandbox .inbox-summary { display: block; -webkit-line-clamp: unset; line-clamp: unset; overflow: visible; }
+.inbox-permission .inbox-summary, .inbox-blocked .inbox-summary, .inbox-notStarted .inbox-summary, .inbox-stuck .inbox-summary, .inbox-followUp .inbox-summary, .inbox-denied .inbox-summary, .inbox-sandbox .inbox-summary { display: block; -webkit-line-clamp: unset; line-clamp: unset; overflow: visible; }
 /* Aviso da máquina (terminal do Codex, política de senha): a linha não é botão (não há para onde ir), então sem o realce de passar o mouse; o comando para copiar fica embaixo, alinhado
    com o texto, e o × fica no alto (o centro do item cairia sobre o comando). Em tela estreita o comando usa a largura toda. */
 .toolbar .inbox-sandbox:hover { background: transparent; }

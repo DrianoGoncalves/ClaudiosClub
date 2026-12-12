@@ -91,6 +91,22 @@ describe('código da tarefa', () => {
     expect(await suites()).toEqual([]);
   }, 60_000);
 
+  it('com CI do GitHub e mudança que pede a suíte inteira: mescla sem rodar teste e devolve o motivo (`ci`)', async () => {
+    const { dir, git } = await repo('para-o-ci');
+    // Sem o binário do vitest: se algum teste rodasse, a mescla falharia.
+    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'vitest run' }, devDependencies: { vitest: '^5.1.0' } }));
+    await fs.mkdir(path.join(dir, '.github', 'workflows'), { recursive: true });
+    await fs.writeFile(path.join(dir, '.github', 'workflows', 'ci.yml'), 'on: push\n');
+    git('add', '.');
+    git('commit', '-qm', 'ci');
+    const wt = await ensureWorktree(dir, 'ana-1');
+    const place = (await locateCode(dir, 'ana-1', true))!;
+    await fs.writeFile(path.join(wt.path, 'tsconfig.json'), '{}\n');
+    const merged = await mergeCode(dir, place, 'Config', { wholeBranch: true });
+    expect(merged).toMatchObject({ tests: null, ci: 'mudança que pede a suíte inteira (configuração mudada): a suíte fica para o CI do GitHub' });
+    expect(await fs.readFile(path.join(dir, 'tsconfig.json'), 'utf8')).toBe('{}\n');
+  }, 60_000);
+
   it('a entrega tem o seu commit; mesclar ela não leva o que a próxima tarefa já começou', async () => {
     const { dir, git } = await repo('fila');
     const wt = await ensureWorktree(dir, 'ana-1');

@@ -1783,6 +1783,12 @@ export interface HeldMessage {
    * como mensagem comum.
    */
   ask?: { requestId: string; answers: Record<string, string | string[]>; by: 'manager' | 'user' };
+  /**
+   * A decisão de quem pediu sobre o plano do cartão ExitPlanMode (ver `decidePlanCard` em server/tasks.ts), guardada porque o funcionário estava em outro card: responder o cartão reanimaria o processo
+   * parado nele, e dois cards trabalhariam juntos. Na vez dele ela responde o cartão (`requestId`, com `allow`, `executeAs` ou `message`); se o cartão já não está pendente (o servidor reiniciou), `text` segue como
+   * mensagem comum. `sentAt`: a resposta ao cartão já foi dada (ou ia ser), e não se repete.
+   */
+  plan?: { requestId: string; allow: boolean; executeAs?: Autonomy; message?: string; sentAt?: string };
   /** É a resposta à dúvida escalada (texto ou opções): só ela deixa a tarefa parada sem ocupar o funcionário (ver `parked` em server/tasks.ts). */
   doubt?: true;
   /** Veio de um funcionário ou de uma decisão automática (reprovação da revisão, resposta do gestor, mensagem de outro funcionário), não de você: com o projeto pausado ela espera (ver `ProjectPause`); a sua segue. */

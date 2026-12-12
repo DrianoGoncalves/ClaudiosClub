@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { promises as fs, readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ChatAttachment, SendPriority } from '../../shared/model';
 import { CODEX_CONTEXT_WINDOW } from '../adapters/claude/pricing';
@@ -13,7 +13,8 @@ import { codexDeclinedTool, codexRolloutDenial, sandboxDenied } from './denied';
 import { contextUsed, isModelUnavailable, isToolCall, itemFromCodex, parseCodexFailure, type CodexItem, type CodexPhase } from './codexEvents';
 import { isPasswordPolicyFailure } from '../codexPasswordPolicy';
 import { isSandboxFailure } from '../engineCapability';
-import { hasCheckpoint, stripCheckpoint } from './items';
+import { CONTINUE_TEXT } from './autoContinue';
+import { hasCheckpoint, RESTART_PREFIX, RESUME_TEXT, RESUME_TEXT_V1, RETRY_TEXT, stripCheckpoint } from './items';
 import { ChatProcess, type ChatProcessOptions } from './process';
 import { CodexSubagentWatch, firstLineOf } from './codexSubagents';
 import { killTree } from './registry';
@@ -129,8 +130,28 @@ async function writeCodexThread(file: string, threadId: string): Promise<void> {
   await fs.writeFile(file, JSON.stringify({ threadId, savedAt: new Date().toISOString() }) + '\n');
 }
 
+/** Onde fica o pedido original, ao lado do `codex-thread.json`: só vale enquanto a conversa não tem thread (ver `CodexProcess.withOriginal`). */
+const ORIGINAL_FILE = 'codex-pedido.json';
+const ORIGINAL_MAX = 32_000;
+
+/** As mensagens que a plataforma manda para retomar uma conversa: não são o pedido, e sozinhas não dizem o que fazer. */
+const RESUME_TEXTS = new Set([CONTINUE_TEXT, RESUME_TEXT, RESUME_TEXT_V1, RETRY_TEXT]);
+const isResumeText = (text: string): boolean => RESUME_TEXTS.has(text) || text.startsWith(RESTART_PREFIX);
+
+/** O pedido original que o primeiro turno guardou (null: não há arquivo, ou não vale). Síncrono: o arquivo é pequeno e só se lê com a conversa sem thread. */
+function readOriginal(file: string): string | null {
+  try {
+    const prompt = (tryJson(readFileSync(file, 'utf8')) as { prompt?: unknown } | null)?.prompt;
+    return typeof prompt === 'string' && prompt ? prompt : null;
+  } catch {
+    return null;
+  }
+}
+
 interface Job {
   prompt: string;
+  /** O texto da mensagem, sem o aviso da plataforma nem os anexos: é por ele que se sabe se é uma retomada. */
+  text: string;
   /** Id do item da mensagem na conversa (perde o `queued` quando a vez dela chega). */
   itemId: string;
   /** O plano B (outro modelo) já foi usado nesta mensagem: uma vez só. */
@@ -172,6 +193,8 @@ export class CodexProcess extends ChatProcess {
   private run: Run | null = null;
   private readonly queue: Job[] = [];
   private thread: string | null;
+  /** O pedido original da conversa sem thread (ver `withOriginal`); undefined = ainda não lido do disco. */
+  private original: string | null | undefined;
   private closing = false;
   /** O plano B está escolhendo o modelo, ou o Codex está sendo conferido: a fila espera (não abre outra execução no meio). */
   private holding = false;
@@ -238,7 +261,7 @@ export class CodexProcess extends ChatProcess {
       ...(images.length && { images: images.length }),
       ...(files.length && { files: files.map((f) => f.name) }),
     });
-    const job: Job = { prompt, itemId: id };
+    const job: Job = { prompt, text, itemId: id };
     this.waitingReply = true;
     this.setState({ busy: true, error: null });
     if (queued === 'now' && this.current) {
@@ -424,7 +447,8 @@ export class CodexProcess extends ChatProcess {
       this.heavyGuardChanged(null);
     }
     // Ficha grande demais para a linha de comando: vai no começo do prompt da primeira mensagem (as seguintes continuam a mesma thread).
-    const prompt = o.instructions && !instructionsInArgv(o.instructions, o.platform) && this.thread === null ? promptWithInstructions(o.instructions, job.prompt) : job.prompt;
+    const body = this.withOriginal(job);
+    const prompt = o.instructions && !instructionsInArgv(o.instructions, o.platform) && this.thread === null ? promptWithInstructions(o.instructions, body) : body;
     // No Unix o processo vira líder do próprio grupo: encerrar o grupo leva também os comandos que ele abriu. No Windows o `codex` é um
     // `.cmd` do npm: `resolveCodexCommand` acha o JS dele, sem shell (ver codexEnv.ts). Só o spawn padrão passa por aí.
     const make =
@@ -452,6 +476,28 @@ export class CodexProcess extends ChatProcess {
     });
     child.on('error', (err) => this.closeRun(run, null, `não foi possível iniciar o codex: ${err.message}`));
     child.on('close', (code) => this.closeRun(run, code));
+  }
+
+  /**
+   * Conversa SEM thread (o primeiro turno caiu antes do `thread.started`, ou o `codex-thread.json` se perdeu): o Codex abre uma thread vazia, e a retomada
+   * ("O turno foi interrompido…", "continue") chegaria sozinha, sem dizer o que fazer. Por isso a primeira mensagem de verdade fica guardada (na memória e
+   * em `codex-pedido.json`, que sobrevive ao fechamento da conversa) e vai junto de qualquer mensagem seguinte enquanto a thread não existe. Com thread,
+   * nada muda: o histórico dela já tem o pedido. Sem pedido guardado (a conversa abriu já numa retomada), o aviso diz que o histórico não está aqui.
+   */
+  private withOriginal(job: Job): string {
+    if (this.thread !== null) return job.prompt;
+    const file = this.codex.threadFile ? path.join(path.dirname(this.codex.threadFile), ORIGINAL_FILE) : null;
+    this.original ??= file ? readOriginal(file) : null;
+    if (this.original === null) {
+      if (isResumeText(job.text)) {
+        return `[MyCo] Esta é uma conversa nova do Codex: o histórico anterior desta conversa não está disponível e o pedido original não foi guardado. Não pergunte qual é a tarefa: veja o que está em andamento (git status e git log da pasta de trabalho, a sua memória e o quadro) e retome dali.\n\n${job.prompt}`;
+      }
+      this.original = job.prompt.slice(0, ORIGINAL_MAX);
+      if (file) void fs.mkdir(path.dirname(file), { recursive: true }).then(() => fs.writeFile(file, JSON.stringify({ prompt: this.original, savedAt: new Date().toISOString() }) + '\n')).catch(() => {});
+      return job.prompt;
+    }
+    if (job.prompt === this.original) return job.prompt;
+    return `[MyCo] O turno anterior desta conversa caiu antes de o Codex gravá-la: ela recomeçou sem histórico. O pedido original, que vale, segue abaixo; depois dele, a mensagem de agora.\n\nPedido original:\n${this.original}\n\n---\n\nMensagem de agora:\n${job.prompt}`;
   }
 
   private heavyGuardChanged(off: string | null) {
