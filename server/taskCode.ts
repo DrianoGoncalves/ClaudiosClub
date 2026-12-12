@@ -320,7 +320,31 @@ export async function syncedTip(projectPath: string, place: CodePlace, upTo: str
 /** Os arquivos com conflito aberto em `dir` (um merge parado no meio); vazio se não há. */
 export async function unresolvedFiles(dir: string): Promise<string[]> {
   const out = await git(dir, ['diff', '--name-only', '-z', '--diff-filter=U']).catch(() => '');
-  return out.split('\0').filter(Boolean);
+  const open = new Set(out.split('\0').filter(Boolean));
+  // O índice é a fonte (estágios 1 a 3 do arquivo em conflito): vale mesmo se o `diff` falhar ou for mexido por config.
+  const staged = await git(dir, ['ls-files', '-u', '-z']).catch(() => '');
+  for (const entry of staged.split('\0')) {
+    const tab = entry.indexOf('\t');
+    if (tab > 0) open.add(entry.slice(tab + 1));
+  }
+  return [...open];
+}
+
+/**
+ * Os arquivos que `ours` e `theirs` não conseguem juntar (conflito de conteúdo, apagado × alterado…), SEM tocar worktree nem índice: `merge-tree --write-tree` sai com 1 quando há conflito. `null` se não há conflito ou se o git
+ * não sabe dizer (versão sem `--write-tree`, falha): quem chama trata como falha de git, não como conflito.
+ */
+async function conflictsBetween(dir: string, ours: string, theirs: string): Promise<string[] | null> {
+  try {
+    await git(dir, ['merge-tree', '--write-tree', '--name-only', '-z', '--no-messages', ours, theirs]);
+    return null;
+  } catch (err) {
+    if (!(err instanceof GitError) || err.exitCode !== 1) return null;
+    // Saída com -z: o id da árvore e os arquivos em conflito, cada um terminado em NUL.
+    const [, ...names] = err.stdout.split('\0');
+    const files = [...new Set(names.filter(Boolean))];
+    return files.length ? files : null;
+  }
 }
 
 /** O `git` recusou calcular o que a mescla precisa saber: sem isso não há como dizer que nada colide, e a mescla recusa (fail closed) em vez de seguir às cegas. É passageiro: a retentativa refaz. */
@@ -405,6 +429,30 @@ const WOULD_OVERWRITE = /would be overwritten|seriam sobrescritas|sobrescrit/i;
 /** Os arquivos que a recusa do git (`WOULD_OVERWRITE`) lista, um por linha recuada. */
 const overwriteNames = (text: string): string[] => text.split(/\r?\n/).filter((l) => /^\s+\S/.test(l)).map((l) => l.trim());
 
+/** Tempo-limite do `git merge` refeito sem pressa (ver `mergeFailure`): o de 60 s dos demais já matou o primeiro. */
+const REMERGE_TIMEOUT_MS = 5 * 60_000;
+
+/**
+ * O erro de um `git merge <mainHead>` que falhou na worktree do card `dir`. Conflito (os arquivos em conflito no índice) é `conflict`: a worktree fica com o merge em andamento para o responsável resolver. Sem nada no
+ * índice não dá para dizer que não houve conflito: o `git` pode ter morrido antes de gravá-lo (tempo-limite de 60 s com a máquina cheia: sem saída nenhuma, índice intocado). Então tira o merge pela metade e pergunta ao
+ * `merge-tree` (que não toca a worktree): se há conflito de verdade, refaz o merge sem pressa para os marcadores voltarem e devolve `conflict`; se não, é falha de git (`CodeError` sem código: nova tentativa), com a linha de erro do git.
+ */
+async function mergeFailure(dir: string, mainHead: string, message: string, err: unknown): Promise<CodeError> {
+  let files = await unresolvedFiles(dir);
+  if (!files.length) {
+    await git(dir, ['merge', '--abort']).catch(() => {});
+    const real = await conflictsBetween(dir, 'HEAD', mainHead);
+    if (!real) return new CodeError(`não deu para trazer o principal para a worktree do card: ${gitReason(err)}`);
+    await git(dir, ['merge', '--no-edit', '-m', message, mainHead], undefined, REMERGE_TIMEOUT_MS).catch(() => {});
+    files = await unresolvedFiles(dir);
+    if (!files.length) {
+      await git(dir, ['merge', '--abort']).catch(() => {});
+      return new CodeError(`o git acusa conflito em ${real.join(', ')} ao trazer o principal para a worktree do card, mas o merge não deixou os marcadores nela: ${gitReason(err)}`);
+    }
+  }
+  return new CodeError(`conflito ao trazer o principal para a worktree do card em: ${files.join(', ')}`, 'conflict', null, files);
+}
+
 /**
  * A junção de um card (worktree própria, ver server/cardWorktree.ts): o branch do card só tem o que é dele, então nada de outro card entra. Ordem: confere a entrega (commit `upTo`, worktree limpa
  * e sem merge parado), os arquivos do card que o principal tem sujos (barato, antes de gastar testes), traz o HEAD do principal para o branch do card POR MERGE (rebase reescreveria os commits
@@ -452,15 +500,11 @@ async function mergeCard(
     // Traz o principal para o branch do card (a junção do card nunca toca o principal antes do ff).
     const behind = !(await git(place.path, ['merge-base', '--is-ancestor', mainHead, 'HEAD']).then(() => true, () => false));
     if (behind) {
+      const message = `Merge ${base} em ${branch}`;
       try {
-        await git(place.path, ['merge', '--no-edit', '-m', `Merge ${base} em ${branch}`, mainHead]);
+        await git(place.path, ['merge', '--no-edit', '-m', message, mainHead]);
       } catch (err) {
-        const files = await unresolvedFiles(place.path);
-        if (!files.length) {
-          await git(place.path, ['merge', '--abort']).catch(() => {});
-          throw new CodeError(`não deu para trazer o principal para a worktree do card: ${firstLine((err as Error).message)}`);
-        }
-        throw new CodeError(`conflito ao trazer o principal para a worktree do card em: ${files.join(', ')}`, 'conflict', null, files);
+        throw await mergeFailure(place.path, mainHead, message, err);
       }
     }
 
@@ -1110,11 +1154,37 @@ async function readJson(file: string): Promise<Record<string, unknown> | null> {
 
 const firstLine = (s: string) => s.split(/\r?\n/).find((l) => l.trim())?.trim() ?? s;
 
-function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): Promise<string> {
+const GIT_TIMEOUT_MS = 60_000;
+
+/** A falha de um `git`: a mensagem traz a saída dele (ou, sem saída, por que acabou: tempo-limite, sinal, código), nunca só a linha de comando do Node. `exitCode` é o do git; `killed`, que o tempo-limite o encerrou. */
+class GitError extends Error {
+  constructor(
+    message: string,
+    readonly exitCode: number | null,
+    readonly killed: boolean,
+    readonly stdout = '',
+  ) {
+    super(message);
+  }
+}
+
+function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv, timeoutMs = GIT_TIMEOUT_MS): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile('git', ['-C', cwd, ...args], { env: { ...cleanEnv(), ...env }, windowsHide: true, timeout: 60_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err) reject(new Error((stderr || stdout || err.message).trim()));
-      else resolve(stdout);
+    execFile('git', ['-C', cwd, ...args], { env: { ...cleanEnv(), ...env }, windowsHide: true, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (!err) return resolve(stdout);
+      const e = err as NodeJS.ErrnoException & { killed?: boolean; signal?: string | null };
+      const out = (stderr || stdout || '').trim();
+      const exitCode = typeof e.code === 'number' ? e.code : null;
+      // O Node só devolve "Command failed: <comando>" quando o git morreu sem escrever nada: dizer por que (o tempo-limite perde a mescla no meio, antes do conflito chegar ao índice).
+      const why = e.killed ? `git passou de ${Math.round(timeoutMs / 1000)} s e foi encerrado` : e.signal ? `git encerrado pelo sinal ${e.signal}` : !out && exitCode !== null ? `git saiu com código ${exitCode} sem mensagem` : '';
+      reject(new GitError(why ? (out ? `${why}: ${out}` : why) : out || err.message, exitCode, Boolean(e.killed), stdout));
     });
   });
 }
+
+/** A linha que diz o que o git reclamou: a primeira de erro (`CONFLICT`, `error:`, `fatal:`), senão a primeira com texto. A primeira cega de uma mescla é "Auto-merging <arquivo>", que não diz nada. */
+const gitReason = (err: unknown): string => {
+  const text = err instanceof Error ? err.message : String(err);
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  return lines.find((l) => /^(CONFLICT|error|fatal|git passou|git encerrado|git saiu)\b/i.test(l)) ?? lines[0] ?? text;
+};
