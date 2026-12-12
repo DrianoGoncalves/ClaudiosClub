@@ -1193,6 +1193,8 @@ export interface Task {
   engineStop?: TaskEngineStop;
   /** Só na listagem (derivado, não gravado): as subtarefas do card (as de `parentTaskId` igual a este id), na ordem do quadro, as encerradas também. Ausente = sem subtarefa. */
   subtasks?: TaskSubtaskRef[];
+  /** Só na listagem (derivado, não gravado): o estado de cada dependência de `blockedBy` que ainda segura este card (a que já satisfaz não entra). Ausente = nada segurando, ou card encerrado. */
+  dependencies?: TaskDependencyRef[];
   /** Aprovada, mas o aviso ao gestor (`requestedBy`) ficou retido: sai junto com o da última tarefa aberta dele (ver TaskService.settleRequester). */
   outcomeHeld?: boolean;
   /** Quando o aviso passou a ficar retido: depois de 2 h o tick o solta, mesmo com tarefa dele ainda aberta. */
@@ -1536,6 +1538,18 @@ export interface TaskEngineStop {
   deliveredAt?: string;
   /** O aviso a quem pediu ainda não chegou: tentativas e a próxima (backoff); o tick refaz até chegar ou passar 30 min. Some ao entregar ou ao desistir. */
   notifyRetry?: RetryState;
+}
+
+/**
+ * Uma dependência que ainda segura um card (`Task.dependencies`). `merge` só existe quando ela foi aprovada e a mescla ao projeto não aconteceu: 'waiting' é a espera da mescla automática
+ * (`TaskAutoMerge.wait`: o Club tenta de novo sozinho) e 'stopped' é a mescla parada (`TaskAutoMerge.stopped`: só o dono mescla pelo card). Dependência em andamento vem só com id, título e coluna.
+ */
+export interface TaskDependencyRef {
+  id: string;
+  title: string;
+  /** A coluna dela. */
+  status: TaskStatus;
+  merge?: ({ state: 'waiting' } & NonNullable<TaskAutoMerge['wait']>) | { state: 'stopped'; detail: string; since: string };
 }
 
 /** Uma subtarefa de um card (`Task.subtasks`): o que a tela precisa para mostrar "aguardando subtarefas" (aberta = `status` fora de 'done' e 'cancelled', ver `isClosed`). */
