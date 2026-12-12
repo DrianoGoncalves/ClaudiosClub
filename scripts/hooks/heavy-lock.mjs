@@ -23,6 +23,8 @@ const UNREADABLE_MS = 5_000;
 export const REPEAT_MS = 120_000;
 /** Pedido que espera isto (2 prazos do hook, 13 min cada) sobe para a classe 0 (a da mescla): dentro dela, a ordem é a de chegada, então quem envelheceu passa à frente das chegadas novas. */
 export const AGING_MS = 2 * 13 * 60_000;
+/** A reserva de uma prova que espera o teto de repetições (`reserve`) vale este tempo sem renovação: o tick a renova; quem não a usa, some sozinha. ponytail: 5 min sem renovar, depende de o tick rodar sempre; a espera de um card que o tick não alcança some antes da vez. */
+export const RESERVE_MS = 5 * 60_000;
 
 /** Espera `ms`; com `signal`, acaba antes se ele abortar (o timer sai junto, sem segurar o processo). */
 const sleep = (ms, signal) =>
@@ -185,8 +187,11 @@ export async function acquire({
   let keep = false; // negada no teto: a vez fica guardada para a repetição da mesma conversa (ver `repeatOf`)
   // Com folga aleatória (as esperas não batem juntas na trava), sem passar do limite de espera.
   const pause = () => sleep(Math.max(10, Math.min(pollMs + Math.random() * pollMs * 0.5, maxWaitMs - (now() - started))), signal);
-  if (owner) me.since = Math.min(me.since, await repeatOf(dir, me, started, alive));
+  // A vez guardada (repetição ou reserva) é tirada só DEPOIS de entrar na fila: sem essa ordem, a vaga ficaria livre entre as duas e um terminal a pegaria.
+  const adopted = owner ? await repeatOf(dir, me, started, alive) : { since: Infinity, files: [] };
+  me.since = Math.min(me.since, adopted.since);
   await enlist(dir, me);
+  await Promise.all(adopted.files.map((file) => fs.unlink(file).catch(() => {})));
   try {
     for (;;) {
       if (signal?.aborted) return { acquired: false, aborted: true, waitedMs: now() - started, holder: null };
@@ -247,22 +252,34 @@ const delist = (dir, key) => fs.unlink(waitFile(dir, key)).catch(() => {});
 const waitFile = (dir, key) => path.join(dir, WAIT_DIR, `${createHash('sha256').update(String(key)).digest('hex').slice(0, 32)}.json`);
 
 /** O registro negado ainda guarda a vez: o dono vivo e visto há menos de `REPEAT_MS`. Os de espera normal valem pelo processo que espera (ver `blocker`). */
-const fresh = (rec, at, alive) => alive(rec.pid) && at - rec.seen <= REPEAT_MS;
+const fresh = (rec, at, alive) => alive(rec.pid) && at - rec.seen <= (rec.reserve ? RESERVE_MS : REPEAT_MS);
+
+/**
+ * Reserva a vez de uma prova que espera o teto de repetições (ver `retryProofs`): entra na fila com a hora em que foi pedida (`since`), na classe da prova,
+ * e some sem renovação (`RESERVE_MS`). A prova, quando roda, leva a vez com o mesmo `owner` (ver `repeatOf`); quem chega depois fica atrás dela.
+ */
+export async function reserve(dir, { owner, since, info, pid, now = Date.now() }) {
+  await fs.mkdir(path.join(dir, WAIT_DIR), { recursive: true });
+  const key = `reserva:${owner}`;
+  await fs.writeFile(waitFile(dir, key), JSON.stringify({ key, owner, rank: RANK.proof, since, pid, label: '', info: infoOf(info), kept: true, reserve: true, seen: now }));
+}
 
 /**
  * A vez guardada de um pedido negado da mesma conversa, com o mesmo comando: tira o registro e devolve quando chegou (`Infinity`: nenhum).
  */
 async function repeatOf(dir, me, at, alive) {
   let since = Infinity;
+  const files = [];
   for (const name of await fs.readdir(path.join(dir, WAIT_DIR)).catch(() => [])) {
     if (!name.endsWith('.json')) continue;
     const file = path.join(dir, WAIT_DIR, name);
     const rec = await fs.readFile(file, 'utf8').then((raw) => JSON.parse(raw), () => null);
-    if (!rec?.kept || rec.owner !== me.owner || rec.label !== me.label || rec.key === me.key || !fresh(rec, at, alive)) continue;
+    if (!rec?.kept || rec.owner !== me.owner || rec.key === me.key || !fresh(rec, at, alive)) continue;
+    if (!rec.reserve && rec.label !== me.label) continue; // a reserva é da prova (o mesmo `owner`), não depende do comando
     since = Math.min(since, Number(rec.since));
-    await fs.unlink(file).catch(() => {});
+    files.push(file);
   }
-  return since;
+  return { since, files };
 }
 
 /** A classe de um registro agora: quem espera `AGING_MS` vira a 0 (a da mescla). */

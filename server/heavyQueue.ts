@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { RANK, acquire, currentHolder, isHeavyCommand, release, waitingOrder } from '../scripts/hooks/heavy-lock.mjs';
+import { RANK, acquire, currentHolder, isHeavyCommand, release, reserve, waitingOrder } from '../scripts/hooks/heavy-lock.mjs';
 import type { HolderInfo } from '../scripts/hooks/heavy-lock.mjs';
 import { mycoHomeOf } from './mycoHome';
 
@@ -50,6 +50,13 @@ export interface HeavyRunOpts {
   runBudgetMs?: number;
   /** Quem pede e o quê (projeto, funcionário, card, título, tipo), para a fila mostrar; o que não for conhecido fica de fora. */
   info?: HolderInfo;
+  /** Quem pede, para a vez de uma prova reservada passar a ela (ver `reserve`). Sem ele, a espera é anônima como antes. */
+  owner?: string;
+}
+
+/** Reserva a vez de uma prova que espera o teto de repetições (ver `reserve` em heavy-lock.mjs): quem a pediu e desde quando. */
+export function heavyReserve(owner: string, o: { since: number; info?: HolderInfo }, dir: string = heavyLockDir()) {
+  return reserve(dir, { owner, since: o.since, info: o.info, pid: process.pid });
 }
 
 const safely = (fn: () => void): void => {
@@ -113,6 +120,7 @@ export async function withHeavyLock<T>(
         rank: o.rank ?? HEAVY_RANK.terminal,
         arrivedAt: o.arrivedAt,
         info: o.info,
+        owner: o.owner ?? null,
         // Sem teto: quem espera segue esperando (só o `signal` ou o teto da chamada desistem). A trava órfã (prazo vencido ou dono morto) é tirada pelo `acquire`: é a rede de segurança.
         maxWaitMs: Infinity,
         signal: wait.signal,

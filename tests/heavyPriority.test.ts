@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { AGING_MS, RANK, acquire, currentHolder, release, waitingOrder } from '../scripts/hooks/heavy-lock.mjs';
+import { AGING_MS, RANK, RESERVE_MS, acquire, currentHolder, release, reserve, waitingOrder } from '../scripts/hooks/heavy-lock.mjs';
 import { HeavyAbortedError, withHeavyLock } from '../server/heavyQueue';
 
 // A fila de validação pesada com prioridade (mescla > prova > terminal) e o tempo: o orçamento de execução começa quando a vez chega, e o teto da espera desiste sem tirar a vaga.
@@ -157,6 +157,42 @@ describe('fila de validação: quem pega a vaga livre', () => {
     await Promise.all(others);
     await release(dir, 'segura');
     await pending;
+  });
+
+  it('critério 8: a prova retida pelo teto (reserva com a hora em que foi pedida) pega a vaga antes do terminal que chegou depois', async () => {
+    const dir = await dirOf();
+    const pedida = Date.now() - 10 * 60_000; // a 3ª prova foi pedida há 10 min e só agora cabe no teto
+    await acquire({ dir, key: 'segura', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity });
+    await reserve(dir, { owner: 'prova:P:t3', since: pedida, info: { project: 'P', taskId: 't3', kind: 'prova' }, pid: process.pid });
+    const order: string[] = [];
+    const terminal = acquire({ dir, key: 'terminal-1', owner: 'conv-t', label: 'npm test', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity, pollMs: 20, rank: RANK.terminal, arrivedAt: Date.now() }).then(async () => {
+      order.push('terminal');
+      await release(dir, 'terminal-1');
+    });
+    await sleep(60);
+    await release(dir, 'segura');
+    // Vaga livre, mas a reserva da prova está na frente: o terminal não pega.
+    await sleep(120);
+    expect(await currentHolder(dir)).toBeNull();
+    // A prova roda (mesmo dono, comando qualquer): leva a vez de quando foi pedida, e vai antes do terminal.
+    const prova = acquire({ dir, key: 'prova-3', owner: 'prova:P:t3', label: 'npm test', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity, pollMs: 20, rank: RANK.proof }).then(async () => {
+      order.push('prova');
+      await release(dir, 'prova-3');
+    });
+    await Promise.all([terminal, prova]);
+    expect(order).toEqual(['prova', 'terminal']);
+  });
+
+  it('a reserva de uma prova some sem renovação (o tick a renova): quem chega depois não fica preso nela', async () => {
+    const dir = await dirOf();
+    await acquire({ dir, key: 'segura', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity });
+    // Reservada há mais que `RESERVE_MS` e não renovada: não segura a vez.
+    await reserve(dir, { owner: 'prova:P:t9', since: 1, pid: process.pid, now: Date.now() - RESERVE_MS - 1_000 });
+    const pending = acquire({ dir, key: 'vez', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity, pollMs: 20, rank: RANK.terminal, arrivedAt: Date.now() });
+    await sleep(60);
+    await release(dir, 'segura');
+    expect((await pending).acquired).toBe(true);
+    await release(dir, 'vez');
   });
 
   it('a entrada de quem já morreu na fila não segura a vez de quem vem depois', async () => {

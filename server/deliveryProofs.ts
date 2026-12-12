@@ -289,6 +289,8 @@ export interface ProofInput {
   waitMaxMs?: number;
   /** Quem pede a prova (projeto, funcionário, card, título, tipo `prova`), para a fila mostrar. */
   info?: HolderInfo;
+  /** Quem pede a prova na fila (`prova:<projeto>:<card>`): a reserva de uma prova retida pelo teto passa a ela (ver `reserve`). */
+  owner?: string;
   /** O projeto está no modo CI (ver server/ciMode.ts)? Então o tsc do projeto inteiro e os testes além do tema ficam para o CI do GitHub (ver `typecheckPlan` e `testScope`). */
   ci?: boolean;
   /** O projeto declarou que a suíte inteira roda no CI (ver `scopeConfigOf`): acima do teto, os testes se reduzem ao tema do card. Null/ausente = o `related` de sempre. */
@@ -382,7 +384,7 @@ export async function generateProofs(input: ProofInput, deps: ProofDeps): Promis
   const left = () => Math.max(0, budgetMs - spent.ms);
   const execute = async (cwd: string, command: string, timeoutMs: number, queueAs = command, onWait?: HeavyWaitFn): Promise<TestRun | Fault> => {
     if (left() <= 0) return { unavailable: `o orçamento das provas (${formatLimit(budgetMs)}) acabou antes de rodar`, transient: 'timeout' };
-    const ran = await exec(deps.run, cwd, command, timeoutMs, queueAs, onWait, { rank: HEAVY_RANK.proof, arrivedAt: input.arrivedAt, waitMaxMs: input.waitMaxMs, runBudgetMs: left(), info: input.info });
+    const ran = await exec(deps.run, cwd, command, timeoutMs, queueAs, onWait, { rank: HEAVY_RANK.proof, arrivedAt: input.arrivedAt, waitMaxMs: input.waitMaxMs, runBudgetMs: left(), info: input.info, owner: input.owner });
     if (!isFault(ran)) spent.ms += ran.ms;
     return ran;
   };

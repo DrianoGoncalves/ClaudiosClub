@@ -50,7 +50,7 @@ import type { CommitLeftovers, CommitLeftoversDone, DeliveryPhase, DeliveryProof
 import { FlowPolicyInput, applyFlowInput, legacyPolicy, ownerGateOf, type FlowPolicies } from './flowPolicy';
 import { DEFAULT_TASK_LIMITS, isTaskBudgetReason, taskBudgetReason, type TaskBudgets, type TaskBudgetUsage } from './taskBudgets';
 import type { HolderInfo } from '../scripts/hooks/heavy-lock.mjs';
-import type { HeavyRunOpts, HeavyWaitFn } from './heavyQueue';
+import { heavyReserve, type HeavyRunOpts, type HeavyWaitFn } from './heavyQueue';
 import { appendRun, newRunId, readRuns, type RunOutcome, type RunTrigger, type TaskRunEvent } from './taskRuns';
 import { hashSkillFolders } from './skillLibrary';
 import { convertSkills, knownNamesOf, planSkills, type SkillSource } from './skillAccess';
@@ -181,6 +181,8 @@ const REVIEW_REF_SWEEP_MS = 10 * 60_000;
 const REVIEWS_PER_TICK = 3;
 /** Quantas rodadas de provas repetidas o tick deixa em andamento ao mesmo tempo (a fila da máquina já serializa o tsc; mais que isso só espera). */
 const PROOF_RETRIES_MAX = 2;
+/** Quem pede a prova de um card na fila da máquina: a reserva de uma prova retida pelo teto e a prova, quando roda, levam o mesmo nome (ver `heavyReserve`). */
+const proofOwner = (projectId: string, taskId: string) => `prova:${projectId}:${taskId}`;
 /** Arquivos que o pedido de revisão põe na linha de comando do diff (o resto vai só como contagem; ver `requestReview`). */
 const REVIEW_FILES_MAX = 60;
 /** Nome de arquivo que cabe entre aspas na linha de comando do revisor: nada que feche a aspa, expanda ou quebre a linha. */
@@ -7238,7 +7240,11 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       .sort((a, b) => Date.parse(a.proofWait!.retry.nextAt) - Date.parse(b.proofWait!.retry.nextAt) || Date.parse(a.proofWait!.since) - Date.parse(b.proofWait!.since));
     for (const t of due) {
       const w = t.proofWait!;
-      if (this.proofRuns.size >= PROOF_RETRIES_MAX) break;
+      // No teto: a prova espera, mas reserva a sua vez na fila da máquina com a hora em que foi pedida (quem chega depois não passa à frente dela).
+      if (this.proofRuns.size >= PROOF_RETRIES_MAX) {
+        await this.holdProofSlot(projectId, t);
+        continue;
+      }
       const key = `review:${projectId}:${t.id}`;
       if (this.inFlight.has(key)) continue;
       this.inFlight.add(key);
@@ -7251,6 +7257,12 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         });
       this.proofRuns.add(run);
     }
+  }
+
+  /** A prova retida pelo teto reserva a vez na fila da máquina (renovada a cada rodada do tick; ver `reserve`): entra com a hora em que foi pedida (`proofWait.since`). */
+  private async holdProofSlot(projectId: string, t: Task): Promise<void> {
+    const info = await this.queueInfo(projectId, t, 'prova');
+    await heavyReserve(proofOwner(projectId, t.id), { since: Date.parse(t.proofWait!.since), info }).catch(() => {});
   }
 
   private async rerunProofs(projectId: string, taskId: string, w: TaskProofWait): Promise<void> {
@@ -9082,7 +9094,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const info = await this.queueInfo(projectId, task, 'prova');
       // A repetição (com `prior`) mantém a vez de quando a prova chegou e espera a vez sem teto (em segundo plano); a primeira, numa chamada que não pode ficar presa, tem teto.
       const { proofs, testRun } = await generateProofs(
-        { projectDir: dir, cwd, changed: task.changedFiles ?? [], baseSha: await proofBaseSha(dir, place, task.codeAt?.base), onWait, ci: await this.deps.githubCi?.(projectId), scope, arrivedAt: prior ? Date.parse(prior.since) : undefined, waitMaxMs: prior ? undefined : PROOF_INLINE_WAIT_MS, info },
+        { projectDir: dir, cwd, changed: task.changedFiles ?? [], baseSha: await proofBaseSha(dir, place, task.codeAt?.base), onWait, ci: await this.deps.githubCi?.(projectId), scope, arrivedAt: prior ? Date.parse(prior.since) : undefined, waitMaxMs: prior ? undefined : PROOF_INLINE_WAIT_MS, info, owner: proofOwner(projectId, task.id) },
         { run },
       );
       return { proofs, tests: testRun };
