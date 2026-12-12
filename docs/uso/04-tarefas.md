@@ -14,7 +14,7 @@ Tarefa é um pedido de trabalho para um funcionário. Cada tarefa tem uma conver
 
 O quadro mostra só **trabalho de código**: um card é uma entrega em arquivos do projeto, e é isso que vai para revisão.
 
-- **O plano é uma fase do card**, não outro card. Com a ficha em **Só planeja**, o plano aparece no próprio cartão, em **Fazendo** (selo **Plano para aprovar**), e você decide no cartão de plano do chat.
+- **O plano é uma fase do card**, não outro card. Com a tarefa pedindo plano primeiro (ver abaixo), o plano aparece no próprio cartão, em **Fazendo** (selo **Plano para aprovar**), e você decide no cartão de plano do chat.
 - **Pergunta e análise vão por conversa.** Para tirar uma dúvida, pedir uma análise ou discutir uma ideia, converse com o funcionário; não crie um card para isso.
 - **O follow-up do revisor também fica na conversa**: aparece como balão na conversa de trabalho da tarefa, não como card (veja **Follow-up de revisão**).
 - Um card que termina o turno **sem editar nenhum arquivo** não vai para revisão: fica marcado **Sem código** (veja **Card sem código**).
@@ -138,7 +138,7 @@ A pausa com prazo continua existindo para o funcionário com a permissão **Pode
 
 ## Plano para aprovar
 
-Se a ficha do funcionário está em **Só planeja**, ao começar a tarefa vai para **Planejando**. No quadro ela aparece em **Fazendo**, com o selo **Plano para aprovar**. Você decide no cartão de plano do chat:
+Se a tarefa pede o plano primeiro (ver **Plano primeiro**, abaixo), ao começar ela vai para **Planejando**. No quadro ela aparece em **Fazendo**, com o selo **Plano para aprovar**. Você decide no cartão de plano do chat:
 
 | Botão | Efeito |
 | --- | --- |
@@ -153,7 +153,6 @@ Quem cria a tarefa pela API manda `"planFirst": true` (ou `false` para dispensar
 - **Pedida por um gestor:** o plano chega na conversa em que ele pediu, com os dois caminhos. Ele decide com `POST /api/projects/<projeto>/tasks/<id>/plan`: `{"decision": "approve"}` (o card segue em **Fazendo**, no mesmo card, com o plano guardado em **Plano aprovado**; `note` opcional acrescenta uma observação) ou `{"decision": "reject", "reason": "<o que ajustar>"}` (o motivo vai ao funcionário, o card volta a **Fazendo** e ele entrega o plano de novo). Só quem pediu e o usuário decidem (403 para os outros; 409 se o card não espera plano).
 - **Pedida por você, ou se o aviso ao gestor não chegou em 30 minutos:** o plano vira um item de **card parado** na caixa de entrada, com o começo do plano, e um bloco **Plano para decidir** no painel da tarefa, com o plano inteiro. Nos dois lugares há dois botões de ícone (o texto aparece ao passar o mouse): o **visto** aprova, com uma observação opcional (**Observação (opcional)**), e o **X** recusa, abrindo o campo **Motivo da recusa**, obrigatório (o botão de enviar só liga com o motivo escrito). Decidido, o item sai da caixa. Se o plano já foi decidido por outro caminho, a tela avisa e relê. A decisão é a mesma rota. Quando quem decide é o gestor que pediu o card ou a IA, o painel mostra o plano e quem decide, sem os botões.
 - Uma mensagem na conversa do card também devolve o funcionário ao trabalho, mas só a aprovação grava o plano. Enquanto espera a decisão, o card (do fim do turno ou pelo cartão de plano de cima) **não prende o funcionário**: os outros cards dele começam. Decidido com o funcionário em outro card, a decisão fica guardada e o card volta para **A fazer**; na vez dele, retoma na mesma conversa (aprovado, segue para **Fazendo**; recusado, volta a **Planejando** para ajustar o plano).
-- Quem só planeja (**Só planeja**) continua pelo cartão de plano do chat, como acima.
 
 ## Selo "Precisa de você" no cartão
 
@@ -208,6 +207,7 @@ Quando a revisão automática para (o item **parada** em **Inbox**), o mesmo ped
 
 - Com **Revisão automática** marcada na tarefa, ao entregar, o revisor escolhido revisa sozinho, com o mesmo veredito. Para todas as tarefas do projeto de uma vez, use o revisor padrão do quadro (abaixo).
 - O Club faz no máximo **3** revisões automáticas por tarefa (o cartão mostra `n/3`). Depois disso, o que sobrar fica com você, anotado no histórico.
+- Levar o cartão de **Revisão** para **A fazer** reabre o trabalho: o responsável recebe na retomada o motivo (se você der um), os 🔴 ainda abertos da última reprovação, o que segurava o cartão e o aviso de que o código da entrega já está na branch do cartão (continuar, não refazer). Se o cartão estava no limite de **3**, as rodadas voltam a **2**: a próxima entrega tem uma revisão automática, e a volta conta como reabertura do limite.
 - Precisa de outro funcionário no projeto. Se quem pediu a tarefa é o revisor, ele recebe só o resultado.
 - Quando um funcionário passa várias tarefas a outros, ele só é avisado das aprovadas quando todas as tarefas que ele pediu fecharem: aí recebe uma única mensagem com a lista. O quadro mostra cada aprovação normalmente.
 - Reprovação, limite de revisões, bloqueio e falha avisam na hora.

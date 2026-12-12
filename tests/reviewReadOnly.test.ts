@@ -60,13 +60,14 @@ describe('revisão no Claude', () => {
     expect((await readProfile(projectPath, p.id))!.sessions.find((s) => s.id === other.sessionId)?.readOnly).toBeUndefined();
   });
 
-  it('em plan a regra é a de sempre (a edição já é bloqueada): a ficha continua dizendo "em plan"', async () => {
+  it('ficha que era "plan" (agora "manual") na revisão: a regra da revisão vale, e a ficha diz "Nesta conversa de revisão"', async () => {
     const svc = service();
     const p = (await svc.hire('proj-id', { ...base, name: 'Rui Plan', autonomy: 'plan' }, true))!.profile;
+    expect(p.autonomy).toBe('manual');
     const review = (await svc.chatSpawn('proj-id', null, p.id, undefined, undefined, true))!;
     const ficha = await fs.readFile(argOf(review.args, '--append-system-prompt-file'), 'utf8');
-    expect(ficha).toContain('Em plan a edição de arquivos fica bloqueada');
-    expect(ficha).not.toContain('Nesta conversa de revisão');
+    expect(ficha).toContain('Nesta conversa de revisão a edição de arquivos fica bloqueada');
+    expect(ficha).not.toContain('Em plan');
   });
 });
 

@@ -1119,7 +1119,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <tbody>
         <tr><td>Orquestrador(a)</td><td>Opus</td><td>High</td><td>Edita sozinho</td></tr>
         <tr><td>Produto (PO)</td><td>Sonnet</td><td>High</td><td>Edita sozinho</td></tr>
-        <tr><td>Arquiteto(a)</td><td>Opus</td><td>High</td><td>Só planeja</td></tr>
+        <tr><td>Arquiteto(a)</td><td>Opus</td><td>High</td><td>Pede tudo</td></tr>
         <tr><td>Back-end</td><td>Sonnet</td><td>Medium</td><td>Edita sozinho</td></tr>
         <tr><td>Dados (DBA)</td><td>Sonnet</td><td>High</td><td>Edita sozinho</td></tr>
         <tr><td>Front-end</td><td>Sonnet</td><td>Medium</td><td>Edita sozinho</td></tr>
@@ -1248,15 +1248,13 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
 
   <article class="blk" id="autonomia">
     <h3>Autonomia</h3>
-    <p>Campo <b class="ui">Autonomia</b>, na aba <b class="ui">Ficha</b>. São cinco opções:</p>
+    <p>Campo <b class="ui">Autonomia</b>, na aba <b class="ui">Ficha</b>. São quatro opções:</p>
     <div class="cards c3">
-      <div class="card"><h4><span class="tag">Só planeja</span></h4><p>Lê e propõe; não altera arquivos nem roda comandos.</p></div>
       <div class="card"><h4><span class="tag">Pede tudo</span></h4><p>Pede aprovação antes de cada edição ou comando. No Codex, não pede: a sandbox fica só leitura.</p></div>
       <div class="card"><h4><span class="tag">Edita sozinho</span></h4><p>Edita arquivos sem perguntar; no Claude, pede antes de rodar comandos. No Codex, roda comandos sem perguntar, dentro da sandbox.</p></div>
       <div class="card"><h4><span class="tag">Autônomo</span></h4><p>O Claude Code decide o que é seguro rodar; o que julga arriscado (deploy em produção, apagar em massa) é recusado e ele pede a você. No Codex, não há classificador: roda na sandbox sem perguntar.</p></div>
       <div class="card"><h4><span class="tag bad">Sem travas</span></h4><p>Não pede nada. Os bloqueios de segredos (<code>.ssh</code>, <code>.env</code>) e os hooks continuam. <b>Só para quem você confia, em projeto com git.</b></p></div>
     </div>
-    <div class="note warn"><svg class="i ico"><use href="#i-alert"/></svg><div><p><b>Só planeja não combina com agent que edita nem com MCP Livre.</b> Em <b>Só planeja</b> o agent herda o modo e não grava (no Codex, ele roda na mesma sandbox, só de leitura): marcar o <code>executor</code>, o <code>executor-rapido</code> ou qualquer agent com Edit, Write, Bash ou PowerShell nas ferramentas (ou escolher um roteiro que os chama) só gasta consumo. Se o mesmo nome existe no projeto e na conta, vale o agent do projeto. E um MCP em <b>Livre</b>, o navegador incluso, não tem trava de escrita: em <b>Só planeja</b> quem segura é o próprio modelo; para garantir, use <b>Só leitura</b>. Com <b>Só planeja</b> e uma dessas marcas, o campo <b class="ui">Autonomia</b> mostra o aviso <b class="ui">Impasse: “Só planeja” não grava</b>, ao contratar e ao editar, no Claude e no Codex. É só um aviso: dá para salvar. Saídas: tirar da ficha o agent marcado, ou usar o <code>pesquisador</code>, que só lê, ou escolher uma autonomia que edite; se o agent vem do <b class="ui">Roteiro</b>, desmarcá-lo não adianta (o roteiro continua chamando, mesmo o que o projeto nem tem): trocar o roteiro ou escolher uma autonomia que edite; pôr o MCP ou o <b class="ui">Acesso do navegador</b> em <b class="ui">Só leitura</b> ou escolher uma autonomia que edite. O navegador vem ligado e <b>Livre</b> por padrão, então ele já entra no aviso; no Codex só conta com <b class="ui">Permitir que o GPT use meu Chrome</b> ligado nas Configurações, e a ficha não tem a lista de agents nem a de MCPs: lá o aviso vale para o roteiro e para o navegador.</p></div></div>
   </article>
 
   <article class="blk" id="memoria">
@@ -1724,7 +1722,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
           </div>
         </figure>
         <ul>
-          <li><b class="ui">Aprovar e executar</b>: executa com a autonomia da ficha. Se a ficha for <b>Só planeja</b>, executa como <b>Edita sozinho</b>.</li>
+          <li><b class="ui">Aprovar e executar</b>: executa com a autonomia da ficha. </li>
           <li><b class="ui">Pedir mudanças</b>: ele continua só planejando. Escreva o que mudar.</li>
           <li><b class="ui">Recusar plano</b>: não executa e tira a tarefa da fila (vai para <b>Aguardar</b>).</li>
         </ul>
@@ -1943,7 +1941,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <h3>Card = código</h3>
     <p>O quadro mostra só <b>trabalho de código</b>: um card é uma entrega em arquivos do projeto, e é isso que vai para revisão.</p>
     <ul>
-      <li><b>O plano é uma fase do card</b>, não outro card. Com a ficha em <b class="ui">Só planeja</b>, o plano aparece no próprio cartão, em <b>Fazendo</b> (selo <b>Plano para aprovar</b>), e você decide no cartão de plano do chat.</li>
+      <li><b>O plano é uma fase do card</b>, não outro card. Com a tarefa pedindo plano primeiro, o plano aparece no próprio cartão, em <b>Fazendo</b> (selo <b>Plano para aprovar</b>), e você decide no cartão de plano do chat.</li>
       <li><b>Pergunta e análise vão por conversa.</b> Para tirar uma dúvida, pedir uma análise ou discutir uma ideia, converse com o funcionário; não crie um card para isso.</li>
       <li><b>O follow-up do revisor também fica na conversa</b>: aparece como balão na conversa de trabalho da tarefa, não como card (<a href="#revisao">veja Entrega e revisão</a>).</li>
       <li>Um card que termina o turno <b>sem editar nenhum arquivo</b> não vai para revisão: fica marcado <b class="ui">Sem código</b> (<a href="#revisao">veja Entrega e revisão</a>).</li>
@@ -2119,9 +2117,9 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
 
   <article class="blk" id="plano">
     <h3>Plano para aprovar</h3>
-    <p>Se a ficha do funcionário está em <b>Só planeja</b>, ao começar a tarefa vai para <b>Planejando</b>. No quadro ela aparece em <b>Fazendo</b>, com o selo <b class="ui">Plano para aprovar</b>. Você decide no cartão de plano do chat:</p>
+    <p>Se a tarefa pede o plano primeiro, ao começar ela vai para <b>Planejando</b>. No quadro ela aparece em <b>Fazendo</b>, com o selo <b class="ui">Plano para aprovar</b>. Você decide no cartão de plano do chat:</p>
     <ol class="flow nonum">
-      <li><b>Ficha em Só planeja</b><p>Você clica em <b class="ui">Começar</b>.</p></li>
+      <li><b>Tarefa que pede plano primeiro</b><p>Você clica em <b class="ui">Começar</b>.</p></li>
       <li><b>Planejando</b><p>Coluna <b>Fazendo</b>, com o selo <b class="ui">Plano para aprovar</b>.</p></li>
       <li><b>Você decide</b><p>No cartão <b>Plano pronto</b> do chat.</p></li>
     </ol>
@@ -2206,6 +2204,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <ul>
       <li>Com <b class="ui">Revisão automática</b> marcada, ao entregar, o revisor escolhido revisa sozinho, com o mesmo veredito.</li>
       <li>O Club faz no máximo <b>3</b> revisões automáticas por tarefa (o cartão mostra <code>n/3</code>). Depois disso, o que sobrar fica com você, anotado no histórico.</li>
+      <li>Levar o cartão de <b>Revisão</b> para <b>A fazer</b> reabre o trabalho: o responsável recebe na retomada o motivo (se você der um), os 🔴 ainda abertos da última reprovação, o que segurava o cartão e o aviso de que o código da entrega já está na branch do cartão (continuar, não refazer). Se o cartão estava no limite de <b>3</b>, as rodadas voltam a <b>2</b>: a próxima entrega tem uma revisão automática, e a volta conta como reabertura do limite.</li>
       <li>Precisa de <b>outro funcionário</b> no projeto. Se quem pediu a tarefa é o revisor, ele recebe só o resultado.</li>
     </ul>
 
@@ -2631,8 +2630,9 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <div>
         <ul>
           <li>Linha <b>Claude</b>: barras <b class="ui">5h</b> e <b class="ui">7d</b>, com a porcentagem e o tempo até reiniciar.</li>
+          <li>Na barra <b class="ui">7d</b>, o fundo da barra tem uma listra que mostra o ritmo: quanto da cota ainda resta por hora até reiniciar. Verde: 0,58% por hora ou mais (sobra). Amarelo: de 0,29% a menos de 0,58% (aperta). Vermelho: abaixo de 0,29% (apertado). Na última hora o texto passa a “restam N% até reiniciar”.</li>
           <li>Passe o mouse para ver “reinicia em {tempo}” (ou “reiniciou”) e “lido {tempo atrás}”. O link abre o uso do Claude numa nova aba.</li>
-          <li>Sinal <b>+</b> no ícone do Claude: a <b class="ui">Otimizar assinatura</b> está ativa, em esforço extra alto; <b>++</b> quando está em esforço máximo (<a href="#travas">ver tabela abaixo</a>).</li>
+          <li>Sinal <b>+</b> ao lado de “Claude Conectado”: a <b class="ui">Otimizar assinatura</b> está ativa, em esforço extra alto; <b>++</b> quando está em esforço máximo (<a href="#travas">ver tabela abaixo</a>).</li>
           <li>Linha <b>Codex</b>: as mesmas barras 5h e 7d. Só aparece com <b class="ui">Usar o Codex (GPT)</b> ligado.</li>
         </ul>
         <p><b>Cores:</b></p>
@@ -2950,8 +2950,8 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <p class="st">Na linha <b>Codex</b>, no topo do quadro (ou nas configurações), conforme o estado:</p>
         <ul class="gests">
           <li><h4><span class="mb p">Instalar o Codex</span></h4><p>Se o CLI não está instalado. Enquanto instala: “Instalando Codex…”.</p></li>
-          <li><h4><span class="mb p">Entrar no Codex</span></h4><p>Se está sem login. O login abre no navegador. A tela espera até <b>3 minutos</b> (“aguardando login…”).</p></li>
-          <li><h4><span class="tag good">Codex conectado</span></h4><p>Conectado: o ícone mostra “Codex conectado” com a versão.</p></li>
+          <li><h4><span class="mb p">Codex desconectado - Entrar</span></h4><p>Botão vermelho, se está sem login. O login abre no navegador. A tela espera até <b>3 minutos</b> (“Codex · aguardando login…”).</p></li>
+          <li><h4><span class="tag good">Codex Conectado</span></h4><p>Conectado: só o texto verde, sem ícone nem botão; a versão fica na dica ao passar o mouse. No celular o texto encurta (“Codex ✓”, “Codex · Entrar”); o completo segue na dica e na leitura de tela.</p></li>
         </ul>
       </li>
       <li>
@@ -2971,11 +2971,11 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
 
   <article class="blk" id="claude">
     <h3>Claude</h3>
-    <p>Na linha <b>Claude</b>, no topo:</p>
+    <p>Na linha <b>Claude</b>, no topo, o status é um elemento só:</p>
     <div class="cards c3">
-      <div class="card"><h4><span class="tag good">CLI logado pela assinatura</span></h4><p>É o estado normal.</p></div>
-      <div class="card"><h4><span class="mb p">Entrar no Claude</span></h4><p>Aparece quando o CLI está <b>deslogado</b>.</p></div>
-      <div class="card"><h4><span class="mb p">Entrar pela assinatura</span></h4><p>Aparece quando o CLI está logado pela <b>API</b>, e não pela assinatura.</p></div>
+      <div class="card"><h4><span class="tag good">Claude Conectado</span></h4><p>Texto verde, sem botão: é o estado normal (CLI logado pela assinatura, dito na dica ao passar o mouse).</p></div>
+      <div class="card"><h4><span class="mb p">Claude desconectado - Entrar</span></h4><p>Botão vermelho, quando o CLI está <b>deslogado</b>. Sem o <code>claude</code> no computador, o texto diz “CLI não encontrado”.</p></div>
+      <div class="card"><h4><span class="mb p">Claude via API - Entrar pela assinatura</span></h4><p>Botão com borda âmbar, quando o CLI está logado pela <b>API</b>, e não pela assinatura.</p></div>
     </div>
   </article>
 
@@ -3049,9 +3049,9 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <tr><td data-label="Sintoma ou mensagem">“o código foi atualizado (…), mas o npm install falhou”</td><td data-label="O que fazer">Rode <code>npm run setup</code> no terminal.</td></tr>
         <tr><td data-label="Sintoma ou mensagem">“consumo: instale o myco-tap”</td><td data-label="O que fazer">Rode <code>npm run mod:install</code>.</td></tr>
         <tr><td data-label="Sintoma ou mensagem">“consumo: abra uma sessão nova no app”</td><td data-label="O que fazer">Abra uma sessão nova no app e mande uma mensagem.</td></tr>
-        <tr><td data-label="Sintoma ou mensagem">“<code>claude</code> não encontrado no PATH” ou <b class="ui">CLI não encontrado</b></td><td data-label="O que fazer">O comando <code>claude</code> precisa estar acessível no terminal do computador.</td></tr>
+        <tr><td data-label="Sintoma ou mensagem">“<code>claude</code> não encontrado no PATH” ou <b class="ui">Claude desconectado - CLI não encontrado</b></td><td data-label="O que fazer">O comando <code>claude</code> precisa estar acessível no terminal do computador.</td></tr>
         <tr><td data-label="Sintoma ou mensagem"><b class="ui">Codex CLI não instalado</b></td><td data-label="O que fazer">Clique em <b class="ui">Instalar o Codex</b>.</td></tr>
-        <tr><td data-label="Sintoma ou mensagem"><b class="ui">Codex sem login</b></td><td data-label="O que fazer">Clique em <b class="ui">Entrar no Codex</b>.</td></tr>
+        <tr><td data-label="Sintoma ou mensagem"><b class="ui">Codex desconectado - Entrar</b> (ou <b class="ui">Codex sem login</b>, na dica)</td><td data-label="O que fazer">Clique no botão.</td></tr>
         <tr><td data-label="Sintoma ou mensagem">“Codex: sem leitura” ou “Não deu para ler os limites do Codex”</td><td data-label="O que fazer">Tente de novo. Se continuar, confira o login do Codex.</td></tr>
         <tr><td data-label="Sintoma ou mensagem">“atualize: {comando}” (Codex)</td><td data-label="O que fazer">Rode o comando mostrado. Há uma versão nova do Codex CLI.</td></tr>
         <tr><td data-label="Sintoma ou mensagem">Linha <code>[cofre] Sem chaveiro do sistema (…)</code> no log do servidor (Linux)</td><td data-label="O que fazer">As senhas (FTP e valores de MCP) ficam no chaveiro do sistema (Secret Service). Sem ele, o Club segue funcionando, mas guarda em arquivo protegido só por permissão (0600, sem cifra). Quem salva pela tela também vê o aviso <b class="ui">Salvo, mas sem cifra</b>, no formulário de FTP e no de MCP, até clicar em <b class="ui">Entendi</b>. Para cifrar: instale o <code>secret-tool</code> (pacote <code>libsecret-tools</code> ou <code>libsecret</code>) e um chaveiro (GNOME Keyring, KWallet ou KeePassXC) e reinicie o Club. As senhas que estavam em arquivo migram sozinhas na subida (o log diz quantas). <code>MYCO_VAULT_KEYRING=off</code> desliga o chaveiro. Só vale na pasta padrão <code>~/.myco</code>; com <code>MYCO_HOME</code> diferente, use <code>MYCO_VAULT_KEYRING=on</code>.</td></tr>
@@ -3136,7 +3136,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <div class="case-body">
         <ol class="steps">
           <li><p class="st">Na ficha do <b class="ui">Back-end</b> (aba <b class="ui">Ficha</b>), marque <b class="ui">Trabalhar numa worktree própria</b> → <b class="ui">Salvar ficha</b>. Sem worktree não aparece <b class="ui">Mesclar</b>.</p></li>
-          <li><p class="st">Para aprovar o plano antes, use <b class="ui">Autonomia</b> <b class="ui">Só planeja</b> na ficha dele. Com ela, a tarefa para em <b class="ui">Fazendo</b> com o selo <b class="ui">Plano para aprovar</b>.</p></li>
+          <li><p class="st">Para aprovar o plano antes, escreva na descrição da tarefa <b>comece pelo plano</b>. Assim, ela para em <b class="ui">Fazendo</b> com o selo <b class="ui">Plano para aprovar</b>.</p></li>
           <li><p class="st">Abra <b class="ui">Tarefas</b> no painel do projeto → <b class="ui">Nova tarefa</b> → <b class="ui">Título</b>, <b class="ui">O que precisa ser feito</b> (com o critério de pronto), <b class="ui">Quem cuida</b>: <b class="ui">Back-end</b> → marque <b class="ui">Revisão automática</b> e <b class="ui">Quem revisa</b>: <b class="ui">Revisor(a) de código</b> → <b class="ui">Criar e começar</b>.</p></li>
           <li><p class="st">No cartão do plano, leia e escolha <b class="ui">Aprovar e executar</b>, <b class="ui">Pedir mudanças</b> ou <b class="ui">Recusar plano</b>.</p></li>
           <li><p class="st">Quando a tarefa for para <b class="ui">Revisão</b>, abra <b class="ui">O que mudou</b> e confira o <b class="ui">Resumo da entrega</b> e o diff. Clique em <b class="ui">Rodar testes</b>.</p></li>
@@ -3249,7 +3249,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
           <li><p class="st">Contrate <b class="ui">DevOps / SRE</b>. Na ficha, aba <b class="ui">Projeto</b>, clique em <b class="ui">+ dar acesso a servidores (SSH e FTP)</b> e marque a conexão. A chave fica no seu computador; a ficha guarda só o nome. Deixe <b class="ui">Permitir comandos de escrita</b> desmarcado.</p></li>
           <li><p class="st"><b class="ui">Tarefas</b> → <b class="ui">Nova tarefa</b> → <b class="ui">O que precisa ser feito</b>: “só diagnosticar, sem mudar nada” → <b class="ui">Quem cuida</b>: <b class="ui">DevOps / SRE</b> → <b class="ui">Criar e começar</b>. Ele lê o servidor pelo MCP <code>myco-ssh</code> (status, logs, containers, serviços, arquivos de log).</p></li>
           <li><p class="st">No Claude, em <b class="ui">Inbox</b>, aprove cada cartão de <b>permissão</b> com <b class="ui">Aprovar</b>. No Codex não aparece cartão: o comando de escrita roda direto, se a caixa estiver marcada. Evite <b class="ui">Sempre neste projeto</b> para comandos no servidor.</p></li>
-          <li><p class="st">Para publicar, o servidor precisa deixar de ser só leitura: na ficha, marque <b class="ui">Permitir comandos de escrita</b> na conexão. A autonomia <b class="ui">Edita sozinho</b>, que o cargo já traz, basta; se você a trocou por <b class="ui">Só planeja</b> ou <b class="ui">Pede tudo</b>, o servidor segue só leitura mesmo com a caixa marcada. No Claude, em <b class="ui">Edita sozinho</b> cada comando de escrita ainda pede o seu ok; no Codex, ele roda sem perguntar, e a caixa marcada é o que vale. Depois abra a tarefa em <b class="ui">Finalizado</b> (ou mesclada) → <b class="ui">Pedir deploy</b> → <b class="ui">Quem faz o deploy</b>: <b class="ui">DevOps / SRE</b>.</p></li>
+          <li><p class="st">Para publicar, o servidor precisa deixar de ser só leitura: na ficha, marque <b class="ui">Permitir comandos de escrita</b> na conexão. A autonomia <b class="ui">Edita sozinho</b>, que o cargo já traz, basta; se você a trocou por <b class="ui">Pede tudo</b>, o servidor segue só leitura mesmo com a caixa marcada. No Claude, em <b class="ui">Edita sozinho</b> cada comando de escrita ainda pede o seu ok; no Codex, ele roda sem perguntar, e a caixa marcada é o que vale. Depois abra a tarefa em <b class="ui">Finalizado</b> (ou mesclada) → <b class="ui">Pedir deploy</b> → <b class="ui">Quem faz o deploy</b>: <b class="ui">DevOps / SRE</b>.</p></li>
           <li><p class="st">Siga o checklist: backup, estado antes e depois, runbook. Confirme os passos que não têm volta.</p></li>
           <li><p class="st">Lembre dos limites: ele não roda comando interativo (editor, <code>top</code>) nem <code>sudo</code> com senha, e no terminal dele não há <code>ssh</code>, <code>scp</code> nem <code>rsync</code>: tudo passa pelo MCP.</p></li>
         </ol>
@@ -3321,15 +3321,15 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <div class="case-body">
         <ol class="steps">
           <li><p class="st"><b class="ui">Configurações</b> → <b class="ui">Geral</b> → <b class="ui">Usar o Codex (GPT)</b>. Se não aparecer, use <b class="ui">Nível de uso</b> <b class="ui">Avançado</b>. O Club instala o Codex se faltar.</p></li>
-          <li><p class="st">Na linha <b class="ui">Codex</b>, se estiver sem login, clique em <b class="ui">Entrar no Codex</b> e espere (até 3 minutos).</p></li>
+          <li><p class="st">Na linha <b class="ui">Codex</b>, se estiver sem login, clique em <b class="ui">Codex desconectado - Entrar</b> e espere (até 3 minutos).</p></li>
           <li><p class="st">Na tarefa com mudanças, na seção <b class="ui">Código, revisão e deploy</b>, clique em <b class="ui">Pedir ao Codex</b>.</p></li>
           <li><p class="st">Espere (“O Codex está revisando… leva alguns minutos”) e leia <b class="ui">O que o Codex achou</b>.</p></li>
           <li><p class="st">Compare com o parecer do <b class="ui">Revisor(a) de código</b> e decida você.</p></li>
         </ol>
         <div class="case-side">
-          <figure class="mock panel" role="img" aria-label="Configurações, grupo Geral: Usar o Codex (GPT) ligado e o botão Entrar no Codex">
+          <figure class="mock panel" role="img" aria-label="Configurações, grupo Geral: Usar o Codex (GPT) ligado e o botão Codex desconectado - Entrar">
             <div class="mock-t"><svg class="i"><use href="#i-gear"/></svg>Geral</div>
-            <div class="mock-b m-row"><span class="mb on">Usar o Codex (GPT)</span><span class="mb p">Entrar no Codex</span></div>
+            <div class="mock-b m-row"><span class="mb on">Usar o Codex (GPT)</span><span class="mb p">Codex desconectado - Entrar</span></div>
           </figure>
           <figure class="mock panel" role="img" aria-label="Seção Código, revisão e deploy da tarefa: botão Pedir ao Codex, aviso de que o Codex está revisando e o resultado em O que o Codex achou">
             <div class="mock-t">Código, revisão e deploy</div>
@@ -3405,7 +3405,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>Ficha enxuta: poucas regras, só as que valem sempre (limite de 50).</span></li>
       <li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>Memória curta (cerca de 60 linhas): guarde decisões, convenções e pendências, não logs.</span></li>
       <li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>Segredos não vão para o chat, para a ficha nem para a memória. Para MCP com chave, use o escopo <b class="ui">Global</b> (segredos no cofre do sistema); <b class="ui">Projeto</b> vai para o git.</span></li>
-      <li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>Autonomia mínima: comece com <b class="ui">Só planeja</b> ou <b class="ui">Edita sozinho</b>. <b class="ui">Sem travas</b> só para quem você confia, em projeto com git.</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>Autonomia mínima: comece com <b class="ui">Pede tudo</b> ou <b class="ui">Edita sozinho</b>. <b class="ui">Sem travas</b> só para quem você confia, em projeto com git.</span></li>
       <li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>Projeto sem git não tem worktree, diff nem <b class="ui">Mesclar</b>: crie o repositório na hora de criar o projeto.</span></li>
       <li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>Confira <b class="ui">O que mudou</b> e rode <b class="ui">Rodar testes</b> antes de <b class="ui">Mesclar em {base}</b>.</span></li>
       <li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>Antes de <b class="ui">Atualizar</b> o Club, deixe a árvore limpa (commit ou <code>git stash</code>).</span></li>
