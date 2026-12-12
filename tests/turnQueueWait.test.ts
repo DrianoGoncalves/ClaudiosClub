@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { clearWaiting, LOCK_FILE, markWaiting, waitingSince } from '../scripts/hooks/heavy-lock.mjs';
+import { LOCK_FILE, waitingSince } from '../scripts/hooks/heavy-lock.mjs';
 import { capReason, capText, TurnBudget } from '../server/chat/turnCap';
 import { removeTemp } from './support/tmp';
 
@@ -84,27 +84,31 @@ describe('a nota do teto diz quanto foi espera de fila', () => {
   });
 });
 
-describe('marca da espera (pasta da trava)', () => {
+describe('espera da vez na fila (espera/ da trava)', () => {
   let root: string;
   beforeAll(async () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'myco-espera-'));
   });
   afterAll(() => removeTemp(root));
 
-  it('a marca diz desde quando; a de hook morto não conta; sair tira a marca', async () => {
-    const dir = path.join(root, 'marca');
-    markWaiting(dir, 'conv-1', { now: 2000, pid: 111 });
-    markWaiting(dir, 'conv-1', { now: 1000, pid: 222 });
+  /** Um registro de espera como o `acquire` do heavy-lock.mjs grava em `espera/`. */
+  const waiter = async (dir: string, name: string, rec: { owner: string | null; since: number; pid: number }) => {
+    await fs.mkdir(path.join(dir, 'espera'), { recursive: true });
+    await fs.writeFile(path.join(dir, 'espera', `${name}.json`), JSON.stringify({ key: name, rank: 2, label: 'tsc', ...rec }));
+  };
+
+  it('diz desde quando a conversa espera; conta a conversa e os subagents dela; o hook morto não conta', async () => {
+    const dir = path.join(root, 'fila');
+    await waiter(dir, 'a', { owner: 'conv-1', since: 2000, pid: 111 });
+    await waiter(dir, 'b', { owner: 'conv-1:agente', since: 1000, pid: 222 });
+    await waiter(dir, 'c', { owner: 'conv-10', since: 500, pid: 333 }); // outra conversa que começa igual: não é a mesma
     expect(waitingSince(dir, 'conv-1', { alive: () => true })).toBe(1000); // a mais antiga entre as vivas
     expect(waitingSince(dir, 'conv-1', { alive: (pid) => pid === 111 })).toBe(2000); // o hook de 222 morreu
-    expect(waitingSince(dir, 'outra', { alive: () => true })).toBeNull();
     expect(waitingSince(dir, 'conv-1', { alive: () => false })).toBeNull();
-    clearWaiting(dir, 'conv-1', { pid: 111 });
-    clearWaiting(dir, 'conv-1', { pid: 222 });
-    expect(waitingSince(dir, 'conv-1', { alive: () => true })).toBeNull();
+    expect(waitingSince(dir, 'sem-espera', { alive: () => true })).toBeNull();
   });
 
-  it('o hook grava a marca enquanto espera a vez e tira ao devolver a negativa', async () => {
+  it('o hook entra na fila com a conversa e sai ao devolver a negativa', async () => {
     const dir = path.join(root, 'hook');
     await fs.mkdir(dir, { recursive: true });
     const now = Date.now();
