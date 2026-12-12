@@ -308,6 +308,27 @@ async function blocker(dir, me, alive, at) {
   return first;
 }
 
+/**
+ * A conversa fechou: tira o que ela deixou na fila da máquina. Só o pedido de terminal (`info.kind === 'terminal'`) com a sessão como dono: a vez que ela segura
+ * e as esperas dela. Devolve o que segurava (`{ pid, since, key }`: o pid é o dono da trava, a árvore dele é que o chamador encerra) ou null. Prova, revisão e
+ * mescla do Club não entram (o dono delas não é uma sessão), nem o terminal sem sessão.
+ */
+export async function dropSession(dir, session) {
+  if (!session) return null;
+  const mine = (owner) => typeof owner === 'string' && (owner === session || owner.startsWith(`${session}:`));
+  const lock = await readLock(path.join(dir, LOCK_FILE));
+  const held = lock?.rec && mine(lock.rec.owner) && lock.rec.info?.kind === 'terminal' ? lock.rec : null;
+  for (const name of await fs.readdir(path.join(dir, WAIT_DIR)).catch(() => [])) {
+    if (!name.endsWith('.json')) continue;
+    const file = path.join(dir, WAIT_DIR, name);
+    const rec = await fs.readFile(file, 'utf8').then((raw) => JSON.parse(raw), () => null);
+    if (rec && mine(rec.owner) && rec.info?.kind === 'terminal') await fs.unlink(file).catch(() => {});
+  }
+  if (!held) return null;
+  await release(dir, held.key);
+  return { pid: held.pid, since: held.since, key: held.key };
+}
+
 /** Solta a trava, só se ainda for a desta chamada (o prazo pode tê-la passado a outra). */
 export async function release(dir, key) {
   const file = path.join(dir, LOCK_FILE);

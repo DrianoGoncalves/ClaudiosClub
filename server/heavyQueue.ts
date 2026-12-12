@@ -1,6 +1,8 @@
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { RANK, acquire, currentHolder, isHeavyCommand, release, reserve, waitingOrder } from '../scripts/hooks/heavy-lock.mjs';
+import { promisify } from 'node:util';
+import { RANK, acquire, currentHolder, dropSession, isHeavyCommand, release, reserve, waitingOrder } from '../scripts/hooks/heavy-lock.mjs';
 import type { HolderInfo } from '../scripts/hooks/heavy-lock.mjs';
 import { mycoHomeOf } from './mycoHome';
 
@@ -52,6 +54,79 @@ export interface HeavyRunOpts {
   info?: HolderInfo;
   /** Quem pede, para a vez de uma prova reservada passar a ela (ver `reserve`). Sem ele, a espera é anônima como antes. */
   owner?: string;
+}
+
+/** Um processo da máquina, do que a árvore precisa: quem é o pai, desde quando existe e a linha de comando (só para ver se é validação pesada; nunca gravada). */
+export interface ProcRow {
+  pid: number;
+  ppid: number;
+  started: number;
+  command: string;
+}
+
+const execFileP = promisify(execFile);
+
+/** Os processos da máquina. Windows: PowerShell (CIM); outros: `ps`. Sem lista, a conversa fecha e a vez é solta, sem matar nada. */
+export async function listProcesses(): Promise<ProcRow[]> {
+  if (process.platform === 'win32') {
+    const script =
+      'Get-CimInstance Win32_Process | Select-Object @{n="pid";e={$_.ProcessId}},@{n="ppid";e={$_.ParentProcessId}},@{n="started";e={[DateTimeOffset]::new($_.CreationDate).ToUnixTimeMilliseconds()}},@{n="command";e={$_.CommandLine}} | ConvertTo-Json -Compress';
+    // O caminho inteiro: sem ele, um PATH enxuto (serviço, teste) não acha o PowerShell.
+    const ps = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const { stdout } = await execFileP(ps, ['-NoProfile', '-NonInteractive', '-Command', script], { maxBuffer: 64 * 1024 * 1024 });
+    const rows = JSON.parse(stdout || '[]');
+    return (Array.isArray(rows) ? rows : [rows]).map((r) => ({ pid: Number(r.pid), ppid: Number(r.ppid), started: Number(r.started), command: String(r.command ?? '') }));
+  }
+  const { stdout } = await execFileP('ps', ['-eo', 'pid=,ppid=,etimes=,args='], { maxBuffer: 64 * 1024 * 1024 });
+  const now = Date.now();
+  return stdout
+    .split('\n')
+    .map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/))
+    .filter((m): m is RegExpMatchArray => !!m)
+    .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), started: now - Number(m[3]) * 1000, command: m[4] ?? '' }));
+}
+
+/**
+ * Os descendentes de `root` (não o próprio `root`) que começaram a partir de `since` e rodam validação pesada (ver `isHeavyCommand`). Só a árvore: o resto da máquina não entra.
+ */
+export function heavyTreeOf(root: number, rows: readonly ProcRow[], since: number): number[] {
+  const kids = new Map<number, ProcRow[]>();
+  for (const r of rows) kids.set(r.ppid, [...(kids.get(r.ppid) ?? []), r]);
+  const out: number[] = [];
+  const seen = new Set<number>([root]);
+  const stack = [root];
+  while (stack.length) {
+    for (const k of kids.get(stack.pop()!) ?? []) {
+      if (seen.has(k.pid)) continue;
+      seen.add(k.pid);
+      stack.push(k.pid);
+      if (k.started >= since - 5_000 && isHeavyCommand(k.command)) out.push(k.pid);
+    }
+  }
+  return out;
+}
+
+/**
+ * A conversa fechou (`ChatManager.closeProcess`): solta a vez que ela deixou na fila da máquina (`dropSession`) e encerra a validação pesada que a árvore dela
+ * ainda roda. Devolve o que matou (vazio: nada rodava, ou sem lista de processos). Prova, revisão e mescla do Club e o terminal sem sessão não são tocados.
+ */
+export async function dropConversation(
+  session: string | null | undefined,
+  o: { dir?: string; list?: () => Promise<ProcRow[]>; kill?: (pid: number) => void } = {},
+): Promise<{ released: boolean; killed: number[] }> {
+  const got = await dropSession(o.dir ?? heavyLockDir(), session);
+  if (!got) return { released: false, killed: [] };
+  const rows = await (o.list ?? listProcesses)().catch(() => [] as ProcRow[]);
+  const killed = heavyTreeOf(got.pid, rows, got.since);
+  const kill = o.kill ?? ((pid: number) => process.kill(pid, 'SIGKILL'));
+  for (const pid of killed) {
+    try {
+      kill(pid);
+    } catch {
+      /* já saiu */
+    }
+  }
+  return { released: true, killed };
 }
 
 /** Reserva a vez de uma prova que espera o teto de repetições (ver `reserve` em heavy-lock.mjs): quem a pediu e desde quando. */

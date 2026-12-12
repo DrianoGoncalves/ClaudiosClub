@@ -163,6 +163,8 @@ export interface ChatManagerOptions {
   projectDirOf?: (projectId: string) => Promise<string | null>;
   /** Nome de exibição do projeto: vai ao ambiente da conversa (MYCO_PROJECT) para a fila de validação da máquina mostrar quem a ocupa. */
   projectNameOf?: (projectId: string) => Promise<string | null>;
+  /** A conversa fechou: solta a vez dela na fila da máquina e encerra a validação pesada da árvore dela (ver `dropConversation`). */
+  heavyRelease?: (sessionId: string) => Promise<unknown>;
   /** Processos abertos, gravados em disco para achar os órfãos depois de um reinício. */
   registry?: ChatRegistry;
   /** Testes trocam (pid vivo? / encerrar processo / nome e hora de criação do processo que tem o pid). */
@@ -1745,6 +1747,8 @@ export class ChatManager {
     try {
       await Promise.race([chat.stopAndWait(), late]);
     } finally {
+      // A conversa fechou: a vez da fila da máquina que ela deixou (e a validação pesada que a árvore dela roda) é solta (ver `dropConversation`).
+      void Promise.resolve(this.opts.heavyRelease?.(chat.sessionId)).catch(() => {});
       clearTimeout(timer);
     }
   }

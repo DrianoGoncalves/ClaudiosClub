@@ -132,7 +132,7 @@ describe('fila de validação: quem pega a vaga livre', () => {
     await acquire({ dir, key: 'segura', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity, label: 'npm test', info: prova });
     const waits: unknown[] = [];
     const pending = withHeavyLock('npm test', async () => 1, { label: 'testes', leaseMs: 60_000, dir, onWait: (w) => waits.push(w) });
-    await sleep(60);
+    for (let i = 0; i < 500 && waits.length === 0; i++) await sleep(10); // o aviso sai quando a espera começa (a máquina pode estar cheia)
     expect(waits[0]).toMatchObject({ holderInfo: prova });
     // Três esperas de projetos diferentes: a lista da máquina tem as três na ordem da fila, sem comando (que leva um segredo), sem pid nem caminho.
     const ctl = new AbortController();

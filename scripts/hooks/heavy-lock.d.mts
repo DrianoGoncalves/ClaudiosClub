@@ -75,6 +75,8 @@ export function currentHolder(dir: string, o?: { now?: number; alive?: (pid: num
 export function acquire(o: AcquireOptions): Promise<AcquireResult>;
 export function release(dir: string, key: string): Promise<void>;
 /** Reserva a vez de uma prova retida pelo teto (ver `RESERVE_MS`): entra na fila com `since` (ms) e some sem renovação. */
+/** A conversa fechou: solta o que ela deixou na fila (pedido de terminal, com a sessão como dono). Devolve o que segurava (o `pid` é o dono da trava), ou null. */
+export function dropSession(dir: string, session: string | null | undefined): Promise<{ pid: number; since: number; key: string } | null>;
 export function reserve(dir: string, o: { owner: string; since: number; info?: HolderInfo; pid: number; now?: number }): Promise<void>;
 export const RESERVE_MS: number;
 /** Quem espera a vez na máquina, na ordem da fila: projeto, card, título, funcionário, tipo e `since` (ISO). Sem comando, caminho nem pid. */
