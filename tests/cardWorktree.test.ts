@@ -14,6 +14,7 @@ import {
   removeCardWorktree,
   rescueRefFor,
 } from '../server/cardWorktree';
+import { runGit, type GitRun } from '../server/staff/worktree';
 import { removeTemp } from './support/tmp';
 
 // A worktree de um card (server/cardWorktree.ts): criação do HEAD do principal, junção de node_modules, remoção sem seguir a junção, resgate do cancelado, fallback e porta. Git de verdade.
@@ -199,6 +200,35 @@ describe('remoção', () => {
     expect(git(dir, 'show', `${rescueRefFor('t-h4')}:meio.txt`)).toBe('sem commit');
   });
 
+  it('cancelado com o resgate que falha (update-ref): NADA é apagado, a pasta e o branch seguem com o trabalho, e a nova tentativa guarda e apaga', async () => {
+    const dir = await repo();
+    const wt = await ensureCardWorktree(dir, 't-h6');
+    await fs.writeFile(path.join(wt.path, 'meio.txt'), 'sem commit\n');
+    const failing: GitRun = (cwd, args, timeout) => (args[0] === 'update-ref' ? Promise.reject(new Error('fatal: não deu para gravar o ref')) : runGit(cwd, args, timeout));
+
+    const r = await removeCardWorktree(dir, 't-h6', { discard: true, git: failing });
+    expect(r).toMatchObject({ removed: false, rescueFailed: true });
+    expect(r.reason).toContain('não deu para gravar o ref');
+    expect(existsSync(wt.path)).toBe(true);
+    expect(git(dir, 'branch', '--list', 'myco-card/t-h6')).toContain('myco-card/t-h6');
+    expect(git(dir, 'show', 'myco-card/t-h6:meio.txt')).toBe('sem commit'); // o `add`/`commit` rodaram: o trabalho já está no branch
+    expect(git(dir, 'for-each-ref', rescueRefFor('t-h6'))).toBe('');
+
+    expect((await removeCardWorktree(dir, 't-h6', { discard: true })).removed).toBe(true);
+    expect(existsSync(wt.path)).toBe(false);
+    expect(git(dir, 'show', `${rescueRefFor('t-h6')}:meio.txt`)).toBe('sem commit');
+  });
+
+  it('cancelado com o `add` que falha: a mudança sem commit não é apagada junto com a pasta', async () => {
+    const dir = await repo();
+    const wt = await ensureCardWorktree(dir, 't-h7');
+    await fs.writeFile(path.join(wt.path, 'meio.txt'), 'sem commit\n');
+    const failing: GitRun = (cwd, args, timeout) => (args[0] === 'add' ? Promise.reject(new Error('fatal: index.lock existe')) : runGit(cwd, args, timeout));
+    const r = await removeCardWorktree(dir, 't-h7', { discard: true, git: failing });
+    expect(r).toMatchObject({ removed: false, rescueFailed: true });
+    expect(await fs.readFile(path.join(wt.path, 'meio.txt'), 'utf8')).toBe('sem commit\n');
+  });
+
   it('refazer a remoção do que já saiu não falha (a limpeza pendente do tick)', async () => {
     const dir = await repo();
     await ensureCardWorktree(dir, 't-h5');
@@ -229,6 +259,18 @@ describe('quando não dá (o card edita no principal, com o motivo)', () => {
     expect(await cardWorktreeAvailable(dir, undefined, async () => MIN_FREE_BYTES * 4)).toEqual({ ok: true });
     // Não conseguir ler o espaço não barra.
     expect(await cardWorktreeAvailable(dir, undefined, async () => null)).toEqual({ ok: true });
+  });
+
+  it('o card NÃO cai no principal quando o projeto usa git e a worktree não pode nascer: pouco disco e git sem resposta saem `blocked`; sem git e sem commit, não', async () => {
+    const dir = await repo();
+    expect(await cardWorktreeAvailable(dir, undefined, async () => MIN_FREE_BYTES - 1)).toMatchObject({ ok: false, blocked: 'disk' });
+    const mute: GitRun = () => Promise.reject(new Error('timeout'));
+    expect(await cardWorktreeAvailable(dir, mute)).toMatchObject({ ok: false, blocked: 'git', reason: 'o git do projeto não respondeu' });
+    const bare = path.join(root, `sem-git-${++n}`);
+    await fs.mkdir(bare, { recursive: true });
+    const noGit = await cardWorktreeAvailable(bare, mute);
+    expect(noGit.ok).toBe(false);
+    expect((noGit as { blocked?: string }).blocked).toBeUndefined();
   });
 });
 

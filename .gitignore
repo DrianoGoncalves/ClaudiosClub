@@ -15,6 +15,8 @@ faces/
 
 # Dados do seu escritório neste projeto (fichas, memórias, tarefas, imagens): não são o app.
 .myco/
+# Pasta de um caminho montado com `undefined` (traz secrets/pairing.key): nunca vai para commit.
+undefined/
 
 # Plano de escopo: fica só na máquina.
 PLANO.md

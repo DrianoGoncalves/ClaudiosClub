@@ -10,7 +10,7 @@ import { heavyLockDir } from '../heavyQueue';
 import { lazyNavegadorCommand } from '../navegadorMcp';
 import { ROOT } from '../root';
 import { memoryMeasure, memoryOver } from '../../scripts/hooks/memory-cap.mjs';
-import { consultDenyRules, consultSystemPrompt, isClaudeRoot, renderFicha, systemPrompt, type CleanBrowserInfo, type CodexChromeInfo, type FichaContext, type GitInfo, type MemoriaInfo, type SshInfo, type TarefaInfo, type TeamMember } from './ficha';
+import { consultDenyRules, consultSystemPrompt, isClaudeRoot, renderFicha, systemPrompt, type CleanBrowserInfo, type CodexChromeInfo, type FichaContext, type GitInfo, type MemoriaInfo, type PersonalSection, type SshInfo, type TarefaInfo, type TeamMember } from './ficha';
 import { FTP_MCP_NAME, GIT_MCP_NAME, GIT_READ_TOOLS, GPT_MCP_NAME, MEMORIA_MCP_NAME, TAREFA_MCP_NAME } from '../../shared/model';
 import { GIT_MCP_BUNDLE, gitBundleExists, gitGrant, gitMcpServer, writeGitPolicy } from './gitMcp';
 import { DEFAULT_SECRETS_DIR } from '../secretVault';
@@ -24,6 +24,7 @@ import { gptMcpServerConfig } from './gptMcp';
 import { buildMcpConfig, codexMcpServers, mcpWriteFileFor, type CodexMcpMotivo } from './mcp';
 import { MCP_LAUNCH_BUNDLE, mcpLaunchBundle } from './mcpLaunch';
 import { ensurePlaybookAgents } from './playbookAgents';
+import { copyGuardHooks } from './hookCopy';
 import { writeCodexAgents } from './codexAgents';
 import { PLAYBOOK_AGENTS } from '../../shared/agentPresets';
 import { buildSkillPlugin } from '../skillLibrary';
@@ -32,6 +33,23 @@ import { hasGuide } from '../projectGuide';
 import { readConsultGuide } from './consultGuide';
 import { ensureMemory, fichaFile, historyDir, memoryFile, profileFile, staffDir, writeAtomic } from './store';
 import { readPersonMemory } from './personalMemory';
+import type { PersonalAccess } from './ficha';
+
+/**
+ * A memória pessoal para o prompt: o texto da pessoa (sem personId, ainda não tem: vazia) e se a conversa pode gravar. Só a conversa
+ * que não é de consulta chama isto (a consulta usa o próprio prompt, sem memória pessoal).
+ */
+async function personalOf(profile: Pick<StaffProfile, 'personId'>, access: PersonalAccess): Promise<PersonalSection> {
+  const text = profile.personId ? (await readPersonMemory(profile.personId)).text : null;
+  return { text, access };
+}
+
+/** Como a conversa grava a pessoal: plan pelo MCP (se ele entrou); fora do plan, pela API com o token; na revisão ou sem o Club, só leitura. */
+function personalAccessOf(readOnly: boolean, mcp: boolean, mycoUrl: string | undefined): PersonalAccess {
+  if (readOnly) return 'read';
+  if (mcp) return 'mcp';
+  return mycoUrl ? 'api' : 'read';
+}
 import type { Worktree } from './worktree';
 
 export interface LaunchContext {
@@ -42,6 +60,8 @@ export interface LaunchContext {
   projectPath: string;
   managerNames: string[];
   mycoUrl: string;
+  /** O Club pelo loopback 127.0.0.1, para os MCP que rodam fora da sandbox (o do Codex também). No Codex, `mycoUrl` é o da sandbox (127.0.0.2): o MCP não o alcança como API. */
+  loopbackUrl?: string;
   /** Onde ficam os arquivos de lançamento (fora do projeto: a config de MCP pode ter segredos). */
   runDir: string;
   claudeConfigFile: string;
@@ -115,6 +135,16 @@ export function sessionCwd(profile: StaffProfile, ctx: Pick<LaunchContext, 'proj
   return ctx.worktree?.path ?? ctx.projectPath;
 }
 
+/** Das pastas pedidas, só as que são worktree do projeto (`<projeto>/.claude/worktrees/<pasta>`): a revisão nunca ganha leitura de um caminho qualquer por um registro adulterado. */
+export function readableWorktrees(projectPath: string, dirs: readonly string[]): string[] {
+  const root = path.join(path.resolve(projectPath), '.claude', 'worktrees') + path.sep;
+  const own = (d: string) => {
+    const full = path.resolve(d);
+    return full.startsWith(root) && full.length > root.length && !path.relative(root, full).includes(path.sep);
+  };
+  return [...new Set(dirs.filter((d) => typeof d === 'string' && own(d)).map((d) => path.resolve(d)))];
+}
+
 export interface PreparedRun {
   systemPromptFile: string;
   mcpConfigPath: string | null;
@@ -146,7 +176,7 @@ export interface PreparedRun {
  * hooks do Claudio’s Club e os agents do roteiro, para a conversa no Claudio’s Club. Rodando fora
  * da pasta do projeto (worktree), a pasta das fichas entra em `--add-dir`.
  */
-export async function prepareRun(profile: StaffProfile, ctx: LaunchContext, sessionId: string, cwd: string, readOnly = false): Promise<PreparedRun> {
+export async function prepareRun(profile: StaffProfile, ctx: LaunchContext, sessionId: string, cwd: string, readOnly = false, readDirs: string[] = []): Promise<PreparedRun> {
   const away = path.resolve(cwd) !== path.resolve(ctx.projectPath);
   const dir = path.join(ctx.runDir, sessionId);
   // MCP de SSH: o mesmo do Codex (ver sshLaunchOf). O terminal não tem ssh (o hook remote-guard barra), então o acesso é só por ele.
@@ -164,8 +194,8 @@ export async function prepareRun(profile: StaffProfile, ctx: LaunchContext, sess
   const fichaCtx = await writeFicha(profile, await withCwdSkills(ctx, cwd, away), away, { ssh: ssh.info, cleanBrowser: clean.info, memoria: memoria.info, git: git.info, tarefa: tarefa.info });
   const systemPromptFile = path.join(dir, 'system.md');
   // Memória pessoal: só no system.md desta execução (fora do .md da ficha, que vai para o git do projeto).
-  const personal = profile.personId ? await readPersonMemory(profile.personId) : null;
-  await writeAtomic(systemPromptFile, systemPrompt(profile, fichaCtx, renderFicha(profile, fichaCtx), personal?.text ?? null));
+  const personal = await personalOf(profile, personalAccessOf(readOnly, memoria.server !== null, ctx.mycoUrl));
+  await writeAtomic(systemPromptFile, systemPrompt(profile, fichaCtx, renderFicha(profile, fichaCtx), personal));
   // FTP: as conexões da ficha que existem e têm senha (ctx.servers já vem filtrado assim).
   const ftpServers = ftpServersOf(profile, ctx.servers);
   let mcpConfigPath: string | null = null;
@@ -206,7 +236,7 @@ export async function prepareRun(profile: StaffProfile, ctx: LaunchContext, sess
   // Hooks do Claudio’s Club na pasta da conversa (cópia): o agente não edita o hook que guarda a regra (Edit e Write negados em run/**).
   const hooksDir = path.join(dir, 'hooks');
   await mkdir(hooksDir, { recursive: true });
-  for (const file of GUARD_HOOK_FILES) await copyFile(path.join(HOOKS_DIR, file), path.join(hooksDir, file));
+  await copyGuardHooks(HOOKS_DIR, hooksDir, GUARD_HOOK_FILES, (message) => console.warn(`[staff] ${profile.name}: ${message}`));
   // Política de escrita dos MCPs da ficha: o hook mcp-write-guard lê este arquivo. Sem política, nem arquivo nem hook.
   const mcpWriteFilePath = path.join(dir, 'mcp-write.json');
   const mcpWrite = await mcpWriteFileFor(ctx.projectPath, profile, ctx.claudeConfigFile);
@@ -243,7 +273,8 @@ export async function prepareRun(profile: StaffProfile, ctx: LaunchContext, sess
     mcpConfigPath,
     // Sem lista de MCPs na ficha (todos), o de FTP e o do GPT só se somam aos do projeto e do usuário.
     strictMcp: profile.mcps !== null,
-    addDirs: away ? [staffDir(ctx.projectPath)] : [],
+    // `readDirs`: a worktree do código que o revisor vai ler (só na conversa de revisão). `--add-dir` só ensina a LER a pasta: a revisão segue sem Edit, Write, MultiEdit e NotebookEdit (REVIEW_DENIED, vale em toda pasta).
+    addDirs: [...(away ? [staffDir(ctx.projectPath)] : []), ...(readOnly ? readableWorktrees(ctx.projectPath, readDirs) : [])],
     settingsFile,
     agentsFile,
     keyFiles: ctx.serverKeys ?? [],
@@ -482,15 +513,19 @@ export function sshServersOf(profile: Pick<StaffProfile, 'servers'>, servers: Se
  * (undefined: não é plan). O MCP só leva o projeto e a ficha dona; o que ele grava está limitado em memoriaMcp.ts.
  */
 export function memoriaLaunchOf(
-  profile: Pick<StaffProfile, 'id' | 'autonomy' | 'mcpAccess'>,
-  ctx: Pick<LaunchContext, 'projectPath'>,
+  profile: Pick<StaffProfile, 'id' | 'autonomy' | 'mcpAccess' | 'projectId'>,
+  ctx: Pick<LaunchContext, 'projectPath'> & Partial<Pick<LaunchContext, 'mycoUrl' | 'loopbackUrl'>>,
   readOnly = false,
 ): { info?: MemoriaInfo; server: { command: string; args: string[] } | null } {
   // A conversa de revisão (`readOnly`) também não edita arquivo: a memória dela segue o mesmo caminho do plan, mesmo com a ficha em outra autonomia.
   if (profile.autonomy !== 'plan' && !readOnly) return { server: null };
   const review = readOnly && profile.autonomy !== 'plan';
   if (!codexMcpAccess(profile.mcpAccess, MEMORIA_MCP_NAME, [], null).attached) return { info: { mcp: false, ...(review && { review }) }, server: null };
-  return { info: { mcp: true, ...(review && { review }) }, server: memoriaMcpServer({ projectPath: ctx.projectPath, staffId: profile.id }) };
+  // A memória pessoal entra junto (ver memoriaMcp.ts): o MCP sai da sandbox, então usa o loopback do Club (127.0.0.1), não o da sandbox do Codex;
+  // na revisão, só leitura.
+  const api = ctx.loopbackUrl ?? ctx.mycoUrl;
+  const pessoal = api ? { api, projectId: profile.projectId, readOnly } : undefined;
+  return { info: { mcp: true, ...(review && { review }) }, server: memoriaMcpServer({ projectPath: ctx.projectPath, staffId: profile.id, pessoal }) };
 }
 
 /**
@@ -626,7 +661,8 @@ export async function prepareCodexRun(profile: StaffProfile, ctx: LaunchContext,
   if (ssh.server) sshMcp = { ...ssh.server, cwd: ROOT, ...(ssh.enabledTools ? { enabledTools: ssh.enabledTools } : {}) };
   // Memória da própria ficha: em plan (e na revisão) a sandbox é de só leitura e não aceita exceção por caminho, então o MCP (fora dela) é a porta de escrita.
   const memoria = memoriaLaunchOf(profile, ctx, readOnly);
-  const memoriaMcp: CodexMcpServer | null = memoria.server ? { ...memoria.server, cwd: ROOT } : null;
+  // O token da conversa chega ao MCP pelo nome da variável (MYCO_TOKEN herdada do Codex), nunca pelo valor na configuração.
+  const memoriaMcp: CodexMcpServer | null = memoria.server ? { ...memoria.server, cwd: ROOT, envVars: ['MYCO_TOKEN'] } : null;
   // Git: na sandbox o `.git` é só leitura e não há rede, então commit, push e PR vão por este MCP, fora dela (ver gitLaunchOf). A cópia do pacote e a política ficam em run/<sessão>.
   const git = await gitLaunchOf(profile, ctx, cwd, path.join(ctx.runDir, sessionId), readOnly);
   const gitMcp: CodexMcpServer | null = git.server ? { ...git.server, cwd: ROOT, ...(git.enabledTools ? { enabledTools: git.enabledTools } : {}) } : null;
@@ -687,7 +723,7 @@ export async function prepareCodexRun(profile: StaffProfile, ctx: LaunchContext,
   // projeto, que o agente pode editar. Se não deu para copiar, a conversa roda sem a fila, sem o bloqueio e sem a flag de confiança (nunca flag sem o hook).
   const hooksDir = path.join(ctx.runDir, sessionId, 'hooks');
   const heavyGuard = await mkdir(hooksDir, { recursive: true })
-    .then(() => Promise.all([...HEAVY_HOOK_FILES, ...GIT_HOOK_FILES].map((f) => copyFile(path.join(HOOKS_DIR, f), path.join(hooksDir, f)))))
+    .then(() => copyGuardHooks(HOOKS_DIR, hooksDir, [...HEAVY_HOOK_FILES, ...GIT_HOOK_FILES], (message) => console.warn(`[staff] ${profile.name}: ${message}`)))
     .then((): CodexHeavyGuard => ({
       hook: path.join(hooksDir, 'heavy-guard.mjs'),
       lockDir: heavyLockDir(),
@@ -699,7 +735,7 @@ export async function prepareCodexRun(profile: StaffProfile, ctx: LaunchContext,
       return null;
     });
   return {
-    instructions: systemPrompt(profile, fichaCtx, renderFicha(profile, fichaCtx)),
+    instructions: systemPrompt(profile, fichaCtx, renderFicha(profile, fichaCtx), await personalOf(profile, personalAccessOf(readOnly, memoria.server !== null, ctx.mycoUrl))),
     writableRoots: away ? [staffDir(ctx.projectPath)] : [],
     readOnlyPaths: [
       profileFile(ctx.projectPath, profile.id),
@@ -736,8 +772,11 @@ export function ftpServersOf(profile: Pick<StaffProfile, 'servers'>, servers: Se
 const HOOKS_DIR = path.join(ROOT, 'scripts', 'hooks');
 const DELIVERY_HOOK = path.join(HOOKS_DIR, 'delivery-check.mjs');
 const STYLE_HOOK = path.join(HOOKS_DIR, 'style-reminder.mjs');
-/** Os hooks de guarda que a conversa leva na própria pasta (cópia, ver prepareRun): o agente não edita o que os aplica. */
-const GUARD_HOOK_FILES = ['club-guard.mjs', 'mcp-write-guard.mjs', 'remote-guard.mjs', 'memory-guard.mjs', 'memory-cap.mjs', 'heavy-guard.mjs', 'heavy-lock.mjs', 'git-guard.mjs', 'git-guard-lib.mjs', 'club-origins.mjs'] as const;
+/**
+ * Os hooks de guarda que a conversa leva na própria pasta (cópia, ver prepareRun): o agente não edita o que os aplica. São as entradas:
+ * os arquivos que cada um importa entram junto na cópia (copyGuardHooks), então a lista não precisa listar o fechamento inteiro.
+ */
+export const GUARD_HOOK_FILES = ['club-guard.mjs', 'mcp-write-guard.mjs', 'remote-guard.mjs', 'memory-guard.mjs', 'heavy-guard.mjs', 'git-guard.mjs'] as const;
 /** O hook da fila de validação pesada e a lib dele (o heavy-guard importa o heavy-lock da mesma pasta). Vão para a pasta do Claude e a do Codex. */
 const HEAVY_HOOK_FILES = ['heavy-guard.mjs', 'heavy-lock.mjs'] as const;
 /** O hook do git destrutivo e a regra dele (o git-guard importa o git-guard-lib da mesma pasta). Também vão para os dois motores. */

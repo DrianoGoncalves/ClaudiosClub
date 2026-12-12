@@ -425,23 +425,52 @@ describe('turno que terminou em erro: conversa perdida pelo erro', () => {
     expect(t.history.map((h) => h.note).find((n) => n && LOST_NOTE.test(n))).toContain('o motor não achou a sessão');
   });
 
-  it('"erro sem detalhe" uma vez: vai para Aguardar como hoje; a segunda vez na mesma conversa em menos de 5 min abre a conversa nova', async () => {
-    const stop = { current: blind() };
-    const c = await club('sem-detalhe', [{ id: 't' }], { stop });
-    await c.svc.onTurnDone('sess-1');
-    expect(c.sent).toHaveLength(0);
-    expect(await c.task()).toMatchObject({ status: 'waiting', sessionId: 'sess-1', engineStop: { error: 'sem detalhe' } });
-    // O dono manda mensagem, o card volta a "fazendo" e a conversa termina de novo com o mesmo erro.
-    await c.patch('t', { status: 'doing', engineStop: undefined, waitReason: null });
-    await c.svc.onTurnDone('sess-1');
-    expect(c.sent).toHaveLength(1);
-    expect(String(c.sent[0]![2])).toContain('se perdeu');
-    const t = await c.task();
-    expect(t).toMatchObject({ status: 'doing', sessionId: 'sess-novo-1' });
-    expect(t.history.map((h) => h.note).find((n) => n && LOST_NOTE.test(n))).toContain('o erro sem detalhe se repetiu na mesma conversa');
-  });
+  for (const engine of ['claude', 'codex'] as const) {
+    it(`${LABEL[engine]}: "erro sem detalhe" com o histórico sumido: a conversa nova abre já no 1º erro, o card segue em "fazendo" e a nota diz que o histórico não foi encontrado`, async () => {
+      const stop = { current: blind(engine) };
+      const c = await club(`sem-hist-${engine}`, [{ id: 't' }], { stop, engine, lost: new Set(['sess-1']) });
+      await c.svc.onTurnDone('sess-1');
+      expect(c.sent).toHaveLength(1);
+      expect(String(c.sent[0]![2])).toContain('perdeu o histórico no motor');
+      // O mesmo erro chegando de novo (aviso repetido) não abre outra conversa.
+      await c.svc.onTurnDone('sess-1');
+      expect(c.sent).toHaveLength(1);
+      const t = await c.task();
+      expect(t).toMatchObject({ status: 'doing', sessionId: 'sess-novo-1' });
+      expect(t.engineStop).toBeUndefined();
+      expect(t.history.map((h) => h.note).find((n) => n && LOST_NOTE.test(n))).toContain('histórico não encontrado no motor');
+    });
 
-  it('a conversa nova que também erra sem detalhe não abre outra em laço: vai para Aguardar', async () => {
+    it(`${LABEL[engine]}: "erro sem detalhe" com histórico: o 1º vai para Aguardar como antes; o 2º, com o card em Aguardar por esse erro, abre a conversa nova e não para de novo`, async () => {
+      const stop = { current: blind(engine) };
+      const c = await club(`sem-detalhe-${engine}`, [{ id: 't' }], { stop, engine });
+      await c.svc.onTurnDone('sess-1');
+      expect(c.sent).toHaveLength(0);
+      expect(await c.task()).toMatchObject({ status: 'waiting', sessionId: 'sess-1', engineStop: { error: 'sem detalhe' } });
+      // A conversa termina de novo com outro erro (turno novo, outro objeto de erro), sem o card voltar a "fazendo" à mão.
+      stop.current = blind(engine);
+      await c.svc.onTurnDone('sess-1');
+      expect(c.sent).toHaveLength(1);
+      expect(String(c.sent[0]![2])).toContain('se perdeu');
+      const t = await c.task();
+      expect(t).toMatchObject({ status: 'doing', sessionId: 'sess-novo-1' });
+      expect(t.engineStop).toBeUndefined();
+      expect(t.history.map((h) => h.note).find((n) => n && LOST_NOTE.test(n))).toContain('o erro sem detalhe se repetiu na mesma conversa');
+    });
+  }
+
+  for (const engine of ['claude', 'codex'] as const) {
+    it(`${LABEL[engine]}: aviso repetido do mesmo erro "sem detalhe" (sem turno novo) com histórico: não troca a conversa, o card segue em Aguardar`, async () => {
+      const stop = { current: blind(engine) };
+      const c = await club(`aviso-repetido-${engine}`, [{ id: 't' }], { stop, engine });
+      await c.svc.onTurnDone('sess-1');
+      await c.svc.onTurnDone('sess-1');
+      expect(c.sent).toHaveLength(0);
+      expect(await c.task()).toMatchObject({ status: 'waiting', sessionId: 'sess-1', engineStop: { error: 'sem detalhe' } });
+    });
+  }
+
+  it('a conversa nova que também erra sem detalhe não abre outra em laço: vai para Aguardar, com a nota', async () => {
     const stop = { current: { ...blind(), error: 'No conversation found with session ID: x' } };
     const c = await club('laco', [{ id: 't' }], { stop });
     await c.svc.onTurnDone('sess-1');
@@ -449,9 +478,23 @@ describe('turno que terminou em erro: conversa perdida pelo erro', () => {
     stop.current = blind();
     await c.svc.onTurnDone('sess-novo-1');
     await c.patch('t', { status: 'doing', engineStop: undefined, waitReason: null });
+    stop.current = blind();
     await c.svc.onTurnDone('sess-novo-1');
     expect(c.sent).toHaveLength(1);
-    expect((await c.task()).sessionId).toBe('sess-novo-1');
+    const t = await c.task();
+    expect(t).toMatchObject({ status: 'waiting', sessionId: 'sess-novo-1' });
+    expect(t.history.map((h) => h.note).some((n) => n?.includes('sem outra troca, segue em Aguardar'))).toBe(true);
+  });
+
+  it('histórico sumido e a conversa nova também erra: não abre outra; o card vai a Aguardar com a nota', async () => {
+    const stop = { current: blind() };
+    const c = await club('laco-sumido', [{ id: 't' }], { stop, lost: new Set(['sess-1']) });
+    await c.svc.onTurnDone('sess-1');
+    expect(c.sent).toHaveLength(1);
+    stop.current = blind();
+    await c.svc.onTurnDone('sess-novo-1');
+    expect(c.sent).toHaveLength(1);
+    expect(await c.task()).toMatchObject({ status: 'waiting', sessionId: 'sess-novo-1', engineStop: { error: 'sem detalhe' } });
   });
 
   it('erro de login e erro comum (não é sem detalhe nem sessão inexistente): vai para Aguardar, sem conversa nova', async () => {

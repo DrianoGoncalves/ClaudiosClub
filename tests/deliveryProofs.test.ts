@@ -133,13 +133,39 @@ describe('descoberta: o que rodar em cada projeto', () => {
     }
   });
 
-  it('mais testes diretos que o teto, com CI do GitHub no projeto: "indisponível", ficam para o CI (nada roda)', async () => {
+  it('modo CI: o tsc do projeto inteiro não roda na entrega (fica para o CI do lote), mesmo numa worktree sem o workflow (o modo vem do checkout principal); com comando próprio no proofs.json, roda', async () => {
+    const dir = path.join(root, 'tipos-ci');
+    await write(dir, 'package.json', JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { typecheck: 'tsc --noEmit', test: 'vitest run' } }));
+    expect(await typecheckPlan(dir, ['src/a.ts'], {}, true)).toEqual({ kind: 'na', reason: 'o tsc do projeto inteiro fica para o CI do GitHub (uma vez por lote, depois da mescla)' });
+    expect(await typecheckPlan(dir, ['src/a.ts'], {})).toEqual({ kind: 'run', command: 'npm run typecheck' }); // fora do modo CI: roda
+    expect(await typecheckPlan(dir, ['src/a.ts'], { typecheck: 'npx tsc -p leve.json' }, true)).toEqual({ kind: 'run', command: 'npx tsc -p leve.json' });
+  });
+
+  it('modo CI com workflows: tema vazio (nenhum teste direto, só sobraria o `related`) fica para o CI, "indisponível"; fora do modo CI, o `related` de sempre', async () => {
+    const dir = path.join(root, 'tema-vazio-ci');
+    await write(dir, 'package.json', JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { test: 'vitest run' } }));
+    await write(dir, '.github/workflows/ci.yml', 'on: push\n');
+    await write(dir, 'src/sozinho.ts', 'export {};\n');
+    expect((await testsPlan(dir, ['src/sozinho.ts'], {}, true)).plan).toEqual({ kind: 'unavailable', reason: 'nenhum teste direto do tema do card: a suíte inteira fica para o CI do GitHub' });
+    expect((await testsPlan(dir, ['src/sozinho.ts'], {})).plan).toEqual({ kind: 'run', command: 'npx vitest related src/sozinho.ts --run --passWithNoTests --maxWorkers=2' });
+    // Com teste direto (o tema), roda na máquina mesmo no modo CI.
+    await write(dir, 'tests/sozinho.test.ts', "import '../src/sozinho';\n");
+    expect((await testsPlan(dir, ['src/sozinho.ts'], {}, true)).plan).toEqual({ kind: 'run', command: 'npx vitest run tests/sozinho.test.ts --passWithNoTests --maxWorkers=2' });
+    // Mudança de configuração (a suíte inteira cobriria): fica para o CI, mesmo numa worktree sem o workflow.
+    const wt = path.join(root, 'tema-vazio-ci-wt');
+    await write(wt, 'package.json', JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { test: 'vitest run' } }));
+    await write(wt, 'vitest.config.ts', 'export default {};\n');
+    expect((await testsPlan(wt, ['vitest.config.ts'], {}, true)).plan).toMatchObject({ kind: 'unavailable', reason: expect.stringContaining('fica para o CI do GitHub') });
+  });
+
+  it('mais testes diretos que o teto, no modo CI e com workflows: "indisponível", ficam para o CI (nada roda); fora do modo CI, roda local', async () => {
     const dir = path.join(root, 'testes-ci');
     await write(dir, 'package.json', JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { test: 'vitest run' } }));
     await write(dir, '.github/workflows/ci.yml', 'on: push\n');
     await write(dir, 'src/a.ts', 'export {};\n');
     for (let i = 0; i < DIRECT_TESTS_MAX + 1; i++) await write(dir, `tests/t${i}.test.ts`, "import '../src/a';\n");
-    expect((await testsPlan(dir, ['src/a.ts'], {})).plan).toEqual({ kind: 'unavailable', reason: `${DIRECT_TESTS_MAX + 1} testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: ficam para o CI do GitHub` });
+    expect((await testsPlan(dir, ['src/a.ts'], {}, true)).plan).toEqual({ kind: 'unavailable', reason: `${DIRECT_TESTS_MAX + 1} testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: ficam para o CI do GitHub` });
+    expect((await testsPlan(dir, ['src/a.ts'], {})).plan).toMatchObject({ kind: 'run' });
   });
 
   it('o `test` do projeto que não é o vitest nem o jest simples (flag, `&&`) não vira "relacionados": "não se aplica" com o comando dito', async () => {
