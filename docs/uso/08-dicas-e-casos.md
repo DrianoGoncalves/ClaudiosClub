@@ -125,7 +125,7 @@ Fontes: as páginas 01 a 07 desta pasta e `shared/roles.ts` (nomes dos cargos). 
 **Quem contratar:** nenhum. O Codex revisa o diff de uma tarefa; ele não revisa uma ideia sem código.
 
 1. **Configurações** → **Geral** → **Usar o Codex (GPT)**. Se não aparecer, use **Nível de uso** **Avançado**. O Club instala o Codex se faltar.
-2. Na linha **Codex**, se estiver sem login, clique em **Entrar no Codex** e espere (até 3 minutos).
+2. Na linha **Codex**, se estiver sem login, clique em **Codex desconectado - Entrar** e espere (até 3 minutos).
 3. Na tarefa com mudanças, na seção **Código, revisão e deploy**, clique em **Pedir ao Codex**.
 4. Espere ("O Codex está revisando… leva alguns minutos") e leia **O que o Codex achou**.
 5. Compare com o parecer do **Revisor(a) de código** e decida você.

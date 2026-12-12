@@ -2630,7 +2630,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <ul>
           <li>Linha <b>Claude</b>: barras <b class="ui">5h</b> e <b class="ui">7d</b>, com a porcentagem e o tempo até reiniciar.</li>
           <li>Passe o mouse para ver “reinicia em {tempo}” (ou “reiniciou”) e “lido {tempo atrás}”. O link abre o uso do Claude numa nova aba.</li>
-          <li>Sinal <b>+</b> no ícone do Claude: a <b class="ui">Otimizar assinatura</b> está ativa, em esforço extra alto; <b>++</b> quando está em esforço máximo (<a href="#travas">ver tabela abaixo</a>).</li>
+          <li>Sinal <b>+</b> ao lado de “Claude Conectado”: a <b class="ui">Otimizar assinatura</b> está ativa, em esforço extra alto; <b>++</b> quando está em esforço máximo (<a href="#travas">ver tabela abaixo</a>).</li>
           <li>Linha <b>Codex</b>: as mesmas barras 5h e 7d. Só aparece com <b class="ui">Usar o Codex (GPT)</b> ligado.</li>
         </ul>
         <p><b>Cores:</b></p>
@@ -2948,8 +2948,8 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <p class="st">Na linha <b>Codex</b>, no topo do quadro (ou nas configurações), conforme o estado:</p>
         <ul class="gests">
           <li><h4><span class="mb p">Instalar o Codex</span></h4><p>Se o CLI não está instalado. Enquanto instala: “Instalando Codex…”.</p></li>
-          <li><h4><span class="mb p">Entrar no Codex</span></h4><p>Se está sem login. O login abre no navegador. A tela espera até <b>3 minutos</b> (“aguardando login…”).</p></li>
-          <li><h4><span class="tag good">Codex conectado</span></h4><p>Conectado: o ícone mostra “Codex conectado” com a versão.</p></li>
+          <li><h4><span class="mb p">Codex desconectado - Entrar</span></h4><p>Botão vermelho, se está sem login. O login abre no navegador. A tela espera até <b>3 minutos</b> (“Codex · aguardando login…”).</p></li>
+          <li><h4><span class="tag good">Codex Conectado</span></h4><p>Conectado: só o texto verde, sem ícone nem botão; a versão fica na dica ao passar o mouse. No celular o texto encurta (“Codex ✓”, “Codex · Entrar”); o completo segue na dica e na leitura de tela.</p></li>
         </ul>
       </li>
       <li>
@@ -2969,11 +2969,11 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
 
   <article class="blk" id="claude">
     <h3>Claude</h3>
-    <p>Na linha <b>Claude</b>, no topo:</p>
+    <p>Na linha <b>Claude</b>, no topo, o status é um elemento só:</p>
     <div class="cards c3">
-      <div class="card"><h4><span class="tag good">CLI logado pela assinatura</span></h4><p>É o estado normal.</p></div>
-      <div class="card"><h4><span class="mb p">Entrar no Claude</span></h4><p>Aparece quando o CLI está <b>deslogado</b>.</p></div>
-      <div class="card"><h4><span class="mb p">Entrar pela assinatura</span></h4><p>Aparece quando o CLI está logado pela <b>API</b>, e não pela assinatura.</p></div>
+      <div class="card"><h4><span class="tag good">Claude Conectado</span></h4><p>Texto verde, sem botão: é o estado normal (CLI logado pela assinatura, dito na dica ao passar o mouse).</p></div>
+      <div class="card"><h4><span class="mb p">Claude desconectado - Entrar</span></h4><p>Botão vermelho, quando o CLI está <b>deslogado</b>. Sem o <code>claude</code> no computador, o texto diz “CLI não encontrado”.</p></div>
+      <div class="card"><h4><span class="mb p">Claude via API - Entrar pela assinatura</span></h4><p>Botão com borda âmbar, quando o CLI está logado pela <b>API</b>, e não pela assinatura.</p></div>
     </div>
   </article>
 
@@ -3047,9 +3047,9 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <tr><td data-label="Sintoma ou mensagem">“o código foi atualizado (…), mas o npm install falhou”</td><td data-label="O que fazer">Rode <code>npm run setup</code> no terminal.</td></tr>
         <tr><td data-label="Sintoma ou mensagem">“consumo: instale o myco-tap”</td><td data-label="O que fazer">Rode <code>npm run mod:install</code>.</td></tr>
         <tr><td data-label="Sintoma ou mensagem">“consumo: abra uma sessão nova no app”</td><td data-label="O que fazer">Abra uma sessão nova no app e mande uma mensagem.</td></tr>
-        <tr><td data-label="Sintoma ou mensagem">“<code>claude</code> não encontrado no PATH” ou <b class="ui">CLI não encontrado</b></td><td data-label="O que fazer">O comando <code>claude</code> precisa estar acessível no terminal do computador.</td></tr>
+        <tr><td data-label="Sintoma ou mensagem">“<code>claude</code> não encontrado no PATH” ou <b class="ui">Claude desconectado - CLI não encontrado</b></td><td data-label="O que fazer">O comando <code>claude</code> precisa estar acessível no terminal do computador.</td></tr>
         <tr><td data-label="Sintoma ou mensagem"><b class="ui">Codex CLI não instalado</b></td><td data-label="O que fazer">Clique em <b class="ui">Instalar o Codex</b>.</td></tr>
-        <tr><td data-label="Sintoma ou mensagem"><b class="ui">Codex sem login</b></td><td data-label="O que fazer">Clique em <b class="ui">Entrar no Codex</b>.</td></tr>
+        <tr><td data-label="Sintoma ou mensagem"><b class="ui">Codex desconectado - Entrar</b> (ou <b class="ui">Codex sem login</b>, na dica)</td><td data-label="O que fazer">Clique no botão.</td></tr>
         <tr><td data-label="Sintoma ou mensagem">“Codex: sem leitura” ou “Não deu para ler os limites do Codex”</td><td data-label="O que fazer">Tente de novo. Se continuar, confira o login do Codex.</td></tr>
         <tr><td data-label="Sintoma ou mensagem">“atualize: {comando}” (Codex)</td><td data-label="O que fazer">Rode o comando mostrado. Há uma versão nova do Codex CLI.</td></tr>
         <tr><td data-label="Sintoma ou mensagem">Linha <code>[cofre] Sem chaveiro do sistema (…)</code> no log do servidor (Linux)</td><td data-label="O que fazer">As senhas (FTP e valores de MCP) ficam no chaveiro do sistema (Secret Service). Sem ele, o Club segue funcionando, mas guarda em arquivo protegido só por permissão (0600, sem cifra). Quem salva pela tela também vê o aviso <b class="ui">Salvo, mas sem cifra</b>, no formulário de FTP e no de MCP, até clicar em <b class="ui">Entendi</b>. Para cifrar: instale o <code>secret-tool</code> (pacote <code>libsecret-tools</code> ou <code>libsecret</code>) e um chaveiro (GNOME Keyring, KWallet ou KeePassXC) e reinicie o Club. As senhas que estavam em arquivo migram sozinhas na subida (o log diz quantas). <code>MYCO_VAULT_KEYRING=off</code> desliga o chaveiro. Só vale na pasta padrão <code>~/.myco</code>; com <code>MYCO_HOME</code> diferente, use <code>MYCO_VAULT_KEYRING=on</code>.</td></tr>
@@ -3319,15 +3319,15 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <div class="case-body">
         <ol class="steps">
           <li><p class="st"><b class="ui">Configurações</b> → <b class="ui">Geral</b> → <b class="ui">Usar o Codex (GPT)</b>. Se não aparecer, use <b class="ui">Nível de uso</b> <b class="ui">Avançado</b>. O Club instala o Codex se faltar.</p></li>
-          <li><p class="st">Na linha <b class="ui">Codex</b>, se estiver sem login, clique em <b class="ui">Entrar no Codex</b> e espere (até 3 minutos).</p></li>
+          <li><p class="st">Na linha <b class="ui">Codex</b>, se estiver sem login, clique em <b class="ui">Codex desconectado - Entrar</b> e espere (até 3 minutos).</p></li>
           <li><p class="st">Na tarefa com mudanças, na seção <b class="ui">Código, revisão e deploy</b>, clique em <b class="ui">Pedir ao Codex</b>.</p></li>
           <li><p class="st">Espere (“O Codex está revisando… leva alguns minutos”) e leia <b class="ui">O que o Codex achou</b>.</p></li>
           <li><p class="st">Compare com o parecer do <b class="ui">Revisor(a) de código</b> e decida você.</p></li>
         </ol>
         <div class="case-side">
-          <figure class="mock panel" role="img" aria-label="Configurações, grupo Geral: Usar o Codex (GPT) ligado e o botão Entrar no Codex">
+          <figure class="mock panel" role="img" aria-label="Configurações, grupo Geral: Usar o Codex (GPT) ligado e o botão Codex desconectado - Entrar">
             <div class="mock-t"><svg class="i"><use href="#i-gear"/></svg>Geral</div>
-            <div class="mock-b m-row"><span class="mb on">Usar o Codex (GPT)</span><span class="mb p">Entrar no Codex</span></div>
+            <div class="mock-b m-row"><span class="mb on">Usar o Codex (GPT)</span><span class="mb p">Codex desconectado - Entrar</span></div>
           </figure>
           <figure class="mock panel" role="img" aria-label="Seção Código, revisão e deploy da tarefa: botão Pedir ao Codex, aviso de que o Codex está revisando e o resultado em O que o Codex achou">
             <div class="mock-t">Código, revisão e deploy</div>
