@@ -37,7 +37,8 @@ export const cardWorktreeFor = (projectPath: string, taskId: string): Worktree =
 /** O ref em que o trabalho de um card cancelado fica guardado depois de o branch sair (`git branch resgate refs/myco/cancelled/<id>` o traz de volta). */
 export const rescueRefFor = (taskId: string): string => `refs/myco/cancelled/${taskId}`;
 
-export type CardAvailability = { ok: true } | { ok: false; reason: string };
+/** `blocked`: o projeto USA worktree por card e ela não pôde nascer agora (disco, git sem resposta): o card não começa no principal. Sem ele, o projeto não comporta worktree (sem git, sem commit). */
+export type CardAvailability = { ok: true } | { ok: false; reason: string; blocked?: 'disk' | 'git' };
 
 /** O espaço livre, em bytes, no disco da pasta (null se não deu para ler). */
 export type FreeBytes = (dir: string) => Promise<number | null>;
@@ -65,12 +66,16 @@ async function trackedBytes(git: GitRun, projectPath: string): Promise<number> {
 /** O projeto aguenta uma worktree de card agora? É repositório git, tem commit e tem disco. Quando não, o motivo (a tarefa edita no principal, como antes, e o motivo fica no card). */
 export async function cardWorktreeAvailable(projectPath: string, git: GitRun = runGit, free: FreeBytes = freeBytes): Promise<CardAvailability> {
   const inside = await git(projectPath, ['rev-parse', '--is-inside-work-tree']).catch(() => '');
-  if (inside.trim() !== 'true') return { ok: false, reason: 'o projeto não é um repositório git' };
+  if (inside.trim() !== 'true') {
+    // Tem `.git` mas o git não respondeu (ocupado, timeout): não é "sem git", e cair no principal contornaria o isolamento do card.
+    if (await fs.stat(path.join(projectPath, '.git')).then(() => true, () => false)) return { ok: false, blocked: 'git', reason: 'o git do projeto não respondeu' };
+    return { ok: false, reason: 'o projeto não é um repositório git' };
+  }
   if (!(await git(projectPath, ['rev-parse', '--verify', '--quiet', 'HEAD']).then(() => true, () => false))) return { ok: false, reason: 'o repositório ainda não tem nenhum commit' };
   const left = await free(projectPath);
   if (left !== null) {
     const need = Math.max(MIN_FREE_BYTES, FREE_FACTOR * (await trackedBytes(git, projectPath)));
-    if (left < need) return { ok: false, reason: `pouco espaço em disco (${mb(left)} livres, a worktree pede ${mb(need)})` };
+    if (left < need) return { ok: false, blocked: 'disk', reason: `pouco espaço em disco (${mb(left)} livres, a worktree pede ${mb(need)})` };
   }
   return { ok: true };
 }
@@ -221,6 +226,30 @@ export interface CardRemoval {
   reason?: string;
   /** O branch ficou (não está todo no principal e a remoção não era para descartar). */
   branchKept?: boolean;
+  /** O resgate do trabalho de um card cancelado não foi confirmado: nada foi apagado (a pasta e o branch seguem com o trabalho). */
+  rescueFailed?: boolean;
+}
+
+/**
+ * Guarda o que há na worktree do card cancelado em `refs/myco/cancelled/<id>` e CONFERE: sem mudança por commitar, com o HEAD lido e o ref apontando para ele. Qualquer falha devolve o motivo,
+ * e quem chama não apaga nada (a pasta é a única cópia do que não foi commitado). Arquivo ignorado pelo git (build, dependências) não entra, como sempre.
+ */
+async function rescueWork(projectPath: string, wtPath: string, taskId: string, git: GitRun): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const scope = ['--', '.', ':(exclude).myco', ':(exclude).myco/**'];
+  try {
+    // Os links ainda estão aqui, mas `node_modules`/`vendor` são ignorados: o `add -A` não os leva.
+    await git(wtPath, ['add', '-A', ...scope]);
+    const pending = async () => (await git(wtPath, ['status', '--porcelain', ...scope])).trim();
+    if (await pending()) await git(wtPath, ['-c', 'user.name=Claudio’s Club', '-c', 'user.email=club@localhost', 'commit', '-q', '-m', `Cancelado (${taskId}): trabalho guardado`]);
+    if (await pending()) return { ok: false, reason: 'ficou mudança sem commit na pasta' };
+    const tip = await headOf(git, wtPath);
+    if (!tip) return { ok: false, reason: 'não consegui ler o HEAD da pasta' };
+    await git(projectPath, ['update-ref', rescueRefFor(taskId), tip]);
+    const saved = (await git(projectPath, ['rev-parse', '--verify', rescueRefFor(taskId)])).trim();
+    return saved === tip ? { ok: true } : { ok: false, reason: 'o ref de resgate não aponta para o trabalho' };
+  } catch (err) {
+    return { ok: false, reason: gitReason((err as Error).message) };
+  }
 }
 
 /**
@@ -234,11 +263,9 @@ export async function removeCardWorktree(projectPath: string, taskId: string, op
   const there = await fs.stat(wt.path).then((s) => s.isDirectory(), () => false);
   if (there) {
     if (opts.discard && (await hasWorktree(wt.path))) {
-      // O que não foi commitado também fica no resgate. Os links ainda estão aqui, mas `node_modules`/`vendor` são ignorados: o `add -A` não os leva.
-      await git(wt.path, ['add', '-A', '--', '.', ':(exclude).myco', ':(exclude).myco/**']).catch(() => '');
-      await git(wt.path, ['-c', 'user.name=Claudio’s Club', '-c', 'user.email=club@localhost', 'commit', '-q', '-m', `Cancelado (${taskId}): trabalho guardado`]).catch(() => '');
-      const tip = await headOf(git, wt.path).catch(() => '');
-      if (tip) await git(projectPath, ['update-ref', rescueRefFor(taskId), tip]).catch(() => '');
+      // O que não foi commitado também fica no resgate; sem ele confirmado, nada é apagado (a pasta fica e a limpeza é refeita).
+      const rescued = await rescueWork(projectPath, wt.path, taskId, git);
+      if (!rescued.ok) return { removed: false, rescueFailed: true, reason: `não deu para guardar o trabalho do card antes de apagar (${rescued.reason}); a pasta e o branch ficam como estão` };
     }
     const gone = await unlinkAll(wt.path);
     if (!gone.ok) return { removed: false, reason: gone.reason };
