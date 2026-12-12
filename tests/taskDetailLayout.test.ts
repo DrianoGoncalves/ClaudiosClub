@@ -102,8 +102,8 @@ describe('footerPlan: as ações por estado (a regra de quando aparecem é a de 
     expect(plan(task())).toMatchObject({ primary: 'openChat', secondary: [], more: ['move', 'cancel', 'delete'] });
   });
 
-  it('revisão: Aprovar principal; Delegar revisão e Abrir conversa secundárias', () => {
-    expect(plan(task({ status: 'review' }))).toMatchObject({ primary: 'approve', secondary: ['delegate', 'openChat'], more: ['move', 'cancel', 'delete'] });
+  it('revisão: Aprovar principal; Delegar revisão e Abrir conversa secundárias, com Reprovar logo antes do Aprovar', () => {
+    expect(plan(task({ status: 'review' }))).toMatchObject({ primary: 'approve', secondary: ['delegate', 'openChat', 'reject'], more: ['move', 'cancel', 'delete'] });
   });
 
   it('pronto: nada pede o dono (sem principal); cancelar não cabe numa tarefa encerrada', () => {
@@ -184,8 +184,11 @@ describe('o painel de verdade (SSR): ordem, rodapé e sem duplicar', () => {
     expect(count(review, '>Aprovar entrega<')).toBe(1);
     expect(count(review, '>Abrir a conversa com Ana<')).toBe(1);
     expect(review).toContain('>Delegar revisão<');
-    expect(review).toContain('data-slot="reject"');
-    expect(detail(task({ status: 'doing' }))).not.toContain('data-slot="reject"');
+    // "Reprovar": só o ícone (o texto no hover), uma vez, logo antes do Aprovar.
+    expect(count(review, 'aria-label="Reprovar entrega"')).toBe(1);
+    expect(count(review, 'title="Reprovar entrega"')).toBe(1);
+    expect(review.indexOf('aria-label="Reprovar entrega"')).toBeLessThan(review.indexOf('>Aprovar entrega<'));
+    expect(detail(task({ status: 'doing' }))).not.toContain('Reprovar entrega');
     const cancelled = detail(task({ status: 'cancelled', cancelledAt: ago(2) }));
     expect(count(cancelled, '>Reabrir<')).toBe(1);
     expect(cancelled).not.toContain('>Cancelar tarefa<');

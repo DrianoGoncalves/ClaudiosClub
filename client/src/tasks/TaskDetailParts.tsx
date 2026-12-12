@@ -67,6 +67,10 @@ export interface FooterProps {
   chatLabel: string | null;
   /** O seletor de revisor + pedido (o ReviewDelegate, sem o cabeçalho): o painel de "Delegar revisão". */
   delegate: ReactNode;
+  /** O botão "Reprovar" com o formulário (o OwnerRejectForm): ao lado do Aprovar, em Revisão. */
+  reject: ReactNode;
+  /** O resumo antes de aprovar (o ApproveSummary), acima da barra; só em Revisão. */
+  summary: ReactNode;
   /** A etiqueta de "Delegar revisão" (muda se já houve um pedido). */
   delegateLabel: string;
   onStart: () => void;
@@ -84,7 +88,7 @@ export interface FooterProps {
 
 /**
  * O rodapé do painel: fica fora da rolagem (o corpo rola, ele não). Entrega ao ActionBar a ação principal do estado, as secundárias e o "⋯".
- * "Reprovar" tem lugar reservado (`data-slot="reject"`, vazio): o botão vem em outro card e entra ali, ao lado do Aprovar.
+ * Em Revisão, o resumo antes de aprovar fica acima da barra e o "Reprovar" (só o ícone, o texto no hover) entra ao lado do Aprovar.
  */
 export function TaskDetailFooter(p: FooterProps) {
   const { plan } = p;
@@ -138,17 +142,17 @@ export function TaskDetailFooter(p: FooterProps) {
         return null;
     }
   };
-  const isBar = (a: BarAction | null): a is BarAction => !!a;
   const isMenu = (m: MenuItem | null): m is MenuItem => !!m;
+  const side = (id: FooterAction): MenuItem | null => (id === 'reject' ? { id, node: p.reject } : action(id));
   return (
     <footer className="task-detail-foot">
+      {plan.primary === 'approve' || plan.secondary.includes('approve') ? p.summary : null}
       <ActionBar
         label={t('tasks.footLabel')}
         moreLabel={t('tasks.moreTitle')}
         primary={plan.primary ? action(plan.primary) : null}
-        secondary={plan.secondary.map(action).filter(isBar)}
+        secondary={plan.secondary.map(side).filter(isMenu)}
         more={plan.more.map(menu).filter(isMenu)}
-        reserved={plan.primary === 'approve' || plan.secondary.includes('approve') ? 'reject' : undefined}
       />
     </footer>
   );
