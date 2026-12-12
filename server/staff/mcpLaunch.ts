@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process';
-import { existsSync, promises as fs } from 'node:fs';
+import { existsSync, promises as fs, realpathSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { tryJson } from '../adapters/claude/fsutil';
-import { pathKey } from '../adapters/claude/paths';
-import { MYCO_HOME } from '../config';
+import { defaultLocations, pathKey } from '../adapters/claude/paths';
+import { MYCO_HOME, readExtraProjects } from '../config';
 import { ROOT } from '../root';
 import { DEFAULT_SECRETS_DIR, type VaultOptions } from '../secretVault';
 import { CLUB_MCP_FILE, readClub, resolveClub } from './mcp';
@@ -199,6 +200,8 @@ export interface LaunchPaths {
   vault: string;
   /** Pasta de lançamento das conversas: o `--snapshot` só vale num arquivo direto numa subpasta dela (`run/<sessão>/arquivo`). */
   runDir: string;
+  /** Pastas dos projetos do quadro (ver boardProjects): a biblioteca e o cofre não ficam dentro de nenhuma. Sem a lista, só vale a checagem de links. */
+  projects?: string[];
 }
 
 export const defaultLaunchPaths = (): LaunchPaths => ({ club: CLUB_MCP_FILE, vault: DEFAULT_SECRETS_DIR, runDir: path.join(MYCO_HOME, 'run') });
@@ -210,16 +213,57 @@ const inSessionDir = (file: string, runDir: string): boolean => {
   return !path.isAbsolute(rel) && parts.length === 2 && parts.every((p) => p !== '' && p !== '.' && p !== '..');
 };
 
+/** O caminho com os links resolvidos (link simbólico e junção). O que ainda não existe fica como está, a partir do primeiro ancestral que existe. */
+function realOf(p: string): string {
+  const full = path.resolve(p);
+  let cur = full;
+  while (!existsSync(cur) && path.dirname(cur) !== cur) cur = path.dirname(cur);
+  return path.join(realpathSync(cur), path.relative(cur, full));
+}
+
+/** O caminho chega por um link: o real não é o que foi escrito. */
+const linked = (p: string): boolean => pathKey(realOf(p)) !== pathKey(p);
+
+/** `child` é `parent` ou está dentro dele. */
+const within = (child: string, parent: string): boolean => {
+  const rel = path.relative(pathKey(parent), pathKey(child));
+  return rel === '' || (rel.split(path.sep)[0] !== '..' && !path.isAbsolute(rel));
+};
+
+/** A pasta do Club (~/.myco, a padrão): um projeto que a contém não bloqueia o cofre padrão. */
+const CLUB_HOME = path.join(os.homedir(), '.myco');
+
 /**
  * A linha de comando não decide de onde vêm a biblioteca, o cofre e o arquivo do Codex: uma entrada de MCP escrita à mão (um .mcp.json
  * aprovado) podia chamar este lançador com um `--club` do repositório e receber no env o segredo real do cofre com o nome que escolhesse.
- * Aceita o argumento só quando é o caminho padrão (as entradas que o Club grava o levam, ver clubEntry). Devolve a recusa (sem o valor), ou null.
+ * Aceita o argumento só quando é o caminho padrão (as entradas que o Club grava o levam, ver clubEntry); e mesmo o padrão não pode chegar por link
+ * (MYCO_HOME apontando para o cofre real por junção ou link simbólico) nem ficar dentro de uma pasta de projeto do quadro. Devolve a recusa (sem o valor), ou null.
  */
 export function refuseLaunchPaths(a: LaunchArgs, p: LaunchPaths): string | null {
   if (pathKey(a.club) !== pathKey(p.club)) return '--club fora do padrão do Claudio’s Club: recusado';
   if (pathKey(a.vault) !== pathKey(p.vault)) return '--vault fora do padrão do Claudio’s Club: recusado';
   if (a.snapshot !== undefined && !inSessionDir(a.snapshot, p.runDir)) return '--snapshot fora da pasta de lançamento das conversas: recusado';
+  try {
+    if (linked(a.club)) return '--club chega por link (symlink ou junção): recusado';
+    if (linked(a.vault)) return '--vault chega por link (symlink ou junção): recusado';
+    const projects = (p.projects ?? []).filter((d) => !within(CLUB_HOME, d));
+    for (const target of [a.club, a.vault]) {
+      if (projects.some((d) => within(realOf(target), realOf(d)))) return `${target === a.club ? '--club' : '--vault'} dentro de uma pasta de projeto do quadro: recusado`;
+    }
+  } catch {
+    return 'não consegui conferir os caminhos do Claudio’s Club: recusado';
+  }
   return null;
+}
+
+/** As pastas dos projetos do quadro: as que o Claude Code conhece (~/.claude.json) e as que o Club acrescentou (extraProjects). */
+export async function boardProjects(): Promise<string[]> {
+  const extra = await readExtraProjects().catch((): string[] => []);
+  const known = await fs
+    .readFile(defaultLocations().configFile, 'utf8')
+    .then((t) => Object.keys((JSON.parse(t) as { projects?: Record<string, unknown> }).projects ?? {}))
+    .catch((): string[] => []);
+  return [...extra, ...known].filter((d) => path.isAbsolute(d));
 }
 
 /** Entrada da linha de comando (server/mcp-launch.ts). Devolve o código de saída; mensagens só no stderr, sem valor. */
@@ -230,7 +274,7 @@ export async function runMcpLaunchCli(argv: string[], paths: LaunchPaths = defau
   };
   const a = parseLaunchArgs(argv, paths);
   if (!a.server) return fail('uso: --server <nome> --club <mcps.json> --vault <pasta> [--headers] ou --snapshot <arquivo> --server <nome> [--headers]');
-  const refused = refuseLaunchPaths(a, paths);
+  const refused = refuseLaunchPaths(a, { ...paths, projects: paths.projects ?? (await boardProjects()) });
   if (refused) return fail(refused);
   try {
     const spec = a.snapshot ? await snapshotSpec(a.server, a.snapshot) : await launchSpec(a.server, { clubFile: a.club, vault: { dir: a.vault } });

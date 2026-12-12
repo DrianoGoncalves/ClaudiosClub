@@ -8,7 +8,7 @@ import { commitMessage, commitPaths, commitTaskFiles, leftText, ownerWrote, summ
 import { autoLeft } from './commitAuto';
 import { keyOfLeft, leftKey, leftoversPreview, planLeftovers, redoOpen, withCommitLeft } from './commitLeft';
 import { BoardCardWorktreeInput, BoardCommitInput, BoardConfigInput, BoardWriterInput, DEFAULT_BOARD_CONFIG, readBoardCardWorktree, readBoardCommit, readBoardConfig, readBoardWriter, writeBoardCardWorktree, writeBoardCommit, writeBoardConfig, writeBoardWriter } from './boardConfig';
-import { allocateCardPort, cardWorktreeAvailable, cardWorktreeFor, ensureCardWorktree, removeCardWorktree, type CardWorktree, type FreeBytes } from './cardWorktree';
+import { allocateCardPort, cardWorktreeAvailable, cardWorktreeFor, ensureCardWorktree, listCardWorktrees, removeCardWorktree, type CardWorktree, type FreeBytes } from './cardWorktree';
 import type { Worktree } from './staff/worktree';
 import { pathKey, readOwnerWrites } from './ownerEdits';
 import { changedSince, readSnapshots, takeSnapshot, updateSnapshots } from './slotSnapshot';
@@ -1246,7 +1246,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (patch.status === 'done' && cur && dir && cur.status !== 'done' && cur.status !== 'cancelled' && cur.codeAt?.card && !cur.merged) {
       const place = await locateTaskCode(dir, cur, true).catch(() => null);
       // Sem a pasta não há como conferir nem juntar o código: fail closed.
-      if (!place) throw new TaskConflictError(`a worktree do card não existe mais: não dá para conferir nem juntar o código (o branch \`${cur.codeAt.branch ?? '?'}\`, se ainda existe, o guarda). Recupere-o ou cancele o card`);
+      if (!place) throw new TaskConflictError(lostCardMessage(cur));
       // Card sem nenhuma mudança de código (análise, pesquisa): não há o que juntar, vai a "pronto" e a worktree sai.
       if (!(await this.cardEmpty(dir, cur, place))) {
         const merged = await this.approveCardByOwner(projectId, dir, cur, byOwner);
@@ -2391,12 +2391,14 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * git, sem commit, sem disco ou com falha ao criar. Fica no principal SEM motivo quando o dono desligou a opção, na troca de motor no meio do turno, no card automático e no card que já começou fora de
    * worktree de card (não se muda o lugar do código no meio do trabalho). Nunca lança: o início do card não depende dela.
    */
-  private async openCardWorktree(dir: string, task: Task, sw: boolean): Promise<{ wt?: CardWorktree; port?: number; why?: string; text?: string; note?: string }> {
+  private async openCardWorktree(dir: string, task: Task, sw: boolean): Promise<{ wt?: CardWorktree; port?: number; why?: string; text?: string; note?: string; blocked?: string }> {
     if (sw || task.autoCreated || (task.codeAt && !task.codeAt.card)) return {};
     if (!(await readBoardCardWorktree(dir).catch(() => ({ cardWorktree: true }))).cardWorktree) return {};
     const left = (why: string) => ({ why, note: `worktree do card não usada: ${why}; o card edita no checkout principal`, text: `Aviso: este card não ganhou uma worktree própria (${why}): você edita no checkout principal, como antes.` });
+    // O projeto USA worktree por card e ela não nasceu (disco, git que não respondeu ou falhou ao criar): o card NÃO cai no principal (misturaria o trabalho dele com o dos outros) e fica em Aguardar, com a causa e o que fazer.
+    const blocked = (cause: string, fix: string) => ({ blocked: `não começou: ${oneLine(cause, 110)}; ${fix} e mova o card para A fazer` });
     const free = await cardWorktreeAvailable(dir, undefined, this.deps.cardFree);
-    if (!free.ok) return left(free.reason);
+    if (!free.ok) return free.blocked ? blocked(free.reason, free.blocked === 'disk' ? 'libere espaço em disco' : 'confira o git do projeto') : left(free.reason);
     try {
       const wt = await ensureCardWorktree(dir, task.id);
       const taken = (await readTasks(dir)).filter((t) => t.id !== task.id).map((t) => t.codeAt?.port).filter((p): p is number => typeof p === 'number');
@@ -2411,8 +2413,23 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         .join('\n');
       return { wt, port, text, note: `worktree do card em ${rel} (branch ${wt.branch}${wt.base ? `, base ${wt.base.slice(0, 7)}` : ''}${port ? `, porta ${port}` : ''})` };
     } catch (err) {
-      return left(oneLine(err instanceof Error ? err.message : String(err), 200));
+      return blocked(err instanceof Error ? err.message : String(err), 'corrija o erro do git');
     }
+  }
+
+  /**
+   * A worktree do card não nasceu (ver `openCardWorktree`, `blocked`): o card não começa. Vai para Aguardar com o motivo e o que fazer (sem conversa aberta, sem `codeAt`), e quem pediu fica sabendo. Não há nova
+   * tentativa sozinha: o dono libera o que faltou e move o card para "A fazer". Quem chamou segue como se tivesse começado (o card está gravado e a fila anda).
+   */
+  private async holdForWorktree(projectId: string, taskId: string, why: string): Promise<Task | null> {
+    let wrote = false;
+    const out = await this.change(projectId, taskId, (t) => {
+      if (t.sessionId || t.status === 'cancelled' || (t.status === 'waiting' && t.waitReason === why)) return t;
+      wrote = true;
+      return moved({ ...t, queuedAt: null, queuedForce: false, resourceWait: null, startRetry: undefined, waitReason: why, runId: null }, 'waiting', 'auto', why);
+    });
+    if (wrote && out) await this.tellRequester(projectId, out, `[MyCo] Tarefa “${titleOf(out)}” (id ${out.id}): ${why}`);
+    return out ?? null;
   }
 
   /**
@@ -2435,6 +2452,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const base = !sw && profile.worktree ? await (this.deps.syncWorktree ?? syncWorktree)(dir, profile.id).catch(() => null) : null;
     // A worktree DO CARD (ver `openCardWorktree`): criada agora, do HEAD do principal, e a conversa nova abre nela. A troca de motor no meio do turno abre a nova conversa na mesma pasta.
     const card = await this.openCardWorktree(dir, task, !!sw);
+    if (card.blocked) return this.holdForWorktree(projectId, taskId, card.blocked);
     const place: Worktree | undefined = card.wt ? { path: card.wt.path, branch: card.wt.branch } : sw && task.codeAt?.card && task.codeAt.path ? { path: task.codeAt.path, branch: task.codeAt.branch ?? '' } : undefined;
     const baseText = [card.text, base ? baseWarning(base) : null].filter(Boolean).join('\n\n') || null;
     const text =
@@ -3132,6 +3150,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       // O commit das sobras que o card que as travava já liberou (reinício, ou card que ficou pronto sem passar pelo gatilho); ver `retryLeftovers`.
       await this.safely(() => this.retryLeftovers(projectId, tasks));
       await this.safely(() => this.retryCleanups(projectId, tasks));
+      await this.safely(() => this.sweepOrphanCards(projectId));
       await this.safely(() => this.sweepReviewRefs(projectId, tasks, now));
       await this.safely(() => this.resumeReviews(projectId, tasks));
       if (!paused) await this.safely(() => this.releaseBackground(projectId, tasks, now));
@@ -4248,13 +4267,17 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (!dir || !task.codeAt?.card) return;
       const result = await removeCardWorktree(dir, task.id, { discard });
       const ok = result.removed;
+      let firstRescueFailure = false;
       await this.change(projectId, task.id, (t) => {
         if (!t.codeAt?.card) return t;
         if (ok) return t.codeAt.cleanup ? { ...t, codeAt: { ...t.codeAt, cleanup: undefined } } : t;
         const prior = t.codeAt.cleanup;
+        firstRescueFailure = !prior && !!result.rescueFailed;
         const next = { ...t, codeAt: { ...t.codeAt, cleanup: { reason: result.reason ?? 'não deu para apagar', since: prior?.since ?? new Date().toISOString() } } };
         return prior ? next : noted(next, `a worktree do card ficou por apagar: ${oneLine(result.reason ?? '', 200)} (o Claudio’s Club tenta de novo)`);
       });
+      // O trabalho do card cancelado não pôde ser guardado e a pasta ficou: quem pediu a tarefa fica sabendo (uma vez; a limpeza segue tentando no tick).
+      if (firstRescueFailure) await this.tellRequester(projectId, task, `[MyCo] Tarefa “${titleOf(task)}” (id ${task.id}): cancelada, mas ${oneLine(result.reason ?? '', 300)}. O Claudio’s Club tenta de novo; o trabalho segue na pasta do card.`);
     } catch {
       // a limpeza é só higiene: o card já está decidido
     }
@@ -4310,6 +4333,41 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     for (const [id, sha] of refs) if (!open.has(id)) await dropReviewRef(dir, id, sha);
   }
 
+  /** Os projetos cuja varredura de worktrees órfãs de card já rodou neste processo (ver `sweepOrphanCards`). */
+  private orphansSwept = new Set<string>();
+
+  /**
+   * Varredura de worktrees de card que sobraram (uma vez por projeto, no primeiro tick depois do boot): pasta de card JÁ encerrado e sem marca de limpeza pendente (`codeAt.cleanup`, que o tick já refaz)
+   * ocupa disco para sempre (o Club caiu antes da limpeza, a limpeza falhou sem marca). Só toca o que o quadro conhece: cancelado (com o resgate de sempre), pronto e mesclado, ou pronto sem nada por
+   * juntar. Pronto SEM a junção e com código na pasta não se apaga: fica anotado. Card aberto e pasta sem card no quadro (inclusive card apagado) ficam como estão. Quadro vazio (leitura que falhou) não varre.
+   */
+  private async sweepOrphanCards(projectId: string): Promise<void> {
+    if (this.orphansSwept.has(projectId)) return;
+    const dir = await this.deps.projectPath(projectId);
+    if (!dir) return;
+    const ids = await listCardWorktrees(dir);
+    const board = ids.length ? await readTasks(dir) : [];
+    if (ids.length && !board.length) return;
+    this.orphansSwept.add(projectId);
+    for (const id of ids) {
+      const t = board.find((x) => x.id === id);
+      if (!t?.codeAt?.card || t.codeAt.cleanup || !isClosed(t) || path.resolve(t.codeAt.path ?? '') !== path.resolve(cardWorktreeFor(dir, id).path)) continue;
+      const discard = t.status === 'cancelled';
+      if (!discard && !t.merged) {
+        const place = await locateTaskCode(dir, t, true).catch(() => null);
+        if (!place || !(await this.cardEmpty(dir, t, place))) {
+          const why = 'a worktree do card ficou depois de pronto sem a junção e tem código: não foi apagada (o branch e a pasta guardam o trabalho)';
+          await this.change(projectId, t.id, (x) => (x.history.some((h) => h.note === why) ? x : noted(x, why))).catch(() => null);
+          continue;
+        }
+      }
+      const key = `cleanup:${projectId}:${t.id}`;
+      if (this.inFlight.has(key)) continue;
+      this.inFlight.add(key);
+      void this.cleanupCard(projectId, t, discard).finally(() => this.inFlight.delete(key));
+    }
+  }
+
   /** O tick refaz a limpeza do que ficou pendente (pasta em uso na hora): cards `done`/`cancelled` com `codeAt.cleanup`. Uma de cada vez, sem esperar. */
   private async retryCleanups(projectId: string, tasks: Task[]): Promise<void> {
     for (const t of tasks) {
@@ -4348,6 +4406,20 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (err instanceof CodeError && err.tests) await this.change(projectId, taskId, (t) => ({ ...t, tests: err.tests }));
       // O mesmo gate da mescla automática; o clique diz de quem é cada arquivo que colide, como a espera dela.
       if (err instanceof CodeError && err.code === 'main-dirty' && err.files.length) throw new CodeError(await this.dirtyDetail(projectId, err, task), err.code, err.tests, err.files);
+      // Conflito na worktree do card: como no "Aprovar entrega" (`mergeFailed`), o ajuste com os arquivos volta ao responsável em vez de ficar só num 409 que ninguém lê. Sem conversa de trabalho, segue o 409.
+      if (err instanceof CodeError && err.code === 'conflict' && task.codeAt?.card && task.status === 'review' && task.staffId && task.sessionId) {
+        const sha = deliveredAt(task);
+        await this.sendBack(projectId, task, {
+          op: `mescla ${task.id}`,
+          current: (t) => t.status === 'review' && deliveredAt(t) === sha,
+          strip: (t) => ({ ...t, autoMerge: undefined }),
+          instruction: cardConflictInstruction(err.files),
+          note: `mescla do dono falhou: conflito com o principal em ${err.files.map((f) => untrustedLine(f, 200)).join(', ')}; devolvida ao responsável`,
+          failNote: 'ajuste da mescla do dono não foi enviado',
+          mergeBounce: true,
+        });
+        return (await this.list(projectId))?.find((t) => t.id === taskId) ?? null;
+      }
       throw err;
     }
   }
@@ -6191,15 +6263,33 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     // Revisor ou limite de revisões decidindo com as provas ainda por rodar: recusado (409), quem chama decide o que fazer (ver `unprovenReason`).
     const unproven = await this.unprovenReason(dir, task);
     if (unproven) throw new TaskConflictError(unproven);
-    const place = task.staffId ? await locateTaskCode(dir, task, !!profile?.worktree).catch(() => null) : null;
+    // Card de worktree por card se acha pelo que gravou, com ou sem responsável: sem `staffId` não há como pular a conferência dele.
+    const place = task.staffId || task.codeAt?.card ? await locateTaskCode(dir, task, !!profile?.worktree).catch(() => null) : null;
     const head = `[MyCo] Tarefa “${titleOf(task)}” (id ${task.id}): `;
     const owner = (await this.flowOf(projectId)).completion === 'owner';
+    const word = cap ? 'aceita com trade-off' : 'aprovada';
+    // A pasta do card sumiu com o código por juntar: sem ela não há o que conferir nem juntar, e "pronto" sairia com os commits fora do principal (o `update` do dono já recusa). A aprovação fica
+    // registrada, o card segue em "revisão" e a caixa mostra o motivo (`autoMerge.stopped`, que também tira o card da reaplicação automática: a nota sai uma vez só).
+    if (task.codeAt?.card && !task.merged && !place) {
+      const detail = lostCardMessage(task);
+      let wrote = false;
+      const out = await this.change(projectId, taskId, (t) => {
+        if (!current(t)) return t;
+        wrote = true;
+        const since = new Date().toISOString();
+        const kept = cap ? { ...t, capWait: undefined, capAccepted: cap.accepted } : t;
+        const gated = owner ? withOwnerGate(kept, 'approved', cap ? `${reviewer} (trade-off)` : reviewer) : kept;
+        return noted({ ...gated, autoMerge: { verdict: { sessionId: verdict.sessionId, deliveryAt: verdict.deliveryAt }, sha: deliveredAt(t), by: reviewer, since, stopped: { detail, at: since } } }, `${word} por ${reviewer}, mas ${detail}`);
+      });
+      if (!wrote) return false;
+      if (out) await this.tellRequester(projectId, out, `${head}${word}, mas ${detail}`);
+      return true;
+    }
     // Card de worktree sem nenhuma mudança de código não tem o que juntar (ver `cardEmpty`): a aprovação o leva direto a "pronto".
     const toMerge = place?.where === 'worktree' && !task.merged && !(await this.cardEmpty(dir, task, place));
     // Conclusão por IA escolhida pelo dono e o código numa worktree por mesclar: a aprovação pede a mescla automática (ver `mergeSoon`) na mesma gravação da nota, sem esperar o clique.
     const auto = toMerge && !owner && (await this.autoMergeOn(projectId));
     const accept = (t: Task): Task => (cap ? { ...t, capWait: undefined, capAccepted: cap.accepted } : t);
-    const word = cap ? 'aceita com trade-off' : 'aprovada';
     if (toMerge || owner) {
       let wrote = false;
       const note = toMerge
@@ -6708,16 +6798,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (err instanceof CodeError && err.code === 'conflict') {
       const files = err.files.map((f) => `\`${untrustedLine(f, 200)}\``).join(', ');
       // Worktree de card: o merge do principal ficou em andamento NO worktree do card (com os marcadores), e o principal não foi tocado: o responsável resolve ali mesmo.
-      if (task.codeAt?.card) {
-        return this.bounceMerge(
-          projectId,
-          task,
-          am,
-          `conflito com o principal em ${err.files.map((f) => untrustedLine(f, 200)).join(', ')}`,
-          `a junção falhou com conflito ao trazer o principal para a worktree do seu card, nos arquivos: ${files}. A worktree está com o merge em andamento e os marcadores de conflito nesses arquivos; o principal não foi tocado. Resolva os conflitos (tire os marcadores), faça \`git add\` e \`git commit\` na worktree, rode os testes e entregue de novo.`,
-          tests,
-        );
-      }
+      if (task.codeAt?.card) return this.bounceMerge(projectId, task, am, `conflito com o principal em ${err.files.map((f) => untrustedLine(f, 200)).join(', ')}`, cardConflictInstruction(err.files), tests);
       return this.bounceMerge(projectId, task, am, `conflito com o principal em ${err.files.map((f) => untrustedLine(f, 200)).join(', ')}`, `a mescla automática falhou com conflito no principal, nos arquivos: ${files}. Nada foi mesclado. Traga o branch principal para a sua worktree (git merge), resolva os conflitos, rode os testes e entregue de novo.`, tests);
     }
     if (err instanceof CodeError && err.code === 'tests-failed') {
@@ -11157,6 +11238,15 @@ function cardStateOf(task: Task, place: CodePlace | null): Array<{ title: string
  * outro card): mesclá-la levaria o trabalho pela metade do outro card. `worktree`: a dele, mesmo que a ficha tenha deixado de pedir uma. Card sem `codeAt` (anterior a ele) segue
  * a worktree atual do funcionário, como `locateCode`.
  */
+/** O motivo de o card de worktree por card não poder ir a "pronto": a pasta dele sumiu, e sem ela não há como conferir nem juntar o código. */
+const lostCardMessage = (t: Pick<Task, 'codeAt'>): string => `a worktree do card não existe mais: não dá para conferir nem juntar o código (o branch \`${t.codeAt?.branch ?? '?'}\`, se ainda existe, o guarda). Recupere-o ou cancele o card`;
+
+/** O ajuste que o responsável recebe quando trazer o principal para a worktree do card deu conflito (a mescla automática e a do dono): o merge fica em andamento NA worktree. */
+const cardConflictInstruction = (files: readonly string[]): string => {
+  const list = files.map((f) => `\`${untrustedLine(f, 200)}\``).join(', ');
+  return `a junção falhou com conflito ao trazer o principal para a worktree do seu card, nos arquivos: ${list}. A worktree está com o merge em andamento e os marcadores de conflito nesses arquivos; o principal não foi tocado. Resolva os conflitos (tire os marcadores), faça \`git add\` e \`git commit\` na worktree, rode os testes e entregue de novo.`;
+};
+
 async function locateTaskCode(projectPath: string, task: Pick<Task, 'staffId' | 'codeAt'>, ownWorktree: boolean): Promise<CodePlace | null> {
   // A worktree DO CARD (ver cardWorktree.ts): a pasta gravada no card, desde que seja uma das do Club (dentro de `.claude/worktrees/`) e ainda exista. Sumiu: null (nada a ler nem a mesclar).
   if (task.codeAt?.card && task.codeAt.path) {

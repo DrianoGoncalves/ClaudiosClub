@@ -248,14 +248,14 @@ const REMOTE_TOOLS = ['ssh', 'ssh.exe', 'scp', 'scp.exe', 'sftp', 'sftp.exe', 'r
  * bloqueado para todos.
  */
 /**
- * Uma pasta no formato das regras: `~/…` dentro da home (o caso comum, sem espaço); fora dela, o caminho
- * absoluto no mesmo formato de secretDenyRules.
+ * Uma pasta no formato das regras: `~/…` dentro da home; fora dela, o caminho absoluto. Espaço vira `?` (um caractere
+ * qualquer, como em consultDenyRules): a regra não quebra na linha de comando e casa com o nome real da pasta.
  */
 function ruleDirOf(dir: string): string {
   const rel = path.relative(os.homedir(), dir);
-  if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return `~/${rel.replace(/\\/g, '/')}`;
+  if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return `~/${rel.replace(/\\/g, '/')}`.replace(/\s/g, '?');
   const abs = dir.replace(/\\/g, '/').replace(/^([A-Za-z]):\//, (_, d: string) => `//${d.toLowerCase()}/`);
-  return abs.startsWith('//') ? abs : `/${abs}`;
+  return (abs.startsWith('//') ? abs : `/${abs}`).replace(/\s/g, '?');
 }
 
 /** A pasta da memória pessoal (MYCO_HOME/people) no formato das regras. */
@@ -294,17 +294,16 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
   // O `testarLocal` (server/githubCiSetting.ts) desliga o push do Club com as credenciais do dono (o CI do GitHub é o padrão, ver server/ciMode.ts), e o estado do push e do CI (server/ciPush.ts) decide o que é empurrado e avisado: só o Club grava.
   const githubCi = ruleDirOf(path.join(MYCO_HOME, 'github-ci.json'));
   const ciPush = ruleDirOf(path.join(MYCO_HOME, 'ci-push'));
-  // Um ~/.claude.json fora da home (MYCO_CLAUDE_CONFIG) entra com o caminho dele; com espaço, a regra sairia quebrada (como as outras).
+  // Um ~/.claude.json fora da home (MYCO_CLAUDE_CONFIG) entra com o caminho dele.
   const claudeConfig = defaultLocations().configFile;
   const claudeConfigRule = ruleDirOf(claudeConfig);
   const customClaudeConfig =
-    pathKey(claudeConfig) === pathKey(path.join(os.homedir(), '.claude.json')) || /\s/.test(claudeConfigRule)
+    pathKey(claudeConfig) === pathKey(path.join(os.homedir(), '.claude.json'))
       ? []
       : [`Read(${claudeConfigRule}*)`, `Edit(${claudeConfigRule}*)`, `Write(${claudeConfigRule}*)`];
   // O manual é lido (--add-dir, ver buildClaudeArgs). Editável só quando o projeto é o próprio ROOT (manualEditable): senão, negado.
-  // Com espaço no caminho a regra sairia quebrada na linha de comando: fica de fora, como as chaves.
   const manual = ruleDirOf(MANUAL_DIR);
-  const manualRules = manualEditable || /\s/.test(manual) ? [] : [`Edit(${manual}/**)`, `Write(${manual}/**)`, `NotebookEdit(${manual}/**)`];
+  const manualRules = manualEditable ? [] : [`Edit(${manual}/**)`, `Write(${manual}/**)`, `NotebookEdit(${manual}/**)`];
   const always = [
     ...manualRules,
     'Read(~/.ssh/**)',
@@ -357,11 +356,9 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
     `Write(${toolsList})`,
     ...customClaudeConfig,
   ];
-  // No Windows as regras usam o caminho em forma POSIX: C:/x → //c/x. Com espaço, a lista da linha
-  // de comando quebraria a regra: fica só o bloqueio por nome (*.pem, *.key) e o de ~/.ssh.
+  // No Windows as regras usam o caminho em forma POSIX: C:/x → //c/x. Espaço vira `?` (ver ruleDirOf).
   const keys = keyFiles
-    .map((f) => f.replace(/\\/g, '/').replace(/^([A-Za-z]):\//, (_, d: string) => `//${d.toLowerCase()}/`))
-    .filter((f) => !/\s/.test(f))
+    .map((f) => f.replace(/\\/g, '/').replace(/^([A-Za-z]):\//, (_, d: string) => `//${d.toLowerCase()}/`).replace(/\s/g, '?'))
     .map((f) => `Read(${f.startsWith('//') ? f : `/${f}`})`);
   const remote = REMOTE_TOOLS.flatMap((t) => [`Bash(${t}:*)`, `PowerShell(${t}:*)`]);
   // O chaveiro do sistema guarda os segredos do cofre no Linux (server/secretVault.ts): com ele destravado, `secret-tool search` lista tudo. Só o Claudio’s Club o usa.
@@ -1245,17 +1242,16 @@ export const CONSULT_PROJECT_FILES = ['.env*', '.mcp.json', '*.pem', '*.key', '*
 /**
  * `--disallowedTools` da consulta: as ferramentas que ela não tem, as regras de segredo de toda ficha e, para leitura (que vale também para Grep e Glob),
  * as pastas e arquivos do projeto acima e as pastas de fora (dados do Club, ~/.claude, ~/.codex, ~/.ssh, as pastas dos OUTROS projetos e as credenciais da home: ~/.aws, ~/.npmrc…). A barreira de fora do
- * projeto é o modo `default` com a negação automática; estas regras são a segunda camada. Pasta com espaço fica de fora da lista (a regra sairia quebrada na linha de comando, como em `secretDenyRules`).
+ * projeto é o modo `default` com a negação automática; estas regras são a segunda camada. Espaço no caminho vira `?` (ver ruleDirOf).
  */
 export function consultDenyRules(p: StaffProfile, o: { otherProjects: string[]; keyFiles?: string[]; ftpServers?: string[] }): string[] {
   const outside = [MYCO_HOME, path.join(os.homedir(), '.claude'), path.join(os.homedir(), '.codex'), path.join(os.homedir(), '.ssh'), ...o.otherProjects]
     .map(ruleDirOf)
-    .filter((r) => !/\s/.test(r))
     .map((r) => `Read(${r}/**)`);
   // Credenciais de outras ferramentas na home. Espaço no nome (`GitHub CLI`) vira `?` (um caractere qualquer): a regra não quebra na linha de comando e casa com o nome.
   const home = os.homedir();
   const credentials = [
-    ...CONSULT_CREDENTIAL_DIRS.map((d) => `Read(${ruleDirOf(path.join(home, ...d.split('/'))).replace(/\s/g, '?')}/**)`),
+    ...CONSULT_CREDENTIAL_DIRS.map((d) => `Read(${ruleDirOf(path.join(home, ...d.split('/')))}/**)`),
     ...CONSULT_CREDENTIAL_FILES.map((f) => `Read(${ruleDirOf(path.join(home, f))})`),
   ];
   return [
