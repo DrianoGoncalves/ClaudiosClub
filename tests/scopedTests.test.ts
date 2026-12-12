@@ -29,6 +29,14 @@ describe('scopedTestCommand', () => {
     expect(await scopedTestCommand(dir, ['server\\a.ts', 'tests/a.test.ts', 'server/a.ts'])).toBe('npx vitest related server/a.ts tests/a.test.ts --run --passWithNoTests --maxWorkers=2');
   });
 
+  it('comando canônico: a lista da entrega (ordem das edições, com repetição) e a da mescla (diff com docs) dão a mesma string', async () => {
+    const dir = await project(vitestPkg, code);
+    const entrega = await scopedTestCommand(dir, ['tests/a.test.ts', 'server/a.ts', 'tests/a.test.ts']);
+    const mescla = await scopedTestCommand(dir, ['docs/uso/04.md', 'server/a.ts', 'tests/a.test.ts', 'README.md']);
+    expect(entrega).toBe('npx vitest related server/a.ts tests/a.test.ts --run --passWithNoTests --maxWorkers=2');
+    expect(mescla).toBe(entrega);
+  });
+
   it('mudança na configuração (dependências, tsconfig, config do vitest, .env): a suíte inteira', async () => {
     const dir = await project(vitestPkg, code);
     for (const cfg of ['package.json', 'package-lock.json', 'tsconfig.json', 'vitest.config.ts', 'client/vite.config.mts', '.env.local']) {
@@ -41,7 +49,8 @@ describe('scopedTestCommand', () => {
     expect(await scopedTestCommand(dir, ['README.md', 'client/src/styles.css'])).toBe('npm test');
     expect(await scopedTestCommand(dir, ['server/removido.ts'])).toBe('npm test');
     expect(await scopedTestCommand(dir, ['packages/outro/src/x.ts'])).toBe('npm test');
-    expect(await scopedTestCommand(dir, ['README.md', 'server/a.ts'])).toBe('npx vitest related README.md server/a.ts --run --passWithNoTests --maxWorkers=2');
+    // Docs e o resto que não é código ficam fora da lista (o comando é o mesmo da entrega, que só tem código: ver `scopedTestCommand`).
+    expect(await scopedTestCommand(dir, ['README.md', 'server/a.ts'])).toBe('npx vitest related server/a.ts --run --passWithNoTests --maxWorkers=2');
   });
 
   it('sem lista (ou vazia): a suíte do projeto', async () => {
@@ -58,8 +67,10 @@ describe('scopedTestCommand', () => {
   });
 
   it('lista grande demais para a linha de comando: a suíte do projeto', async () => {
-    const dir = await project(vitestPkg, code);
-    const many = ['server/a.ts', ...Array.from({ length: Math.ceil(RELATED_MAX_CHARS / 20) + 10 }, (_, i) => `server/arquivo-${i}.ts`)];
+    // Os arquivos existem: o comando só lista código que existe (ver `scopedTestCommand`), então é a lista real que passa do teto.
+    const names = Array.from({ length: Math.ceil(RELATED_MAX_CHARS / 20) + 10 }, (_, i) => `server/arquivo-${i}.ts`);
+    const dir = await project(vitestPkg, { ...code, ...Object.fromEntries(names.map((n) => [n, ''])) });
+    const many = ['server/a.ts', ...names];
     expect(await scopedTestCommand(dir, many)).toBe('npm test');
   });
 

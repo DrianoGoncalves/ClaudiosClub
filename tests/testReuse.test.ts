@@ -7,7 +7,7 @@ import { FlowPolicies } from '../server/flowPolicy';
 import { cleanTree, ledgerProbe } from '../server/taskCode';
 import { TaskService, readTasks } from '../server/tasks';
 import { findGreen, ledgerFile, recordLedger } from '../server/testLedger';
-import type { StaffProfile, Task, TestRun } from '../shared/model';
+import type { DeliveryProofs, StaffProfile, Task, TestRun } from '../shared/model';
 import { removeTemp } from './support/tmp';
 
 // t-6d6030: a junção do card reaproveita a execução verde que o Club registrou (mesma árvore, comando exato, dependências e ambiente) e roda os testes como sempre em qualquer diferença. Git e `npx vitest` de
@@ -75,12 +75,15 @@ async function proj(name: string) {
   });
   const get = async (id: string) => (await readTasks(dir)).find((t) => t.id === id)!;
   /** O card nasce, o funcionário escreve `src.ts` na worktree dele (gravação direta) e entrega: o checkpoint commita. */
-  const delivered = async () => {
+  const delivered = async (files: Record<string, string> = { 'src.ts': 'export const x = 2;\n' }) => {
     const t = (await svc.create('p', { title: 'A', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
     await svc.start('p', t.id);
     const card = await get(t.id);
     await sleep(1100); // a prova de "sem código" compara o mtime com a hora do início
-    await fs.writeFile(path.join(card.codeAt!.path!, 'src.ts'), 'export const x = 2;\n');
+    for (const [f, text] of Object.entries(files)) {
+      await fs.mkdir(path.dirname(path.join(card.codeAt!.path!, f)), { recursive: true });
+      await fs.writeFile(path.join(card.codeAt!.path!, f), text);
+    }
     await svc.onTurnDone(card.sessionId!);
     await until(async () => {
       const c = await get(t.id);
@@ -99,8 +102,31 @@ async function proj(name: string) {
     await svc.mergesSettled();
     return get(id);
   };
-  return { dir, get, delivered, register, approve };
+  /** As provas REAIS da entrega (`deliveryProofs`: o plano, o `runTests` e a gravação no livro), com a lista `changedFiles` que o Club teria montado das edições do funcionário. */
+  const prove = async (card: Task, changedFiles: string[]) =>
+    (svc as unknown as { deliveryProofs(projectId: string, task: Task): Promise<{ proofs: DeliveryProofs; tests: TestRun | null } | null> }).deliveryProofs('p', { ...card, changedFiles });
+  return { dir, get, delivered, register, approve, prove };
 }
+
+describe('o fluxo real: as provas da entrega e a mescla montam o MESMO comando', () => {
+  it('changedFiles fora de ordem e um .md no diff: a prova da entrega roda, a mescla reaproveita (from: delivery)', async () => {
+    const p = await proj('fluxo-real');
+    // O card mexe em dois arquivos de código e num doc; o diff do git os lista em ordem alfabética (docs/…, lib/b.ts, src.ts), `changedFiles` na ordem das edições.
+    const card = await p.delivered({ 'src.ts': 'export const x = 2;\n', 'lib/b.ts': 'export const b = 1;\n', 'docs/nota.md': '# nota\n' });
+    const made = await p.prove(card, ['src.ts', 'docs/nota.md', 'lib/b.ts', 'src.ts']);
+
+    const related = 'npx vitest related lib/b.ts src.ts --run --passWithNoTests --maxWorkers=2';
+    expect(made?.proofs.tests).toMatchObject({ status: 'ran', command: related });
+    expect(made?.tests).toMatchObject({ ok: true, command: related });
+
+    const done = await p.approve(card.id);
+    expect(done.status).toBe('done');
+    expect(done.tests?.reused?.from).toBe('delivery');
+    expect(done.tests).toMatchObject({ ok: true, ms: 0, command: related, reused: { taskId: card.id } });
+    expect(done.tests!.notReusedWhy).toBeUndefined();
+    expect(done.testMetrics!.merge).toMatchObject({ ran: false, reused: { from: 'delivery' } });
+  });
+});
 
 describe('a mescla reaproveita a execução verde da entrega', () => {
   it('árvore, comando exato, lockfile e ambiente iguais: não roda de novo, e a prova diz de onde veio', async () => {

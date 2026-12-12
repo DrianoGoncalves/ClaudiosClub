@@ -513,13 +513,17 @@ export async function scopedTestCommand(dir: string, files: readonly string[] | 
   // monorepo), ele passaria sem rodar nada. Aí, a suíte inteira.
   const code = rel.filter((f) => CODE_FILE.test(f));
   const present = await Promise.all(code.map((f) => fs.access(path.join(dir, f)).then(() => true, () => false)));
-  if (!present.some(Boolean)) return full;
-  const command = `npx vitest related ${rel.join(' ')} --run --passWithNoTests --maxWorkers=2`;
+  // O construtor ÚNICO do comando (a entrega e a mescla passam por aqui): só os arquivos de código que existem, sem repetição e em ordem alfabética. A lista da entrega (`changedFiles`, na ordem das edições)
+  // e a da mescla (o diff do git, com docs e o que mais mudou) dão o mesmo comando quando o código é o mesmo, e o livro das execuções (testLedger.ts) compara o comando exato.
+  const listed = code.filter((_, i) => present[i]).sort();
+  if (!listed.length) return full;
+  const command = `npx vitest related ${listed.join(' ')} --run --passWithNoTests --maxWorkers=2`;
   return command.length > RELATED_MAX_CHARS ? full : command;
 }
 
 const TEST_CONFIG_FILE = /(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|tsconfig[^/]*\.json|(vite|vitest)\.config\.[cm]?[jt]s|\.env[^/]*)$/;
-const CODE_FILE = /\.([cm]?[jt]sx?|vue|svelte)$/;
+/** Os arquivos de código que entram no `vitest related` (a entrega e a mescla usam este mesmo filtro: ver `scopedTestCommand`). */
+export const CODE_FILE = /\.([cm]?[jt]sx?|vue|svelte)$/;
 
 /** O comando de testes do projeto, se houver um claro. */
 export async function detectTest(dir: string): Promise<string | null> {

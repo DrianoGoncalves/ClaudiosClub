@@ -6,7 +6,7 @@ import { linkDeps, unlinkAll } from './cardWorktree';
 import { HeavyAbortedError, type HeavyWaitFn } from './heavyQueue';
 import { fileKey, putBaseline, readBaseline, suiteKey, tscKey, type BaselineEntry, type BaselineStore } from './proofBaseline';
 import { gitReason, hasWorktree, runGit, type GitRun } from './staff/worktree';
-import { detectTest, formatLimit, scopedTestCommand } from './taskCode';
+import { CODE_FILE, detectTest, formatLimit, scopedTestCommand } from './taskCode';
 import { IDS_MAX, ISOLATED_MAX, importGraph, isolateFailures, testFileOf } from './testFailures';
 
 // As provas que o Claudio’s Club gera na entrega de um card que editou código: a checagem de tipos e os testes RELACIONADOS aos arquivos alterados (nunca a suíte inteira: ela roda na junção), no mesmo checkout da
@@ -79,7 +79,6 @@ export interface TestsPlan {
 }
 
 const TS_FILE = /\.(?:ts|tsx|mts|cts)$/i;
-const CODE_FILE = /\.[cm]?[jt]sx?$/;
 const TYPECHECK_SCRIPTS = ['typecheck', 'type-check', 'tsc', 'check:types', 'types'];
 
 const isFile = (p: string) => fs.stat(p).then((s) => s.isFile(), () => false);
