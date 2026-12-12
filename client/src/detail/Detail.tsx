@@ -49,6 +49,7 @@ import { isLoss, RANKING_PERIODS, type RankingGroup, type RankingRow, rankingRow
 import { t, locale } from '../i18n';
 import { ServerLog } from '../office/ServerLog';
 import { ArchiveIcon, ArchiveRestoreIcon, CopyIcon, GhostIcon, MessageIcon, PencilIcon, PlusIcon, PowerIcon } from '../icons';
+import { forProject } from '../tasks/openTaskCard';
 import { PausedTag } from '../tasks/ProjectPauseBar';
 import { OpenTerminalButton } from './OpenTerminalButton';
 import { employeeBarPlan, PlanBar, projectBarPlan, useArchiveAction } from './PanelBars';
@@ -134,6 +135,8 @@ export function EmployeePanel(props: {
   onInboxChanged?: () => void | Promise<void>;
   /** A equipe do projeto: quem pode receber o card criado pelo balão de follow-up. */
   team?: ReadonlyArray<Pick<StaffProfile, 'id' | 'name'>>;
+  /** O id do balão "Aberta pela tarefa" da conversa abre o card dela no quadro (projeto, tarefa). */
+  onOpenTask?: (projectId: string, taskId: string) => void;
   /**
    * Editando pelo RH: as mesmas abas do "Mais", mas no lugar da conversa, com o seletor de projeto (a mesma pessoa em
    * outros projetos) e o "Conversar", que abre o painel dela no chat do projeto escolhido.
@@ -733,6 +736,7 @@ export function EmployeePanel(props: {
         onDismissAlert={props.onDismissAlert}
         onInboxChanged={props.onInboxChanged}
         team={props.team}
+        onOpenTask={forProject(project.id, props.onOpenTask)}
       />
     </Suspense>
   );

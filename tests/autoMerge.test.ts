@@ -9,6 +9,7 @@ import { CodeError, locateCode, mergeCode } from '../server/taskCode';
 import { TaskService, ownAlerts, readTasks } from '../server/tasks';
 import { FLOW_PRESETS, type StaffProfile, type Task } from '../shared/model';
 import { removeTemp } from './support/tmp';
+import { BLOCK } from './support/reviewText';
 
 // Mescla automática na aprovação (t-98d683): com a conclusão por IA ESCOLHIDA pelo dono, a aprovação mescla a worktree do funcionário até o commit da entrega, sem o clique, e leva a "pronto".
 // Git, worktree e `npm test` de verdade; só as conversas são falsas. O `mergeCode` passa por uma sonda (conta quantas mesclas rodam ao mesmo tempo e quantas vezes é chamado).
@@ -86,7 +87,7 @@ async function proj(name: string, opts: { policy?: Policy; tests?: boolean } = {
   git(dir, 'commit', '-qm', 'início');
 
   const policies = new FlowPolicies(path.join(root, `${name}-flow.json`), () => {});
-  const people: Record<string, StaffProfile> = { 'ana-1': person('ana-1', 'Ana', true), 'bia-1': person('bia-1', 'Bia', true), 'rev-1': person('rev-1', 'Rui', false) };
+  const people: Record<string, StaffProfile> = { 'ana-1': person('ana-1', 'Ana', true), 'bia-1': person('bia-1', 'Bia', true), 'rev-1': person('rev-1', 'Rui', false), 'gio-1': person('gio-1', 'Giovana', false) };
   const texts = new Map<string, string>();
   const sent: Array<{ staffId: string; session: string; text: string }> = [];
   const told: string[] = [];
@@ -183,6 +184,40 @@ describe('mescla automática na aprovação', () => {
     expect(p.merges()).toBe(1);
     expect(p.clean()).toBe('');
     expect(probe.max).toBe(1);
+  });
+
+  it('impasse de revisão decidido por quem pediu ("accept"): o card volta a Revisão aprovado, pede a mescla automática (testes obrigatórios) e vai a Finalizado, sem o dono', async () => {
+    const p = await proj('impasse-aceito', { policy: 'auto' });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
+    p.texts.set(a.review, ['REPROVADO', '', '🔴 a.txt:1 falta', '', '[BLOQUEADORES]', 'R1 | a.txt:1 | falta | conferir a.txt', '[/BLOQUEADORES]'].join('\n'));
+    await p.svc.onTurnDone(a.review);
+    const rejected = await p.get(a.id);
+    expect(rejected).toMatchObject({ status: 'doing', rejections: [{ round: 1 }] });
+    // O que `holdContest` grava no segundo impasse: Aguardar, com os dois lados em `impasse`; o pedido foi da Giovana.
+    const at = new Date().toISOString();
+    await p.patch(a.id, {
+      requestedBy: 'gio-1',
+      status: 'waiting',
+      waitReason: 'segundo impasse no mesmo item (teste)',
+      impasse: { at, round: 1, why: 'repeated', reviewer: { staffId: 'rev-1', name: 'Rui' }, items: [{ id: 'R1', where: 'a.txt:1', problem: 'falta', answer: 'R1: feito — está em a.txt', decision: 'keep', reason: 'ainda falta' }] },
+    });
+    const before = p.head();
+    const calls = probe.calls;
+
+    const out = await p.svc.decideImpasse('p', a.id, { staffId: 'gio-1', projectId: 'p', sessionId: 'c-gio-1', engine: 'claude', sandbox: false }, false, { decision: 'accept', reason: 'a.txt já tem o que o revisor pediu' });
+    expect(out).toMatchObject({ status: 'review', autoMerge: { by: 'Giovana', verdict: { sessionId: a.review } }, review: { verdict: 'approved' } });
+    expect(out!.impasse).toBeUndefined();
+    expect(notes(out!)).toContain('impasse: Giovana decidiu que o responsável tem razão (R1): a.txt já tem o que o revisor pediu; a aprovação segue');
+    expect(notes(out!)).toContain('aprovada por Giovana; a mescla automática vem a seguir');
+
+    await p.settle();
+    const done = await p.get(a.id);
+    expect(done).toMatchObject({ status: 'done', merged: { branch: 'myco/ana-1', base: 'main' }, tests: { ok: true } });
+    expect(done.autoMerge).toBeUndefined();
+    expect(probe.calls).toBe(calls + 1);
+    expect(p.head()).not.toBe(before);
+    expect(await fs.readFile(path.join(p.dir, 'a.txt'), 'utf8')).toBe('do A\n');
+    expect(p.clean()).toBe('');
   });
 
   it.each(['unchosen', 'none'] as const)('sem escolha explícita (política %s): a aprovação continua pedindo o clique e nada é mesclado', async (policy) => {
@@ -297,7 +332,7 @@ describe('mescla automática na aprovação', () => {
     expect(await p.get(b.id)).toMatchObject({ status: 'review', autoMerge: { wait: { why: 'open-card' } } });
 
     // O A é reprovado, volta ao trabalho e entrega de novo DEPOIS do B (o `checkpoint` dele passa a ser o commit novo, fora do caminho do B).
-    p.texts.set(a.review, 'REPROVADO\n\n🔴 R1 · a.txt — a versão tem erro\n  Como provar: ler a.txt');
+    p.texts.set(a.review, 'REPROVADO\n\n🔴 R1 · a.txt — a versão tem erro\n  Como provar: ler a.txt' + BLOCK);
     await p.svc.onTurnDone(a.review);
     await until(async () => (await p.get(a.id)).status === 'doing');
     await fs.writeFile(path.join(p.wts.get('ana-1')!, 'a.txt'), 'do A, corrigido\n');
@@ -396,7 +431,7 @@ describe('mescla automática na aprovação', () => {
     expect(card).toMatchObject({ status: 'review', autoMerge: { wait: { why: 'main-dirty' } } });
     expect(card.autoMerge?.retry).toBeUndefined();
     expect(card.autoMerge?.merging).toBeUndefined();
-    expect(notes(card).at(-1)).toMatch(/^junção em espera: o principal tem mudança não commitada em arquivo que a mescla altera: `a\.txt` \(sem card aberto\)/);
+    expect(notes(card).at(-1)).toMatch(/^junção em espera: o principal tem mudança não commitada em arquivo que a mescla altera: `a\.txt` \(edição fora de card no principal\)/);
     expect(await p.svc.list('p').then((l) => ownAlerts(l!))).toEqual([]);
 
     // Muitas rodadas, bem além das 5 tentativas de antes: nada para, nada é gasto, e o quadro nem é regravado (a espera só grava quando o motivo muda).
@@ -467,7 +502,7 @@ describe('mescla automática na aprovação', () => {
     expect(card.autoMerge?.wait?.why).toBe('main-dirty');
     expect(detail).toMatch(/em arquivos que a mescla altera: /);
     expect(detail).toContain(`\`a.txt\` (card “Docs do Belchior”, id ${other.id})`);
-    expect(detail).toContain('`b.txt` (sem card aberto)');
+    expect(detail).toContain('`b.txt` (edição fora de card no principal)');
     expect(detail).not.toContain('fora.txt'); // o que a mescla não toca nem entra na conta
     expect(detail).not.toMatch(/arquivos? alterados? sem commit/);
     expect(p.head()).toBe(before);
@@ -477,6 +512,32 @@ describe('mescla automática na aprovação', () => {
     expect(err).toBeInstanceOf(CodeError);
     expect(err).toMatchObject({ code: 'main-dirty', files: ['a.txt', 'b.txt'] });
     expect(err!.message).toContain(`card “Docs do Belchior”, id ${other.id}`);
+    expect(p.head()).toBe(before);
+  });
+
+  it('dono do arquivo sujo: nunca o card que espera, nem card com o arquivo só na própria cópia (do card ou da ficha); sem dono, "edição fora de card no principal"', async () => {
+    const p = await proj('sujo-dono-certo', { policy: 'auto' });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
+    // O próprio card que espera lista o arquivo no changedFiles (a worktree dele) e não é dono.
+    await p.patch(a.id, { changedFiles: ['a.txt'] });
+    // Um card com worktree de card (`codeAt.card`) tem o arquivo só na cópia dele.
+    const copy = (await p.svc.create('p', { title: 'Card em cópia', staffId: 'gio-1' }))!;
+    await p.patch(copy.id, { changedFiles: ['a.txt'], codeAt: { where: 'worktree', branch: 'myco-card/x', card: true } });
+    // Um card da Bia, com worktree própria na ficha (a pasta existe), também só mexeu na cópia dela.
+    await ensureWorktree(p.dir, 'bia-1');
+    const own = (await p.svc.create('p', { title: 'Card da worktree da Bia', staffId: 'bia-1' }))!;
+    await p.patch(own.id, { changedFiles: ['a.txt'] });
+    await fs.writeFile(path.join(p.dir, 'a.txt'), 'edição solta\n');
+    const before = p.head();
+
+    await p.approve(a);
+    await p.settle();
+
+    const detail = (await p.get(a.id)).autoMerge?.wait?.detail ?? '';
+    expect(detail).toContain('`a.txt` (edição fora de card no principal)');
+    expect(detail).not.toContain(a.id);
+    expect(detail).not.toContain(copy.id);
+    expect(detail).not.toContain(own.id);
     expect(p.head()).toBe(before);
   });
 

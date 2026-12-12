@@ -87,7 +87,7 @@ Ficam embaixo das rotinas, em "Despertadores e “continue” (n)". Some quando 
 | Tipo | O que é |
 | --- | --- |
 | **Despertador** | Pedido pelo próprio funcionário. Na hora marcada ele recebe a mensagem e volta ao trabalho. |
-| **Continuar após o limite** | Automático. O limite de uso da assinatura acabou no meio de uma conversa. O "continue" é enviado quando o limite voltar. |
+| **Continuar após o limite** | Automático. O limite de uso da assinatura acabou no meio de uma conversa. O "continue" é enviado quando o limite voltar. Se o projeto estiver pausado nessa hora, o aviso diz que ele sai quando a pausa acabar (sem horário), e sai na primeira conferência depois da pausa. |
 
 Cada item mostra quem (o nome do funcionário; **Freela** para conversa sem ficha), a hora ("às HH:MMh", com a data se for outro dia), a contagem regressiva ("em 4min 05s", "agora") e o texto do despertador, ou "(sem mensagem)" se estiver vazio.
 

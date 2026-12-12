@@ -83,7 +83,7 @@ import type { FlowGates, FlowPolicy } from '../../shared/model';
 import type { StaffUsage } from '../../shared/staffUsage';
 import type { RoleEntry, RoleTemplate } from '../../shared/roles';
 import type { ReleaseHistory, ReleaseMode, ReleaseView } from '../../shared/release';
-import type { CiStatus, PrCi } from '../../shared/ci';
+import type { CiStatus, GithubCiView, PrCi } from '../../shared/ci';
 import type { DeployEnv, DeployInfo, DeployRecord } from '../../shared/deploy';
 import { locale, t } from './i18n';
 import { askUsageStop } from './chat/usageNotice';
@@ -562,6 +562,15 @@ export interface PersonMemory {
   status: 'ok' | 'empty' | 'fallback' | 'tampered' | 'unavailable';
 }
 
+/** Uma sugestão do avaliador de memória (server/staff/memoryReview.ts). `motivo` nunca traz o valor de um segredo; `linha` null = o arquivo inteiro. */
+export interface MemorySuggestion {
+  arquivo: string;
+  linha: number | null;
+  tipo: 'limite' | 'segredo' | 'referencia' | 'orfao' | 'git';
+  gravidade: 'alta' | 'media' | 'baixa';
+  motivo: string;
+}
+
 /** Uma ficha num projeto (ligar/desligar cópias). */
 export interface StaffRef {
   projectId: string;
@@ -976,6 +985,9 @@ export const api = {
   /** Um escritor por vez no checkout principal (a chave `singleWriter` do mesmo `.myco/board.json`). Servidor sem a rota = 404; gravar só pela tela (403 fora dela). */
   boardWriter: (projectId: string) => get<BoardWriterConfig>(`/api/projects/${projectId}/board-writer`),
   saveBoardWriter: (projectId: string, config: BoardWriterConfig) => post<BoardWriterConfig>(`/api/projects/${projectId}/board-writer`, config),
+  /** A marca "Usar o CI do GitHub" do projeto e o estado do push e do CI. Ler é livre; gravar só pela tela (403 fora dela). */
+  githubCi: (projectId: string) => get<GithubCiView>(`/api/projects/${projectId}/github-ci`),
+  setGithubCi: (projectId: string, enabled: boolean) => post<GithubCiView>(`/api/projects/${projectId}/github-ci`, { enabled }),
   /** Criar. A resposta é a tarefa gravada, com `warnings` quando há possível duplicata (só aviso: a tarefa foi criada). */
   createTask: (
     projectId: string,
@@ -1064,6 +1076,8 @@ export const api = {
   /** Garante o `personId` da ficha (o servidor gera se faltar): a memória pessoal é da pessoa. */
   personOf: (projectId: string, staffId: string) => post<{ personId: string }>(`/api/projects/${projectId}/staff/${staffId}/person`),
   personMemory: (personId: string) => get<PersonMemory>(`/api/people/${personId}/memory`),
+  /** As sugestões de limpeza da memória da ficha e da pessoal (só leitura; o servidor calcula a cada pedido). */
+  memoryReview: (projectId: string, staffId: string) => get<{ sugestoes: MemorySuggestion[] }>(`/api/projects/${projectId}/staff/${staffId}/memory-review`),
   savePersonMemory: (personId: string, text: string) => put<PersonMemory>(`/api/people/${personId}/memory`, { text }),
   staffVersions: (projectId: string, staffId: string) =>
     get<Array<{ version: string; name: string; role: string; updatedAt: string }>>(`/api/projects/${projectId}/staff/${staffId}/versions`),
@@ -1111,6 +1125,8 @@ export interface ProjectGuide {
   changedSince?: number;
   /** Vitrine (VITRINE.html na raiz); ausente em servidor sem a função. */
   showcase?: { path: string; exists: boolean; lastCheck?: { sha: string; at: string } };
+  /** .gitignore da raiz (ausente em servidor sem a função): o aviso do guia só o abre se `exists`. */
+  gitignore?: { path: string; exists: boolean };
 }
 
 /** Resposta do pedido ao guia: a conversa aberta, ou nada aberto (`skipped`) com o motivo em texto. */

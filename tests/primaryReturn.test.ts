@@ -11,6 +11,7 @@ import { buildHandoff } from '../server/fallbackHandoff';
 import { TaskService } from '../server/tasks';
 import { parsePrimaryNote } from '../client/src/tasks/primaryReturn';
 import { removeTemp } from './support/tmp';
+import { BLOCK } from './support/reviewText';
 
 // Volta ao motor principal: a tarefa que trocou de motor por limite (`Task.fallback`) retoma, com o principal liberado, numa conversa NOVA nele,
 // com o handoff da antiga. Cobre os pontos de retomada (ajuste guardado, fila, resposta de dúvida, reprovação do revisor, órfã, resume do reinício),
@@ -353,7 +354,7 @@ describe('volta ao motor principal: retomada da fila, resposta de dúvida e órf
 
 describe('volta ao motor principal: reprovação do revisor', () => {
   // A tarefa entregue no secundário, em revisão com o Rui (revisor marcado): o veredito dele decide (`onReviewTurn` → `reject` → `backToPrimary`).
-  const REJECTED = 'REPROVADO\n🔴 a.ts:1 quebrou';
+  const REJECTED = 'REPROVADO\n🔴 a.ts:1 quebrou' + BLOCK;
   const reviewing = () => ({
     id: 't',
     status: 'review' as const,

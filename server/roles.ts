@@ -33,7 +33,7 @@ export const RoleInput = z.object({
   model: z.string().regex(/^[\w.[\]-]{0,60}$/, 'modelo inválido').default(''),
   effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).nullable().default(null),
   pickExecutors: z.boolean().optional(),
-  playbook: z.enum(['plan-big-execute-small', 'scout-then-build', 'review-gate']).nullable().optional(),
+  playbook: z.enum(['plan-big-execute-small', 'scout-then-build', 'review-gate', 'ponytail']).nullable().optional(),
   worktree: z.boolean().optional(),
   // Nomes de skills Globais (sem escopo): a ficha contratada com o cargo recebe `global:<nome>`.
   skills: z.array(z.string().regex(SKILL_NAME, 'skill do cargo: letras, números, _ e hífen (até 64), começando por letra ou número')).max(50).optional(),

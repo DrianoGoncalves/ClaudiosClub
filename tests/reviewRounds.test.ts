@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TaskService } from '../server/tasks';
 import type { StaffProfile } from '../shared/model';
 import { removeTemp } from './support/tmp';
+import { BLOCK } from './support/reviewText';
 
 // Cada rodada de revisão julga a entrega de agora (t-6270da, caso t-b80e90): a tarefa volta a "revisão" com a revisão da rodada anterior ainda gravada
 // (veredito, doneAt, reaskAt) e a conversa velha do revisor ainda viva, enquanto os testes da entrega rodam e o pedido novo não saiu. Nessa janela o
@@ -82,7 +83,7 @@ async function round1(b: Board) {
 
 /** O Rui reprova a 1ª rodada, com a conversa dele ainda aberta, e a Ana volta a trabalhar. */
 async function reprovada(b: Board, id: string, review: string) {
-  b.h.said.set(review, 'REPROVADO\n🔴 a.ts:1 quebrou');
+  b.h.said.set(review, 'REPROVADO\n🔴 a.ts:1 quebrou' + BLOCK);
   await b.svc.onTurnDone(review);
   expect(await b.get(id)).toMatchObject({ status: 'doing', review: { sessionId: review, verdict: 'rejected' } });
 }
@@ -141,25 +142,31 @@ describe.each(['claude', 'codex'] as const)('rodada nova de revisão, revisor no
   it('só pede de novo quando o revisor respondeu sem veredito ao pedido atual, e uma vez', async () => {
     const b = await board(`reask-${engine}`, engine);
     const { id, work, review: first } = await round1(b);
-    const reasks = (session: string) => b.h.sentTo.filter((m) => m.session === session && REASKED.test(m.text)).length;
+    // O re-pedido é uma conversa de revisão NOVA (com o pacote completo); a velha não recebe mais nada.
+    const reviews = (x: Board) => x.h.sent.filter((s) => s.staffId === 'rev-1' && s.reviewOnly);
 
     // Respondeu sem veredito: marca a hora; antes dela nada sai.
     b.h.said.set(first, 'Vou olhar com calma.');
     await b.svc.onTurnDone(first);
     expect((await b.get(id)).review).toMatchObject({ doneAt: expect.any(String), verdict: null, reaskAt: expect.any(String) });
     await b.svc.tick(later(5));
-    expect(reasks(first)).toBe(0);
+    expect(reviews(b)).toHaveLength(1);
     await b.svc.tick(later(11));
-    expect(reasks(first)).toBe(1);
+    expect(reviews(b)).toHaveLength(2);
+    expect(reviews(b)[1]!.text).toContain('a resposta anterior não trouxe APROVADO nem REPROVADO');
+    expect((await b.get(id)).review).toMatchObject({ sessionId: reviews(b)[1]!.session, reasked: true });
     await b.svc.tick(later(30));
-    expect(reasks(first)).toBe(1); // uma vez só
+    expect(reviews(b)).toHaveLength(2); // uma vez só
+    expect(b.h.sentTo.filter((m) => m.session === first)).toEqual([]); // nada na conversa velha
+    expect((await b.get(id)).reviewRounds).toBe(1); // a rodada não conta de novo
 
     // Quem já deu o veredito não é cobrado, mesmo com a hora do re-pedido vencida (aprovada à espera da mescla, ajuste guardado).
     const c = await board(`reask-decidiu-${engine}`, engine);
     const done = await round1(c);
     await c.edit(done.id, (t) => Object.assign(t.review, { doneAt: new Date().toISOString(), verdict: 'rejected', reaskAt: new Date(Date.now() - MIN).toISOString() }));
+    const decidedBefore = reviews(c).length;
     await c.svc.tick(later(15));
-    expect(c.h.sentTo.filter((m) => REASKED.test(m.text))).toEqual([]);
+    expect(reviews(c)).toHaveLength(decidedBefore);
 
     // A revisão da rodada anterior, com a hora vencida e sem veredito (a conversa dele morreu), também não é cobrada na rodada nova.
     const d = await board(`reask-velha-${engine}`, engine);
@@ -169,8 +176,9 @@ describe.each(['claude', 'codex'] as const)('rodada nova de revisão, revisor no
     d.h.gate = new Promise<void>(() => {}); // o pedido da rodada 2 não sai nesta janela
     void d.svc.onTurnDone(old.work);
     await vi.waitFor(async () => expect(await d.get(old.id)).toMatchObject({ status: 'review', review: { sessionId: old.review, superseded: true } }), { timeout: 8_000 });
+    const staleBefore = reviews(d).length;
     await d.svc.tick(later(15));
-    expect(d.h.sentTo.filter((m) => REASKED.test(m.text))).toEqual([]);
+    expect(reviews(d)).toHaveLength(staleBefore);
     void work;
   });
 
@@ -180,16 +188,25 @@ describe.each(['claude', 'codex'] as const)('rodada nova de revisão, revisor no
     await reprovada(b, id, first);
     b.h.gate = new Promise<void>(() => {});
     void b.svc.onTurnDone(work);
-    await vi.waitFor(async () => expect(await b.get(id)).toMatchObject({ status: 'review', review: { superseded: true } }), { timeout: 8_000 });
+    // A entrega nova grava `superseded` e só depois a hora dela (`delivery.at`): espera as duas, senão sob carga a leitura cai na janela entre elas.
+    await vi.waitFor(
+      async () => {
+        const t = await b.get(id);
+        expect(t).toMatchObject({ status: 'review', review: { superseded: true } });
+        expect(Date.parse(t.delivery!.at)).toBeGreaterThan(Date.parse(t.review!.at));
+      },
+      { timeout: 8_000 },
+    );
     // Como estava gravada antes da marca existir: sem `superseded`, só a entrega mais nova que o pedido.
     await b.edit(id, (t) => delete t.review.superseded);
     const before = await b.get(id);
     expect(Date.parse(before.delivery!.at)).toBeGreaterThan(Date.parse(before.review!.at));
     await b.svc.onTurnDone(first);
+    const legacyBefore = b.h.sent.filter((s) => s.staffId === 'rev-1' && s.reviewOnly).length;
     await b.svc.tick(later(15));
     const after = await b.get(id);
     expect(after.status).toBe('review');
     expect(after.review).toEqual(before.review);
-    expect(b.h.sentTo.filter((m) => REASKED.test(m.text))).toEqual([]);
+    expect(b.h.sent.filter((s) => s.staffId === 'rev-1' && s.reviewOnly)).toHaveLength(legacyBefore);
   });
 });

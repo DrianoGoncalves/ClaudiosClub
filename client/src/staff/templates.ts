@@ -28,6 +28,12 @@ export const PLAYBOOK_OPTIONS: { value: Playbook; label: string; help: string; a
     help: t('staff.playbookReviewHelp'),
     agents: PLAYBOOK_AGENTS['review-gate'],
   },
+  {
+    value: 'ponytail',
+    label: t('staff.playbookPonytailLabel'),
+    help: t('staff.playbookPonytailHelp'),
+    agents: PLAYBOOK_AGENTS.ponytail,
+  },
 ];
 
 export const AUTONOMY_OPTIONS: { value: Autonomy; label: string; help: string }[] = [
