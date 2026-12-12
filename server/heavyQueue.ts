@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import os from 'node:os';
 import path from 'node:path';
 import { acquire, currentHolder, isHeavyCommand, release } from '../scripts/hooks/heavy-lock.mjs';
+import { mycoHomeOf } from './mycoHome';
 
 // A fila de validação pesada por máquina, do lado do servidor: a suíte que o Claudio’s Club roda (runTests: testes da entrega, da
 // revisão e da mescla) entra na mesma fila do terminal dos funcionários (hook scripts/hooks/heavy-guard.mjs). A lógica e o formato
@@ -9,7 +9,7 @@ import { acquire, currentHolder, isHeavyCommand, release } from '../scripts/hook
 
 /** A pasta da trava: uma por máquina (`<MYCO_HOME>/run/heavy`). O MYCO_HOME de teste a isola. */
 export function heavyLockDir(): string {
-  return path.join(process.env.MYCO_HOME ?? path.join(os.homedir(), '.myco'), 'run', 'heavy');
+  return path.join(mycoHomeOf(), 'run', 'heavy');
 }
 
 /** A variável com a chave da trava no ambiente do que o servidor rodou sob ela: quem nasce ali dentro é parte da mesma validação. */

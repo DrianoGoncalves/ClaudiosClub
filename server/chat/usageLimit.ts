@@ -117,6 +117,8 @@ export const limitNotice = {
   waiting: (resetsAt: number, now: number) => `Limite de uso atingido. Continua sozinha ${clockText(resetsAt, now)}.`,
   /** Cancelada ou com a opção desligada: só conta quando o limite volta. */
   back: (resetsAt: number, now: number) => `Limite de uso atingido. Volta ${clockText(resetsAt, now)}.`,
+  /** Projeto pausado com o "continue" marcado: sai quando a pausa acabar. Sem horário, porque a pausa não tem hora de volta. */
+  paused: 'Limite de uso atingido. Continua sozinha quando o projeto sair da pausa.',
   continued: (now: number) => `Continuou sozinha ${clockText(now, now)}.`,
   failed: (error: string) => `Limite de uso atingido. Não deu para continuar sozinha (${error}). Mande "continue" quando quiser.`,
   /** Estourou `MAX_LIMIT_HITS` vezes seguidas: desistiu (sem botão). */
