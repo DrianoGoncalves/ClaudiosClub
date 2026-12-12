@@ -291,7 +291,7 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
   const releases = ruleDirOf(path.join(MYCO_HOME, 'releases'));
   // O registro dos deploys (server/deploy.ts): só o Club grava; um registro forjado mostraria "no ar" o que não foi.
   const deploys = ruleDirOf(path.join(MYCO_HOME, 'deploys'));
-  // A marca "Usar o CI do GitHub" (server/githubCiSetting.ts) liga o push do Club com as credenciais do dono, e o estado do push e do CI (server/ciPush.ts) decide o que é empurrado e avisado: só o Club grava.
+  // O `testarLocal` (server/githubCiSetting.ts) desliga o push do Club com as credenciais do dono (o CI do GitHub é o padrão, ver server/ciMode.ts), e o estado do push e do CI (server/ciPush.ts) decide o que é empurrado e avisado: só o Club grava.
   const githubCi = ruleDirOf(path.join(MYCO_HOME, 'github-ci.json'));
   const ciPush = ruleDirOf(path.join(MYCO_HOME, 'ci-push'));
   // Um ~/.claude.json fora da home (MYCO_CLAUDE_CONFIG) entra com o caminho dele; com espaço, a regra sairia quebrada (como as outras).

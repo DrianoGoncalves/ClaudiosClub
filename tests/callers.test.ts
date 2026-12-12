@@ -407,8 +407,16 @@ describe('o servidor (server/index.ts) usa tudo isso', () => {
     expect(index).toContain("const HOST = '127.0.0.1';");
     expect(index).toContain('codexUrl: SANDBOX_URL');
     expect(index).toContain('tokens: sessionTokens');
-    // Ler, mensagem, despertador (agendar e desfazer), alterações e MCPs da conversa conferem a sandbox; contratar, tarefa e encerrar usam o dono do token.
-    expect(index.match(/await checkReach\(caller, /g)).toHaveLength(6);
+    // Rotas por sessão (ler, mensagem, despertador agendar e desfazer, mudanças, mcp) conferem o alcance do token (server/chat/reach.ts);
+    // contratar, tarefa e encerrar usam o dono do token.
+    expect(index.match(/await checkReach\(caller, [^;]*'([^']+)'\);/g)?.map((m) => m.match(/'([^']+)'\);$/)![1])).toEqual([
+      'chat/get',
+      'chat/send',
+      'chat/wake',
+      'chat/wake/cancel',
+      'chat/changes',
+      'chat/mcp',
+    ]);
     expect(index.match(/tasks\.mayAskRequester\(pid!, caller, target\)/g)).toHaveLength(2);
     expect(index).toContain('requesterAskLimiter.check');
     expect(index).toContain('staff.hire(id!, body, fromBrowser, caller)');
