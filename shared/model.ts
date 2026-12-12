@@ -1164,9 +1164,9 @@ export interface Task {
   /**
    * O card voltou de "revisão" para "fazendo" por mensagem na conversa de trabalho (nota "você respondeu"): o turno que vem responde a ela, e resposta não é entrega. Se esse turno não
    * editou arquivo (`edited` marca a edição que o Club viu) nem trouxe a entrega no formato, o card volta para "revisão" com a entrega ANTERIOR (sem resumo novo, sem rodada de revisão nova,
-   * sem aviso a quem pediu). `kept`: o que a revisão tinha antes de sair (a espera pelo dono, a mescla automática, o retry), devolvido junto. Some quando o card sai de "fazendo". Só o servidor grava.
+   * sem aviso a quem pediu) SE a revisão guardada vale para a entrega (aprovada, ou com decisão esperando); senão a revisão é pedida de novo, como numa entrega. `kept`: o que a revisão tinha antes de sair (a espera pelo dono, a mescla automática, o retry, o limite de revisões esperando decisão), devolvido junto. Some quando o card sai de "fazendo". Só o servidor grava.
    */
-  reopened?: { at: string; edited?: true; kept?: Pick<Task, 'ownerGate' | 'autoMerge' | 'reviewRetry'> };
+  reopened?: { at: string; edited?: true; kept?: Pick<Task, 'ownerGate' | 'autoMerge' | 'reviewRetry' | 'capWait'> };
   /**
    * Contestação da reprovação (impasse de revisão): o card foi reprovado e o responsável respondeu SEM editar nenhum arquivo nessa rodada (a prova já existia, ou ele discorda do 🔴). Isso não é
    * rodada nova de revisão: o card fica em "fazendo" (a tela mostra o ícone de espera) enquanto o revisor que reprovou recebe só a resposta, item a item, e mantém ou retira cada 🔴. Retirou todos:
@@ -1856,6 +1856,11 @@ export interface TaskDelivery {
   summary: string;
   /** Caminho relativo do arquivo → por que mudou (texto puro, até 200 caracteres). Ausente sem lista. */
   notes?: Record<string, string>;
+  /**
+   * A última edição de arquivo de tela (fora teste e doc) que o Club viu nas conversas de trabalho DESTA tarefa até a entrega: a hora em que o print passa a ser velho (edição de outra tarefa
+   * não conta). Ausente: não se sabe (servidor reiniciado no meio do turno, ou edição só por shell). Só o servidor grava.
+   */
+  lastEdit?: { at: string; file: string };
 }
 
 export interface HeldMessage {
