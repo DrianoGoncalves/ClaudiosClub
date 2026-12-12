@@ -211,7 +211,8 @@ export async function acquire({
       await pause();
     }
   } finally {
-    // Negada no teto: o registro fica (com o dono vivo e a hora de quando "seen" pela última vez) para a repetição; qualquer outro fim sai da fila.
+    // Negada no teto: o registro fica para a repetição; qualquer outro fim sai da fila. Ao contrário da espera normal (`pid` = o processo que espera, que morre
+    // com o hook), o `pid` do registro negado é o DONO da trava (`pid` do acquire, vivo enquanto a conversa vive): `fresh` testa esse dono, não o processo do hook.
     if (keep) await fs.writeFile(waitFile(dir, me.key), JSON.stringify({ ...me, pid, kept: true, seen: now() })).catch(() => {});
     else await delist(dir, key);
   }
