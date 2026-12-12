@@ -6962,7 +6962,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * na caixa (`stuckState`). O aviso só conta como dado depois de chegar (`red.notified`).
    */
   private async waitMainRed(projectId: string, task: Task, am: TaskAutoMerge, red: MainRed, tests: TestRun | null): Promise<void> {
-    const key = createHash('sha256').update(`${red.sha}\n${red.files.map((f) => `${f.file}|${f.commit ?? ''}`).sort().join('\n')}`).digest('hex').slice(0, 32);
+    // A chave NÃO leva o commit do principal: cada commit novo, ainda vermelho nos mesmos testes, repetiria a nota e o aviso de cada card que espera (o `sha` fica em `red.sha`, que a retomada compara).
+    const key = createHash('sha256').update(`${red.files.map((f) => `${f.file}|${f.commit ?? ''}`).sort().join('\n')}`).digest('hex').slice(0, 32);
     const list = red.files.slice(0, 6).map((f) => `\`${untrustedLine(f.file, 200)}\`${f.commit ? ` (último commit: ${untrustedLine(f.commit, 160)})` : ''}`).join(', ') + (red.files.length > 6 ? ` e mais ${red.files.length - 6}` : '');
     const detail = oneLine(`o principal (${red.sha}) já está vermelho nestes testes, que falham também sem o card: ${list}. O card não volta ao responsável; a mescla retoma sozinha quando o principal mudar`, 700);
     await this.change(projectId, task.id, (t) => {
@@ -7514,7 +7515,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (t.capWait || capAcceptedHere(t) || t.proofWait || t.held?.length || t.reviewRetry || t.reviewMiss?.retryPending || t.ownerGate?.deliveryAt === at || t.autoMerge?.verdict.deliveryAt === at) return true;
     const live = liveReview(t);
     if (!live) return false;
-    if (live.verdict === 'approved' || live.protocolFail) return true;
+    // Aprovação superada pela mescla (`overruled`) não vale para a entrega: sem edição nem entrega nova, o card seria parado em revisão sem pedido e sem mescla.
+    if ((live.verdict === 'approved' && !live.overruled) || live.protocolFail) return true;
     return !live.verdict && !live.doneAt && this.deps.isSessionWorking?.(live.sessionId) === true;
   }
 

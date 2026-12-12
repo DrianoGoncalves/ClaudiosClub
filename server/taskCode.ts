@@ -890,7 +890,7 @@ export async function runMergeTests(
         const plan = await rerunPlan(dir, first, { themed: true }).catch(() => null);
         if (plan) {
           const base = o.base;
-          mainRed = await withBase(base.projectDir, base.sha, runGit, ADD_TIMEOUT_MS, (baseDir) => exec(baseDir, plan.command, ISOLATED_TIMEOUT_MS, held, signal))
+          mainRed = await withBase(base.projectDir, base.sha, runGit, ADD_TIMEOUT_MS, (baseDir) => exec(baseDir, plan.command, ISOLATED_TIMEOUT_MS, held, signal), 'myco-mergebase')
             .then((baseRun) => failingOnBase(first, plan.files, baseRun) ?? undefined)
             .catch(() => undefined); // base indisponível não prova nada: a falha segue sendo do card
         }

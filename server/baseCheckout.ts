@@ -43,10 +43,11 @@ async function removeLeftover(dir: string): Promise<string | null> {
 /**
  * Roda `fn` num checkout destacado de `sha` (`<projeto>/.claude/worktrees/myco-base-<sha>`, com `node_modules` e `vendor` por junção, só se o git os ignora) e o tira depois, sempre com as junções fora primeiro.
  * Não conseguiu criar ou tirar: o motivo sai como erro (quem chama marca a base como indisponível); o que sobrou fica para a próxima vez, que o reaproveita se for do mesmo commit.
- * Das provas da entrega (deliveryProofs.ts) e da mescla (`runMergeTests`, em taskCode.ts: o teste vermelho que já falha no principal).
+ * Das provas da entrega (deliveryProofs.ts, `myco-base`) e da mescla (`runMergeTests`, em taskCode.ts: o teste vermelho que já falha no principal, `myco-mergebase`). `prefix` separa as pastas E a vez de cada uma
+ * (`oneAtATime` é por pasta): as provas entram aqui ANTES da fila pesada e a mescla já está DENTRO dela; com a mesma pasta, uma esperaria a pasta e a outra a fila, e as duas parariam até a trava vencer.
  */
-export async function withBase<T>(projectDir: string, sha: string, git: GitRun, timeoutMs: number, fn: (dir: string) => Promise<T>): Promise<T> {
-  const dir = path.join(projectDir, '.claude', 'worktrees', `myco-base-${sha.slice(0, 12)}`);
+export async function withBase<T>(projectDir: string, sha: string, git: GitRun, timeoutMs: number, fn: (dir: string) => Promise<T>, prefix = 'myco-base'): Promise<T> {
+  const dir = path.join(projectDir, '.claude', 'worktrees', `${prefix}-${sha.slice(0, 12)}`);
   return oneAtATime(dir, async () => {
     const same = (await hasWorktree(dir)) && (await git(dir, ['rev-parse', 'HEAD']).catch(() => '')).trim() === sha;
     if (!same) {

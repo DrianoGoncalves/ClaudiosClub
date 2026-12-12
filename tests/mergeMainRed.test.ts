@@ -2,8 +2,11 @@ import { execFileSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
+import { withBase } from '../server/baseCheckout';
 import { ensureCardWorktree } from '../server/cardWorktree';
+import { withHeavyLock } from '../server/heavyQueue';
+import { runGit } from '../server/staff/worktree';
 import { CodeError, mergeCode, runMergeTests, type CodePlace, type TestExec } from '../server/taskCode';
 import { failingOnBase, rerunPlan } from '../server/testFailures';
 import type { TestRun } from '../shared/model';
@@ -100,13 +103,50 @@ describe('runMergeTests com a base: na mesma vez da fila, num checkout do princi
     expect(out.mainRed).toEqual(['tests/a.test.ts']);
     expect(out.run.ok).toBe(false);
     expect(fake.calls.map((c) => c.command)).toEqual(['npm test', 'npm test -- tests/a.test.ts', 'npm test -- tests/a.test.ts']);
-    expect(path.resolve(fake.calls[2]!.dir)).toBe(path.resolve(dir, '.claude', 'worktrees', `myco-base-${head.slice(0, 12)}`));
+    expect(path.resolve(fake.calls[2]!.dir)).toBe(path.resolve(dir, '.claude', 'worktrees', `myco-mergebase-${head.slice(0, 12)}`));
     expect(fake.calls[2]!.held).toBeTruthy();
     expect(new Set(fake.calls.map((c) => c.held)).size).toBe(1);
     expect(fake.calls[2]!.timeoutMs).toBeLessThan(fake.calls[0]!.timeoutMs);
     await expect(fs.stat(fake.calls[2]!.dir)).rejects.toThrow();
-    expect(git(dir, 'worktree', 'list')).not.toMatch(/myco-base-/);
+    expect(git(dir, 'worktree', 'list')).not.toMatch(/myco-(merge)?base-/);
   });
+
+  it('R1: as provas seguram o checkout da base do MESMO commit e esperam a fila enquanto a mescla confere a base: as duas terminam, sem esperar o prazo da trava', async () => {
+    const dir = await repo('base-sem-travar');
+    const head = git(dir, 'rev-parse', 'HEAD');
+    // Sem a conversa dona da trava no ambiente (quem roda a suíte pelo Club): senão a espera das provas pela fila é "aninhada" e não espera nada, e o teste não prova o que diz.
+    const saved = { session: process.env.MYCO_SESSION_ID, held: process.env.MYCO_HEAVY_HELD };
+    delete process.env.MYCO_SESSION_ID;
+    delete process.env.MYCO_HEAVY_HELD;
+    onTestFinished(() => {
+      if (saved.session !== undefined) process.env.MYCO_SESSION_ID = saved.session;
+      if (saved.held !== undefined) process.env.MYCO_HEAVY_HELD = saved.held;
+    });
+    let proofInside!: () => void;
+    const proofIsIn = new Promise<void>((r) => (proofInside = r));
+    let proof!: Promise<string>;
+    const fake = fakeExec((n) => {
+      // Dentro da 1ª rodada da mescla (que já segura a trava da fila), as provas entram no checkout da base do mesmo commit e pedem a fila, como `compareWithBase`.
+      if (n === 1) {
+        proof = withBase(dir, head, runGit, 60_000, async () => {
+          proofInside();
+          return withHeavyLock('npm test', async () => 'provas', { label: 'provas', leaseMs: 60_000 });
+        });
+      }
+      return n === 1 ? red() : redOnly();
+    });
+    // O exec da 1ª rodada é síncrono no script; espera as provas estarem dentro do checkout antes de a mescla seguir para a repetição e a base.
+    const slow: TestExec = async (d, c, t, h, s) => {
+      const out = await fake.exec(d, c, t, h, s);
+      if (fake.calls.length === 1) await proofIsIn;
+      return out;
+    };
+    const done = Promise.all([runMergeTests(dir, 'npm test', { exec: slow, base: { projectDir: dir, sha: head } }), proofIsIn.then(() => proof)]);
+    const out = await Promise.race([done, new Promise<never>((_, rej) => setTimeout(() => rej(new Error('travou: mescla e provas esperam uma pela outra')), 30_000))]);
+    expect(out[0].mainRed).toEqual(['tests/a.test.ts']);
+    expect(out[1]).toBe('provas');
+    expect(path.resolve(fake.calls[2]!.dir)).toBe(path.resolve(dir, '.claude', 'worktrees', `myco-mergebase-${head.slice(0, 12)}`));
+  }, 60_000);
 
   it('passa na base: sem `mainRed` (a falha é do card)', async () => {
     const dir = await repo('base-verde');
@@ -169,7 +209,7 @@ describe('mergeCode da worktree de um card com o principal vermelho', () => {
     expect(git(dir, 'rev-parse', 'HEAD')).toBe(before);
     expect(await fs.readFile(path.join(dir, 'src.ts'), 'utf8')).toBe('export const x = 1;\n');
     // A base é o principal ANTES do card: o checkout dela não tem a mudança do card.
-    expect(path.resolve(fake.calls[2]!.dir)).toContain('myco-base-');
+    expect(path.resolve(fake.calls[2]!.dir)).toContain('myco-mergebase-');
   });
 
   it('passa na base: `tests-failed` como sempre', async () => {

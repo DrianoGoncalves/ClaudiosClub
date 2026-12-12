@@ -64,7 +64,9 @@ export function deferNote(left: TaskCommitLeft[], ready: number): string {
   const shared = left.some((l) => l.why === 'shared');
   const mine = left.some((l) => l.why !== 'shared');
   const frees = [shared && 'os cards que também alteraram esses arquivos terminarem', mine && 'o motivo sair (você commita, desfaz ou resolve o arquivo)'].filter(Boolean).join(' e ');
-  return `commit adiado: ${left.length === 1 ? '1 arquivo' : `${left.length} arquivos`} da tarefa ficaria${left.length === 1 ? '' : 'm'} de fora${ready ? ` e os outros ${ready} não vão sozinhos (um commit parcial levaria, por exemplo, o teste sem o código de que ele depende)` : ''}: ${leftText(left, 5)}. A tarefa inteira é commitada quando ${frees}`;
+  // Segredo e dependência nunca entram sozinhos, e o card cancelado que segurava o arquivo não libera: nesses casos só o dono sai do adiamento, commitando à mão.
+  const manual = left.some((l) => l.why === 'blocked') ? ' Arquivo barrado (segredo, dependência) nunca entra sozinho: commite à mão. Card cancelado que também alterou o arquivo não libera o commit: confira e commite à mão.' : ' Se o card que segurava o arquivo foi cancelado, ele não libera o commit: confira e commite à mão.';
+  return `commit adiado: ${left.length === 1 ? '1 arquivo' : `${left.length} arquivos`} da tarefa ficaria${left.length === 1 ? '' : 'm'} de fora${ready ? ` e os outros ${ready} não vão sozinhos (um commit parcial levaria, por exemplo, o teste sem o código de que ele depende)` : ''}: ${leftText(left, 5)}. A tarefa inteira é commitada quando ${frees}.${manual}`;
 }
 
 /** Os arquivos de fora em uma linha: "a.ts (motivo), b.ts (motivo) e mais N". */
