@@ -18,7 +18,8 @@ import {
   type DepPicks,
   type DepTask,
 } from '../client/src/tasks/cancelDeps';
-import { BlockedBadge, blockerName, depChoices, openBlockers } from '../client/src/tasks/TaskDeps';
+import { DepWaitBadge, dependencyRows } from '../client/src/tasks/DepWait';
+import { depChoices, openBlockers } from '../client/src/tasks/TaskDeps';
 import { columnOf } from '../client/src/tasks/TasksBoard';
 import type { InboxItem, TaskStatus } from '../shared/model';
 
@@ -285,6 +286,8 @@ describe('quadro: a cancelada não é coluna', () => {
   });
 });
 
+const LABELS: Record<TaskStatus, string> = { waiting: 'Aguardar', todo: 'A fazer', planning: 'Planejando', doing: 'Fazendo', review: 'Revisão', done: 'Pronto', cancelled: 'Cancelada' };
+
 describe('dependências na tela: cancelada continua bloqueando', () => {
   const all = [task('a', [], 'cancelled'), task('b', [], 'done'), task('c', [], 'todo')];
 
@@ -292,11 +295,11 @@ describe('dependências na tela: cancelada continua bloqueando', () => {
     expect(openBlockers({ blockedBy: ['a', 'b', 'c'] }, all).map((o) => o.id)).toEqual(['a', 'c']);
   });
 
-  it('o selo "Esperando" marca a cancelada, no texto e no title', () => {
-    const html = renderToStaticMarkup(createElement(BlockedBadge, { blockers: [all[0]!, all[2]!] }));
-    expect(html).toContain('Esperando: “Tarefa a” (cancelada), “Tarefa c”');
-    expect(html).toContain('Tarefa a (cancelada) (a)');
-    expect(blockerName(all[2]!)).toBe('“Tarefa c”');
+  it('o selo de dependência marca a cancelada, no texto e no title', () => {
+    const rows = dependencyRows({ blockedBy: ['a', 'c'] }, all);
+    const html = renderToStaticMarkup(createElement(DepWaitBadge, { rows, now: 0, labels: LABELS }));
+    expect(html).toContain('Depende de “Tarefa a” (a): cancelada');
+    expect(html).toContain('Depende de “Tarefa c” (c): em A fazer');
   });
 
   it('a lista de "Bloqueada por" só oferece cancelada que já é dependência (para poder tirar)', () => {
