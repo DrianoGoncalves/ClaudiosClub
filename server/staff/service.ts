@@ -55,7 +55,7 @@ import { buildClaudeArgs, buildClaudeConsultArgs, capAutonomy } from './ficha';
 import { mcpAccessOfInput, mergeMcpAccess } from './mcpAccess';
 import { registeredClubPorts } from '../clubAddress';
 import { greeting, prepareCodexRun, prepareConsultRun, prepareRun, readableWorktrees, sessionCwd, writeFicha, type LaunchContext } from './launch';
-import { attachThreadId, getRegisteredSession, recordSession, type NewRegisteredSession } from '../sessionsRegistry';
+import { attachThreadId, getRegisteredSession, recordSession, RegistryReadError, type NewRegisteredSession, type RegisteredSession } from '../sessionsRegistry';
 import { codexRolloutExists } from '../adapters/codex/rollout';
 import { ownsProject } from '../projectOwner';
 import { ensureWorktree, worktreeFor, type Worktree } from './worktree';
@@ -185,6 +185,8 @@ export class StaffOpenTasksError extends StaffBusyError {
 
 const ID_TEXT = /^[A-Za-z0-9-]+$/;
 const PORTRAIT_FILE = /^[a-z0-9-]+\.(png|jpg|webp)$/;
+/** Leituras do registro de conversas antes de desistir na retomada (ver `registeredOf`). */
+const REGISTRY_READ_TRIES = 3;
 
 const CopyBody = z.object({
   fromProjectId: z.string().regex(/^[A-Za-z0-9-]+$/, 'projeto de origem inválido').max(200),
@@ -1336,7 +1338,7 @@ export class StaffService {
     const origin = profile.sessions.find((x) => x.id === (forkFrom ?? sessionId));
     // Retomada: a conversa segue no motor em que abriu (o registro de sessões), não no da ficha. A ficha pode ter trocado de motor com a sessão
     // aberta, e um `--resume` no motor novo não acha a sessão (falha sem detalhe). Sem registro, ou com o mesmo motor, vale a ficha como antes.
-    const registered = resume && !engineOverride && this.opts.sessionsFile ? await getRegisteredSession(sessionId!, this.opts.sessionsFile).catch(() => null) : null;
+    const registered = resume && !engineOverride && this.opts.sessionsFile ? await this.registeredOf(sessionId!, this.opts.sessionsFile) : null;
     const via: EngineOverride | undefined =
       engineOverride ?? (registered && registered.engine !== engineOf(profile) ? { engine: registered.engine, model: origin?.model ?? '' } : undefined);
     // A revisão vale desde a abertura e ao reabrir (a entrada da conversa guarda): a cópia de uma conversa de revisão também não edita.
@@ -1434,6 +1436,28 @@ export class StaffService {
     }
     const args = buildClaudeArgs(effective, { ...run!, sessionId: id, resume, firstPrompt: null, ...(forkFrom && { forkFrom }), ...(readOnly && { readOnly: true }) });
     return { sessionId: id, cwd, args, ...(readOnly && { readOnly: true }), ...chosen };
+  }
+
+  /**
+   * A entrada da conversa no registro (ver sessionsRegistry.ts), que diz em que motor ela abriu. Arquivo bloqueado (o Windows prende o arquivo por instantes enquanto o Club grava) é tentado
+   * de novo com espera crescente; se continuar bloqueado, erra, sem trocar de motor. Conteúdo inválido (JSON, formato) não passa sozinho: segue a ficha, como antes do registro, com aviso no log.
+   * A tarefa não depende disto (ver `lostEngine` em tasks.ts). Conversa sem entrada (anterior ao registro): null, e vale a ficha.
+   */
+  private async registeredOf(sessionId: string, file: string): Promise<RegisteredSession | null> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await getRegisteredSession(sessionId, file);
+      } catch (err) {
+        if (!(err instanceof RegistryReadError)) throw err;
+        if (!err.transient) {
+          const warn = this.opts.log ?? ((line: string) => console.warn(`[staff] ${line}`));
+          warn(`retomada de ${sessionId}: o registro de conversas tem conteúdo inválido (${err.message}); segue o motor da ficha`);
+          return null;
+        }
+        if (attempt >= REGISTRY_READ_TRIES) throw new StaffError('não consegui ler o registro de conversas (arquivo bloqueado) para retomar esta conversa: tente de novo em instantes');
+        await new Promise((resolve) => setTimeout(resolve, 150 * 2 ** (attempt - 1) + Math.random() * 50));
+      }
+    }
   }
 
   /**
