@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { fichaAutonomy } from '../../shared/autonomy';
 import type { Autonomy, StaffProfile } from '../../shared/model';
 import { tryJson } from '../adapters/claude/fsutil';
 import { profileFile, writeAtomic } from './store';
@@ -59,7 +60,10 @@ export async function writeSeal(
 export async function readSeal(runDir: string, projectPath: string, staffId: string): Promise<FichaSeal | null> {
   const raw = await fs.readFile(sealFile(runDir, projectPath, staffId), 'utf8').catch(() => null);
   const seal = raw === null ? null : (tryJson(raw) as Partial<FichaSeal> | null);
-  return seal && (seal.engine === 'codex' || seal.engine === 'claude') && typeof seal.autonomy === 'string' ? (seal as FichaSeal) : null;
+  // Selo antigo com `plan`: lido como `manual`, senão a ficha (que agora vale `manual`) pareceria mexida fora do Claudio’s Club.
+  return seal && (seal.engine === 'codex' || seal.engine === 'claude') && typeof seal.autonomy === 'string'
+    ? { ...(seal as FichaSeal), autonomy: fichaAutonomy(seal.autonomy as Autonomy) }
+    : null;
 }
 
 /** Por que a ficha do disco não vale (diferente do selo); null = vale (ou não há selo). A mensagem é para o usuário. */

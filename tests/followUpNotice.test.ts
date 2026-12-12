@@ -142,10 +142,10 @@ describe('balão do follow-up', () => {
     expect(out).toContain('&lt;img src=x onerror=alert(1)&gt;');
   });
 
-  it('tarefa aberta: "Criar card" e "Descartar"; sem o selo "Finalizado"', () => {
+  it('tarefa aberta: "Aceitar" e "Descartar"; sem o selo "Finalizado"', () => {
     for (const t of [null, task({ status: 'doing' })]) {
       const out = notice(item(fields()), t);
-      expect(out).toContain('Revisar e criar card');
+      expect(out).toContain('Aceitar');
       expect(out).toContain('Descartar');
       expect(out).not.toContain('Finalizado');
       expect(out).not.toContain('>Revisar<');
@@ -174,7 +174,7 @@ describe('balão do follow-up', () => {
     expect(out).not.toContain('Se não fizer');
     expect(out).not.toContain('fu-rec');
     expect(out).not.toContain('Tamanho:');
-    expect(out).toContain('Revisar e criar card');
+    expect(out).toContain('Aceitar');
     expect(hasFields(legacy())).toBe(false);
     expect(hasFields(fields())).toBe(true);
     expect(followUpTitle({ title: undefined, text: 'Primeira.\nSegunda.' })).toBe('Primeira.');
@@ -300,9 +300,9 @@ describe('no quadro', () => {
           expect(detail).toContain('Revisar');
           expect(detail).toContain('Concluir');
         });
-        it(`follow-up ${kind} com ${to === 'manager' ? 'o gestor' : 'você'}, sem conversa, tarefa em andamento: o dono vê Criar card e Descartar`, () => {
+        it(`follow-up ${kind} com ${to === 'manager' ? 'o gestor' : 'você'}, sem conversa, tarefa em andamento: o dono vê Aceitar e Descartar`, () => {
           const detail = open({ ...shape, to }, { status: 'doing', review: undefined });
-          expect(detail).toContain('Revisar e criar card');
+          expect(detail).toContain('Aceitar');
           expect(detail).toContain('Descartar');
         });
       }
