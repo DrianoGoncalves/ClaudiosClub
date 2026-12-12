@@ -98,10 +98,11 @@ describe('GithubCiSettings', () => {
 
   it('gravação que falha: o erro sobe e o testarLocal não vale', async () => {
     const { dir } = await settings();
-    // O pai do arquivo é um arquivo comum: criar a pasta falha.
-    const blocker = path.join(dir, 'arquivo');
-    await fs.writeFile(blocker, 'x');
-    const s = new GithubCiSettings(path.join(blocker, 'github-ci.json'), () => {});
+    const sub = path.join(dir, 'sub');
+    const s = new GithubCiSettings(path.join(sub, 'github-ci.json'), () => {});
+    expect(await s.testarLocal('p')).toBe(false); // lido (ausente) e guardado
+    // Depois da leitura, a pasta vira um arquivo comum: criar a pasta na gravação falha (no Windows e no Linux, sem a espera das trocas recusadas).
+    await fs.writeFile(sub, 'x');
     await expect(s.setTestarLocal('p', true)).rejects.toThrow();
     expect(await s.testarLocal('p')).toBe(false);
   });
