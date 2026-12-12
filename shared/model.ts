@@ -1164,9 +1164,9 @@ export interface Task {
   /**
    * O card voltou de "revisão" para "fazendo" por mensagem na conversa de trabalho (nota "você respondeu"): o turno que vem responde a ela, e resposta não é entrega. Se esse turno não
    * editou arquivo (`edited` marca a edição que o Club viu) nem trouxe a entrega no formato, o card volta para "revisão" com a entrega ANTERIOR (sem resumo novo, sem rodada de revisão nova,
-   * sem aviso a quem pediu). `kept`: o que a revisão tinha antes de sair (a espera pelo dono, a mescla automática, o retry), devolvido junto. Some quando o card sai de "fazendo". Só o servidor grava.
+   * sem aviso a quem pediu) SE a revisão guardada vale para a entrega (aprovada, ou com decisão esperando); senão a revisão é pedida de novo, como numa entrega. `kept`: o que a revisão tinha antes de sair (a espera pelo dono, a mescla automática, o retry, o limite de revisões esperando decisão), devolvido junto. Some quando o card sai de "fazendo". Só o servidor grava.
    */
-  reopened?: { at: string; edited?: true; kept?: Pick<Task, 'ownerGate' | 'autoMerge' | 'reviewRetry'> };
+  reopened?: { at: string; edited?: true; kept?: Pick<Task, 'ownerGate' | 'autoMerge' | 'reviewRetry' | 'capWait'> };
   /**
    * Contestação da reprovação (impasse de revisão): o card foi reprovado e o responsável respondeu SEM editar nenhum arquivo nessa rodada (a prova já existia, ou ele discorda do 🔴). Isso não é
    * rodada nova de revisão: o card fica em "fazendo" (a tela mostra o ícone de espera) enquanto o revisor que reprovou recebe só a resposta, item a item, e mantém ou retira cada 🔴. Retirou todos:
@@ -1239,6 +1239,11 @@ export interface Task {
    * (`queuedForce`). Sai ao usar ou quando o card muda de coluna.
    */
   cutAck?: boolean;
+  /**
+   * Você levou o card de "Revisão" para "A fazer" pela tela, com ou sem motivo: o que a retomada leva ao responsável (ver `TaskReturned`). Só o servidor grava, e só a partir da tela;
+   * sai quando o card deixa "a fazer".
+   */
+  returned?: TaskReturned;
   /** Motivo de estar em Aguardar (opcional, texto puro, até 200 caracteres). Limpo ao sair da coluna. */
   waitReason?: string | null;
   /** Mensagens suas nesta conversa esperando o funcionário terminar outra tarefa. */
@@ -1404,12 +1409,12 @@ export interface TaskAutoMerge {
   retry?: RetryState;
   /**
    * A mescla automática parou e só o dono segue (mescla pelo card): o motivo e quando. `code`: o motivo que o Club reavalia no tick e retoma sozinho quando a causa some (`policy`: a política deixou de mandar
-   * a IA concluir; `worktree`: a worktree do card só recebeu merge da base depois da entrega). Sem `code` (parada antiga, ou motivo que não se retoma) é terminal; as antigas dos dois motivos são
-   * reconhecidas pelo texto de `detail`.
+   * a IA concluir; `worktree`: a worktree do card só recebeu merge da base depois da entrega; `no-tests`: o projeto não tinha comando de teste e passou a ter, ou a deixar os testes para o CI do GitHub).
+   * Sem `code` (parada antiga, ou motivo que não se retoma) é terminal; as antigas dos três motivos são reconhecidas pelo texto de `detail`.
    */
-  stopped?: { detail: string; at: string; code?: 'policy' | 'worktree' };
-  /** A última retomada de uma parada com `code` (`code`, e `sig`: o que a causa era na hora, a parada retomada para `policy`, a ponta da worktree para `worktree`): a mesma causa não retoma outra vez (sem laço). */
-  resumed?: { code: 'policy' | 'worktree'; sig: string; at: string };
+  stopped?: { detail: string; at: string; code?: 'policy' | 'worktree' | 'no-tests' };
+  /** A última retomada de uma parada com `code` (`code`, e `sig`: o que a causa era na hora, a parada retomada para `policy` e `no-tests`, a ponta da worktree para `worktree`): a mesma causa não retoma outra vez (sem laço). */
+  resumed?: { code: 'policy' | 'worktree' | 'no-tests'; sig: string; at: string };
   /**
    * O pedido é do DONO ("Aprovar entrega" num card de worktree por card): vale sem veredito de revisão nem a política de conclusão por IA, e a junção que não pôde rodar (principal sujo nos arquivos
    * do card, testes cortados) espera aqui, com o motivo em `wait`, e roda sozinha depois; `verdict` é só o da revisão que havia (pode não existir).
@@ -1435,6 +1440,19 @@ export interface TaskCapItem {
   /** arquivo:linha */
   where: string;
   problem: string;
+}
+
+/** A volta de "Revisão" para "A fazer" pelo dono (`Task.returned`): o que `moved()` apagaria ao sair de Revisão e a retomada precisa dizer. */
+export interface TaskReturned {
+  at: string;
+  /** O motivo do dono (texto livre, até 1000 caracteres). Ausente = voltou sem motivo. */
+  reason?: string;
+  /** O estado que segurava o card em Revisão (limite de revisões, provas, mescla parada, sem veredito…), como `stuckState` o diz. Ausente = não estava parado. */
+  blocked?: string;
+  /** Os 🔴 da última reprovação ainda em aberto (vazio sem reprovação, com a entrega vigente aprovada ou com o item retirado na contestação). */
+  items: TaskCapItem[];
+  /** As rodadas de revisão estavam no limite e voltaram a `AUTO_REVIEW_ROUNDS - 1` (a próxima entrega tem UMA revisão automática); `Task.capReopens` contou a volta. */
+  roundsReset?: true;
 }
 
 /** O limite de revisões automáticas esperando a decisão de quem pediu (`Task.capWait`). */

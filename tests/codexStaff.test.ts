@@ -575,7 +575,7 @@ describe('applyToCopies não espalha modelo e esforço entre motores', () => {
     expect(await readProfile(a, origem.id)).toMatchObject({ mission: 'Missão do Codex', model: 'sonnet', effort: 'low' });
     expect(await readProfile(b, claudeCopy.id)).toMatchObject({ mission: 'Missão do Codex', model: 'sonnet', effort: 'low' });
     // O selo da cópia do Codex não muda por ter sido editada em lote (motor e autonomia dela ficaram).
-    expect(await readSeal(path.join(root, 'run2'), b, codexCopy.id)).toMatchObject({ engine: 'codex', autonomy: 'plan' });
+    expect(await readSeal(path.join(root, 'run2'), b, codexCopy.id)).toMatchObject({ engine: 'codex', autonomy: 'manual' }); // "plan" virou "manual" (só planeja saiu da ficha)
   });
 });
 

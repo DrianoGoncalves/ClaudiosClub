@@ -54,6 +54,11 @@ export async function locateCode(projectPath: string, staffId: string | null, ow
   return { where: 'project', path: projectPath, branch: (await git(projectPath, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => '')).trim() || null };
 }
 
+/** O commit em que o checkout está agora (o ponto em que a tarefa começa, ver `Task.codeAt.base`); null se não deu para ler. */
+export async function headSha(dir: string): Promise<string | null> {
+  return (await git(dir, ['rev-parse', '--verify', 'HEAD']).catch(() => '')).trim() || null;
+}
+
 /**
  * Fecha a entrega numa worktree: commita o que estiver pendente (com o título da tarefa) e devolve o
  * commit. Fora de worktree, null: no projeto principal o Claudio’s Club não commita por você.

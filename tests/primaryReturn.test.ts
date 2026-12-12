@@ -446,11 +446,22 @@ describe('volta ao motor principal: boot', () => {
     expect((await c.task()).fallback).toBeDefined();
   });
 
-  it('conversa que não é a de trabalho de uma tarefa trocada: o resume não devolve nada', async () => {
-    const c = await club('boot-outra', [{ id: 't', status: 'doing', fallback: undefined }]);
+  it('tarefa sem troca (sem limite e conversa no motor da ficha): o resume não devolve nada', async () => {
+    // A fixture antiga dava à conversa o motor secundário sem fallback: isso agora é "a ficha trocou de motor" (ver `lostEngine`), e o resume devolveria true. Aqui a conversa é do motor da ficha.
+    const c = await club('boot-outra', [{ id: 't', status: 'doing', fallback: undefined, sessions: [{ id: 'sess-sec', role: 'work', staffId: 'ana-1', engine: 'claude', at: iso(NOW - 30 * MIN) }] }]);
     expect(await c.svc.resumeOnPrimary('p', 'sess-sec', 'continue')).toBe(false);
     expect(await c.svc.resumeOnPrimary('p', 'nao-existe', 'continue')).toBe(false);
     expect(c.sent).toHaveLength(0);
+  });
+
+  it('ficha trocou de motor com a conversa aberta, sem limite: o resume do reinício devolve, em conversa nova no motor da ficha', async () => {
+    const c = await club('boot-troca', [{ id: 't', status: 'doing', fallback: undefined }]);
+    expect(await c.svc.resumeOnPrimary('p', 'sess-sec', 'o servidor reiniciou: continue')).toBe(true);
+    expect(c.sent).toHaveLength(1);
+    expect(String(c.sent[0]![2]).endsWith('o servidor reiniciou: continue')).toBe(true);
+    const t = await c.task();
+    expect(t.sessionId).toBe('sess-novo-1');
+    expect(t.history.map((h) => h.note)).toContain('a ficha trocou de motor (Codex → Claude): a sessão sess-sec não foi retomada; aberta sess-novo-1, com o contexto do card');
   });
 
   it('resumeAfterRestart: a devolvida não é retomada (nem confere o limite da antiga); falha ou "não" retomam como sempre', async () => {

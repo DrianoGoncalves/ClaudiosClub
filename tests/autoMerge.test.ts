@@ -837,7 +837,7 @@ describe('aprovados que ficaram parados voltam sozinhos (t-9bcd2c)', () => {
       });
     };
     await stop(a.id, 'desisti depois de 5 tentativas: o projeto principal tem 18 arquivos alterados sem commit: commite ou guarde antes de mesclar');
-    await stop(b.id, 'não achei testes neste projeto (npm test, composer test ou phpunit) (a mescla automática exige testes verdes e nunca os pula)');
+    await stop(b.id, 'os testes ficaram vermelhos com a mescla; a tarefa não tem conversa de trabalho para devolver'); // falta de testes é reavaliada (t-70bf0a), esta não
     await turnOnBehindTheBack(p);
     const calls = probe.calls;
 
@@ -851,7 +851,7 @@ describe('aprovados que ficaram parados voltam sozinhos (t-9bcd2c)', () => {
     expect(notes(done)).toContain('mescla automática retomada: o principal sujo só trava a mescla nos arquivos dela');
     expect(await fs.readFile(path.join(p.dir, 'x1.md'), 'utf8')).toBe('sujo do dono\n');
     // A outra parou por causa que esperar não resolve: continua parada, para o dono.
-    expect(await p.get(b.id)).toMatchObject({ status: 'review', autoMerge: { stopped: { detail: expect.stringMatching(/não achei testes/) } } });
+    expect(await p.get(b.id)).toMatchObject({ status: 'review', autoMerge: { stopped: { detail: expect.stringMatching(/testes ficaram vermelhos/) } } });
     expect(probe.calls).toBe(calls + 1);
   });
 });

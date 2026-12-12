@@ -973,11 +973,11 @@ describe('StaffService', () => {
 
     it('a autonomia do cargo também é limitada à do gestor', async () => {
       const svc = service();
-      // O cargo é acceptEdits; o gestor só plan: o temporário fica em plan.
+      // O cargo é acceptEdits; o gestor está em "plan", que agora vale "manual" (só planeja saiu da ficha): o temporário fica em manual.
       const { profile: boss } = (await svc.hire('proj-id', { ...input, name: 'Gestor Plan', autonomy: 'plan', canHire: true, launch: false }, true))!;
       expect(dev.autonomy).toBe('acceptEdits');
       const r = (await apiHire(svc, boss.id, { name: 'Limitado', roleId: dev.id }))!;
-      expect(r.profile.autonomy).toBe('plan');
+      expect(r.profile.autonomy).toBe('manual');
     });
 
     it('MCP: sem a chave mcps no pedido, o contratado nasce sem nenhum (não todos)', async () => {
