@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTO_REVIEW_ROUNDS, type DeliveryProofs, type StaffProfile, type TestRun } from '../shared/model';
-import type { generateProofs as GenerateProofs } from '../server/deliveryProofs';
+import { generateProofs, type generateProofs as GenerateProofs } from '../server/deliveryProofs';
 import { PROOF_MAX_TRIES } from '../server/retryPolicy';
 import { TaskConflictError, TaskService, stuckState } from '../server/tasks';
 import { removeTemp } from './support/tmp';
@@ -226,6 +226,55 @@ describe('1. prova indisponível por causa passageira: "aguardando provas"', () 
     expect(c.reviews()).toEqual([]);
     expect(c.sentTo).toEqual([]); // não voltou ao responsável: o limite existe para o laço acabar
   }, 90_000);
+});
+
+describe('1b. rodada de testes cortada por tempo: a retentativa desce de lote, nunca repete o mesmo (t-0c685a)', () => {
+  // O corte vem do que o `runTests` devolveu (`limitMs`), então o texto não fixa os 10 min: o projeto pode ter `timeoutSec` (ver `generateProofs`).
+  const cut = (scope?: 'reduced' | 'minimal'): DeliveryProofs => ({
+    at: proofAt(),
+    typecheck: { status: 'ran', command: TSC, exitCode: 0, ms: 10 },
+    tests: { status: 'unavailable', command: RELATED, reason: 'tempo esgotado: cortado aos 25 min; não diz nada sobre o código', transient: 'timeout', ...(scope && { scope }) },
+  });
+  const lastScope = () => vi.mocked(generateProofs).mock.calls.at(-1)![0].scope;
+
+  it('related cortado → reduzido → mínimo; a fila não desce (o lote não foi cortado); cortado no mínimo devolve ao responsável sem esperar o teto de tentativas', async () => {
+    const c = await club('desce-de-lote');
+    proof(cut());
+    const t = await c.deliver();
+    expect(lastScope()).toBeUndefined(); // a primeira rodada: o padrão do plano
+    expect(t.proofWait).toMatchObject({ kind: 'timeout', tries: 1, scope: 'reduced' });
+
+    proof(cut('reduced'));
+    await c.tick(later(HOUR));
+    expect(lastScope()).toBe('reduced'); // a retentativa NÃO roda o mesmo lote
+    expect((await c.get(t.id)).proofWait).toMatchObject({ tries: 2, scope: 'minimal' });
+
+    proof(hung('queue'));
+    await c.tick(later(2 * HOUR));
+    expect(lastScope()).toBe('minimal');
+    expect((await c.get(t.id)).proofWait).toMatchObject({ kind: 'queue', tries: 2, scope: 'minimal' }); // a fila não cortou lote nenhum: fica no mesmo
+
+    proof(cut('minimal'));
+    await c.tick(later(3 * HOUR));
+    expect(lastScope()).toBe('minimal');
+    const after = await c.get(t.id);
+    expect(after.status).toBe('doing'); // não há lote menor que o mínimo: falha, sem gastar as tentativas que sobravam
+    expect(after.proofWait).toBeUndefined();
+    expect(PROOF_MAX_TRIES).toBeGreaterThan(3);
+    expect(c.sentTo.at(-1)).toContain('não terminaram em 3 tentativas');
+    expect(c.reviews()).toEqual([]);
+  }, 90_000);
+
+  it('só o tempo dos TESTES desce de lote: o tsc cortado repete a rodada como era', async () => {
+    const c = await club('tsc-cortado');
+    proof(hung('timeout', 'tempo esgotado: cortado aos 5 min; não diz nada sobre o código'));
+    const t = await c.deliver();
+    expect(t.proofWait?.scope).toBeUndefined();
+    proof(ranOk());
+    await c.tick(later(HOUR));
+    expect(lastScope()).toBeUndefined();
+    expect((await c.get(t.id)).proofWait).toBeUndefined();
+  }, 60_000);
 });
 
 describe('2. aprovação com as provas pendentes: 409 com o motivo', () => {

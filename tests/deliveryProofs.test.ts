@@ -685,11 +685,13 @@ describe('na entrega (TaskService): quem recebe prova, e a paridade entre os mot
    * Ana executa, Rui revisa, Gio pediu. `requested`: o card é pedido por Gio (senão é do dono); `board`: a revisão automática do quadro está ligada (Rui); `reviewer`: o card tem revisor próprio.
    * O projeto tem `src/feature.ts` e `tests/`: os testes relacionados "rodam" (`ran`) e voltam vermelhos com uma falha que toca a entrega.
    */
-  async function club(name: string, engine: Engine, opts: { requested?: boolean; board?: boolean; reviewer?: boolean } = {}) {
+  async function club(name: string, engine: Engine, opts: { requested?: boolean; board?: boolean; reviewer?: boolean; central?: boolean } = {}) {
     const dir = path.join(root, name);
     await write(dir, 'package.json', JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { test: 'vitest run', typecheck: 'tsc --noEmit' } }));
     await write(dir, 'src/feature.ts', 'export const feature = 1;\n');
     await write(dir, 'tests/feature.test.ts', "import { feature } from '../src/feature';\n");
+    // `central`: o arquivo da tarefa é importado por tantos testes que os relacionados passam do limite (arquivo central, como o server/tasks.ts do Club).
+    if (opts.central) for (let i = 0; i < 70; i++) await write(dir, `tests/extra${i}.test.ts`, "import { feature } from '../src/feature';\n");
     if (opts.board) await write(dir, '.myco/board.json', JSON.stringify({ autoReview: true, reviewerId: 'rui-1' }));
     const profile = (id: string, extra: Partial<StaffProfile> = {}) => ({ id, name: id, role: 'Back-end', autonomy: 'acceptEdits', worktree: false, reportsTo: [], engine, ...extra }) as StaffProfile;
     const people: Record<string, StaffProfile> = {
@@ -718,6 +720,7 @@ describe('na entrega (TaskService): quem recebe prova, e a paridade entre os mot
       runTests: async (_cwd, command) => {
         ran.push(command);
         if (command === 'npm run typecheck') return typeErr(['src/feature.ts: TS2322 tipo errado'], { ms: 3000, command });
+        if (opts.central && command.startsWith('npx vitest run ')) return tr({ ok: true, exitCode: 0, ms: 4000, command, counts: { passed: 40, failed: 0, total: 40 } });
         if (command.startsWith('npx vitest related')) return failing(['tests/feature.test.ts > soma'], { ms: 2000, command });
         return failing(['tests/feature.test.ts > soma'], { ms: 1000, command }); // a nova rodada só dos arquivos que falharam: falha de novo
       },
@@ -789,6 +792,23 @@ describe('na entrega (TaskService): quem recebe prova, e a paridade entre os mot
     expect(none.ran).toEqual([]);
     expect(u.proofs).toBeUndefined();
   }, 90_000);
+
+  it('arquivo central (t-0c685a): a prova começa pelo lote reduzido e o pedido de revisão, o aviso ao gestor e a rubrica dizem que ela é REDUZIDA; o `related` inteiro não roda', async () => {
+    const c = await club('central', 'claude', { requested: true, reviewer: true, central: true });
+    const t = await c.deliver();
+    expect(c.ran.some((cmd) => cmd.startsWith('npx vitest related'))).toBe(false);
+    const run = c.ran.find((cmd) => cmd.startsWith('npx vitest run '))!;
+    expect(run).toContain('tests/feature.test.ts'); // o de mesmo nome do arquivo entra primeiro
+    expect(run.match(/tests\/\S+\.test\.ts/g)!.length).toBeLessThanOrEqual(40);
+    expect(t.proofs?.tests).toMatchObject({ status: 'ran', scope: 'reduced', scopeCount: { of: 71 } });
+    const review = c.sent.at(-1)!;
+    expect(review).toContain('prova REDUZIDA (lote reduzido: ');
+    expect(review).toContain('de ~71 testes relacionados');
+    expect(review).toContain('arquivo central');
+    expect(review).toContain('Prova marcada REDUZIDA (lote menor de testes'); // a rubrica
+    expect(c.told.join('\n')).toContain('prova REDUZIDA'); // o gestor recebe o mesmo
+    expect(t.status).toBe('review');
+  }, 60_000);
 
   it('card sem arquivo alterado detectado: as duas provas são "não se aplica" (sem lista), nada roda e a revisão segue', async () => {
     const c = await club('sem-lista', 'claude', { requested: true, reviewer: true });

@@ -1,10 +1,11 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import type { DeliveryProof, DeliveryProofs, ProofBaseline, ProofFailure, TestRun } from '../shared/model';
+import type { DeliveryProof, DeliveryProofs, ProofBaseline, ProofFailure, ProofScope, TestRun } from '../shared/model';
 import { linkDeps, unlinkAll } from './cardWorktree';
 import { HeavyAbortedError, type HeavyWaitFn } from './heavyQueue';
 import { fileKey, putBaseline, readBaseline, suiteKey, tscKey, type BaselineEntry, type BaselineStore } from './proofBaseline';
+import { chooseBatch, impactOf } from './proofScope';
 import { gitReason, hasWorktree, runGit, type GitRun } from './staff/worktree';
 import { detectTest, formatLimit, scopedTestCommand } from './taskCode';
 import { IDS_MAX, ISOLATED_MAX, importGraph, isolateFailures, testFileOf } from './testFailures';
@@ -76,6 +77,8 @@ export interface TestsPlan {
   plan: Plan;
   /** O comando que roda só os `files` na base (o dos arquivos que falharam); null = não dá. */
   onlyFiles: ((files: string[]) => string) | null;
+  /** O lote é REDUZIDO (ver `proofScope.ts`): vai para a prova (`DeliveryProof.scope`). */
+  scope?: { level: 'reduced' | 'minimal'; why: string; run: number; of: number };
 }
 
 const TS_FILE = /\.(?:ts|tsx|mts|cts)$/i;
@@ -121,7 +124,11 @@ export async function typecheckPlan(cwd: string, changed: string[], cfg: ProofCo
   return { kind: 'na', reason: 'o projeto não tem script de tipos (typecheck, type-check, tsc) nem tsconfig com o tsc instalado' };
 }
 
-export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig): Promise<TestsPlan> {
+/**
+ * O plano dos testes. `level`: o degrau do lote pedido (a tentativa que segue uma rodada cortada por tempo, ver `chooseBatch`); sem ele, arquivo central já começa reduzido e o resto roda os relacionados. Rodada cortada
+ * não se repete com o mesmo lote: sem lote menor (comando próprio do projeto, nenhum teste que importe direto), a prova sai indisponível SEM segurar o card (`transient` ausente).
+ */
+export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig, level?: ProofScope): Promise<TestsPlan> {
   const na = (reason: string): TestsPlan => ({ plan: { kind: 'na', reason }, onlyFiles: null });
   if (cfg.tests === false) return na('desligado em `.myco/proofs.json`');
   const custom = typeof cfg.tests === 'string' ? cfg.tests : null;
@@ -150,14 +157,33 @@ export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig
   for (const f of changed) if (CODE_FILE.test(f) && testFileOf(f) && (await isFile(path.join(cwd, f)))) files.push(f);
   if (!files.length) return na(changed.length ? 'nenhum arquivo de código existente foi alterado' : 'a tarefa não tem lista de arquivos alterados');
   if (files.length > RELATED_MAX) return { plan: { kind: 'unavailable', reason: `${files.length} arquivos alterados: lista grande demais para rodar só os relacionados (a suíte inteira não roda na entrega, só na junção da worktree, quando há)` }, onlyFiles: null };
+  let command: string;
   if (vitest) {
     // O mesmo comando da mescla (`scopedTestCommand`): vitest related com no máximo 2 processos (SPEC "Desempenho" 9). Se ele cair para a suíte inteira (vitest fora das dependências, linha grande demais), ela
     // não roda na entrega, só com `MYCO_FULL_TESTS=1`.
-    const command = await scopedTestCommand(cwd, files);
-    if (command && (command.startsWith('npx vitest related ') || process.env.MYCO_FULL_TESTS === '1')) return { plan: { kind: 'run', command }, onlyFiles: only };
-    return { plan: { kind: 'unavailable', reason: 'o `vitest related` não coube (o vitest não está nas dependências do projeto ou a lista de arquivos passa do que cabe na linha de comando): a suíte inteira não roda na entrega (só na junção da worktree, quando há)' }, onlyFiles: null };
+    const scoped = await scopedTestCommand(cwd, files);
+    if (!scoped || !(scoped.startsWith('npx vitest related ') || process.env.MYCO_FULL_TESTS === '1')) {
+      return { plan: { kind: 'unavailable', reason: 'o `vitest related` não coube (o vitest não está nas dependências do projeto ou a lista de arquivos passa do que cabe na linha de comando): a suíte inteira não roda na entrega (só na junção da worktree, quando há)' }, onlyFiles: null };
+    }
+    command = scoped;
+  } else command = related!(files.join(' '));
+
+  // O lote: só o `related` de vitest e de jest se reduz (o comando próprio do projeto e a suíte inteira forçada rodam como estão).
+  const reducible = !custom && (!vitest || command.startsWith('npx vitest related '));
+  const retry = level !== undefined && level !== 'related';
+  const impact = reducible ? await impactOf(cwd, files).catch(() => null) : null;
+  const chosen = impact ? chooseBatch(level, impact) : null;
+  if (chosen?.kind === 'reduced') {
+    const batch = chosen.files.filter((f) => testFileOf(f));
+    if (batch.length) {
+      const run = vitest ? `npx vitest run ${batch.join(' ')} --passWithNoTests --maxWorkers=2` : only!(batch);
+      return { plan: { kind: 'run', command: run }, onlyFiles: only, scope: { level: chosen.level, why: chosen.why, run: batch.length, of: chosen.of } };
+    }
   }
-  return { plan: { kind: 'run', command: related!(files.join(' ')) }, onlyFiles: only };
+  if (retry) {
+    return { plan: { kind: 'unavailable', reason: 'a rodada dos testes relacionados foi cortada por tempo e não há lote menor para rodar (o projeto usa comando de testes próprio ou nenhum teste importa direto os arquivos alterados): o mesmo lote não se repete; a suíte inteira roda no CI do PR e na junção' }, onlyFiles: null };
+  }
+  return { plan: { kind: 'run', command }, onlyFiles: only };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -259,6 +285,8 @@ export interface ProofInput {
   baseSha: string | null;
   /** A fase de espera da fila de validação pesada: quem pediu mostra "esperando a vez" (só a rodada da entrega espera). */
   onWait?: HeavyWaitFn;
+  /** O degrau do lote dos testes (ver `testsPlan`): a tentativa que segue uma rodada cortada por tempo pede um menor; ausente = o padrão do plano. */
+  scope?: ProofScope;
 }
 
 export interface ProofDeps {
@@ -347,7 +375,7 @@ export async function generateProofs(input: ProofInput, deps: ProofDeps): Promis
   const startedAt = Date.now();
   const left = () => Math.max(1000, budgetMs - (Date.now() - startedAt));
   try {
-    const [tscPlan, tests] = await Promise.all([typecheckPlan(input.cwd, changed, config), testsPlan(input.cwd, changed, config)]);
+    const [tscPlan, tests] = await Promise.all([typecheckPlan(input.cwd, changed, config), testsPlan(input.cwd, changed, config, input.scope)]);
     const first = async (plan: Plan, kind: 'tests' | 'typecheck', timeoutMs: number, onWait?: HeavyWaitFn): Promise<Outcome> => {
       if (plan.kind !== 'run') return { proof: { status: plan.kind, reason: plan.reason }, ids: [], run: null };
       const ran = await exec(deps.run, input.cwd, plan.command, timeoutMs, plan.command, onWait, ac.signal, budgetMs);
@@ -356,6 +384,7 @@ export async function generateProofs(input: ProofInput, deps: ProofDeps): Promis
     };
     // Os dois ao mesmo tempo: o tsc espera a vez da fila pesada, os relacionados são leves e rodam já.
     const [tsc, tst] = await Promise.all([first(tscPlan, 'typecheck', tscMs, input.onWait), first(tests.plan, 'tests', testsMs, input.onWait)]);
+    if (tests.scope) Object.assign(tst.proof, { scope: tests.scope.level, scopeWhy: tests.scope.why, scopeCount: { run: tests.scope.run, of: tests.scope.of } });
 
     // Falhas: compara com a base e separa a instável (passa sozinha).
     if (tsc.ids.length || tst.ids.length) {
@@ -556,6 +585,13 @@ export function proofsBlock(p: DeliveryProofs, clean: (text: string, max?: numbe
   const lines = ['Provas geradas pelo Claudio’s Club para esta entrega (o executor não as redigita: não as cobre dele). Não rode o tsc nem os testes relacionados de novo; só falha NOVA que toca os arquivos da tarefa conta contra a entrega, o resto é no máximo 🟡:'];
   lines.push(...proofLines('Tipos (tsc)', 'typecheck', p.typecheck, clean));
   lines.push(...proofLines('Testes relacionados aos arquivos alterados', 'tests', p.tests, clean));
+  const s = p.tests.scope;
+  if (s) {
+    const count = p.tests.scopeCount ? `${p.tests.scopeCount.run} de ~${p.tests.scopeCount.of} testes relacionados` : 'parte dos testes relacionados';
+    lines.push(
+      `- ATENÇÃO, prova REDUZIDA (${s === 'minimal' ? 'lote mínimo' : 'lote reduzido'}: ${count}; ${clean(p.tests.scopeWhy ?? 'sem motivo', 300)}). Ela vale como passada só para os testes que rodou; o restante dos relacionados fica para o CI do PR e a junção. Não reprove por isso, mas confira você mesmo o que os arquivos da tarefa fazem e esses testes não exercitam.`,
+    );
+  }
   return lines.join('\n');
 }
 

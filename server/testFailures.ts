@@ -270,7 +270,7 @@ const IMPORT = /(?:\bfrom|\bimport|\brequire|\bmock|\bimportActual)\s*\(?\s*['"]
  * Os arquivos do projeto que um teste importa, direta ou indiretamente (só importação relativa, até `IMPORT_DEPTH` níveis e `IMPORT_FILES_MAX` arquivos): se algum é da entrega, o
  * teste a exercita. O próprio teste da entrega também conta. Leitura de cada arquivo uma vez só por chamada de `isolateFailures`.
  */
-export function importGraph(dir: string): { reaches: (testFile: string, delivered: string[]) => Promise<string | null> } {
+export function importGraph(dir: string): { reaches: (testFile: string, delivered: string[]) => Promise<string | null>; edges: (rel: string) => Promise<string[]> } {
   const specs = new Map<string, string[]>();
   const readSpecs = async (abs: string): Promise<string[]> => {
     const known = specs.get(abs);
@@ -292,6 +292,16 @@ export function importGraph(dir: string): { reaches: (testFile: string, delivere
     return null;
   };
   return {
+    /** Os arquivos do projeto que `rel` importa direto (relativos ao projeto, com `/`): uma aresta do grafo, para quem monta o grafo inverso (ver `impactOf`). */
+    async edges(rel) {
+      const out: string[] = [];
+      for (const spec of await readSpecs(path.join(dir, rel))) {
+        const abs = await resolveSpec(path.join(dir, rel), spec);
+        const to = abs && norm(path.relative(dir, abs));
+        if (to && !to.startsWith('..') && !path.isAbsolute(to)) out.push(to);
+      }
+      return out;
+    },
     async reaches(testFile, delivered) {
       const targets = new Map(delivered.map((f) => [keyOf(norm(f)), norm(f)] as const));
       if (!targets.size) return null;

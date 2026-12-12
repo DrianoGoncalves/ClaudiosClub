@@ -1810,6 +1810,8 @@ export interface TaskProofWait {
   reason: string;
   /** Quantas vezes as provas já voltaram indisponíveis por `timeout` ou `error` (a fila não conta). */
   tries: number;
+  /** O lote dos testes da PRÓXIMA rodada: desce um degrau (`related` → `reduced` → `minimal`) quando a rodada foi cortada por tempo; ausente = o padrão do plano. */
+  scope?: ProofScope;
   retry: RetryState;
 }
 
@@ -2045,7 +2047,19 @@ export interface DeliveryProof {
   baseSha?: string;
   /** De onde veio o baseline: `suite` = a última suíte completa no mesmo sha, `checkout` = rodada num checkout destacado, `cache` = rodada anterior de só estes arquivos. */
   baseFrom?: 'suite' | 'checkout' | 'cache';
+  /** Só nos testes: o lote foi REDUZIDO (ver `ProofScope`); ausente = os relacionados inteiros. A prova reduzida vale só para o que ela rodou. */
+  scope?: 'reduced' | 'minimal';
+  /** Em `scope`: por que o lote foi reduzido (arquivo central ou rodada anterior cortada por tempo), em uma linha. */
+  scopeWhy?: string;
+  /** Em `scope`: `run` = testes do lote; `of` = quantos testes os relacionados somariam (estimativa pelas importações, daí o "~"). */
+  scopeCount?: { run: number; of: number };
 }
+
+/**
+ * O lote dos testes da prova: `related` = os relacionados inteiros (`vitest related`), `reduced` = os testes alterados e os que importam direto um arquivo alterado (até um teto), `minimal` = só os
+ * alterados e os de mesmo nome do arquivo. Rodada cortada por tempo desce um degrau na tentativa seguinte, nunca repete o lote.
+ */
+export type ProofScope = 'related' | 'reduced' | 'minimal';
 
 /** As provas da entrega: a hora em que foram geradas (comparada com `delivery.at` para saber se são desta entrega). */
 export interface DeliveryProofs {

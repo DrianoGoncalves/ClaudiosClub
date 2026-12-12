@@ -402,6 +402,15 @@ A suíte completa de testes e o `tsc` do projeto inteiro gastam memória e proce
 - **Em segundo plano não**: no terminal do funcionário, a suíte completa tem de rodar em primeiro plano; em segundo plano o comando é negado.
 - **Onde aparece a espera**: no quadro, uma bolinha laranja no topo de **Fazendo** diz, ao passar o mouse ou tocar, "testes de … esperando a vez (a suíte de … roda agora)", desde que horas e quantos cartões esperam atrás (veja **Estado da fila de cada funcionário**, abaixo). No terminal do funcionário aparece "Esperei N s a vez: outra validação pesada rodava…", e o Club registra `[fila] … esperando a vez` no log do servidor.
 
+### Provas da entrega: lote de testes menor
+
+Quando um funcionário entrega código, o Club roda a checagem de tipos e os testes **relacionados** aos arquivos alterados e anexa o resultado ao pedido de revisão. O corte de tempo de cada rodada é o padrão do Club (10 minutos) ou o `timeoutSec` do projeto em `.myco/proofs.json`.
+
+- **Arquivo central**: se os testes relacionados somam mais de 60 (a conta vem das importações do código, como no card que mexe em `server/tasks.ts`), a prova já começa por um **lote reduzido**: os testes que o card alterou e os que importam direto os arquivos dele, no máximo 40. O motivo vem escrito na prova.
+- **Rodada cortada por tempo não se repete com o mesmo lote**: a tentativa seguinte roda um lote menor (relacionados → reduzido → **mínimo**, só os testes alterados e os de mesmo nome do arquivo, no máximo 15). Cortada até no mínimo, a entrega volta ao responsável como falha, sem esperar as outras tentativas. A fila cheia não conta como corte: o lote fica o mesmo. Sem lote menor (comando de testes próprio do projeto, nenhum teste que importe direto os arquivos), a prova sai **indisponível**, sem segurar o card.
+- **Como aparece**: no pedido de revisão e no aviso a quem pediu, a prova traz "prova **REDUZIDA** (N de ~M testes relacionados; motivo)". Ela vale como passada só para os testes que rodou; o restante dos relacionados roda no CI do PR e na junção, e o revisor confere à mão o que os arquivos fazem e esses testes não exercitam. Ser reduzida não reprova a entrega.
+- **Não muda**: a fila de uma suíte por vez, o orçamento total das provas e o CI.
+
 ### Estado da fila de cada funcionário
 
 No topo das colunas **Fazendo** e **Revisão**, o quadro mostra uma bolinha por funcionário ocupado, para você ver por que a fila dele não anda sem investigar. Passe o mouse, use o teclado (Tab) ou toque na bolinha para ler a frase; toque fora, `Esc` ou rolar a fecha. Com o filtro por funcionário, só a dele. Atualiza sozinho a cada poucos segundos. Os cartões em **Fazendo** e **Revisão** também mostram o retrato (ou as iniciais) do responsável ao lado do nome; nas outras colunas fica o ícone de pessoa.
