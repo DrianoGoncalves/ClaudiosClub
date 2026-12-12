@@ -179,15 +179,22 @@ export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig
 // ---------------------------------------------------------------------------------------------------------------------------------
 
 /**
- * O commit de onde a tarefa saiu, sem as mudanças dela: na worktree, o ponto em que ela se separa do HEAD do principal; no próprio projeto (a entrega ainda não commitada), o HEAD dele. Null se não deu
- * para saber (sem git, sem commit): as falhas ficam "base indisponível".
+ * O commit de onde a tarefa saiu, sem as mudanças dela: na worktree, o commit em que a tarefa começou (`startSha`, gravado em `Task.codeAt.base` ao iniciar) quando existe; senão, o ponto em que ela se separa
+ * do HEAD do principal. Na worktree fixa da ficha, commits de tarefas anteriores ainda não mesclados ficam depois do merge-base: sem o `startSha`, uma falha deixada por elas apareceria como nova nesta. O
+ * `startSha` só vale se for ancestral do HEAD da worktree (um rebase pode tê-lo levado) e vier depois do merge-base (se o principal foi mesclado no branch no meio da tarefa, o merge-base é o mais novo). No
+ * próprio projeto (a entrega ainda não commitada), o HEAD dele. Null se não deu para saber (sem git, sem commit): as falhas ficam "base indisponível".
  */
-export async function proofBaseSha(projectDir: string, place: { where: 'worktree' | 'project'; path: string } | null, git: GitRun = runGit): Promise<string | null> {
+export async function proofBaseSha(projectDir: string, place: { where: 'worktree' | 'project'; path: string } | null, startSha?: string | null, git: GitRun = runGit): Promise<string | null> {
   const parse = async (dir: string, args: string[]) => (await git(dir, args).catch(() => '')).trim() || null;
   const main = await parse(projectDir, ['rev-parse', '--verify', 'HEAD']);
   if (!main) return null;
   if (!place || place.where === 'project') return main;
-  return parse(place.path, ['merge-base', main, 'HEAD']);
+  const mergeBase = await parse(place.path, ['merge-base', main, 'HEAD']);
+  if (!startSha || !/^[0-9a-f]{7,64}$/i.test(startSha)) return mergeBase;
+  const ancestor = (a: string, b: string) => git(place.path, ['merge-base', '--is-ancestor', a, b]).then(() => true, () => false);
+  if (!(await ancestor(startSha, 'HEAD'))) return mergeBase;
+  if (mergeBase && !(await ancestor(mergeBase, startSha))) return mergeBase;
+  return (await parse(place.path, ['rev-parse', '--verify', `${startSha}^{commit}`])) ?? mergeBase;
 }
 
 /** Uma de cada vez por pasta: dois pedidos da mesma base não criam, usam e apagam o mesmo checkout um por cima do outro. */

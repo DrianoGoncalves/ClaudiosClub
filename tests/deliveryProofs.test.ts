@@ -10,7 +10,7 @@ import { FAILURES_MAX, PROOFS_BUDGET_MS, RELATED_MAX, generateProofs, normalizeC
 import { HeavyAbortedError, withHeavyLock } from '../server/heavyQueue';
 import { readBaseline, putBaseline, recordSuite, suiteKey, tscKey, fileKey } from '../server/proofBaseline';
 import { ensureWorktree } from '../server/staff/worktree';
-import { DIRECT_TESTS_MAX, locateCode, mergeCode, runTests } from '../server/taskCode';
+import { DIRECT_TESTS_MAX, headSha, locateCode, mergeCode, runTests } from '../server/taskCode';
 import { TaskService } from '../server/tasks';
 import { removeTemp } from './support/tmp';
 
@@ -441,6 +441,92 @@ describe('baseline por falha: nova, já falhava na base', () => {
     expect(await proofBaseSha(r.dir, place)).toBe(r.base);
     expect(await proofBaseSha(r.dir, null)).toBe(r.git('rev-parse', 'HEAD')); // no próprio projeto, o HEAD
     expect(await proofBaseSha(path.join(root, 'nao-e-git'), null)).toBeNull();
+  }, 60_000);
+});
+
+describe('base = o commit em que a tarefa começou (t-41c732)', () => {
+  const OLD = 'tests/lib.test.ts > velho';
+  const BROKEN = 'export const lib = "quebrada";\n';
+  /** Os testes falham em todo checkout cujo `src/lib.ts` é o quebrado (a base de verdade é lida do disco, não ensaiada). */
+  const byContent: RunFn = async (cwd, command) => {
+    if (command.startsWith('npx vitest')) {
+      const broken = (await fs.readFile(path.join(cwd, 'src', 'lib.ts'), 'utf8')) === BROKEN;
+      return broken ? failing([OLD]) : tr({ ok: true, exitCode: 0 });
+    }
+    return tr({ ok: true, exitCode: 0 });
+  };
+  const commit = (wt: string, msg: string) => {
+    execFileSync('git', ['-C', wt, 'add', '-A'], { stdio: 'pipe' });
+    execFileSync('git', ['-C', wt, '-c', 'user.name=T', '-c', 'user.email=t@t', 'commit', '-qm', msg], { stdio: 'pipe' });
+    return execFileSync('git', ['-C', wt, 'rev-parse', 'HEAD'], { stdio: 'pipe' }).toString().trim();
+  };
+
+  it('duas tarefas seguidas na mesma worktree: a falha que a primeira deixou (ainda sem mescla) sai "já falhava na base" na segunda, que não toca nela', async () => {
+    const r = await repo('inicio-duas');
+    const wt = await ensureWorktree(r.dir, 'ana-1');
+    // Tarefa 1: quebra `src/lib.ts` e entrega (commit na worktree, sem mescla).
+    await fs.writeFile(path.join(wt.path, 'src', 'lib.ts'), BROKEN);
+    const afterFirst = commit(wt.path, 'tarefa 1');
+    // Tarefa 2 começa aí (o card grava o HEAD da worktree: `headSha`) e só cria outro arquivo.
+    expect(await headSha(wt.path)).toBe(afterFirst);
+    await fs.writeFile(path.join(wt.path, 'src', 'outro.ts'), 'export const outro = 1;\n');
+    const place = (await locateCode(r.dir, 'ana-1', true))!;
+
+    // Com o começo gravado: a base é o commit da tarefa 1, onde a falha já existia.
+    const baseSha = await proofBaseSha(r.dir, place, afterFirst);
+    expect(baseSha).toBe(afterFirst);
+    const { proofs } = await generateProofs({ projectDir: r.dir, cwd: wt.path, changed: ['src/outro.ts'], baseSha }, { run: byContent });
+    expect(proofs.tests.failures).toEqual([{ id: OLD, file: 'tests/lib.test.ts', baseline: 'base' }]);
+    expect(proofs.tests).toMatchObject({ baseSha: afterFirst, baseFrom: 'checkout' });
+    expect(proofsBlock(proofs, (s) => s)).toContain('já falhava na base');
+
+    // Só o merge-base (como era): a mesma falha apareceria como NOVA, culpando a tarefa 2.
+    const old = await generateProofs({ projectDir: r.dir, cwd: wt.path, changed: ['src/outro.ts'], baseSha: await proofBaseSha(r.dir, place) }, { run: byContent });
+    expect(old.proofs.tests.failures!.map((f) => [f.id, f.baseline])).toEqual([[OLD, 'new']]);
+  }, 60_000);
+
+  it('sem o commit de início gravado (card antigo, valor vazio, commit que sumiu ou que não é desta worktree): usa o merge-base, como antes', async () => {
+    const r = await repo('inicio-sem');
+    const wt = await ensureWorktree(r.dir, 'ana-1');
+    await fs.writeFile(path.join(wt.path, 'src', 'lib.ts'), BROKEN);
+    commit(wt.path, 'tarefa 1');
+    const place = (await locateCode(r.dir, 'ana-1', true))!;
+    expect(await proofBaseSha(r.dir, place)).toBe(r.base);
+    expect(await proofBaseSha(r.dir, place, undefined)).toBe(r.base);
+    expect(await proofBaseSha(r.dir, place, null)).toBe(r.base);
+    expect(await proofBaseSha(r.dir, place, '')).toBe(r.base);
+    expect(await proofBaseSha(r.dir, place, 'f'.repeat(40))).toBe(r.base); // não existe (rebase o levou)
+    expect(await proofBaseSha(r.dir, place, '--upload-pack=x')).toBe(r.base); // não é um sha
+    // Commit do principal que não está na worktree (não é ancestral do HEAD dela): também cai no merge-base.
+    await write(r.dir, 'dono.txt', 'x\n');
+    r.git('add', '.');
+    r.git('commit', '-qm', 'dono');
+    expect(await proofBaseSha(r.dir, place, r.git('rev-parse', 'HEAD'))).toBe(r.base);
+  }, 60_000);
+
+  it('o principal foi mesclado na worktree no meio da tarefa: o merge-base é mais novo que o início e vale ele; no próprio projeto o início é ignorado (HEAD)', async () => {
+    const r = await repo('inicio-merge');
+    const wt = await ensureWorktree(r.dir, 'ana-1');
+    await fs.writeFile(path.join(wt.path, 'a.txt'), 'a\n');
+    const started = commit(wt.path, 'tarefa 1');
+    await write(r.dir, 'dono.txt', 'x\n');
+    r.git('add', '.');
+    r.git('commit', '-qm', 'dono');
+    const mainHead = r.git('rev-parse', 'HEAD');
+    execFileSync('git', ['-C', wt.path, '-c', 'user.name=T', '-c', 'user.email=t@t', 'merge', '--no-edit', '-q', mainHead], { stdio: 'pipe' });
+    const place = (await locateCode(r.dir, 'ana-1', true))!;
+    expect(await proofBaseSha(r.dir, place, started)).toBe(mainHead);
+    expect(await proofBaseSha(r.dir, null, started)).toBe(mainHead);
+  }, 60_000);
+
+  it('worktree de card (o início é o HEAD do principal quando o card saiu): a base é ele, igual ao merge-base enquanto o principal não anda', async () => {
+    const r = await repo('inicio-card');
+    const wt = await ensureWorktree(r.dir, 'card-1');
+    await fs.writeFile(path.join(wt.path, 'src', 'lib.ts'), 'export const lib = 5;\n');
+    commit(wt.path, 'entrega');
+    const place = (await locateCode(r.dir, 'card-1', true))!;
+    expect(await proofBaseSha(r.dir, place, r.base)).toBe(r.base);
+    expect(await proofBaseSha(r.dir, place)).toBe(r.base);
   }, 60_000);
 });
 

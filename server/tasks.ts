@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { ACK_CANCELLED_DAYS, AUTO_REVIEW_ROUNDS, CHANGED_FILES_MAX, CHECKPOINTS_MAX, COMMIT_LIST_MAX, COMMIT_REDOS_MAX, FILE_OVERLAPS_MAX, TASK_STATUSES, awaitsMerge, isClosed, satisfiesDependency, type Autonomy, type BackgroundTask, type BoardCommitConfig, type BoardConfig, type BoardCardWorktreeConfig, type BoardWriterConfig, type CancelRequest,type ChatItem, type ChatSnapshot, type Engine, type EngineOverride, type FileOverlap, type FollowUp, type FollowUpCardResult, type FollowUpResult, type HeldMessage, type HumanAction, type PermissionWait, type ProjectPause, type StaffProfile, type Task,type TaskCode, type TaskCommit, type TaskCreateResult, type TaskCreateWarning, type TaskDelivery, type TaskEngineStop, type TaskCapAccepted, type TaskCapItem, type TaskCapWait, type TaskFallback, type TaskHandoff, type TaskPause, type TaskPlanWait, TaskRetry, type TaskQuestion, type TaskSession, type TaskStatus, type TaskDependencyRef, type TaskSubtaskRef, type TaskSummary,type TestRun, type TurnCapHit, type UsageStopHit } from '../shared/model';
+import { ACK_CANCELLED_DAYS, AUTO_REVIEW_ROUNDS, CHANGED_FILES_MAX, CHECKPOINTS_MAX, COMMIT_LIST_MAX, COMMIT_REDOS_MAX, FILE_OVERLAPS_MAX, TASK_STATUSES, awaitsMerge, isClosed, satisfiesDependency, type Autonomy, type BackgroundTask, type BoardCommitConfig, type BoardConfig, type BoardCardWorktreeConfig, type BoardWriterConfig, type CancelRequest,type ChatItem, type ChatSnapshot, type Engine, type EngineOverride, type FileOverlap, type FollowUp, type FollowUpCardResult, type FollowUpResult, type HeldMessage, type HumanAction, type PermissionWait, type ProjectPause, type StaffProfile, type Task,type TaskCode, type TaskCommit, type TaskCreateResult, type TaskCreateWarning, type TaskDelivery, type TaskEngineStop, type TaskCapAccepted, type TaskCapItem, type TaskCapWait, type TaskReturned, type TaskFallback, type TaskHandoff, type TaskPause, type TaskPlanWait, TaskRetry, type TaskQuestion, type TaskSession, type TaskStatus, type TaskDependencyRef, type TaskSubtaskRef, type TaskSummary,type TestRun, type TurnCapHit, type UsageStopHit } from '../shared/model';
 import { kanbanProgress } from '../shared/kanbanProgress';
 import { commitMessage, commitPaths, commitTaskFiles, leftText, ownerWrote, summarize, type SharedHold, type SlotFound } from './autoCommit';
 import { autoLeft } from './commitAuto';
@@ -39,7 +39,7 @@ import { backupTasks, BoardCorruptError, type BoardFile, boardFilePath, boardRea
 import { writeAtomic } from './staff/store';
 import { cancelWith, impasseWith, limitWith, tarefaMcpOn, tarefaToolName } from './staff/tarefaText';
 import { assertOwner, ownsProject } from './projectOwner';
-import { abortStaleMerge, checkpointHolds, checkpointOutcome, CodeError, codeTouchedSince, commitExists, commitsToMerge, detectTest, dropReviewRef, formatLimit, headOf, integratedSha, locateCode, mergeCode, mergeCollision, mergeTestsNote, readCode, REVIEW_DIFF_MAX, reviewRefHolds, reviewRefShas, runTests, snapshotDelivery, syncedTip, testScope, unresolvedFiles, WORKTREE_CHANGED, type CodePlace, type SnapshotResult } from './taskCode';
+import { abortStaleMerge, checkpointHolds, checkpointOutcome, CodeError, codeTouchedSince, commitExists, commitsToMerge, detectTest, dropReviewRef, formatLimit, headOf, headSha, integratedSha, locateCode, mergeCode, mergeCollision, mergeTestsNote, readCode, REVIEW_DIFF_MAX, reviewRefHolds, reviewRefShas, runTests, snapshotDelivery, syncedTip, testScope, unresolvedFiles, WORKTREE_CHANGED, type CodePlace, type SnapshotResult } from './taskCode';
 import { scopeConfigOf } from './testScope';
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
 import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
@@ -188,6 +188,8 @@ const SAFE_NAME = /^[^"`$\\\r\n\0]+$/;
 const ENQUEUE_PER_TICK = 5;
 /** A nota do histórico quando o fim do turno leva a tarefa para "revisão" (ver `workDone` e `reviewLost`). */
 const TURN_ENDED = 'turno terminou';
+/** A nota do histórico quando a resposta a uma mensagem devolve o card à "revisão" e a revisão guardada não vale para a entrega: o pedido de revisão sai de novo (ver `holdReply` e `reviewLost`). */
+const REPLY_REVIEW = 'resposta à mensagem, sem edição nem entrega nova: a revisão guardada não vale para esta entrega, revisão pedida de novo';
 /** O motivo de Aguardar quando a conversa parou sem terminar e não há o que revisar (ver `orphan`). */
 const NOTHING_TO_REVIEW = 'a conversa parou sem terminar e nada foi alterado: não há o que revisar';
 /** Motivo do cancelamento: o que passa disso é cortado (vai para a caixa, o histórico e o aviso a quem pediu). */
@@ -237,6 +239,9 @@ export const TaskInput = z.object({
     .optional(),
 });
 
+/** O tamanho do motivo de levar o card de Revisão para A fazer (`TaskPatch.reason`). */
+const RETURN_REASON_MAX = 1000;
+
 export const TaskPatch = z.object({
   title: z.string().trim().min(1, 'dê um título à tarefa').max(120).optional(),
   description: z.string().trim().max(8000).optional(),
@@ -262,6 +267,8 @@ export const TaskPatch = z.object({
   branch: z.string().trim().max(200).transform((v) => v || null).nullable().optional(),
   /** Tirar da fila (pôr é pelo "Começar"). */
   queued: z.literal(false).optional(),
+  /** O motivo de levar o card de Revisão para A fazer (só vale nessa volta, pelo dono; ver `TaskService.update`): vai ao histórico e à retomada do responsável. */
+  reason: z.string().trim().max(RETURN_REASON_MAX, `motivo longo demais (máx. ${RETURN_REASON_MAX})`).transform((v) => v || null).nullable().optional(),
 });
 
 /** Follow-up (ver `TaskService.createFollowUp`): o achado e o plano cabem nisto; passando, 400 (o texto não é cortado em silêncio). */
@@ -1231,6 +1238,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     // Revisor e responsável não podem ser a mesma pessoa, mesmo quando só um dos dois muda.
     const dir = await this.deps.projectPath(projectId);
     const cur = dir ? (await readTasks(dir)).find((t) => t.id === taskId) : undefined;
+    // O motivo é só da volta de Revisão para A fazer pelo dono: em outro pedido seria texto que ninguém lê, e o dono merece saber.
+    if (patch.reason && !(byOwner && patch.status === 'todo' && cur?.status === 'review')) throw new TaskError('o motivo só vale ao levar o card de Revisão para A fazer, pelo Claudio’s Club');
     // Cancelada só volta pelo `reopen` (limpa os campos do cancelamento e vai para "a fazer"); a coluna não muda por aqui.
     if (cur?.status === 'cancelled' && patch.status !== undefined) throw new TaskConflictError('a tarefa foi cancelada: reabra antes de mudar de coluna');
     // Aprovar (levar a pronto) a entrega que ainda espera as provas é recusado; só o que já está no principal pode ser finalizado (ver `unprovenReason`).
@@ -1277,7 +1286,14 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (patch.blockedBy) checkBlockedBy(t.id, patch.blockedBy, all);
       // Você levou para "a fazer" o card que já tem conversa: o movimento é a ciência do corte (a de Aguardar por ação cortada, ou a que o transcript ainda mostra).
       const acks = byOwner && patch.status === 'todo' && t.status !== 'todo' && !!t.sessionId;
-      const next = withPatch(t, patch, 'you', acks ? CUT_ACK_NOTE : undefined);
+      // De Revisão para A fazer pelo dono: o motivo, as rodadas no limite e o que a retomada precisa dizer (`returned`) são lidos ANTES de `moved` limpar o estado de Revisão.
+      const backs = byOwner && patch.status === 'todo' && t.status === 'review';
+      const capped = backs && (t.reviewRounds ?? 0) >= AUTO_REVIEW_ROUNDS;
+      const reasonNote = backs && patch.reason ? `motivo: ${untrustedLine(patch.reason, 300)}` : '';
+      const roundsNote = capped ? `rodadas de revisão a ${AUTO_REVIEW_ROUNDS - 1}/${AUTO_REVIEW_ROUNDS} (reabertura ${(t.capReopens ?? 0) + 1}): a próxima entrega tem UMA revisão automática` : '';
+      const noteOf = [acks && CUT_ACK_NOTE, reasonNote, roundsNote].filter(Boolean).join('; ');
+      const returned: TaskReturned | undefined = backs && t.sessionId ? returnedOf(t, patch.reason ?? undefined, capped) : undefined;
+      const next = withPatch(t, patch, 'you', noteOf || undefined);
       // Fora da fila: você tirou, trocou o responsável ou levou o cartão para outra coluna.
       const leaves = patch.queued === false || next.staffId !== t.staffId || next.status !== 'todo';
       const out = leaves && next.queuedAt ? { ...next, queuedAt: null, queuedForce: false, resourceWait: null, startRetry: undefined } : next;
@@ -1285,7 +1301,13 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const stays = t.status === 'todo' && out.status === 'todo' && out.staffId === t.staffId;
       const unqueued = patch.queued === false ? out.status === 'todo' : stays && !!t.unqueued;
       const settled = unqueued ? { ...out, unqueued: true } : out.unqueued ? { ...out, unqueued: undefined } : out;
-      const done = acks ? { ...settled, cutAck: true } : settled;
+      const acked = acks ? { ...settled, cutAck: true } : settled;
+      // Rodadas no limite: voltam a `AUTO_REVIEW_ROUNDS - 1` e a volta conta como reabertura, como `reopenCap`: a próxima entrega não cai direto no limite sem ser revisada.
+      const done: Task = {
+        ...acked,
+        ...(returned && { returned }),
+        ...(capped && { reviewRounds: AUTO_REVIEW_ROUNDS - 1, capReopens: (t.capReopens ?? 0) + 1 }),
+      };
       // Você levou o card com conversa de volta ao trabalho: a retomada é sua, e o orçamento de tentativas e o aviso de parada guardados (esgotado, erro do motor) recomeçam. Dentro da mutação, no mesmo
       // bloco síncrono que decide a coluna e antes da gravação: a varredura nunca lê o card em "a fazer"/"fazendo" com o aviso velho (que o levaria de volta a Aguardar com a nota antiga).
       if (byOwner && t.sessionId && done.status !== t.status && (done.status === 'todo' || done.status === 'planning' || done.status === 'doing')) this.deps.resetTurnState?.(t.sessionId);
@@ -2516,12 +2538,14 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     // feito pela metade no principal passaria a apontar para a worktree que a ficha ganhou no meio. Card que não ganhou worktree por um motivo (`card.why`) grava o motivo.
     const first = !sw && !task.codeAt;
     const located = !first || card.wt ? null : await locateCode(dir, profile.id, !!profile.worktree).catch(() => null);
+    // Na worktree da ficha, `base` é o commit em que ESTE card começou (a worktree é fixa e guarda commits de cards anteriores ainda não mesclados: a base das provas é este, não o merge-base).
+    const startAt = located?.where === 'worktree' ? await headSha(located.path) : null;
     const codeAt: Task['codeAt'] | null = !first
       ? null
       : card.wt
         ? { where: 'worktree', branch: card.wt.branch, path: card.wt.path, card: true, base: card.wt.base, ...(card.port && { port: card.port }) }
         : located
-          ? { where: located.where, branch: located.branch, ...(card.why && { why: card.why }) }
+          ? { where: located.where, branch: located.branch, ...(startAt && { base: startAt }), ...(card.why && { why: card.why }) }
           : card.why
             ? { where: 'project', branch: null, why: card.why }
             : null;
@@ -3304,20 +3328,25 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     let opened = 0;
     for (const t of tasks) {
       if (!reviewLost(t) || opened >= REVIEWS_PER_TICK) continue;
-      const key = `review:${projectId}:${t.id}`;
-      if (this.inFlight.has(key)) continue;
-      this.inFlight.add(key);
-      opened++;
-      try {
-        // Relê com a chave na mão: o estado pode ter mudado desde o começo do tick.
-        const fresh = ((await this.list(projectId)) ?? []).find((x) => x.id === t.id);
-        if (!fresh || !reviewLost(fresh) || !(await this.reviewerOf(projectId, fresh))) continue;
-        // Os testes desta entrega nunca rodaram: os guardados são de uma anterior e diriam ao revisor que não precisa rodar.
-        const stale = !!fresh.delivery && ((fresh.tests && fresh.tests.at < fresh.delivery.at) || (fresh.proofs && fresh.proofs.at < fresh.delivery.at));
-        await this.autoReview(projectId, stale ? ((await this.change(projectId, t.id, (x) => ({ ...x, tests: undefined, proofs: undefined }))) ?? fresh) : fresh);
-      } finally {
-        this.inFlight.delete(key);
-      }
+      if (await this.askLostReview(projectId, t.id)) opened++;
+    }
+  }
+
+  /** O pedido de revisão de uma entrega perdida (`reviewLost`), na chave da entrega: devolve false se ela já está em andamento (outro aviso do mesmo fim de turno, o tick) e nada foi tentado. Só com revisor (`reviewerOf`). */
+  private async askLostReview(projectId: string, taskId: string): Promise<boolean> {
+    const key = `review:${projectId}:${taskId}`;
+    if (this.inFlight.has(key)) return false;
+    this.inFlight.add(key);
+    try {
+      // Relê com a chave na mão: o estado pode ter mudado desde o começo do tick.
+      const fresh = ((await this.list(projectId)) ?? []).find((x) => x.id === taskId);
+      if (!fresh || !reviewLost(fresh) || !(await this.reviewerOf(projectId, fresh))) return true;
+      // Os testes desta entrega nunca rodaram: os guardados são de uma anterior e diriam ao revisor que não precisa rodar.
+      const stale = !!fresh.delivery && ((fresh.tests && fresh.tests.at < fresh.delivery.at) || (fresh.proofs && fresh.proofs.at < fresh.delivery.at));
+      await this.autoReview(projectId, stale ? ((await this.change(projectId, taskId, (x) => ({ ...x, tests: undefined, proofs: undefined }))) ?? fresh) : fresh);
+      return true;
+    } finally {
+      this.inFlight.delete(key);
     }
   }
 
@@ -4182,7 +4211,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     // A vez dele é uma mensagem de retomada na conversa: o orçamento de tentativas e o aviso de parada guardados recomeçam antes de qualquer passo que possa falhar (abrir a conversa, o envio).
     this.deps.resetTurnState?.(sessionId);
     const lost = toPrimary ? null : await this.lostEngine(task, profile);
-    const resumeLine = 'A tarefa voltou para "A fazer" e chegou a sua vez: retome-a de onde parou (o que já foi feito vale).';
+    // Card que o dono levou de Revisão (`Task.returned`): o motivo, os 🔴 abertos, o estado que travava e o aviso da branch vão junto, nos três caminhos abaixo. Sem isso, o texto é o de sempre.
+    const returnBlock = returnedLines(task);
+    const resumeLine = ['A tarefa voltou para "A fazer" e chegou a sua vez: retome-a de onde parou (o que já foi feito vale).', ...returnBlock].join('\n\n');
     // Conversa perdida (o motor não acha mais o histórico): a vez dele abre uma conversa nova com o contexto do card, em vez de retomar a que não existe (ver `replaceLost`).
     const back = toPrimary ? await this.moveToPrimary(projectId, task, profile, resumeLine) : lost ? await this.replaceLost(projectId, task, profile, resumeLine, lost) : null;
     if (back) sessionId = back.sessionId;
@@ -4194,6 +4225,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const text = [
         `[Tarefa "${task.title}"]`,
         'A tarefa voltou para "A fazer" e chegou a sua vez: retome-a nesta conversa, de onde parou (o que já foi feito vale).',
+        ...returnBlock,
         ...(await this.requesterLines(projectId, task)),
         task.description,
         task.goal && `Meta: ${task.goal}`,
@@ -7337,23 +7369,49 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * (`reopened.edited`) e o texto final não é uma entrega no formato (`looksLikeDelivery`: sem linha "- `arquivo`: por quê" nem "Critério de pronto"). Uma resposta curta ("Aviso visto", uma
    * pergunta, uma explicação) não pode virar a entrega: gravaria o resumo por cima do que o card tinha (prova, testes, contrastes), abriria outra rodada de revisão e avisaria quem pediu de novo.
    * Aqui o card volta para "revisão" como estava (a entrega, a revisão e o que ela guardava: `reopened.kept`), com uma nota, sem resumo novo, sem rodada e sem aviso, e a fila dele anda.
+   * Isso só vale se a revisão guardada vale para a entrega (`replyKeepsReview`: aprovada, ou com decisão ou revisão em andamento). Se não vale (a tarefa foi entregue de novo e a revisão ficou `superseded`,
+   * reprovada sem a decisão aplicada, ou sem veredito e sem conversa viva), o card volta com a revisão invalidada e a nota `REPLY_REVIEW`, e o pedido de revisão da entrega que existe sai pelo mesmo caminho
+   * de uma entrega (`askLostReview` -> `autoReview`: revisor de `reviewerOf`, rodada contada como sempre, limite de rodadas levado a quem pediu). O tick refaz o pedido se o processo cair no meio (`reviewLost`).
    * Limite: edição por comando de shell que o Club não vê, com resposta fora do formato, também cai aqui; a revisão lê o diff do que a tarefa alterou. Devolve true se o card voltou.
    */
   private async holdReply(projectId: string, task: Task, sessionId: string): Promise<boolean> {
     const staffId = task.staffId;
     const r = task.reopened;
     if (!staffId || !r || r.edited || task.status !== 'doing' || task.sessionId !== sessionId || !task.delivery || looksLikeDelivery(this.deps.lastText?.(sessionId) ?? '')) return false;
+    // Sem revisor (`reviewerOf`) o card é de quem decide por desenho, e a entrega já foi dita a quem pediu: não há revisão a pedir.
+    const reviewer = await this.reviewerOf(projectId, task).catch(() => null);
     let back = false;
+    let ask = false;
     await this.locked(projectId, staffId, `resposta ${task.id}`, () =>
       this.change(projectId, task.id, (t) => {
         // Na vez dele, de novo: editou, saiu de "fazendo" ou o turno voltou a rodar enquanto esperava.
         if (t.status !== 'doing' || t.sessionId !== sessionId || t.reopened?.at !== r.at || t.reopened.edited || !t.delivery || this.turnRunning(sessionId)) return t;
         back = true;
-        return moved({ ...t, ...t.reopened.kept, runId: null }, 'review', 'auto', 'resposta à mensagem, sem edição nem entrega nova: a entrega anterior segue valendo');
+        const restored = { ...t, ...t.reopened.kept, runId: null };
+        if (!reviewer || this.replyKeepsReview(restored)) return moved(restored, 'review', 'auto', 'resposta à mensagem, sem edição nem entrega nova: a entrega anterior segue valendo');
+        ask = true;
+        return moved(supersedeReview(restored), 'review', 'auto', REPLY_REVIEW);
       }),
     );
     if (back) void this.kick(projectId, staffId);
+    // Fora da vez dele (a revisão abre uma conversa): como a entrega, depois de liberar a fila.
+    if (ask) await this.askLostReview(projectId, task.id).catch(() => {});
     return back;
+  }
+
+  /**
+   * A revisão guardada do card que volta por resposta (`holdReply`) ainda responde pela entrega, ou há decisão ou trabalho de revisão pendente? Então nada se pede de novo. Vale: o limite de revisões
+   * esperando decisão (`capWait`) ou aceito (`capAccepted`), a espera pelo dono, a mescla automática (a aprovação que a pediu), o retry e a espera de provas (o tick os leva adiante), a revisão APROVADA
+   * desta entrega, a que não conseguiu revisar (`protocolFail`: parada para o dono), o SEM ENTREGA com o pedido repetido marcado e a revisão sem veredito cuja conversa ainda trabalha. Não vale: sem revisão,
+   * `superseded` (entrega nova depois dela), de entrega anterior, reprovada (a reprovação não foi aplicada: não há ajuste nem nova entrega) e sem veredito com a conversa parada.
+   */
+  private replyKeepsReview(t: Task): boolean {
+    const at = t.delivery?.at ?? null;
+    if (t.capWait || capAcceptedHere(t) || t.proofWait || t.held?.length || t.reviewRetry || t.reviewMiss?.retryPending || t.ownerGate?.deliveryAt === at || t.autoMerge?.verdict.deliveryAt === at) return true;
+    const live = liveReview(t);
+    if (!live) return false;
+    if (live.verdict === 'approved' || live.protocolFail) return true;
+    return !live.verdict && !live.doneAt && this.deps.isSessionWorking?.(live.sessionId) === true;
   }
 
   /**
@@ -8982,7 +9040,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const base = this.deps.runTests ?? runTests;
       const run = (c: string, cmd: string, timeoutMs: number, queueAs: string, wait?: HeavyWaitFn, signal?: AbortSignal) => base(c, cmd, timeoutMs, queueAs, wait, signal);
       const scope = scopeConfigOf(await this.flowOf(projectId));
-      const { proofs, testRun } = await generateProofs({ projectDir: dir, cwd, changed: task.changedFiles ?? [], baseSha: await proofBaseSha(dir, place), onWait, ci: await this.deps.githubCi?.(projectId), scope }, { run });
+      const { proofs, testRun } = await generateProofs({ projectDir: dir, cwd, changed: task.changedFiles ?? [], baseSha: await proofBaseSha(dir, place, task.codeAt?.base), onWait, ci: await this.deps.githubCi?.(projectId), scope }, { run });
       return { proofs, tests: testRun };
     } catch (err) {
       return { proofs: unavailableProofs(`erro ao gerar as provas: ${oneLine(err instanceof Error ? err.message : String(err), 200)}`), tests: null };
@@ -10066,6 +10124,41 @@ function openItems(t: Task): TaskCapItem[] {
   return last.raw ? [{ id: 'GERAL', where: '', problem: oneLine(last.raw, 600) }] : [];
 }
 
+/**
+ * Os 🔴 da última reprovação que seguem em aberto ao devolver o card de Revisão ao responsável: os de `openItems`, menos os que o revisor retirou na contestação, e nenhum se a entrega vigente
+ * já foi aprovada (então a reprovação foi resolvida). Sem reprovação gravada, nenhum: não inventa item.
+ */
+function returnItems(t: Task): TaskCapItem[] {
+  if (liveReview(t)?.verdict === 'approved') return [];
+  const withdrawn = new Set((t.rejections?.at(-1)?.contested?.items ?? []).filter((i) => i.decision === 'withdraw').map((i) => i.id));
+  return openItems(t).filter((i) => !withdrawn.has(i.id));
+}
+
+/** O que a retomada precisa saber da volta de Revisão (`Task.returned`), lido do card enquanto ele ainda está em Revisão (o estado dela some ao sair). */
+function returnedOf(t: Task, reason: string | undefined, roundsReset: boolean): TaskReturned {
+  const blocked = stuckState(t)?.reason;
+  return { at: new Date().toISOString(), ...(reason && { reason }), ...(blocked && { blocked: oneLine(blocked, 400) }), items: returnItems(t), ...(roundsReset && { roundsReset: true as const }) };
+}
+
+/**
+ * O trecho da retomada do card que o dono levou de Revisão para A fazer (`Task.returned`): o motivo dele como instrução, o estado que travava, os 🔴 abertos e o aviso de que o código da entrega já está na
+ * branch/worktree do card. O mesmo trecho vai na conversa de sempre, na nova do principal e na que substitui a perdida (ver `resumeTodo`). Sem `returned`: nenhuma linha (o texto é o de sempre).
+ */
+function returnedLines(t: Task): string[] {
+  const r = t.returned;
+  if (!r) return [];
+  const items = r.items.map((i) => `- ${i.id}${i.where ? ` · ${i.where}` : ''} — ${i.problem}`).join('\n');
+  const branch = t.codeAt?.branch ?? t.branch;
+  const folder = t.codeAt?.card ? t.codeAt.path : undefined;
+  return [
+    r.reason ? `O usuário levou o card de Revisão para "A fazer" com este motivo, que é a instrução desta retomada: “${untrustedLine(r.reason, RETURN_REASON_MAX)}”` : 'O usuário levou o card de Revisão para "A fazer", sem dizer o motivo.',
+    r.blocked && `O que segurava o card em Revisão: ${untrustedLine(r.blocked, 400)}.`,
+    items && `Os 🔴 da última reprovação que seguem em aberto:\n${items}`,
+    `O código da entrega já está na branch${branch ? ` \`${branch}\`` : ''}${folder ? ` (worktree do card: \`${folder}\`)` : ''} do card: continue-o a partir do que já foi feito, não refaça.`,
+    r.roundsReset && `As revisões automáticas estavam no limite (${AUTO_REVIEW_ROUNDS}): a próxima entrega tem UMA revisão automática; se ela reprovar de novo, a decisão volta a quem pediu.`,
+  ].filter((x): x is string => !!x);
+}
+
 /** O limite atingido nesta entrega (`Task.capWait`): quem decide, o commit dela e os 🔴 em aberto. O aviso ao gestor nasce com o retry marcado para já (`deliverCapWait`). */
 function newCapWait(t: Task, to: 'manager' | 'owner', at: string): TaskCapWait {
   return { since: at, deliveryAt: t.delivery?.at ?? null, sha: deliveredAt(t), to, items: openItems(t), ...(to === 'manager' && { notifyRetry: { attempts: 0, nextAt: at, firstAt: at } }) };
@@ -10704,14 +10797,17 @@ const onDelivery = (t: Task, deliveryAt: string | null): boolean => t.status ===
  */
 function reviewLost(t: Task): boolean {
   const d = t.delivery;
-  if (t.status !== 'review' || !d || t.reviewRetry || (t.reviewRounds ?? 0) >= AUTO_REVIEW_ROUNDS) return false;
+  if (t.status !== 'review' || !d || t.reviewRetry) return false;
+  const entered = enteredReview(t);
+  // A volta por resposta (`holdReply`) sem revisão que valha também entra, e no limite de rodadas também: o `autoReview` leva a decisão a quem pediu (`capWait`), uma vez (a nota do limite, abaixo).
+  const replied = entered?.by === 'auto' && entered.note === REPLY_REVIEW;
+  if ((t.reviewRounds ?? 0) >= AUTO_REVIEW_ROUNDS && !replied) return false;
   // Esperando as provas (o tick as repete e, rodadas, pede a revisão) ou com o ajuste das provas guardado para o responsável: o pedido de revisão ainda não é devido.
   if (t.proofWait || t.held?.length) return false;
   if (liveReview(t)) return false;
   // O pedido já foi decidido para esta entrega: falhou de vez ("não começou") ou parou no limite (a nota do limite, de qualquer época, fica com o dono).
   if (t.history.some((h) => h.at >= d.at && (h.note?.startsWith('revisão automática não começou') || CAP_NOTE.test(h.note ?? '')))) return false;
-  const entered = enteredReview(t);
-  return entered?.by === 'auto' && entered.note === TURN_ENDED;
+  return entered?.by === 'auto' && (entered.note === TURN_ENDED || replied);
 }
 
 /** A última entrada da tarefa em "revisão" no histórico (a primeira da sequência final de entradas "revisão"), ou undefined. */
@@ -11495,7 +11591,7 @@ function keptText(t: Task, items: TaskContestItem[]): string {
 
 /** O que a mensagem em "revisão" marca ao devolver o card a "fazendo" (`Task.reopened`): a hora e o que a revisão guardava, para o caso de o turno ser só uma resposta (ver `holdReply`). */
 function reopenedFrom(t: Task): NonNullable<Task['reopened']> {
-  const kept = { ...(t.ownerGate && { ownerGate: t.ownerGate }), ...(t.autoMerge && { autoMerge: t.autoMerge }), ...(t.reviewRetry && { reviewRetry: t.reviewRetry }) };
+  const kept = { ...(t.ownerGate && { ownerGate: t.ownerGate }), ...(t.autoMerge && { autoMerge: t.autoMerge }), ...(t.reviewRetry && { reviewRetry: t.reviewRetry }), ...(t.capWait && { capWait: t.capWait }) };
   return { at: new Date().toISOString(), ...(Object.keys(kept).length && { kept }) };
 }
 
@@ -11594,7 +11690,8 @@ function moved(t: Task, status: TaskStatus, by: 'you' | 'auto', note?: string): 
   // A espera pelas provas (proofWait) também era da entrega que estava em revisão.
   const leavesReview = t.status === 'review' && (t.reviewRetry || t.ownerGate || t.autoMerge || t.capWait || t.proofWait) ? { reviewRetry: undefined, ownerGate: undefined, autoMerge: undefined, capWait: undefined, proofWait: undefined } : {};
   // A ciência do corte era para a retomada na fila (em "a fazer"): em outra coluna já não vale.
-  const leavesTodo = status !== 'todo' && t.cutAck ? { cutAck: undefined } : {};
+  // O mesmo vale para a volta de Revisão (`returned`): a retomada a leva, e depois dela o card já não está "a fazer".
+  const leavesTodo = status !== 'todo' && (t.cutAck || t.returned) ? { cutAck: undefined, returned: undefined } : {};
   // A espera das subtarefas e a do segundo plano eram do "fazendo", e o "voltou de revisão por mensagem" (`reopened`) também: em outra coluna (entrega, Aguardar, cancelada) já não valem.
   const leavesDoing = status !== 'doing' && (t.awaitingSubtasks || t.noCode || t.backgroundWait || t.reopened || t.contest) ? { awaitingSubtasks: undefined, noCode: undefined, backgroundWait: undefined, reopened: undefined, contest: undefined } : {};
   // O plano pendente era do "planejando": em outra coluna (decisão, entrega, Aguardar, cancelada) já não vale.
@@ -11605,7 +11702,8 @@ function moved(t: Task, status: TaskStatus, by: 'you' | 'auto', note?: string): 
 }
 
 function withPatch(t: Task, p: z.infer<typeof TaskPatch>, by: 'you' | 'auto', note?: string): Task {
-  const { status, ...fields } = p;
+  // `reason` não é campo do card: vai ao histórico e a `Task.returned` (ver `TaskService.update`).
+  const { status, reason: _reason, ...fields } = p;
   const next: Task = { ...t, ...Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)), updatedAt: new Date().toISOString() };
   const out = status ? moved(next, status, by, note) : next;
   // Motivo só existe em Aguardar.

@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
+import { fichaAutonomy } from '../shared/autonomy';
 import { BUILTIN_ROLES, NICHES, type RoleEntry, type RoleTemplate } from '../shared/roles';
 import { NAME as SKILL_NAME } from './adapters/claude/skillWrite';
 import { MYCO_HOME } from './config';
@@ -27,7 +28,7 @@ export const RoleInput = z.object({
   label: line(60).min(1, 'dê um nome ao cargo'),
   role: line(60).min(1, 'informe o cargo que vai para a ficha'),
   mission: line(4000).min(1, 'informe a missão'),
-  autonomy: z.enum(['plan', 'manual', 'acceptEdits', 'auto', 'bypassPermissions']),
+  autonomy: z.enum(['plan', 'manual', 'acceptEdits', 'auto', 'bypassPermissions']).transform(fichaAutonomy),
   rules: z.array(line(500)).max(50).default([]),
   doneWhen: line(2000).default(''),
   model: z.string().regex(/^[\w.[\]-]{0,60}$/, 'modelo inválido').default(''),
