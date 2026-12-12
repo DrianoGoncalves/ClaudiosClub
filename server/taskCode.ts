@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { TaskCode, TaskCodeFile, TestReduction, TestRun } from '../shared/model';
 import { cleanEnv } from './auth';
-import { HEAVY_HELD_ENV, withHeavyLock, type HeavyWaitFn } from './heavyQueue';
+import { HEAVY_HELD_ENV, HEAVY_RANK, withHeavyLock, type HeavyRunOpts, type HeavyWaitFn } from './heavyQueue';
 import { recordSuite } from './proofBaseline';
 import { forgetRun, killRunTree, recordRun } from './testRuns';
 import { worktreeFor } from './staff/worktree';
@@ -218,7 +218,8 @@ export async function mergeCode(
   let tests: TestRun | null = null;
   if (test) {
     // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
-    tests = await runTests(projectPath, test, opts.testTimeoutMs, 'npm test');
+    tests = await runTests(projectPath, test, opts.testTimeoutMs, 'npm test', undefined, undefined, undefined, MERGE_RUN);
+    console.log(`[mescla] ${place.branch}: testes em ${Math.round(tests.ms / 1000)} s de execução (a espera pela vez não entra)`);
     if (!tests.ok) {
       await git(projectPath, ['merge', '--abort']).catch(() => {});
       if (tests.timedOut) throw new CodeError(`os testes passaram do tempo-limite de ${formatLimit(tests.limitMs ?? TEST_TIMEOUT_MS)} com a mescla: nada foi mesclado (não é falha de teste: confira se a máquina está cheia e tente de novo)`, 'tests-timeout', tests);
@@ -517,7 +518,8 @@ async function mergeCard(
       const scope = await testScope(place.path, brought, { scope: opts.scope });
       ci = 'ci' in scope ? scope.ci : undefined;
       // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
-      tests = 'ci' in scope ? null : await runTests(place.path, scope.command ?? test, opts.testTimeoutMs, 'npm test');
+      tests = 'ci' in scope ? null : await runTests(place.path, scope.command ?? test, opts.testTimeoutMs, 'npm test', undefined, undefined, undefined, MERGE_RUN);
+      if (tests) console.log(`[mescla] ${place.branch}: testes do card em ${Math.round(tests.ms / 1000)} s de execução (a espera pela vez não entra)`);
       if (tests && !('ci' in scope) && scope.reduced) tests = { ...tests, reduced: { ...scope.reduced, ran: tests.files ?? scope.reduced.ran } };
       if (tests && !tests.ok) {
         if (tests.timedOut) throw new CodeError(`os testes passaram do tempo-limite de ${formatLimit(tests.limitMs ?? TEST_TIMEOUT_MS)} no worktree do card: nada foi mesclado (não é falha de teste: confira se a máquina está cheia e tente de novo)`, 'tests-timeout', tests);
@@ -750,16 +752,30 @@ export function timeoutNote(limitMs: number): string {
  * `queueAs`: o comando que decide a fila (padrão: o próprio); a nova rodada só dos arquivos que falharam (ver `isolateFailures`) é leve
  * por si, mas espera a vez como a suíte, para não rodar por cima de outra validação pesada e piorar a carga que causou a falha. `onWait`: avisa quando a suíte começa e quando deixa
  * de esperar a vez (ver `HeavyWaitFn`), para o estado da fila do funcionário mostrar a espera.
+ * `signal`: aborta a espera e a rodada em andamento. `o`: a prioridade na fila e o tempo (ver `HeavyRunOpts`): a mescla espera na frente da prova, que espera na frente do terminal.
  */
-export function runTests(dir: string, command: string, timeoutMs = TEST_TIMEOUT_MS, queueAs = command, onWait?: HeavyWaitFn, signal?: AbortSignal, graceMs = SUMMARY_GRACE_MS): Promise<TestRun> {
+export function runTests(
+  dir: string,
+  command: string,
+  timeoutMs = TEST_TIMEOUT_MS,
+  queueAs = command,
+  onWait?: HeavyWaitFn,
+  signal?: AbortSignal,
+  graceMs = SUMMARY_GRACE_MS,
+  o: HeavyRunOpts = {},
+): Promise<TestRun> {
   // A folga só vale para o comando que é UMA chamada do vitest (ver `singleVitestRun`): em qualquer outro o resumo não é o fim do comando.
-  return withHeavyLock(queueAs, async (held) => spawnTests(dir, command, timeoutMs, held, signal, (await singleVitestRun(dir, command)) ? graceMs : null), {
+  return withHeavyLock(queueAs, async (held, runSignal) => spawnTests(dir, command, timeoutMs, held, runSignal, (await singleVitestRun(dir, command)) ? graceMs : null), {
     label: `testes de ${path.basename(dir)}`,
     leaseMs: timeoutMs + LEASE_MARGIN_MS,
     onWait,
     signal,
+    ...o,
   });
 }
+
+/** A prioridade da mescla de card aprovado na fila (antes da prova da entrega, antes do terminal). */
+const MERGE_RUN: HeavyRunOpts = { rank: HEAVY_RANK.merge };
 
 /** Encadeamento de shell fora das aspas (`&&`, `||`, `;`, `|`, `&`, quebra de linha, substituição): o comando faz mais de uma coisa. */
 const SHELL_CHAIN = /[&|;`\r\n]|\$\(/;

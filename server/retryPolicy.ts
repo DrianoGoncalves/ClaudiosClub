@@ -46,5 +46,12 @@ export function failedRetry(prev: RetryState | undefined, err: unknown, now: Dat
   return { attempts, nextAt: nextRetry(attempts, now, rand), firstAt: prev?.firstAt ?? now.toISOString(), lastError: message.slice(0, 200) };
 }
 
+/**
+ * A espera na fila da máquina (não é falha): não conta tentativa e não tem atraso, a próxima volta é já (o tick a põe na fila de novo com a mesma vez).
+ */
+export function queuedRetry(prev: RetryState | undefined, reason: string, now: Date): RetryState {
+  return { attempts: prev?.attempts ?? 0, nextAt: now.toISOString(), firstAt: prev?.firstAt ?? now.toISOString(), lastError: reason.slice(0, 200) };
+}
+
 /** A hora da próxima tentativa já chegou? Sem estado ou com data ilegível: não (quem decide é outra regra). */
 export const retryDue = (s: Pick<RetryState, 'nextAt'> | undefined, at: number): boolean => !!s && Date.parse(s.nextAt) <= at;
