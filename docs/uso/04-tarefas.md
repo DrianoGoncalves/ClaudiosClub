@@ -183,6 +183,8 @@ Quando a conversa de uma tarefa em **Fazendo** pede uma permissão e espera voc�
 - A seção **Código, revisão e deploy** mostra o que mudou, o **Resumo da entrega** e o diff.
 - No detalhe da tarefa, **Custo da tarefa**, **Bloqueada por** e **Código, revisão e deploy** abrem recolhidas, cada uma com um resumo de uma linha: o custo total; quantas tarefas bloqueiam esta e quantas seguem em aberto; o veredito (ou quem está revisando) e os testes. Clique no título, ou use **Enter** ou **Espaço** nele, para abrir.
 - **Aprovar entrega** (em **Revisão**) manda a tarefa direto para **Finalizado**. Em card editado direto no projeto, esse botão não roda testes nem mescla. Em card com cópia própria, ele pede a junção (testes na cópia, depois o projeto): só vai a **Finalizado** se ela entrar (veja **Cada card na sua cópia**).
+- Acima dos botões, em **Revisão**, um resumo de três linhas mostra o que falta antes de aprovar: os bloqueadores ainda abertos (os da última reprovação, que a entrega atual ainda não fechou), o resultado dos testes e do tsc desta entrega, e se esta entrega teve revisão (e de quem).
+- **Reprovar entrega** (o botão do **X**, ao lado de **Aprovar entrega**; o nome aparece ao passar o mouse) devolve a tarefa ao responsável. Escreva o **motivo** (obrigatório); com **outro impedimento** você soma itens (cada um vira R1, R2… para o responsável responder), e em cada um o **onde** é opcional. Não precisa dar prova nem arquivo:linha. Vale também com o limite de revisões automáticas atingido. Se a entrega mudou desde que você abriu o painel, ou a revisão automática ainda está rodando, a tela explica e o card é relido; enviar de novo o mesmo texto não reprova duas vezes.
 
 ### Delegar revisão (manual)
 
@@ -220,7 +222,7 @@ Quem revisa cada tarefa em **Revisão**:
 
 1. O revisor apontado na tarefa (**Revisão automática** + **Quem revisa** no formulário ou no detalhe). Esse tem prioridade sobre o quadro.
 2. Senão, com o quadro ligado, o responsável do quadro revisa o que **outro** funcionário fez.
-3. Se o responsável do quadro foi quem fez a tarefa, ela fica com você: o cartão ganha o selo amarelo **Você aprova ou reprova** e o detalhe explica o porquê. Aprove com **Aprovar entrega**; para reprovar, mande o ajuste na conversa da tarefa (ela volta para **Fazendo**).
+3. Se o responsável do quadro foi quem fez a tarefa, ela fica com você: o cartão ganha o selo amarelo **Você aprova ou reprova** e o detalhe explica o porquê. Aprove com **Aprovar entrega**; para reprovar, use o botão **Reprovar entrega** (o **X**) e diga o motivo (a tarefa volta para **Fazendo**).
 4. Com o quadro desligado e sem revisor na tarefa, nada muda: ninguém revisa sozinho, e você decide (ou usa **Delegar revisão**).
 
 O limite de **3** revisões automáticas por tarefa vale também aqui; passando dele, o que sobrar fica com você (mesmo selo).

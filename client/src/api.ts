@@ -1031,6 +1031,12 @@ export const api = {
   /** Decidir o plano que o card entregou (`Task.planWait`): aprovar (com nota opcional) ou recusar (com o motivo). 403 para quem não pediu o card; 409 se o plano já foi decidido. */
   decidePlan: (projectId: string, taskId: string, body: { decision: 'approve'; note?: string } | { decision: 'reject'; reason: string }) =>
     post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/plan`, body),
+  /**
+   * O dono reprova a entrega atual da tarefa em Revisão (só pela tela): `deliveryAt` é a entrega que ele viu, `key` torna o pedido idempotente (repetido não grava outra reprovação), `items` são os
+   * impedimentos a mais (R1, R2…). 409 com o motivo: entrega velha, fora de Revisão ou revisão automática em curso; a mesma chave com outro conteúdo também é 409.
+   */
+  ownerRejectTask: (projectId: string, taskId: string, body: { deliveryAt: string | null; key: string; reason: string; items?: Array<{ problem: string; where?: string }> }) =>
+    post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/owner-reject`, body),
   /** Reabrir a cancelada: volta para "a fazer", fora da fila. */
   reopenTask: (projectId: string, taskId: string) => post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/reopen`),
   /** O que fazer com `taskId` (a que espera) agora que `blockerId` foi cancelada: liberar, cancelar junto ou continuar esperando. */
