@@ -6,6 +6,7 @@ import { CATCH_UP_MAX_HOURS, type ConsultStamp, type McpAccess, type Recurrence,
 import { cronError } from '../../shared/cron';
 import { normalizeRecurrence, recurrenceError } from '../../shared/recurrence';
 import { PERSONALITIES } from '../../shared/personality';
+import { fichaAutonomy } from '../../shared/autonomy';
 import { listDir, tryJson } from '../adapters/claude/fsutil';
 import { writeAtomic } from '../atomicWrite';
 import { ensureMycoGitignore } from '../mycoGitignore';
@@ -18,7 +19,7 @@ import { readMcpAccess } from './mcpAccess';
 
 export const AUTONOMY = ['plan', 'manual', 'acceptEdits', 'auto', 'bypassPermissions'] as const;
 const EFFORT = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-const PLAYBOOKS = ['plan-big-execute-small', 'scout-then-build', 'review-gate'] as const;
+const PLAYBOOKS = ['plan-big-execute-small', 'scout-then-build', 'review-gate', 'ponytail'] as const;
 // Alias ou id de modelo: só caracteres seguros na linha de comando.
 const ModelSchema = z.string().regex(/^[\w.[\]-]{1,60}$/, 'modelo inválido');
 const EffortSchema = z.enum(EFFORT);
@@ -91,7 +92,8 @@ const StaffInputObject = z.object({
   ),
   mission: line(4000).min(1, 'informe a missão'),
   firstTask: line(4000).default(''),
-  autonomy: z.enum(AUTONOMY).default('manual'),
+  // `plan` (ficha antiga ou pedido de outro projeto) vira `manual`: ver shared/autonomy.ts.
+  autonomy: z.enum(AUTONOMY).default('manual').transform(fichaAutonomy),
   agents: list(100),
   skills: list(100),
   mcps: z.array(line(100)).max(100).nullable().default(null),
@@ -265,6 +267,8 @@ const ProfileSchema = StaffInputObject.omit({ portraitDataUrl: true, launch: tru
         fallback: FallbackSchema.optional().catch(undefined),
         // Conversa de revisão de tarefa (ver chatSpawn): reabrir não devolve as ferramentas de edição.
         readOnly: z.boolean().optional().catch(undefined),
+        // Conversa de revisão: a worktree do código da entrega, que ela só LÊ (`--add-dir`, ver `chatSpawn`); reabrir mantém. Só dentro de `.claude/worktrees` (conferido ao abrir).
+        readDirs: z.array(z.string()).max(4).optional().catch(undefined),
         // Conversa de consulta de outro projeto (ver server/consult/): reabrir mantém o perfil só leitura. Carimbo estragado NUNCA some (a conversa abriria
         // como uma revisão comum, com Bash e MCP): vira um carimbo vazio e o perfil de consulta segue valendo.
         consult: z.unknown().optional().transform(readConsultStamp),

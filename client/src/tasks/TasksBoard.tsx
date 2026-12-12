@@ -36,7 +36,8 @@ import { queueDots } from './queueState';
 import { RetryBadge, retryText } from './TaskRetry';
 import { SubtaskBadges, SubtaskBlock, SubtaskStack } from './TaskSubtasks';
 import { ResourceWaitBadge, resourceWaitHint, resourceWaitText, slotHolder } from './ResourceWait';
-import { BlockedBadge, BlockedByField, blockerName, openBlockers, sameDeps, shownBlockers } from './TaskDeps';
+import { DepWaitBadge, dependencyRows, depAction, depText, type DepRow } from './DepWait';
+import { BlockedByField, openBlockers, sameDeps } from './TaskDeps';
 import { waitClass, waitWarm } from './waitTone';
 import { dependentRows, type DepMap, type DepMode } from './cancelDeps';
 import { cancelledWho, duplicateWarnings } from './cancelRequest';
@@ -352,8 +353,8 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   const movesOf = (t: Task) => orderMoves(t, tasks ?? []);
   /** As dependências que seguram a tarefa (só a que ainda não começou espera por elas). */
   const waitingOn = (t: Task) => (!t.sessionId && (t.status === 'todo' || t.status === 'waiting') ? openBlockers(t, tasks ?? []) : []);
-  /** As que o selo "Esperando" ainda mostra: a bloqueadora já aprovada sai (ver `shownBlockers`); sobra só a posição na fila. */
-  const waitingShown = (t: Task) => shownBlockers(waitingOn(t));
+  /** As que o selo "Depende de" mostra: a bloqueadora já aprovada só entra quando o servidor diz por que a junção não saiu (ver `dependencyRows`); sem isso sobra só a posição na fila. */
+  const waitingShown = (t: Task) => (waitingOn(t).length ? dependencyRows(t, tasks ?? []) : []);
   /** Pronto parado há mais de 7 dias (o servidor marca): fora do quadro, atrás do "Ver arquivadas". */
   const inView = (t: Task) => !staffFilter || t.staffId === staffFilter;
   const archived = (tasks ?? []).filter((t) => t.archived && inView(t));
@@ -481,8 +482,8 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
         {task.fallback && <TaskFallbackBadge fallback={task.fallback} />}
         <PrimaryReturnBadge task={task} />
         <FallbackWaitBadge wait={task.fallbackBlocked} now={now} warm={waitWarm(task.status)} />
-        {/* Esperando dependência: o selo diz por quais tarefas; na fila ou não, ela só começa quando ficarem prontas. O laranja de espera é só da coluna A fazer. */}
-        <BlockedBadge blockers={waitingShown(task)} warm={waitWarm(task.status)} />
+        {/* Esperando dependência: uma linha por tarefa (coluna dela, ou o motivo da junção parada e há quanto tempo), com link; na fila ou não, ela só começa quando ficarem prontas. O laranja de espera é só da coluna A fazer. */}
+        <DepWaitBadge rows={waitingShown(task)} now={now} warm={waitWarm(task.status)} labels={LABEL} onOpen={setSelected} />
         {/* A ordem na fila não é aviso: fica no visual padrão, sem o laranja da espera. */}
         {queuePosOf(task) > 0 && !waitingShown(task).length && (
           <span className="task-queue small" title={t(queueKeys(waitingOn(task).length > 0, false).chip)}>
@@ -1061,8 +1062,8 @@ function TaskDetail({
   tasks: Task[];
   /** As dependências que ainda seguram esta tarefa (a cancelada continua segurando). */
   waitingOn: { id: string; title: string; status: TaskStatus }[];
-  /** As de `waitingOn` que o texto "Esperando" ainda mostra (sem a bloqueadora já aprovada). */
-  waitingShown: { id: string; title: string; status: TaskStatus }[];
+  /** As de `waitingOn` que o texto "Depende de" mostra (a já aprovada só com o motivo da junção que o servidor manda). */
+  waitingShown: DepRow[];
   /** A tarefa em que o responsável está agora (aí "Começar" põe na fila). */
   busyWith: Task | null;
   queuePos: number;
@@ -1162,8 +1163,7 @@ function TaskDetail({
   const retry = retryText(task.retry, now);
   const ownerName = who?.name ?? t('tasks.ownerFallback');
   /** Os avisos de espera e fila (um por texto): o corpo da seção recolhida e a linha de resumo dela. */
-  const blockedLine =
-    waitingShown.length > 0 ? `${t('tasks.blockedDetail', { names: waitingShown.map(blockerName).join(', ') })}${waitingShown.some((o) => o.status === 'cancelled') ? ` ${t('tasks.blockedCancelledHint')}` : ''}` : null;
+  const blockedLine = waitingShown.length > 0 ? waitingShown.map((d) => depText(d, now, LABEL)).join('; ') : null;
   const queueLine = queuePos > 0 && waitingShown.length === 0 ? t(queueKeys(waitingOn.length > 0, !!busyWith).detail, { who: ownerName, pos: queuePos, title: busyWith?.title ?? '' }) : null;
   const orderLine = moves ? t('tasks.orderLabel', { who: ownerName, pos: queuePos, total: queueTotal }) : null;
   /** A espera pela vaga de escrita (`resourceWait.holder`) leva o card que ocupa, com link; a de recursos segue com o texto do servidor. */
@@ -1412,7 +1412,15 @@ function TaskDetail({
               <PauseNote pause={task.pause} staffName={nameOf(task.staffId)} now={now} />
               <RetryBadge retry={task.retry} now={now} withHint />
               {fbWait && <p className={waitText}>{fbWait.hint}</p>}
-              {blockedLine && <p className={waitText}>{blockedLine}</p>}
+              {waitingShown.map((d) => (
+                <p key={d.id} className={waitText}>
+                  {depText(d, now, LABEL)}. {depAction(d)}{' '}
+                  <button type="button" className="link small" onClick={() => onOpenTask(d.id)}>
+                    {t('tasks.slotWaitOpen', { id: d.id })}
+                  </button>
+                </p>
+              ))}
+              {waitingShown.some((d) => d.status === 'cancelled') && <p className={waitText}>{t('tasks.blockedCancelledHint')}</p>}
               {/* A ordem na fila não é aviso: texto padrão, sem o laranja da espera. */}
               {queueLine && <p className="task-note">{queueLine}</p>}
               {/* Só você muda a ordem da fila de um funcionário pela tela (arrastando o cartão no quadro); ele sugere, e o gestor que pediu o cartão reordena os dele (ver o Histórico). */}

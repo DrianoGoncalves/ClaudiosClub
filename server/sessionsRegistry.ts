@@ -47,8 +47,10 @@ export interface NewRegisteredSession {
   at?: Date;
 }
 
-/** Arquivo que existe e não se lê: quem chama decide (o lançamento só registra o aviso no log). */
-export class RegistryReadError extends Error {}
+/** Arquivo que existe e não se lê: quem chama decide (o lançamento só registra o aviso no log). `transient`: erro de acesso que pode passar sozinho (o Windows bloqueia o arquivo enquanto o Club grava); falso quando o conteúdo está errado (JSON inválido, formato). */
+export class RegistryReadError extends Error {
+  transient = false;
+}
 /** Id ou thread_id fora do formato: nada é gravado. */
 export class RegistryInputError extends Error {}
 
@@ -81,7 +83,7 @@ async function loadAll(file: string): Promise<Map<string, RegisteredSession>> {
     raw = await fs.readFile(file, 'utf8');
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return new Map();
-    throw new RegistryReadError(`não consegui ler o registro de conversas (${(err as Error).message})`);
+    throw Object.assign(new RegistryReadError(`não consegui ler o registro de conversas (${(err as Error).message})`), { transient: true });
   }
   let parsed: unknown;
   try {

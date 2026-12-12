@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { FlowPolicies } from '../server/flowPolicy';
 import { readBaseline } from '../server/proofBaseline';
+import { CI_MERGE_REASON } from '../server/taskCode';
 import { TaskService, readTasks } from '../server/tasks';
 import type { StaffProfile, Task } from '../shared/model';
 import { removeTemp } from './support/tmp';
@@ -41,7 +42,7 @@ const until = async (fn: () => Promise<unknown>, ms = 240_000) => {
 const LINES = Array.from({ length: 10 }, (_, i) => `l${i + 1}`);
 const body = (edits: Record<number, string> = {}) => `${LINES.map((l, i) => edits[i + 1] ?? l).join('\n')}\n`;
 
-async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean } = {}) {
+async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean; ci?: boolean; markCi?: boolean } = {}) {
   const dir = path.join(root, name);
   await fs.mkdir(path.join(dir, '.myco'), { recursive: true });
   const test = "node -e \"process.exit(require('fs').readFileSync('ok.txt','utf8').trim()==='sim'?0:1)\"";
@@ -54,6 +55,10 @@ async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean } = 
     await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'vitest'), '#!/usr/bin/env node\n');
     await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'vitest.cmd'), '@node "%~dp0vitest" %*\r\n');
     await fs.writeFile(path.join(dir, 'src.ts'), 'export const x = 1;\n');
+  }
+  if (opts.ci) {
+    await fs.mkdir(path.join(dir, '.github', 'workflows'), { recursive: true });
+    await fs.writeFile(path.join(dir, '.github', 'workflows', 'ci.yml'), 'on: push\n');
   }
   await fs.writeFile(path.join(dir, 'app.txt'), body());
   await fs.writeFile(path.join(dir, '.gitignore'), '.claude/\n');
@@ -83,6 +88,8 @@ async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean } = 
       lastText: (session) => texts.get(session) ?? null,
       notify: async () => {},
       flow: policies,
+      // O modo CI do projeto (ver server/ciMode.ts): a mescla não roda teste na máquina, e a entrega só o tema.
+      githubCi: async () => !!opts.markCi,
     });
   const svc = mk();
   if (opts.policy === 'auto') await svc.setFlowPolicy('p', { mode: 'auto' }, true);
@@ -444,6 +451,19 @@ describe('testes escopados na junção do card', () => {
     expect((await p.get(ra.id)).tests).toMatchObject({ ok: true, command: 'npx vitest related app.txt --run --passWithNoTests --maxWorkers=2' });
     expect(await suites(p.dir)).toEqual([]);
   });
+
+  it('no modo CI do projeto (server/ciMode.ts): junta sem rodar teste na máquina e a nota diz que ficaram para o CI do lote', async () => {
+    const p = await proj('para-o-ci', { vitest: true, ci: true, markCi: true });
+    const a = await p.start('ana-1', 'A');
+    const ra = await p.deliver(a, { 'src.ts': 'export const x = 2;\n' });
+    const before = (await p.get(ra.id)).tests ?? null;
+
+    const done = await p.approveByOwner(ra.id);
+    expect(done?.status).toBe('done');
+    expect((await p.get(ra.id)).tests ?? null).toEqual(before);
+    expect(done!.history.some((h) => h.note === `mesclado em main (${done!.merged!.sha}); testes: ${CI_MERGE_REASON}`)).toBe(true);
+    expect(await fs.readFile(path.join(p.dir, 'src.ts'), 'utf8')).toBe('export const x = 2;\n');
+  });
 });
 
 describe('testes no worktree do card', () => {
@@ -557,5 +577,82 @@ describe('a ponta do card com o merge de sincronização do Club', () => {
     git(wt, 'merge', '--no-edit', '-m', `Merge main em ${ra.codeAt!.branch}`, 'lateral');
     expect((await p.approveByOwner(ra.id)).autoMerge?.stopped?.detail).toMatch(/entregue de novo/); // a mescla para em segundo plano: o motivo fica no card, não no 409 do clique
     expect(git(p.dir, 'rev-parse', 'HEAD')).toBe(head);
+  });
+});
+
+// t-a51e14: aprovação do revisor com a pasta do card sumida, e a mescla explícita do dono com conflito.
+describe('aprovação sem a pasta do card e mescla do dono com conflito', () => {
+  const approveByReviewer = async (p: Awaited<ReturnType<typeof proj>>, card: Task) => {
+    await until(async () => (await p.get(card.id)).review?.sessionId);
+    const review = (await p.get(card.id)).review!.sessionId;
+    p.texts.set(review, 'APROVADO\n\nTudo conferido.');
+    await p.svc.onTurnDone(review);
+    await p.svc.mergesSettled();
+  };
+  const patchCard = async (dir: string, id: string, fields: Record<string, unknown>) => {
+    const file = path.join(dir, '.myco', 'tasks.json');
+    const all = JSON.parse(await fs.readFile(file, 'utf8')) as Array<Record<string, unknown>>;
+    Object.assign(all.find((t) => t.id === id)!, fields);
+    await fs.writeFile(file, JSON.stringify(all));
+  };
+
+  it.each([
+    ['conclusão por IA', 'auto' as const],
+    ['sem política escolhida', undefined],
+  ])('pasta do card apagada antes do veredito (%s): o card fica em Revisão, não vai a Finalizado, e o motivo está no card', async (_label, policy) => {
+    const p = await proj(`pasta-sumiu-${policy ?? 'padrao'}`, policy ? { policy } : {});
+    const a = await p.start('ana-1', 'A');
+    const ra = await p.deliver(a, { 'a.txt': 'do A\n' });
+    await fs.rm(ra.codeAt!.path!, { recursive: true, force: true });
+    const head = git(p.dir, 'rev-parse', 'HEAD');
+
+    await approveByReviewer(p, ra);
+
+    const out = await p.get(ra.id);
+    expect(out.status).toBe('review');
+    expect(out.merged).toBeUndefined();
+    expect(out.autoMerge?.stopped?.detail).toContain('a worktree do card não existe mais');
+    expect(p.notes(out).filter((x) => x.includes('a worktree do card não existe mais'))).toHaveLength(1);
+    expect(git(p.dir, 'rev-parse', 'HEAD')).toBe(head);
+    // A varredura do tick não reaplica o veredito nem repete a nota.
+    await p.svc.tick(new Date(Date.now() + 120_000), 'p');
+    await p.svc.mergesSettled();
+    const again = await p.get(ra.id);
+    expect(again.status).toBe('review');
+    expect(p.notes(again).filter((x) => x.includes('a worktree do card não existe mais'))).toHaveLength(1);
+  });
+
+  it('card de worktree sem responsável (staffId vazio) com a pasta sumida também não vai a Finalizado', async () => {
+    const p = await proj('pasta-sumiu-sem-dono', { policy: 'auto' });
+    const a = await p.start('ana-1', 'A');
+    const ra = await p.deliver(a, { 'a.txt': 'do A\n' });
+    await patchCard(p.dir, ra.id, { staffId: null });
+    await fs.rm(ra.codeAt!.path!, { recursive: true, force: true });
+    await approveByReviewer(p, ra);
+    const out = await p.get(ra.id);
+    expect(out.status).toBe('review');
+    expect(out.merged).toBeUndefined();
+  });
+
+  it('mescla explícita do dono (rota merge) com conflito: volta ao responsável com os arquivos, o principal não é tocado e o conflito fica no worktree', async () => {
+    const p = await proj('merge-dono-conflito');
+    const a = await p.start('ana-1', 'A');
+    const b = await p.start('bia-1', 'B');
+    const ra = await p.deliver(a, { 'app.txt': body({ 5: 'versão do A' }) });
+    const rb = await p.deliver(b, { 'app.txt': body({ 5: 'versão do B' }) });
+    await p.approveByOwner(ra.id);
+    const head = git(p.dir, 'rev-parse', 'HEAD');
+
+    const out = await p.svc.merge('p', rb.id, false, true);
+
+    expect(out?.status).toBe('doing');
+    expect(git(p.dir, 'rev-parse', 'HEAD')).toBe(head);
+    expect(mainClean(p.dir)).toBe('');
+    const sent = p.adjusts.at(-1)!;
+    expect(sent.staffId).toBe('bia-1');
+    expect(sent.text).toContain('`app.txt`');
+    expect(sent.text).toContain('worktree');
+    expect(p.notes(await p.get(rb.id)).some((x) => x.includes('mescla do dono falhou') && x.includes('app.txt') && x.includes('devolvida ao responsável'))).toBe(true);
+    expect(git(rb.codeAt!.path!, 'diff', '--name-only', '--diff-filter=U')).toBe('app.txt');
   });
 });

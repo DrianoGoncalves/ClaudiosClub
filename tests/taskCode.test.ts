@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readBaseline } from '../server/proofBaseline';
-import { checkpoint, CodeError, locateCode, mergeCode, readCode } from '../server/taskCode';
+import { checkpoint, CI_MERGE_REASON, CodeError, locateCode, mergeCode, readCode } from '../server/taskCode';
 import { ensureWorktree } from '../server/staff/worktree';
 import { removeTemp } from './support/tmp';
 
@@ -89,6 +89,34 @@ describe('código da tarefa', () => {
     const text = await mergeCode(dir, place, 'Texto', { wholeBranch: true });
     expect(text.tests).toMatchObject({ ok: true, command: 'npx vitest related app.txt --run --passWithNoTests --maxWorkers=2' });
     expect(await suites()).toEqual([]);
+  }, 60_000);
+
+  it('no modo CI (server/ciMode.ts): mescla sem rodar teste nenhum na máquina, mesmo mudança pequena, e devolve o motivo (`ci`)', async () => {
+    const { dir, git } = await repo('para-o-ci');
+    // Sem o binário do vitest: se algum teste rodasse, a mescla falharia.
+    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'vitest run' }, devDependencies: { vitest: '^5.1.0' } }));
+    await fs.mkdir(path.join(dir, '.github', 'workflows'), { recursive: true });
+    await fs.writeFile(path.join(dir, '.github', 'workflows', 'ci.yml'), 'on: push\n');
+    git('add', '.');
+    git('commit', '-qm', 'ci');
+    const wt = await ensureWorktree(dir, 'ana-1');
+    const place = (await locateCode(dir, 'ana-1', true))!;
+    await fs.writeFile(path.join(wt.path, 'src.ts'), 'export const x = 3;\n');
+    const merged = await mergeCode(dir, place, 'Código', { wholeBranch: true, ci: true });
+    expect(merged).toMatchObject({ tests: null, ci: CI_MERGE_REASON });
+    expect(await fs.readFile(path.join(dir, 'src.ts'), 'utf8')).toBe('export const x = 3;\n');
+  }, 60_000);
+
+  it('no modo CI, projeto sem comando de teste local também mescla (os testes ficam para o CI); fora dele, para por falta de testes', async () => {
+    const { dir, git } = await repo('sem-teste-ci');
+    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'x', scripts: {} }));
+    git('add', '.');
+    git('commit', '-qm', 'sem teste');
+    const wt = await ensureWorktree(dir, 'ana-1');
+    const place = (await locateCode(dir, 'ana-1', true))!;
+    await fs.writeFile(path.join(wt.path, 'app.txt'), 'v2\n');
+    await expect(mergeCode(dir, place, 'Sem CI', { wholeBranch: true })).rejects.toMatchObject({ code: 'no-tests' });
+    expect(await mergeCode(dir, place, 'Com CI', { wholeBranch: true, ci: true })).toMatchObject({ tests: null, ci: CI_MERGE_REASON });
   }, 60_000);
 
   it('a entrega tem o seu commit; mesclar ela não leva o que a próxima tarefa já começou', async () => {

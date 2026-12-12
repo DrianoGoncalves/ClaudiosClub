@@ -10,6 +10,7 @@ import { changedFiles } from './taskCode';
 // o modelo e lê o estado; editar é com o usuário, no editor dele.
 
 export const GUIDE_PATH = 'SPEC.md';
+const GITIGNORE_PATH = '.gitignore';
 /** Última conferência do guia (draft ou drift): o HEAD da hora e a data. Fica na pasta do Club do projeto. */
 export const GUIDE_CHECK_PATH = path.join('.myco', 'guide.json');
 
@@ -39,6 +40,8 @@ export interface GuideStatus {
   changedSince?: number;
   /** Vitrine (VITRINE.html): existe, e a última conferência dela (base válida, ver showcase.json). */
   showcase: ShowcaseStatus;
+  /** O .gitignore da raiz do projeto: a tela só linka para ele se existir. */
+  gitignore: { path: string; exists: boolean };
 }
 
 export interface ShowcaseStatus {
@@ -133,7 +136,8 @@ export async function guideStatus(root: string): Promise<GuideStatus> {
   // check-ignore -q: código 0 = ignorado; 1 = não ignorado (o execFile devolve erro nos dois casos de falha).
   const ignored = inside ? (await git(root, ['check-ignore', '-q', GUIDE_PATH])) !== null : false;
   const showcase: ShowcaseStatus = { path: SHOWCASE_PATH, exists: await hasShowcase(root) };
-  const status: GuideStatus = { path: GUIDE_PATH, exists, isGit: inside, ignored, showcase };
+  const gitignore = { path: GITIGNORE_PATH, exists: await fs.stat(path.join(root, GITIGNORE_PATH)).then((st) => st.isFile(), () => false) };
+  const status: GuideStatus = { path: GUIDE_PATH, exists, isGit: inside, ignored, showcase, gitignore };
   const base = inside ? await validCheck(root) : null;
   if (base) {
     status.lastCheck = base;
@@ -187,6 +191,32 @@ Evita trabalho que contraria a visão.
 Regras que não se quebram por conveniência.
 Ex.: dados sensíveis só no servidor; dependência nova só com aprovação.
 -->
+
+## Automação
+
+<!--
+O que a equipe faz sozinha e o que sempre espera o dono.
+O que não estiver em "Pode sozinho" nem for claramente parte dele: pergunte antes.
+As listas abaixo são exemplo: troque pelo que vale neste projeto, com o dono.
+-->
+
+Pode sozinho (desde que o pedido esteja claro; pedido vago → perguntas de contexto antes de começar, nunca supor):
+- criar, ordenar e passar tarefas entre funcionários; planejar e aprovar plano de tarefa que ele mesmo pediu
+- editar código e docs do repositório, rodar tsc, testes e build local
+- revisar, reprovar, devolver ajustes, aprovar e juntar o card na branch de trabalho quando provas, revisor e mescla estão verdes
+- commit local, push e PR em branch que não é \`main\`/\`master\`
+- registrar follow-up (quem decide se vira card segue a regra do follow-up)
+- gravar em "Lições da revisão" a regra que saiu de um 🔴, como o pedido de revisão orienta (única exceção à trava do guia abaixo)
+
+Nunca sozinho (pede ao dono, com bônus e ônus, e espera):
+- mesclar na \`main\`, publicar versão (tag, release) e qualquer deploy
+- \`push --force\`, reescrever histórico, apagar branch remota
+- instalar, trocar ou remover dependência
+- apagar dados, o quadro, conversas ou a memória de outro funcionário
+- ler, mover ou gravar segredos (\`.env*\`, chaves, credenciais, pastas de segredo do projeto)
+- gasto pago, publicidade ou serviço externo novo
+- mudar este guia (\`SPEC.md\`) fora de "Lições da revisão": propõe, o dono decide
+- reiniciar ou atualizar o Claudio's Club
 
 ## Glossário
 

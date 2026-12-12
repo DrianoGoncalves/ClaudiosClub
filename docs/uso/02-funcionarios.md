@@ -27,13 +27,13 @@ Fontes: `client/src/staff/HireForm.tsx`, `AgentForm.tsx`, `agentRoles.ts`, `Play
 
 ## Cargos prontos
 
-Um cargo é um modelo de ficha: preenche o formulário, e cada campo continua editável naquele funcionário. Para mudar o modelo de um cargo, vá em **Configurações** → **Cargos** (**Cargos para contratar**): ali ficam o cargo padrão e o botão **Ver cargos**, que abre uma tela cheia com um card por cargo (nome, missão, modelo e se é pronto, editado ou seu). Use os filtros do topo (**Todos**, os nichos como **Fábrica de software**, **Sites e landing pages**, **E-commerce**, **Produto com IA**, **Infra e servidores**, **Dados e BI**, e **Meus cargos**); um mesmo cargo pode aparecer em mais de um nicho. Clique no card para **editar** (inclusive os nichos do cargo); no card também ficam **padrão** (o que já vem marcado ao contratar) e **tirar** ou **voltar ao original**; **Novo cargo** fica no topo da tela. Salve com **Salvar cargo**; **Voltar** ou Esc fecham a tela. A mudança vale para os próximos contratados.
+Um cargo é um modelo de ficha: preenche o formulário, e cada campo continua editável naquele funcionário. Para mudar o modelo de um cargo, vá em **Configurações** → **Cargos** (**Cargos para contratar**): ali ficam o cargo padrão e o botão **Ver cargos**, que abre uma tela cheia com um card por cargo: selo com o ícone do cargo, nome, missão e chips com o motor (Claude), o modelo, o esforço e se é pronto, editado ou seu; o cargo padrão leva a marca **padrão**. Num cargo pronto que você editou, o modelo ou o esforço que mudou aparece destacado em laranja e, ao passar o mouse, mostra o valor original. Use os filtros do topo (**Todos**, os nichos como **Fábrica de software**, **Sites e landing pages**, **E-commerce**, **Produto com IA**, **Infra e servidores**, **Dados e BI**, e **Meus cargos**); um mesmo cargo pode aparecer em mais de um nicho. Clique no card para **editar** (inclusive os nichos do cargo); no card também ficam **padrão** (o que já vem marcado ao contratar) e **tirar** ou **voltar ao original**; **Novo cargo** fica no topo da tela. Salve com **Salvar cargo**; **Voltar** ou Esc fecham a tela. A mudança vale para os próximos contratados.
 
 | Cargo | Modelo | Esforço | Autonomia |
 | --- | --- | --- | --- |
 | Orquestrador(a) | Opus | High | Edita sozinho |
 | Produto (PO) | Sonnet | High | Edita sozinho |
-| Arquiteto(a) | Opus | High | Só planeja |
+| Arquiteto(a) | Opus | High | Pede tudo |
 | Back-end | Sonnet | Medium | Edita sozinho |
 | Dados (DBA) | Sonnet | High | Edita sozinho |
 | Front-end | Sonnet | Medium | Edita sozinho |
@@ -92,7 +92,7 @@ Na aba **Ficha**:
 - **Nome\*** e **Cargo\***: nome e cargo na ficha. **Retrato**: foto pequena, mostrada no quadro.
 - **Missão\***: o que ele faz. A primeira frase é o que o gestor vê dele. **Definição de pronto** e **Regras (uma por linha)**.
 - **Modelo** e **Esforço**: começam do cargo. Se o motor recusar o modelo da ficha (ele deixou de existir), a conversa segue no modelo padrão, o cartão no quadro ganha o selo **Modelo obsoleto** e o painel e a ficha mostram o aviso; trocar o modelo e salvar tira a marca.
-- **Roteiro**: **Nenhum (trabalha do jeito dele)**, **Planeja grande, executa pequeno**, **Delega o barato**, **Reconhece, depois constrói** ou **Portão de revisão**. Com um roteiro escolhido, a lista **Quem ajuda neste roteiro** mostra cada agent dele com o papel e o modelo (o que falta no projeto aparece como "criado ao abrir a conversa"). No Codex a lista mostra "modelo da conversa" e o esforço. No nível simples, a explicação do roteiro aparece embaixo do resumo do cargo.
+- **Roteiro**: **Nenhum (trabalha do jeito dele)**, **Planeja grande, executa pequeno**, **Delega o barato**, **Reconhece, depois constrói**, **Portão de revisão** ou **Ponytail**. Com um roteiro escolhido, a lista **Quem ajuda neste roteiro** mostra cada agent dele com o papel e o modelo (o que falta no projeto aparece como "criado ao abrir a conversa"). No Codex a lista mostra "modelo da conversa" e o esforço. No nível simples, a explicação do roteiro aparece embaixo do resumo do cargo. O **Ponytail** não tem ajudantes: quem faz a mudança é o próprio funcionário, editando o mínimo, e a lista não aparece.
 - **Autonomia** (tabela abaixo).
 - **Trabalhar numa worktree própria**: cópia git só dele, num branch próprio, que serve a todos os cards dele. O projeto precisa ser repositório git. Hoje cada card que edita código já ganha por padrão a **sua própria** cópia (e o Club a junta no projeto quando a entrega é aprovada), então esta opção da ficha pesa menos: veja "Cada card na sua cópia" em `04-tarefas.md`. Sem a cópia do card (projeto sem git, opção do projeto desligada, falha ao criar) e sem esta opção, o funcionário edita direto no projeto; com a opção "um escritor por vez" ligada no projeto, ele espera o card de outro funcionário que está editando fechar, e a ficha mostra um aviso disso embaixo da opção. Com a worktree da ficha, trabalha em paralelo sem esperar. Veja "Um card escrevendo por vez" em `04-tarefas.md`.
 - **Pode contratar subfuncionários**: os contratados entram como temporários, com no máximo a autonomia dele.
@@ -112,13 +112,10 @@ Salve com **Salvar ficha** (ou **Contratar**, ao criar). **Cancelar** fecha; no 
 
 | Opção | O que faz |
 | --- | --- |
-| Só planeja | Lê e propõe; não altera arquivos nem roda comandos. |
 | Pede tudo | Pede aprovação antes de cada edição ou comando. No Codex, não pede: a sandbox fica só leitura. |
 | Edita sozinho | Edita arquivos sem perguntar; no Claude, pede antes de rodar comandos. No Codex, roda comandos sem perguntar, dentro da sandbox. |
 | Autônomo | O Claude Code decide o que é seguro rodar; o que julga arriscado (deploy em produção, apagar em massa) é recusado e ele pede a você. No Codex, não há classificador: roda na sandbox sem perguntar. |
 | Sem travas | Não pede nada. Os bloqueios de segredos (.ssh, .env) e os hooks continuam. Só para quem você confia, em projeto com git. |
-
-**Só planeja não combina com agent que edita nem com MCP Livre.** Em **Só planeja** o agent herda o modo e não grava (no Codex, ele roda na mesma sandbox, só de leitura): marcar o `executor`, o `executor-rapido` ou qualquer agent com Edit, Write, Bash ou PowerShell nas ferramentas (ou escolher um roteiro que os chama) só gasta consumo. Se o mesmo nome existe no projeto e na conta, vale o agent do projeto. E um MCP em **Livre**, o navegador incluso, não tem trava de escrita: em **Só planeja** quem segura é o próprio modelo; para garantir, use **Só leitura**. Quando a ficha tem **Só planeja** e uma dessas marcas, o campo **Autonomia** mostra o aviso **Impasse: “Só planeja” não grava**, com os nomes, ao contratar e ao editar, no Claude e no Codex. É só um aviso: dá para salvar. Para sair do impasse, tire da ficha o agent que você marcou, ou use o `pesquisador`, que só lê, ou escolha uma autonomia que edite; se o agent vem do **Roteiro**, desmarcá-lo não adianta, porque o roteiro continua chamando (mesmo o que o projeto nem tem): troque o roteiro ou escolha uma autonomia que edite. Ponha o MCP ou o **Acesso do navegador** em **Só leitura** ou escolha uma autonomia que edite. O MCP que o **Testar** achou sem nenhuma ferramenta de escrita não entra no aviso. O **navegador** vem ligado e **Livre** por padrão, então ele já entra no aviso; no Codex ele só conta com **Permitir que o GPT use meu Chrome** ligado nas Configurações. No Codex a ficha não tem a lista de agents nem a de MCPs: lá o aviso vale para o roteiro e para o navegador.
 
 ### Servidores (SSH e FTP)
 
@@ -126,7 +123,7 @@ Com conexões marcadas na ficha, o funcionário trabalha no servidor (por exempl
 
 - **SSH vale nos dois motores (Claude e Codex)**, pelas ferramentas do MCP `myco-ssh`. No terminal do funcionário, `ssh`, `scp`, `sftp`, `rsync` e afins ficam bloqueados, com ou sem servidor na ficha.
 - **Leitura, sempre**: status do servidor, processos, containers e logs do Docker, serviços e journal do systemd, listar pastas e ler arquivos. Pastas e arquivos só dentro de `/var/log` e da **Pasta do projeto no servidor** da conexão. `.env`, chaves e credenciais não são lidos. A saída troca segredos por `[segredo removido]` e é cortada em 64 KB.
-- **Escrita, só com as duas condições juntas**: **Permitir comandos de escrita** marcado na conexão (aba **Projeto**) e uma autonomia que altera algo (**Edita sozinho**, **Autônomo** ou **Sem travas**). Com **Só planeja** ou **Pede tudo**, o servidor fica só leitura, mesmo com a caixa marcada. Escrever é rodar um comando livre (`ssh_executar`) ou enviar um arquivo do projeto para a pasta do servidor (`ssh_enviar`).
+- **Escrita, só com as duas condições juntas**: **Permitir comandos de escrita** marcado na conexão (aba **Projeto**) e uma autonomia que altera algo (**Edita sozinho**, **Autônomo** ou **Sem travas**). Com **Pede tudo**, o servidor fica só leitura, mesmo com a caixa marcada. Escrever é rodar um comando livre (`ssh_executar`) ou enviar um arquivo do projeto para a pasta do servidor (`ssh_enviar`).
 - **Aprovação**: no Claude, a escrita segue a autonomia (em **Edita sozinho** cada comando pede o seu ok; em **Sem travas** não pede). O Codex não pergunta a cada comando: nele, as travas são a caixa de escrita e a autonomia.
 - **Envio de arquivo**: só arquivo do projeto, até 10 MB, para dentro da **Pasta do projeto no servidor** (sem ela, não envia). Não cria pastas e só troca um arquivo que já existe se o funcionário pedir. Não envia `.env`, chaves nem `.git`, e não escreve em `.ssh`, `.git` nem `authorized_keys`.
 - **Limites**: 60 segundos por comando, um comando por vez em cada conexão, e pausa de 30 segundos depois de 3 falhas seguidas de conexão. Todo comando fica no registro `~/.myco/logs/ssh-comandos.jsonl`. O `ssh` precisa estar instalado no seu computador (no Windows, o recurso opcional **Cliente OpenSSH**; no Linux, o pacote `openssh`: `sudo pacman -S openssh` no Arch, `sudo apt install openssh-client` no Debian/Ubuntu).
@@ -149,7 +146,18 @@ Cuidados:
 
 - Cada funcionário tem uma memória própria, que atravessa as conversas: decisões e o porquê, convenções, pendências e onde parou. Ele lê no início de cada conversa e atualiza ao fechar um assunto. Ela é curta (cerca de 60 linhas).
 - **Memória pessoal**: na ficha de quem já existe, a seção **Memória pessoal** tem o botão **Editar a memória pessoal**. Ela vale em todos os projetos da pessoa, só para o que serve de um projeto para o outro. Tem limite de linhas e de bytes; se passar, resuma antes de **Salvar memória**.
-- O funcionário lê a memória pessoal, mas não a altera. Se ela estiver errada, edite-a na ficha ou peça ao funcionário que aponte o erro.
+- Logo abaixo, a seção **Sugestões para a memória** mostra o que vale limpar. Ela só carrega quando você a abre, olha o índice e os detalhes da memória do projeto e a memória pessoal, e mostra o total no título. Cada sugestão traz a gravidade (alta, média ou baixa), a frase do motivo e a linha (ou "arquivo inteiro"). Vem agrupada por arquivo, com a gravidade mais alta primeiro. Sem nada a limpar, aparece "A memória está em ordem". Os tipos:
+
+  | Tipo | O que significa | Gravidade |
+  |---|---|---|
+  | Perto do teto | A memória usa 80% ou mais do limite de linhas ou de bytes (ou já passou dele: aí a próxima gravação maior é recusada). Resuma o que já não vale. | Baixa (perto); média (passou) |
+  | Possível segredo | Parece uma senha, chave ou token escrito na memória. A memória vai ao prompt e pode ir ao git: tire e guarde no cofre. O aviso nunca mostra o valor. | Alta |
+  | Referência morta | Cita tarefa ou follow-up que não existe no quadro, ou fechado há mais de 14 dias, um detalhe que sumiu da pasta da memória, ou um arquivo que não existe no projeto. Tire a citação ou troque pelo assunto. Não vale para a memória pessoal (ela serve a vários projetos). | Média |
+  | O git já conta | Hash de commit na linha: o git já guarda isso. Escreva o assunto ou a tarefa e tire o hash. | Baixa |
+  | Detalhe órfão | Um arquivo de detalhe que o índice não cita: ninguém o acha lendo só o índice. Cite-o numa linha, ou apague-o se não vale mais. | Baixa |
+
+- O avaliador **só sugere**: não grava, não apaga e não muda nada sozinho. Quem limpa é uma pessoa. Na memória pessoal, o ícone de lápis leva o editor à linha, e você resume e usa **Salvar memória**. O arquivo da memória do projeto não tem editor na tela: abra-o pelo caminho mostrado. O próprio funcionário também lê as sugestões da ficha dele e limpa a memória dele.
+- Se a memória pessoal estiver errada, edite-a na ficha ou peça ao funcionário que a corrija.
 
 ## Gestor e equipe
 
@@ -211,7 +219,7 @@ Deixa um funcionário de um projeto fazer uma pergunta a um funcionário de outr
 - Tipos: **HTTP**, **SSE** e **Comando local**. Valores de variáveis e cabeçalhos nunca voltam para a tela; aparece "definido".
 - Botões: **+ MCP**, **Testar**, **Editar**, **Excluir**.
 - Na ficha, cada MCP marcado tem um seletor de acesso, na linha do nome:
-  - **Livre**: segue a autonomia da ficha (como sempre). Não tem trava de escrita: em **Só planeja** quem segura é o próprio modelo, e a ficha avisa (ver **Autonomia**).
+  - **Livre**: segue a autonomia da ficha (como sempre). Não tem trava de escrita: quem segura a escrita é a autonomia da ficha (ver **Autonomia**). Para travar, use **Pede antes de escrever** ou **Só leitura**.
   - **Pede antes de escrever**: as ferramentas de leitura passam; as que escrevem pedem a sua aprovação, em qualquer autonomia. No Codex, que não pergunta, as que escrevem ficam bloqueadas.
   - **Só leitura**: as de leitura passam; as que escrevem ficam bloqueadas.
   - **Desligado**: o MCP não entra na conversa.

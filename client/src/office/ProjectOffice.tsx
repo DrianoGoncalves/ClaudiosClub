@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
+import type { GithubCiView } from '../../../shared/ci';
 import type { AnyConnection, AppConfig, ConnectionProtocol, FtpConnection, FtpConnectionSaved } from '../../../shared/model';
 import { api, isPairingError } from '../api';
 import { t } from '../i18n';
@@ -41,8 +42,72 @@ export function ProjectOffice({ projectId, config, onConfig }: { projectId: stri
           {error && <p className="error small">{error}</p>}
         </section>
       )}
+      <GithubCi projectId={projectId} />
       <Connections projectId={projectId} />
     </>
+  );
+}
+
+// A marca "Usar o CI do GitHub": o servidor só grava pela tela (a rota confere o navegador do dono) e devolve o estado do push e do CI junto.
+function GithubCi({ projectId }: { projectId: string }) {
+  const [view, setView] = useState<GithubCiView | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const labelId = useId();
+
+  useEffect(() => {
+    let live = true;
+    setView(null);
+    setError(null);
+    api.githubCi(projectId).then(
+      (v) => live && setView(v),
+      (e: Error) => live && setError(e.message),
+    );
+    return () => {
+      live = false;
+    };
+  }, [projectId]);
+
+  const toggle = async () => {
+    if (!view) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setView(await api.setGithubCi(projectId, !view.enabled));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!view && !error) return null;
+  return (
+    <section className="section github-ci">
+      <h3>{t('office.githubCiTitle')}</h3>
+      <p className="muted small">{t('office.githubCiIntro')}</p>
+      {view && (
+        <>
+          <div className="board-review-row">
+            <span id={labelId}>{t('office.githubCiToggle')}</span>
+            <button type="button" className="btn-secondary btn-toggle" aria-pressed={view.enabled} aria-labelledby={labelId} disabled={busy} onClick={() => void toggle()}>
+              {view.enabled ? t('tasks.boardReviewOn') : t('tasks.boardReviewOff')}
+            </button>
+          </div>
+          {view.enabled && !view.github && <p className="muted small">{t('office.githubCiNoGithub')}</p>}
+          {view.enabled && view.github && !view.workflows && <p className="muted small">{t('office.githubCiNoWorkflows')}</p>}
+          {view.enabled && view.pending && <p className="muted small">{t('office.githubCiPending')}</p>}
+          {view.enabled && view.lastPushAt && <p className="muted small">{t('office.githubCiLastPush', { when: new Date(view.lastPushAt).toLocaleString() })}</p>}
+          {view.enabled && view.watching && <p className="muted small">{t('office.githubCiWatching', { branch: view.watching.branch, sha: view.watching.sha.slice(0, 7) })}</p>}
+          {view.enabled && view.cardsSinceGreen > 0 && <p className="muted small">{t('office.githubCiCards', { n: view.cardsSinceGreen })}</p>}
+        </>
+      )}
+      {error && (
+        <p className="error small" role="alert">
+          {t('office.githubCiError', { error })}
+        </p>
+      )}
+    </section>
   );
 }
 

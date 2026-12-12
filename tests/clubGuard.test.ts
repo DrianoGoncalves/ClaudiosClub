@@ -20,7 +20,7 @@ afterAll(() => removeTemp(root));
 // O navegador do funcionário não abre a tela do Club (scripts/hooks/club-guard.mjs e o --blocked-origins do Codex).
 
 const hook = fileURLToPath(new URL('../scripts/hooks/club-guard.mjs', import.meta.url));
-// MYCO_HOME próprio: o hook lê o registro de origens vivas (`<MYCO_HOME>/run/origins`); sem isolar, o Club que roda na máquina de quem testa (porta 4848) entra na conta.
+// MYCO_HOME de teste: sem ele, o hook lê o registro de origens real (~/.myco/run/origins), e o Club no ar nesta máquina registra a 4848.
 const run = (input: unknown, port = '4848', stage = 'pre') =>
   execFileSync(process.execPath, [hook, stage], { input: JSON.stringify(input), env: { ...process.env, MYCO_PORT: port, MYCO_HOME: root } }).toString();
 const denied = (out: string) => out !== '' && JSON.parse(out).hookSpecificOutput?.permissionDecision === 'deny';

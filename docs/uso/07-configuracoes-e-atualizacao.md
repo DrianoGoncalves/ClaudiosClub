@@ -45,16 +45,16 @@ Se você não acha **Usar o Codex (GPT)**, mude **Nível de uso** para **Avança
 1. Ligue **Usar o Codex (GPT)** em Geral. O Club instala o Codex se faltar.
 2. Na linha **Codex**, no topo do quadro (ou nas configurações):
    - **Instalar o Codex**, se o CLI não está instalado. Enquanto instala, aparece "Instalando Codex…".
-   - **Entrar no Codex**, se está sem login. O login abre no navegador. A tela espera até 3 minutos ("aguardando login…").
-3. Conectado, o ícone mostra "Codex conectado" com a versão.
+   - **Codex desconectado - Entrar** (botão vermelho), se está sem login. O login abre no navegador. A tela espera até 3 minutos ("Codex · aguardando login…").
+3. Conectado, a linha mostra só o texto verde **Codex Conectado** (sem ícone nem botão); a versão fica na dica ao passar o mouse. No celular, os textos encurtam: "Codex ✓" e "Codex · Entrar" (o texto completo continua na dica e na leitura de tela).
 4. Com o Codex ligado, o GPT é usado em três casos: funcionário que roda no motor Codex, pergunta ao GPT e segunda opinião nas tarefas. A segunda opinião envia o diff para a OpenAI.
 5. Com o Codex desligado, as conversas de quem roda no Codex não abrem. Numa conversa direta de ficha que já é do Claude, a mensagem segue numa conversa nova no Claude (ver 06).
 
 ## Claude
 
-- Na linha **Claude**, no topo: "CLI logado pela assinatura" é o estado normal.
-- **Entrar no Claude** aparece quando o CLI está deslogado.
-- **Entrar pela assinatura** aparece quando o CLI está logado pela API, e não pela assinatura.
+- Na linha **Claude**, no topo, o status é um elemento só: **Claude Conectado** (texto verde, sem botão) é o estado normal, com o CLI logado pela assinatura. A dica ao passar o mouse traz o detalhe ("CLI logado pela assinatura").
+- **Claude desconectado - Entrar** (botão vermelho) aparece quando o CLI está deslogado. Sem o `claude` no computador, o texto vermelho diz "Claude desconectado - CLI não encontrado".
+- **Claude via API - Entrar pela assinatura** (botão com borda âmbar) aparece quando o CLI está logado pela API, e não pela assinatura.
 
 ## Atualizar o Club
 
@@ -84,9 +84,9 @@ O botão **Atualizar** fica desligado nestes casos, com o motivo escrito na tela
 | "o código foi atualizado (...), mas o npm install falhou" | Rode `npm run setup` no terminal. |
 | "consumo: instale o myco-tap" | Rode `npm run mod:install`. |
 | "consumo: abra uma sessão nova no app" | Abra uma sessão nova no app e mande uma mensagem. |
-| "`claude` não encontrado no PATH" ou **CLI não encontrado** | O comando `claude` precisa estar acessível no terminal do computador. |
+| "`claude` não encontrado no PATH" ou **Claude desconectado - CLI não encontrado** | O comando `claude` precisa estar acessível no terminal do computador. |
 | **Codex CLI não instalado** | Clique em **Instalar o Codex**. |
-| **Codex sem login** | Clique em **Entrar no Codex**. |
+| **Codex desconectado - Entrar** (ou **Codex sem login**, na dica) | Clique no botão. |
 | "Codex: sem leitura" ou "Não deu para ler os limites do Codex" | Tente de novo. Se continuar, confira o login do Codex. |
 | "atualize: {comando}" (Codex) | Rode o comando mostrado. Há uma versão nova do Codex CLI. |
 | "O terminal dos funcionários no Codex não funciona nesta máquina" (Windows) | A política de senha do Windows trava a sandbox do Codex. Abra o PowerShell como administrador e rode `net accounts /minpwage:0` (o aviso tem o botão **Copiar**). Ver `06-consumo-e-motores.md`, "Codex no Windows". |
