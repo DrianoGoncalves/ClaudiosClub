@@ -91,6 +91,16 @@ describe('CiService', () => {
     expect((await service().svc.commit('p', 'nao-e-sha')).state).toBe('unavailable');
   });
 
+  it('"sem checagem" não fica guardado de vez: logo depois do push o GitHub ainda não criou as checagens, e um minuto depois elas aparecem', async () => {
+    let runs: ReturnType<typeof run>[] = [];
+    const { svc, h } = service({ runs: async () => runs });
+    expect((await svc.commit('p', SHA)).state).toBe('none');
+    runs = [run('test', 'completed', 'success')];
+    h.now += PENDING_TTL_MS;
+    expect((await svc.commit('p', SHA)).state).toBe('success');
+    expect(h.checks).toBe(2);
+  });
+
   it('o token do gh é pedido uma vez a cada 10 min e vai ao cliente; sem login, a consulta vai sem token', async () => {
     const { svc, h } = service();
     await svc.commit('p', SHA);
@@ -112,6 +122,68 @@ describe('CiService', () => {
   });
 });
 
+describe('CiService.diagnose e isPrivate (por que o CI ficou vermelho, e se a cota conta)', () => {
+  const fail = (conclusion: string, id: number | null = 7) => ({ name: 'test', state: 'failure' as const, url: null, id, conclusion });
+  const st = (checks: CiStatus['checks']): CiStatus => ({ state: 'failure', sha: SHA, checks, checkedAt: '' });
+
+  function diag(notes: Array<{ path: string; message: string; level: string }> | Error, priv: boolean | Error = true) {
+    const asked: number[] = [];
+    let repoCalls = 0;
+    const client: GitHubCiClient = {
+      checkRuns: async () => [],
+      pull: async () => ({ state: 'open', merged: false, headSha: SHA, mergeSha: null }),
+      annotations: async (_o, _r, id) => {
+        asked.push(id);
+        if (notes instanceof Error) throw notes;
+        return notes;
+      },
+      repoPrivate: async () => {
+        repoCalls++;
+        if (priv instanceof Error) throw priv;
+        return priv;
+      },
+    };
+    const h = { now: 1_000_000 };
+    const svc = new CiService({ client, repoOf: async () => ({ owner: 'd', repo: 'r' }), token: async () => null, now: () => h.now });
+    return { svc, asked, h, repoCalls: () => repoCalls };
+  }
+
+  it('cancelado, tempo esgotado ou ação pedida: "não rodou", sem ler anotação', async () => {
+    const { svc, asked } = diag([]);
+    expect(await svc.diagnose('p', st([fail('cancelled'), fail('timed_out')]))).toMatchObject({ kind: 'not-run', reason: expect.stringContaining('cancelled') });
+    expect(await svc.diagnose('p', st([fail('action_required')]))).toMatchObject({ kind: 'not-run' });
+    expect(asked).toEqual([]);
+  });
+
+  it('falha com a anotação de cobrança do GitHub: "billing"; outra anotação: falha de teste', async () => {
+    const billing = diag([{ path: '.github', message: 'The job was not started because recent account payments have failed or your spending limit needs to be increased.', level: 'failure' }]);
+    expect((await billing.svc.diagnose('p', st([fail('failure')]))).kind).toBe('billing');
+    const real = diag([{ path: 'tests/a.test.ts', message: 'AssertionError: expected 1 to be 2', level: 'failure' }]);
+    expect(await real.svc.diagnose('p', st([fail('failure')]))).toEqual({ kind: 'test', reason: 'falha de teste' });
+    // Teste que fala de cobrança na mensagem: é falha de teste (só a anotação do GitHub, em `.github`, conta).
+    const lookalike = diag([{ path: 'tests/billing.test.ts', message: 'expected account payments have failed banner; spending limit needs to be increased', level: 'failure' }]);
+    expect((await lookalike.svc.diagnose('p', st([fail('failure')]))).kind).toBe('test');
+    // Falha de teste junto com um cancelado: é falha de teste (não "não rodou").
+    expect((await real.svc.diagnose('p', st([fail('failure'), fail('cancelled', 8)]))).kind).toBe('test');
+  });
+
+  it('anotações ilegíveis: falha de teste (o vermelho segue como antes), nunca erro', async () => {
+    const { svc } = diag(new GitHubError('x', 500));
+    expect((await svc.diagnose('p', st([fail('failure')]))).kind).toBe('test');
+  });
+
+  it('privado ou público, guardado 24 h; não deu para saber: null', async () => {
+    const d = diag([], false);
+    expect(await d.svc.isPrivate('p')).toBe(false);
+    expect(await d.svc.isPrivate('p')).toBe(false);
+    expect(d.repoCalls()).toBe(1);
+    d.h.now += 24 * 60 * 60_000;
+    await d.svc.isPrivate('p');
+    expect(d.repoCalls()).toBe(2);
+    expect(await diag([], new GitHubError('x', 404)).svc.isPrivate('p')).toBeNull();
+  });
+});
+
 describe('o adaptador do GitHub (check runs)', () => {
   const reply = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers });
 
@@ -125,7 +197,7 @@ describe('o adaptador do GitHub (check runs)', () => {
         return reply({ total_count: 1, check_runs: [{ name: 'test', status: 'completed', conclusion: 'success', html_url: 'https://github.com/d/r/runs/1' }] });
       }) as typeof fetch,
     });
-    expect(await client.checkRuns('d', 'r', SHA, 'tok_' + 'y'.repeat(30))).toEqual([{ name: 'test', status: 'completed', conclusion: 'success', url: 'https://github.com/d/r/runs/1' }]);
+    expect(await client.checkRuns('d', 'r', SHA, 'tok_' + 'y'.repeat(30))).toEqual([{ name: 'test', status: 'completed', conclusion: 'success', url: 'https://github.com/d/r/runs/1', id: null }]);
     await client.checkRuns('d', 'r', 'e'.repeat(40), null);
     expect(seen.map((s) => new URL(s.url).hostname)).toEqual(['api.github.com', 'api.github.com']);
     expect(seen[0]!.auth).toBe(`Bearer tok_${'y'.repeat(30)}`);
