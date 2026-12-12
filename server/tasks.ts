@@ -39,7 +39,8 @@ import { backupTasks, BoardCorruptError, type BoardFile, boardFilePath, boardRea
 import { writeAtomic } from './staff/store';
 import { cancelWith, impasseWith, limitWith, tarefaMcpOn, tarefaToolName } from './staff/tarefaText';
 import { assertOwner, ownsProject } from './projectOwner';
-import { abortStaleMerge, checkpointHolds, checkpointOutcome, CodeError, codeTouchedSince, commitExists, commitsToMerge, detectTest, dropReviewRef, formatLimit, headOf, headSha, integratedSha, locateCode, mergeCode, mergeCollision, mergeTestsNote, readCode, REVIEW_DIFF_MAX, reviewRefHolds, reviewRefShas, runTests, snapshotDelivery, syncedTip, testScope, unresolvedFiles, WORKTREE_CHANGED, type CodePlace, type SnapshotResult } from './taskCode';
+import { abortStaleMerge, checkpointHolds, checkpointOutcome, CodeError, codeTouchedSince, commitExists, commitsToMerge, detectTest, dropReviewRef, formatLimit, headOf, headSha, integratedSha, locateCode, mergeCode, mergeCollision, mergeTestsNote, readCode, REVIEW_DIFF_MAX, reviewRefHolds, reviewRefShas, runTests, snapshotDelivery, syncedTip, testScope, unresolvedFiles, WORKTREE_CHANGED, type CodePlace, type MergeResult, type SnapshotResult } from './taskCode';
+import { recordFlaky } from './flakyTests';
 import { scopeConfigOf } from './testScope';
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
 import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
@@ -4468,9 +4469,11 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * A mescla entrou no principal: grava, leva a "pronto" e avisa quem esperava e quem pediu (a do dono e a automática terminam aqui). `valid`: só a automática, que não leva a "pronto" uma tarefa que
    * mudou durante a mescla (saiu de "revisão", ou foi entregue de novo): o código entrou, e fica dito no histórico.
    */
-  private async finishMerge(projectId: string, taskId: string, m: { sha: string; base: string; branch: string; tests: TestRun | null; ci?: string }, valid?: (t: Task) => boolean, byOwner = false): Promise<Task | null> {
+  private async finishMerge(projectId: string, taskId: string, m: MergeResult, valid?: (t: Task) => boolean, byOwner = false): Promise<Task | null> {
     let cancelledMeanwhile = false;
     let settled = false;
+    // Teste que falhou na mescla e passou na repetição (ver `runMergeTests`): só dito no card e na lista do projeto, o veredito não muda.
+    const flakyNote = (t: Task): Task => (m.flaky?.length ? noted(t, `teste instável: ${m.flaky.slice(0, 5).map((id) => untrustedLine(id, 200)).join('; ')}${m.flaky.length > 5 ? ` e mais ${m.flaky.length - 5}` : ''} (falhou na mescla e passou na repetição)`) : t);
     const out = await this.change(projectId, taskId, (t) => {
       // Já finalizada por outro caminho (a conferência do que já está no principal, `finishIntegrated`, e a tentativa da fila chegando juntas): nada a regravar nem a avisar de novo.
       if (valid && t.status === 'done' && t.merged) {
@@ -4480,16 +4483,20 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       // A mescla demora: cancelada nesse intervalo, a tarefa NÃO vira pronta (liberaria quem depende dela). O código já entrou, e fica dito no histórico.
       if (t.status === 'cancelled') {
         cancelledMeanwhile = true;
-        return noted(t, `mesclado em ${m.base} (${m.sha}) depois de cancelada: a tarefa continua cancelada`);
+        return flakyNote(noted(t, `mesclado em ${m.base} (${m.sha}) depois de cancelada: a tarefa continua cancelada`));
       }
-      if (valid && !valid(t)) return noted({ ...t, autoMerge: undefined }, `mesclado em ${m.base} (${m.sha}), mas a tarefa mudou durante a mescla (entrega nova ou fora de revisão): o código entrou e ela segue como está`);
+      if (valid && !valid(t)) return flakyNote(noted({ ...t, autoMerge: undefined }, `mesclado em ${m.base} (${m.sha}), mas a tarefa mudou durante a mescla (entrega nova ou fora de revisão): o código entrou e ela segue como está`));
       // Testes reduzidos ao tema do card: o histórico diz, com os números e que a suíte inteira fica no CI do PR.
       const testsNote = mergeTestsNote(m);
-      return moved({ ...t, tests: m.tests ?? t.tests ?? null, merged: { at: new Date().toISOString(), sha: m.sha, branch: m.branch, base: m.base }, autoMerge: undefined }, 'done', 'auto', `mesclado em ${m.base} (${m.sha})${m.ci ? `; testes: ${m.ci}` : ''}${testsNote ? `. ${testsNote}` : ''}`);
+      return flakyNote(moved({ ...t, tests: m.tests ?? t.tests ?? null, merged: { at: new Date().toISOString(), sha: m.sha, branch: m.branch, base: m.base }, autoMerge: undefined }, 'done', 'auto', `mesclado em ${m.base} (${m.sha})${m.ci ? `; testes: ${m.ci}` : ''}${testsNote ? `. ${testsNote}` : ''}`));
     }, byOwner ? 'close' : undefined);
     if (settled) return out;
     // O código entrou no principal (mesmo se a tarefa mudou ou foi cancelada no meio): empurra o branch, em segundo plano (ver ciPush.ts).
     this.deps.afterMerge?.(projectId, { base: m.base, sha: m.sha, taskId, title: out?.title ?? '', ...(m.ci && { ci: m.ci }) });
+    if (m.flaky?.length) {
+      const dir = await this.deps.projectPath(projectId).catch(() => null);
+      if (dir) await recordFlaky(dir, m.flaky, taskId);
+    }
     if (cancelledMeanwhile) throw new TaskConflictError(`a tarefa foi cancelada durante a mescla: o código já entrou em ${m.base} (${m.sha}), mas ela continua cancelada`);
     await this.wakeDependents(projectId, taskId);
     if (out?.status === 'done') await this.settleRequester(projectId, out, `mesclada em ${m.base}, foi para pronto`, null);

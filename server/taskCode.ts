@@ -8,7 +8,7 @@ import { HEAVY_HELD_ENV, HEAVY_RANK, withHeavyLock, type HeavyRunOpts, type Heav
 import { recordSuite } from './proofBaseline';
 import { forgetRun, killRunTree, recordRun } from './testRuns';
 import { worktreeFor } from './staff/worktree';
-import { TestScan } from './testFailures';
+import { ISOLATED_TIMEOUT_MS, retryFailedOnce, TestScan } from './testFailures';
 import { CODE_FILE, RELATED_MAX_CHARS, SAFE_TEST_ARG, TEST_CONFIG_FILE, decideScope, reductionText, type ScopeConfig } from './testScope';
 
 // O código de uma tarefa: onde está (worktree do funcionário ou o próprio projeto), o que mudou,
@@ -147,8 +147,11 @@ export async function readCode(projectPath: string, place: CodePlace, upTo?: str
   return { where: 'worktree', path: place.path, branch: place.branch, base, files, commits, uncommitted, ...clip(diff), test, canMerge: !whyNot, whyNot };
 }
 
-/** O que a mescla devolve. `ci`: os testes não rodaram na máquina, ficaram para o CI do GitHub ou do PR (o motivo: `CI_MERGE_REASON` no modo CI, ver server/ciMode.ts; ou o de `testScope`). */
-export type MergeResult = { sha: string; base: string; branch: string; tests: TestRun | null; ci?: string };
+/**
+ * O que a mescla devolve: o commit, de onde e para onde, a rodada de testes e, se houve, os testes instáveis (ver `runMergeTests`). `ci`: os testes não rodaram na máquina, ficaram para o CI do GitHub ou do PR (o motivo:
+ * `CI_MERGE_REASON` no modo CI, ver server/ciMode.ts; ou o de `testScope`). `flaky`: os testes que falharam na rodada e passaram na repetição (`arquivo > suíte > teste`); ausente = nenhum.
+ */
+export type MergeResult = { sha: string; base: string; branch: string; tests: TestRun | null; ci?: string; flaky?: string[] };
 
 /** A frase do histórico da mescla quando os testes foram reduzidos ao tema do card (vazia se rodaram o comando de sempre). */
 export function mergeTestsNote(m: Pick<MergeResult, 'tests'>): string {
@@ -166,7 +169,7 @@ export async function mergeCode(
   projectPath: string,
   place: CodePlace,
   title: string,
-  opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number; ci?: boolean; scope?: ScopeConfig | null } = {},
+  opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number; ci?: boolean; scope?: ScopeConfig | null; exec?: TestExec } = {},
 ): Promise<MergeResult> {
   if (place.where !== 'worktree' || !place.branch) throw new CodeError('só dá para mesclar o trabalho de uma worktree');
   if (place.card) return mergeCard(projectPath, place, title, opts);
@@ -216,9 +219,12 @@ export async function mergeCode(
     throw new CodeError(files.length ? `conflito ao mesclar em: ${files.join(', ')}` : `não deu para mesclar: ${firstLine(text)}`, files.length ? 'conflict' : null, null, files);
   }
   let tests: TestRun | null = null;
+  let flaky: string[] = [];
   if (test) {
     // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
-    tests = await runTests(projectPath, test, opts.testTimeoutMs, 'npm test', undefined, undefined, undefined, MERGE_RUN);
+    const ran = await runMergeTests(projectPath, test, { timeoutMs: opts.testTimeoutMs, exec: opts.exec });
+    tests = ran.run;
+    flaky = ran.flaky;
     console.log(`[mescla] ${place.branch}: testes em ${Math.round(tests.ms / 1000)} s de execução (a espera pela vez não entra)`);
     if (!tests.ok) {
       await git(projectPath, ['merge', '--abort']).catch(() => {});
@@ -235,7 +241,7 @@ export async function mergeCode(
   });
   const sha = (await git(projectPath, ['rev-parse', '--short', 'HEAD'])).trim();
   await rememberSuite(projectPath, tests, 'HEAD', code.test);
-  return { sha, base: code.base, branch: place.branch, tests, ...(ci && { ci }) };
+  return { sha, base: code.base, branch: place.branch, tests, ...(ci && { ci }), ...(flaky.length && { flaky }) };
 }
 
 /**
@@ -465,7 +471,7 @@ async function mergeCard(
   projectPath: string,
   place: CodePlace,
   title: string,
-  opts: { skipTests?: boolean; upTo?: string | null; testTimeoutMs?: number; ci?: boolean; scope?: ScopeConfig | null },
+  opts: { skipTests?: boolean; upTo?: string | null; testTimeoutMs?: number; ci?: boolean; scope?: ScopeConfig | null; exec?: TestExec },
 ): Promise<MergeResult> {
   const branch = place.branch!;
   const end = await validEnd(place, opts.upTo);
@@ -491,6 +497,10 @@ async function mergeCard(
 
   let tests: TestRun | null = null;
   let ci: string | undefined;
+  // Uma repetição por mescla: o principal andar no meio (nova rodada) não dá outra.
+  let retried = false;
+  const flaky = new Set<string>();
+  const flakyOf = () => (flaky.size ? { flaky: [...flaky] } : {});
   for (let round = 0; round < CARD_MERGE_ROUNDS; round++) {
     const mainHead = await parse(projectPath, 'HEAD');
     // Barato e antes dos testes: o que o card muda desde onde saiu, e o dono deixou sujo no principal.
@@ -518,9 +528,16 @@ async function mergeCard(
       const scope = await testScope(place.path, brought, { scope: opts.scope });
       ci = 'ci' in scope ? scope.ci : undefined;
       // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
-      tests = 'ci' in scope ? null : await runTests(place.path, scope.command ?? test, opts.testTimeoutMs, 'npm test', undefined, undefined, undefined, MERGE_RUN);
-      if (tests) console.log(`[mescla] ${place.branch}: testes do card em ${Math.round(tests.ms / 1000)} s de execução (a espera pela vez não entra)`);
-      if (tests && !('ci' in scope) && scope.reduced) tests = { ...tests, reduced: { ...scope.reduced, ran: tests.files ?? scope.reduced.ran } };
+      if ('ci' in scope) tests = null;
+      else {
+        const ran = await runMergeTests(place.path, scope.command ?? test, { timeoutMs: opts.testTimeoutMs, exec: opts.exec, retry: !retried });
+        tests = ran.run;
+        retried ||= ran.retried;
+        for (const id of ran.flaky) flaky.add(id);
+        console.log(`[mescla] ${place.branch}: testes do card em ${Math.round(tests.ms / 1000)} s de execução (a espera pela vez não entra)`);
+        // O que a redução rodou é a 1ª rodada: a repetição só leva os arquivos que falharam.
+        if (scope.reduced) tests = { ...tests, reduced: { ...scope.reduced, ran: ran.files ?? scope.reduced.ran } };
+      }
       if (tests && !tests.ok) {
         if (tests.timedOut) throw new CodeError(`os testes passaram do tempo-limite de ${formatLimit(tests.limitMs ?? TEST_TIMEOUT_MS)} no worktree do card: nada foi mesclado (não é falha de teste: confira se a máquina está cheia e tente de novo)`, 'tests-timeout', tests);
         throw new CodeError('os testes falharam no worktree do card com o principal dentro: nada foi mesclado', 'tests-failed', tests);
@@ -542,7 +559,7 @@ async function mergeCard(
     const inMain = await git(projectPath, ['merge-base', '--is-ancestor', tip, mainHead]).then(() => true, () => false);
     if (inMain) {
       await rememberSuite(projectPath, tests, tip, test);
-      return { sha: (await git(projectPath, ['rev-parse', '--short', mainHead])).trim(), base, branch, tests, ...(ci && { ci }) };
+      return { sha: (await git(projectPath, ['rev-parse', '--short', mainHead])).trim(), base, branch, tests, ...(ci && { ci }), ...flakyOf() };
     }
     const tree = await parse(place.path, `${tip}^{tree}`);
     let joined: string;
@@ -560,7 +577,7 @@ async function mergeCard(
     }
     // A árvore do commit de junção é a da ponta do card (a que os testes viram).
     await rememberSuite(projectPath, tests, joined, test);
-    return { sha: (await git(projectPath, ['rev-parse', '--short', 'HEAD'])).trim(), base, branch, tests, ...(ci && { ci }) };
+    return { sha: (await git(projectPath, ['rev-parse', '--short', 'HEAD'])).trim(), base, branch, tests, ...(ci && { ci }), ...flakyOf() };
   }
   throw new CodeError('o principal andou durante os testes várias vezes seguidas: a junção tenta de novo');
 }
@@ -812,6 +829,50 @@ export const SUMMARY_GRACE_MS = 30_000;
 /** O aviso que a saída leva quando a rodada foi encerrada depois do resumo limpo: quem só lê `output` não vê "tempo esgotado". */
 export function summaryNote(graceMs: number): string {
   return `[o vitest imprimiu o resumo sem falhas e o processo não saiu: foi encerrado (folga de ${formatLimit(graceMs)}) e a rodada vale pelo resumo.]`;
+}
+
+/** Quem roda o comando de testes (o `testExec`; os testes trocam por um falso). `held`: a chave da trava da fila que esta execução segura. */
+export type TestExec = (dir: string, command: string, timeoutMs: number, held: string | null, signal?: AbortSignal) => Promise<TestRun>;
+
+/**
+ * O `TestExec` de verdade: `spawnTests` com a mesma regra de folga do `runTests` (ver `singleVitestRun`): a folga pós-resumo só vale quando o comando é UMA chamada do vitest, e vale também para a
+ * repetição (`vitest run <arquivos>`). Qualquer outro comando (`vitest run && tsc`, `posttest`, `pnpm test`) não ganha folga: o resumo do vitest não é o fim dele. `graceMs`: a folga (os testes trocam).
+ */
+export const testExec =
+  (graceMs = SUMMARY_GRACE_MS): TestExec =>
+  async (dir, command, timeoutMs, held, signal) =>
+    spawnTests(dir, command, timeoutMs, held, signal, (await singleVitestRun(dir, command)) ? graceMs : null);
+
+/**
+ * Os testes da mescla: como `runTests` (a fila de validação pesada, o limite de saída e o corte no tempo são os dele), mas, se ficam vermelhos só em arquivos que a saída do vitest lista, roda de
+ * novo UMA vez só esses arquivos (ver `retryFailedOnce`), no mesmo commit e na mesma pasta e dentro da mesma vez da fila (a trava não solta entre as duas rodadas: sem rajada nem fila dupla). Passou
+ * na repetição: `run` é a repetição (verde) e `flaky` traz as falhas da primeira, para o card e a lista de instáveis do projeto; o veredito não muda. Falhou de novo, não deu para extrair os
+ * arquivos ou `retry: false` (a mescla já gastou a sua): `run` é a rodada original, e a mescla segue como sempre (devolve com a saída). `retried`: a repetição rodou. `files`: quantos arquivos a 1ª rodada leu
+ * (a repetição só leva os que falharam). Na fila com a prioridade da mescla (`MERGE_RUN`), como o `runTests` dela.
+ */
+export async function runMergeTests(
+  dir: string,
+  command: string,
+  o: { timeoutMs?: number; exec?: TestExec; retry?: boolean; graceMs?: number } = {},
+): Promise<{ run: TestRun; flaky: string[]; retried: boolean; files?: number }> {
+  const timeoutMs = o.timeoutMs ?? TEST_TIMEOUT_MS;
+  const exec = o.exec ?? testExec(o.graceMs);
+  return withHeavyLock(
+    'npm test',
+    async (held, signal) => {
+      const first = await exec(dir, command, timeoutMs, held, signal);
+      let retried = false;
+      const again =
+        first.ok || o.retry === false
+          ? null
+          : await retryFailedOnce(dir, first, (cmd) => {
+              retried = true;
+              return exec(dir, cmd, ISOLATED_TIMEOUT_MS, held, signal);
+            }).catch(() => null);
+      return again ? { run: { ...again.run, flaky: again.ids }, flaky: again.ids, retried, files: first.files } : { run: first, flaky: [], retried, files: first.files };
+    },
+    { label: `testes de ${path.basename(dir)}`, leaseMs: timeoutMs + ISOLATED_TIMEOUT_MS + LEASE_MARGIN_MS, ...MERGE_RUN },
+  );
 }
 
 /**
