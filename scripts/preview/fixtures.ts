@@ -82,12 +82,17 @@ const task = (id: string, projectId: string, title: string, status: Task['status
     model: null, effort: null, projectId,
   }) as unknown as Task;
 
-/** Follow-ups da tarefa t-demo05: um pendente (espera o dono) e um já descartado, lado a lado no painel. */
+/** Follow-ups da tarefa t-demo05: dois pendentes seguidos (esperam o dono) e um já descartado, lado a lado no painel. */
 const demoFollowUps = [
   {
     id: 'f-a1b2c3', by: 'bruno-0003', at: ago(40), text: 'O rodapé repete o link de contato em duas listas.\nPlano: unificar numa lista só e reaproveitar nas duas telas.',
     recommendation: 'worth', title: 'Link de contato repetido no rodapé', impact: 'O cliente vê o mesmo link duas vezes e pode achar que a página está quebrada.', size: 'small', staffId: 'ana-0002',
     status: 'open', to: 'owner', deliveredAt: ago(39),
+  },
+  {
+    id: 'f-789abc', by: 'bruno-0003', at: ago(35), text: 'O botão "Voltar ao topo" some atrás do rodapé fixo no celular.\nPlano: subir o botão 56 px quando o rodapé estiver visível.',
+    recommendation: 'optional', title: 'Botão "Voltar ao topo" escondido no celular', impact: 'Quem rola a página inteira no celular não acha o atalho para voltar ao início.', size: 'medium', staffId: 'ana-0002',
+    status: 'open', to: 'owner', deliveredAt: ago(34),
   },
   {
     id: 'f-d4e5f6', by: 'bruno-0003', at: ago(300), text: 'Trocar o ícone do rodapé por uma versão em SVG.',

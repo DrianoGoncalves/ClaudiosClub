@@ -1293,7 +1293,7 @@ textarea.q-field { resize: vertical; }
 .task-fu + .task-fu { border-top: 1px solid var(--line); padding-top: 10px; }
 /* Follow-up pendente (ainda sem decisão): texto e borda no azul do tema (--ink-blue: 7,2:1 sobre o painel no claro, azul claro no escuro), para o dono distinguir de relance o que pede decisão. Decidido (virou card, descartado, concluído) fica neutro. As frases secundárias (.muted) seguem cinza. */
 .task-fu.is-open { border: 1px solid var(--ink-blue); border-radius: 8px; padding: 8px 10px; color: var(--ink-blue); }
-.task-fu.is-open + .task-fu { border-top: 0; padding-top: 0; }
+.task-fu.is-open + .task-fu:not(.is-open) { border-top: 0; padding-top: 0; }
 .task-fu.is-open :is(.fu-text, .fu-details summary) { color: var(--ink-blue); }
 /* O achado pode ter até 4000 caracteres: tamanho de leitura (não o de título da dúvida) e mais altura antes de rolar. */
 .task-fu .task-doubt-text { font-size: var(--fs-lg); max-height: 260px; }
