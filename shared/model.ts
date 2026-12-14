@@ -1100,6 +1100,8 @@ export interface Task {
   codeAt?: { where: 'worktree' | 'project'; branch: string | null; path?: string; card?: true; port?: number; base?: string | null; why?: string; cleanup?: { reason: string; since: string } };
   /** Último teste rodado pelo Claudio’s Club para esta tarefa. */
   tests?: TestRun | null;
+  /** O custo dos testes deste card, da entrega e da mescla (espera na fila, duração, arquivos selecionados, se reaproveitou a execução); só o servidor grava. Ver `TestMetric`. */
+  testMetrics?: { delivery?: TestMetric; merge?: TestMetric };
   /** As provas que o Claudio’s Club gerou na última entrega (tsc e testes relacionados, com baseline); só o servidor grava. Ver `DeliveryProofs`. */
   proofs?: DeliveryProofs;
   /**
@@ -2170,6 +2172,42 @@ export interface TestRun {
   spawnFailed?: boolean;
   /** A rodada foi reduzida aos testes do tema do card (ver `TestReduction`); ausente = o comando de sempre. Reduzida não é falha. */
   reduced?: TestReduction;
+  /** Quanto esta rodada esperou a vez da fila de validação pesada, em ms (`ms` não conta a espera); ausente em rodada de antes deste campo. */
+  waitMs?: number;
+  /** Esta rodada NÃO rodou: a mescla reaproveitou uma execução verde que o Club registrou (ver server/testLedger.ts). `output`, `counts` e `files` são os dela. */
+  reused?: TestReuse;
+  /** Rodou de verdade e não pôde reaproveitar: o motivo (ex.: "árvore diferente"). Ausente quando reaproveitou ou quando o reaproveitamento nem se aplicava. */
+  notReusedWhy?: string;
+}
+
+/** De qual execução verde uma rodada reaproveitada veio: o id da execução, a hora, a árvore git testada (hash do tree), o comando, de onde veio e quanto ela levou. */
+export interface TestReuse {
+  runId: string;
+  at: string;
+  tree: string;
+  command: string;
+  from: 'delivery' | 'merge';
+  taskId?: string;
+  ms: number;
+}
+
+/** O custo de uma rodada de testes de um card (entrega ou mescla). `ran` false = a mescla reaproveitou (`reused`); true = rodou (`reusedWhy`: por que não reaproveitou, se a mescla tentou). */
+export interface TestMetric {
+  at: string;
+  /** Espera na fila de validação pesada, em ms. */
+  waitMs: number;
+  /** Duração da execução, em ms (a execução reaproveitada: a da que originou). */
+  ms: number;
+  /** Quantos arquivos de teste o `related` selecionou (a linha "Test Files" do vitest); ausente se a saída não é a do vitest. */
+  files?: number;
+  /** Quantos testes (o total da linha "Tests"). */
+  tests?: number;
+  command?: string;
+  ran: boolean;
+  /** Passou? Só quando rodou. */
+  ok?: boolean;
+  reused?: TestReuse;
+  reusedWhy?: string;
 }
 
 /**
@@ -2932,7 +2970,8 @@ export interface TurnRetryNotice {
  * Fica na caixa (e põe a tarefa em Aguardar) até você mandar mensagem nova.
  */
 export type TurnCapHit =
-  | { kind: 'tools' | 'minutes'; limit: number }
+  | { kind: 'tools'; limit: number }
+  | { kind: 'minutes'; limit: number; queueMin?: number }
   | { kind: 'permissionTimeouts'; limit: number }
   | { kind: 'restart'; action: string }
   | { kind: 'retry'; why: 'exhausted'; attempts: number; error: string }
