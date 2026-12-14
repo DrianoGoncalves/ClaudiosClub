@@ -139,6 +139,8 @@ Ex.: 2026-11-06: toda rota que grava confere o cabeçalho x-myco.
 - 2026-12-07: um fim de turno ou erro que chega por mais de um caminho (vigia, processo, despertador) não se conta por tempo: a janela trata o aviso repetido do mesmo turno como um 2º erro. O erro do motor é objeto novo a cada turno, então a decisão deduplica pelo objeto (`handledStops` em `server/tasks.ts`), e a prova chama o mesmo aviso duas vezes sem turno novo (`tests/lostSession.test.ts`).
 - 2026-12-09: aviso que casa padrão de segredo (hash, id, caminho) não repete o trecho casado nem o põe no motivo: descarta o casamento que cai dentro de um trecho que `findSecrets` já marcou. A prova usa senha hex de verdade (`PASSWORD=` e URL) e confere o JSON inteiro (`server/staff/memoryReview.ts`, `tests/memoryReview.test.ts`).
 
+- 2026-12-12: recurso exclusivo por pasta ou chave (checkout da base, `oneAtATime`) nunca é dividido entre quem o pega ANTES da fila pesada (as provas) e quem já está DENTRO dela (a mescla): um espera o recurso, o outro a fila, e as duas param até a trava vencer. Cada lado usa a sua pasta (`myco-base` × `myco-mergebase`, ver `withBase`), e o teste prende um lado dentro do recurso enquanto o outro o pede.
+
 ## Desempenho: regras que não podem voltar atrás
 
 O Claudio's Club roda numa máquina comum (Windows, 4 núcleos, HDD, pouca RAM livre) ao lado de vários agentes. Em 22/11/2026 o servidor chegou a
