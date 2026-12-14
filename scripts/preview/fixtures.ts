@@ -82,13 +82,27 @@ const task = (id: string, projectId: string, title: string, status: Task['status
     model: null, effort: null, projectId,
   }) as unknown as Task;
 
+/** Follow-ups da tarefa t-demo05: um pendente (espera o dono) e um já descartado, lado a lado no painel. */
+const demoFollowUps = [
+  {
+    id: 'f-a1b2c3', by: 'bruno-0003', at: ago(40), text: 'O rodapé repete o link de contato em duas listas.\nPlano: unificar numa lista só e reaproveitar nas duas telas.',
+    recommendation: 'worth', title: 'Link de contato repetido no rodapé', impact: 'O cliente vê o mesmo link duas vezes e pode achar que a página está quebrada.', size: 'small', staffId: 'ana-0002',
+    status: 'open', to: 'owner', deliveredAt: ago(39),
+  },
+  {
+    id: 'f-d4e5f6', by: 'bruno-0003', at: ago(300), text: 'Trocar o ícone do rodapé por uma versão em SVG.',
+    recommendation: 'optional', title: 'Ícone do rodapé em SVG', impact: 'Nada muda para o cliente; só deixa o ícone mais nítido em telas grandes.', size: 'small', staffId: 'ana-0002',
+    status: 'resolved', to: 'owner', resolution: 'discarded', resolvedAt: ago(200), resolvedBy: 'you', note: 'Não vale o custo',
+  },
+];
+
 export const tasks: Record<string, Task[]> = {
   [P1]: [
     task('t-demo01', P1, 'Tela de checkout no celular', 'doing', 'ana-0002'),
     task('t-demo02', P1, 'API de pedidos', 'todo', 'bruno-0003'),
     task('t-demo03', P1, 'Revisar carrinho', 'review', 'ana-0002'),
     task('t-demo04', P1, 'Planejar a vitrine', 'planning', 'denise-0001'),
-    task('t-demo05', P1, 'Ajustar rodapé', 'done', 'ana-0002'),
+    { ...task('t-demo05', P1, 'Ajustar rodapé', 'done', 'ana-0002'), followUps: demoFollowUps } as unknown as Task,
   ],
   [P2]: [task('t-demo06', P2, 'Página inicial', 'doing', 'caio-0004'), task('t-demo07', P2, 'Fotos do portfólio', 'todo', null)],
 };
