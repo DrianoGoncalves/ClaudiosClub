@@ -283,7 +283,8 @@ async function repeatOf(dir, me, at, alive) {
 }
 
 /** A classe de um registro agora: quem espera `AGING_MS` vira a 0 (a da mescla). */
-const rankAt = (rec, at) => (Number(rec.rank) > 0 && at - Number(rec.since) >= AGING_MS ? 0 : Number(rec.rank));
+// A reserva (`rec.reserve`) nunca envelhece: quem envelhece é espera de pedido, e a reserva só barra o terminal (ver `blocker`).
+const rankAt = (rec, at) => (!rec.reserve && Number(rec.rank) > 0 && at - Number(rec.since) >= AGING_MS ? 0 : Number(rec.rank));
 
 /** Ordem da fila: menor classe (`rankAt`), depois quem chegou antes (`since`), e a chave como último desempate. Negativo: `a` vem antes de `b`. */
 const order = (a, b, at) => rankAt(a, at) - rankAt(b, at) || Number(a.since) - Number(b.since) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
@@ -303,6 +304,8 @@ async function blocker(dir, me, alive, at) {
       await fs.unlink(file).catch(() => {});
       continue;
     }
+    // A reserva da prova retida barra só o pedido de terminal: a prova em voo e a mescla passam por ela (ela só roda quando o teto libera, e as que estão em voo a liberam; barrá-las trava a fila).
+    if (rec.reserve && Number(me.rank) !== RANK.terminal) continue;
     if (order(rec, me, at) < 0 && (!first || order(rec, first, at) < 0)) first = rec;
   }
   return first;

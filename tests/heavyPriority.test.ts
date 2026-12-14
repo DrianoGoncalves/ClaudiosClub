@@ -183,6 +183,44 @@ describe('fila de validação: quem pega a vaga livre', () => {
     expect(order).toEqual(['prova', 'terminal']);
   });
 
+  it('R6: a reserva da prova retida só barra o terminal: as provas em voo e a mescla passam por ela, e a reserva nunca envelhece', async () => {
+    const dir = await dirOf();
+    const now = Date.now();
+    await acquire({ dir, key: 'segura', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity });
+    // A 3ª prova retida foi pedida há 40 min (mais de 2 prazos): se a reserva envelhecesse, passaria à frente das mesclas.
+    await reserve(dir, { owner: 'prova:P:t3', since: now - 40 * 60_000, info: { project: 'P', taskId: 't3', kind: 'prova' }, pid: process.pid });
+    const ctl = new AbortController();
+    const base = { dir, pid: process.pid, leaseMs: 600_000, maxWaitMs: Infinity, pollMs: 20, signal: ctl.signal };
+    const order: string[] = [];
+    const run = (key: string, p: Promise<{ acquired: boolean }>) =>
+      p.then(async (g) => {
+        if (!g.acquired) return;
+        order.push(key);
+        await release(dir, key);
+      });
+    // Duas provas em voo (donos `prova:*`, esperando a vez) e uma mescla que chegou depois delas.
+    const waiting = [
+      run('prova-a', acquire({ ...base, key: 'prova-a', owner: 'prova:P:t1', rank: RANK.proof, arrivedAt: now - 120_000, label: 'npm test' })),
+      run('prova-b', acquire({ ...base, key: 'prova-b', owner: 'prova:P:t2', rank: RANK.proof, arrivedAt: now - 60_000, label: 'npm test' })),
+      run('mescla', acquire({ ...base, key: 'mescla', rank: RANK.merge, arrivedAt: now - 30_000, label: 'npm test' })),
+    ];
+    // O terminal chega por último: a reserva barra só ele.
+    const terminal = run('terminal', acquire({ ...base, key: 'terminal', rank: RANK.terminal, arrivedAt: now, label: 'npm test', owner: 'conv-t' }));
+    let queued = 0;
+    for (let i = 0; i < 500 && queued < 5; i++) {
+      await sleep(10);
+      queued = (await waitingOrder(dir)).length;
+    }
+    await release(dir, 'segura');
+    await Promise.all(waiting);
+    await sleep(120);
+    expect(order).toEqual(['mescla', 'prova-a', 'prova-b']); // as provas em voo e a mescla passaram pela reserva
+    expect(await currentHolder(dir)).toBeNull(); // o terminal segue barrado enquanto a prova retida não roda
+    ctl.abort();
+    await terminal;
+    expect(order).not.toContain('terminal');
+  });
+
   it('a reserva de uma prova some sem renovação (o tick a renova): quem chega depois não fica preso nela', async () => {
     const dir = await dirOf();
     await acquire({ dir, key: 'segura', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity });
