@@ -34,3 +34,16 @@ export const REVIEW_RUBRIC = [
   '- Provas do Claudio’s Club (tsc e testes relacionados, anexados ao pedido): quem executou não as redigita, e a falta delas no relato dele não reprova. Só falha NOVA (que não já falhava na base) e que vem dos arquivos da tarefa conta contra a entrega; erro de tsc ou falha de teste que já existia na base ou que não vem dos arquivos da tarefa é no máximo 🟡. Prova "não se aplica" não reprova. Prova "indisponível" por limitação do projeto (sem comando para rodar, lista de arquivos grande demais) não é falha da entrega, mas NÃO vale como prova passada: confira você mesmo o essencial dos arquivos da tarefa. A prova que falhou por fila cheia ou tempo esgotado nem chega a você: o Club a refaz antes de pedir a revisão.',
   '- Na dúvida sobre a premissa do pedido (o código já é outro, o arquivo citado não existe), pergunte em vez de reprovar.',
 ].join('\n');
+
+/**
+ * As regras-base de todo subagent que o Club gera ou alimenta (Claude e Codex): o agent começa sem a ficha, então o que vale para ele vai junto da
+ * definição do agent. Até 10 linhas: o texto é o mesmo nos dois motores (ver `renderCodexAgentToml`, e `playbookAgents` no Claude).
+ */
+export const SUBAGENT_BASE_RULES = [
+  'Regras-base (valem para todo agent do Claudio’s Club):',
+  '1. O critério de pronto de quem te chamou é o critério inteiro: não crie checagem própria além dele.',
+  '2. Problema que já existia antes da sua tarefa: uma linha no relato, sem bloquear a entrega.',
+  '3. Prove no artefato real: comando rodado com a saída lida, arquivo aberto. "Compila" ou o seu próprio relato não é prova.',
+  '4. Não pergunte ao usuário: se falta decisão, pare e devolva uma linha começando com DÚVIDA: para quem te chamou.',
+  '5. Marque o que afirma: medido (você viu), inferido (deduziu do código) ou chute (não verificou).',
+].join('\n');
