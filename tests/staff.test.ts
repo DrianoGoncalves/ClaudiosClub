@@ -1201,7 +1201,7 @@ describe('StaffService', () => {
     const ficha = await fs.readFile(path.join(projectPath, '.myco', 'staff', `${hired.id}.md`), 'utf8');
     expect(ficha).toContain('## Worktree própria');
     expect(ficha).toContain(`myco/${hired.id}`);
-    expect(ficha).toContain('## Roteiro: Portão de revisão');
+    expect(ficha).toContain('## Roteiro: Quality Review');
 
     const spawn = await svc.chatSpawn('proj-id', first.sessionId, hired.id);
     expect(spawn?.cwd).toBe(wt.path);
