@@ -55,7 +55,23 @@ describe('prontos de agent', () => {
     const names = new Set(AGENT_PRESETS.map((p) => p.name));
     for (const agents of Object.values(PLAYBOOK_AGENTS)) for (const a of agents) expect(names.has(a)).toBe(true);
     expect(PLAYBOOK_AGENTS['plan-big-execute-small']).toEqual(['pesquisador', 'executor', 'executor-rapido', 'revisor']);
-    expect(PLAYBOOK_AGENTS['review-gate']).toEqual(['executor', 'revisor']);
+    expect(PLAYBOOK_AGENTS['review-gate']).toEqual(['executor', 'executor-rapido', 'revisor']);
+    expect(PLAYBOOK_AGENTS['scout-then-build']).toEqual(['pesquisador', 'executor', 'executor-rapido']);
+  });
+
+  it('todo roteiro que chama o executor também chama o executor-rapido, e o texto diz quando usar cada um', () => {
+    for (const [pb, agents] of Object.entries(PLAYBOOK_AGENTS)) {
+      if (agents.includes('executor')) expect(agents, pb).toContain('executor-rapido');
+    }
+    for (const pb of ['scout-then-build', 'review-gate'] as const) {
+      const delega = PLAYBOOK_STEPS[pb].steps.find((s) => typeof s !== 'string' && /executor-rapido/.test(s.claude));
+      expect(delega, pb).toBeTruthy();
+      if (typeof delega === 'string' || !delega) continue;
+      expect(delega.claude).toContain('`executor-rapido` (Haiku)');
+      expect(delega.claude).toContain('`executor` (Sonnet)');
+      expect(delega.claude).toContain('sem julgamento');
+      expect(delega.codex).toContain('`executor-rapido` (esforço baixo)');
+    }
   });
 
   it('o passo "escolha quem faz" do roteiro diz o novo modelo, nos dois motores', () => {
