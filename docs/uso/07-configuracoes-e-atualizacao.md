@@ -81,6 +81,7 @@ O botão **Atualizar** fica desligado nestes casos, com o motivo escrito na tela
 | --- | --- |
 | "Não consegui buscar no GitHub: {erro}" | Sem rede, ou o GitHub está fora. Tente **Procurar agora** depois. |
 | "o Clube dos Claudios não voltou em 3 min: veja o log com npm run daily:status" | Rode `npm run daily:status` para ver o log. |
+| "mescla com conflito em andamento ({N} arquivos: ...): o servidor não sobe com as marcas de conflito no código" (log e página de início) | Você rodou `git merge` na pasta do Club e deu conflito. O vigia não fica religando o servidor: escreve o motivo e espera. Na pasta do Club, `git status` mostra os arquivos. Resolva e faça o commit, ou desfaça com `git merge --abort`. Quando a mescla acabar, o vigia sobe o Club sozinho, em até 10 segundos, com o código que estiver na pasta. Para mesclar sem derrubar o Club, use uma pasta separada (`git worktree add`). |
 | "o código foi atualizado (...), mas o npm install falhou" | Rode `npm run setup` no terminal. |
 | "consumo: instale o myco-tap" | Rode `npm run mod:install`. |
 | "consumo: abra uma sessão nova no app" | Abra uma sessão nova no app e mande uma mensagem. |
