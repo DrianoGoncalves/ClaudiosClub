@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Engine, StaffProfile } from '../shared/model';
-import { BRIEF_RULES, DELIVERY_FORMAT, PREMISE_LINE, PROPORTIONAL_CRITERIA_LINE, REQUIRED_PROOFS_LINE, REVIEW_RUBRIC, SCOPE_LINE } from '../server/deliveryRules';
+import { BRIEF_RULES, DELIVERY_FORMAT, PREMISE_LINE, PROPORTIONAL_CRITERIA_LINE, REQUIRED_PROOFS_LINE, REVIEW_RUBRIC, SCOPE_LINE, SUBAGENT_BASE_RULES } from '../server/deliveryRules';
 import { BUILTIN_ROLES } from '../shared/roles';
 import { renderFicha, type FichaContext } from '../server/staff/ficha';
 import { TaskService } from '../server/tasks';
@@ -89,6 +89,21 @@ describe('os textos fixos', () => {
     expect(REVIEW_RUBRIC).not.toContain('não consome rodada'); // a prova indisponível já não é desculpa para aprovar pelo diff
     // Os dois textos entram na ficha do gestor, e a do Codex não pode ter estas palavras (tests/codexEngine.test.ts: "no Codex a ficha não manda usar Agent…").
     for (const text of [REVIEW_RUBRIC, REQUIRED_PROOFS_LINE]) expect(text).not.toMatch(/pesquisador|executor|revisor/i);
+  });
+});
+
+// As regras-base de todo subagent do Club (t-846b60): o texto é guardado linha a linha, porque o agent não tem a ficha e cada linha é uma regra.
+describe('as regras-base dos subagents', () => {
+  it('são 5 regras numeradas, com cabeçalho, em no máximo 10 linhas', () => {
+    const lines = SUBAGENT_BASE_RULES.split('\n');
+    expect(lines).toHaveLength(6);
+    expect(lines[0]).toBe('Regras-base (valem para todo agent do Claudio’s Club):');
+    expect(lines[1]).toBe('1. O critério de pronto de quem te chamou é o critério inteiro: não crie checagem própria além dele.');
+    expect(lines[2]).toBe('2. Problema que já existia antes da sua tarefa: uma linha no relato, sem bloquear a entrega.');
+    expect(lines[3]).toBe('3. Prove no artefato real: comando rodado com a saída lida, arquivo aberto. "Compila" ou o seu próprio relato não é prova.');
+    expect(lines[4]).toBe('4. Não pergunte ao usuário: se falta decisão, pare e devolva uma linha começando com DÚVIDA: para quem te chamou.');
+    expect(lines[5]).toBe('5. Marque o que afirma: medido (você viu), inferido (deduziu do código) ou chute (não verificou).');
+    expect(lines.length).toBeLessThanOrEqual(10);
   });
 });
 
