@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { CiStatus } from '../shared/ci';
-import { CiPusher, NO_CI_MS, PUSH_WINDOW_MS, STUCK_MS, type CiPushDeps } from '../server/ciPush';
+import { CiPusher, NO_CI_MS, PUSH_FALLBACK_MS, PUSH_WINDOW_MS, STUCK_MS, UNAVAILABLE_MS, type CiPushDeps, type LocalProofResult } from '../server/ciPush';
 import { resetBreaker } from '../server/staff/gitSafe';
 import { tempDirs } from './support/tmp';
 
@@ -29,8 +29,22 @@ async function harness(opts: Opts = {}) {
   const notices: string[] = [];
   const logs: string[] = [];
   const sleeps: number[] = [];
+  const proofs: Array<{ ids: string[]; reason: string }> = [];
+  const notes: Array<{ ids: string[]; note: string }> = [];
   const ci = { status: { state: 'none', sha: null, checks: [], checkedAt: '' } as CiStatus, asked: [] as string[] };
-  const flags = { enabled: on ?? true, remote: remote ?? true, push, head: SHA };
+  const flags = {
+    enabled: on ?? true,
+    remote: remote ?? true,
+    push,
+    head: SHA,
+    /** O que o `git diff … -- .github/workflows` do lote devolve. */
+    workflowDiff: '',
+    /** O remoto tem `origin/<branch>` (ou o padrão) para comparar. */
+    remoteRef: true,
+    diag: { kind: 'test', reason: 'falha de teste' } as { kind: 'test' | 'not-run' | 'billing'; reason: string },
+    private: true as boolean | null,
+    proof: { ok: true, summary: 'passou' } as LocalProofResult,
+  };
   const deps: CiPushDeps = {
     stateDir,
     enabled: async () => flags.enabled,
@@ -40,7 +54,11 @@ async function harness(opts: Opts = {}) {
     git: async (_cwd, args) => {
       calls.push(args);
       if (args[0] === 'config') return '';
-      if (args[0] === 'rev-parse') return `${flags.head}\n`;
+      if (args[0] === 'rev-parse') {
+        if (String(args.at(-1)).startsWith('refs/remotes/') && !flags.remoteRef) throw new Error('fatal: Needed a single revision');
+        return `${flags.head}\n`;
+      }
+      if (args[0] === 'diff') return flags.workflowDiff;
       if (args[0] === 'push') {
         pushes.push(args);
         const out = flags.push?.(pushes.length) ?? '';
@@ -52,6 +70,15 @@ async function harness(opts: Opts = {}) {
     ci: async (_p, sha) => {
       ci.asked.push(sha);
       return ci.status;
+    },
+    diagnose: async () => flags.diag,
+    isPrivate: async () => flags.private,
+    localProof: async (_p, ids, reason) => {
+      proofs.push({ ids, reason });
+      return flags.proof;
+    },
+    noteCards: async (_p, ids, note) => {
+      notes.push({ ids, note });
     },
     notify: async (_p, text) => {
       notices.push(text);
@@ -65,8 +92,12 @@ async function harness(opts: Opts = {}) {
   const pusher = make();
   const advance = (ms: number) => void (clock.t += ms);
   const merge = (id: string | null, title = `Card ${id}`, base = BASE) => pusher.afterMerge('p', { base, sha: 'abc1234', taskId: id, title });
+  /** A mescla no modo CI: nada rodou na máquina, o card entra no lote. */
+  const mergeCi = (id: string, title = `Card ${id}`) => pusher.afterMerge('p', { base: BASE, sha: 'abc1234', taskId: id, title, ci: 'ficaram para o CI' });
   const status = (state: CiStatus['state'], checks: CiStatus['checks'] = []): CiStatus => ({ state, sha: SHA, checks, checkedAt: '' });
-  return { stateDir, clock, calls, pushes, notices, logs, sleeps, ci, flags, pusher, make, deps, advance, merge, status };
+  /** A prova local roda em segundo plano: espera as promessas pendentes assentarem. */
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  return { stateDir, clock, calls, pushes, notices, logs, sleeps, proofs, notes, ci, flags, pusher, make, deps, advance, merge, mergeCi, status, settle };
 }
 
 describe('marca desligada', () => {
@@ -281,7 +312,9 @@ describe('o CI do commit empurrado', () => {
   });
 
   it('vermelho: UM aviso com o link da checagem que falhou e os cards mesclados desde o último verde', async () => {
-    const h = await pushed();
+    const h = await harness();
+    h.ci.status = h.status('pending', [{ name: 'test', state: 'pending', url: null }]); // o CI do primeiro push roda
+    await h.merge('t-1', 'Corrige o login');
     h.advance(PUSH_WINDOW_MS + MIN);
     await h.merge('t-2', 'Troca o botão');
     h.ci.status = h.status('failure', [
@@ -324,6 +357,7 @@ describe('o CI do commit empurrado', () => {
 
   it('o aviso cabe nos 500 caracteres da Caixa mesmo com muitos cards compridos, e diz quantos ficaram de fora', async () => {
     const h = await harness();
+    h.ci.status = h.status('pending', [{ name: 'test', state: 'pending', url: null }]); // cada push tem o seu CI rodando
     for (let i = 0; i < 30; i++) {
       h.advance(PUSH_WINDOW_MS + MIN);
       await h.merge(`t-${i}`, `Um título bem comprido de card número ${i} ${'x'.repeat(150)}`);
@@ -335,7 +369,7 @@ describe('o CI do commit empurrado', () => {
     expect(h.notices[0]).toMatch(/e mais \d+/);
   });
 
-  it('sem nenhuma checagem em 15 min: aviso de "sem CI para este branch", uma vez só; antes disso, espera', async () => {
+  it('sem nenhuma checagem em 10 min: aviso de "sem CI para este branch", uma vez só; antes disso, espera', async () => {
     const h = await pushed();
     h.advance(NO_CI_MS - MIN);
     await h.pusher.sweep();
@@ -350,7 +384,7 @@ describe('o CI do commit empurrado', () => {
     expect(h.notices).toHaveLength(1);
   });
 
-  it('checagem que existe e não termina: espera até 90 min e então avisa (não confunde com "sem CI")', async () => {
+  it('checagem que existe e não termina: espera até 30 min e então avisa (não confunde com "sem CI")', async () => {
     const h = await pushed();
     h.ci.status = h.status('pending', [{ name: 'test', state: 'pending', url: null }]);
     h.advance(NO_CI_MS + 5 * MIN);
@@ -364,14 +398,266 @@ describe('o CI do commit empurrado', () => {
     expect((await h.pusher.view('p')).watching).toBeNull();
   });
 
-  it('sem acesso ao GitHub (adaptador indisponível): avisa que não dá para acompanhar, com o motivo', async () => {
+  it('sem acesso ao GitHub (adaptador indisponível): espera 10 min (pode ser passageiro) e então avisa que não dá para acompanhar, com o motivo', async () => {
     const h = await pushed();
     h.ci.status = { ...h.status('unavailable'), reason: 'sem acesso ao repositório no GitHub (o gh está logado nesta máquina?)' };
+    await h.pusher.sweep();
+    expect(h.notices).toEqual([]);
+    expect((await h.pusher.view('p')).watching).not.toBeNull();
+    h.advance(UNAVAILABLE_MS);
     await h.pusher.sweep();
     expect(h.notices).toHaveLength(1);
     expect(h.notices[0]).toMatch(/Não dá para acompanhar/);
     expect(h.notices[0]).toContain('o gh está logado');
     expect((await h.pusher.view('p')).watching).toBeNull();
+  });
+});
+
+describe('o lote e o resultado nos cards', () => {
+  it('só o card mesclado sem teste na máquina entra no lote; o verde anota nos cards do lote', async () => {
+    const h = await harness();
+    await h.mergeCi('t-1');
+    h.advance(MIN);
+    await h.merge('t-2'); // testado na máquina: fica fora do lote
+    h.ci.status = h.status('success');
+    await h.pusher.sweep();
+    expect(h.notes).toEqual([{ ids: ['t-1'], note: expect.stringContaining('verde') }]);
+    expect(h.proofs).toEqual([]);
+  });
+
+  it('push novo na mesma ref antes do resultado (o GitHub cancela o run anterior): os cards do lote passam para o novo', async () => {
+    const h = await harness();
+    h.ci.status = h.status('pending', [{ name: 'test', state: 'pending', url: null }]);
+    await h.mergeCi('t-1');
+    h.advance(PUSH_WINDOW_MS + MIN);
+    h.flags.head = SHA2;
+    await h.mergeCi('t-2');
+    expect(h.pushes).toHaveLength(2);
+    h.ci.status = { ...h.status('success'), sha: SHA2 };
+    await h.pusher.sweep();
+    expect(h.notes.at(-1)).toEqual({ ids: ['t-1', 't-2'], note: expect.stringContaining('verde') });
+  });
+
+  it('vermelho por falha de teste: aviso com o link (como antes), nota nos cards do lote, e o projeto continua no CI', async () => {
+    const h = await harness();
+    await h.mergeCi('t-1', 'Corrige o login');
+    h.ci.status = h.status('failure', [{ name: 'test', state: 'failure', url: 'https://github.com/o/r/actions/runs/7' }]);
+    await h.pusher.sweep();
+    expect(h.notices).toHaveLength(1);
+    expect(h.notices[0]).toContain('CI vermelho');
+    expect(h.notes).toEqual([{ ids: ['t-1'], note: expect.stringContaining('CI vermelho') }]);
+    expect(await h.pusher.temporary('p')).toBeNull();
+    expect(h.proofs).toEqual([]);
+  });
+});
+
+describe('testes locais temporários (o CI não pôde rodar)', () => {
+  it('nenhuma checagem em 10 min: temporário com o motivo, aviso uma vez e a prova local dos cards do lote', async () => {
+    const h = await harness();
+    await h.mergeCi('t-1');
+    h.advance(NO_CI_MS);
+    await h.pusher.sweep();
+    await h.settle();
+    expect(await h.pusher.temporary('p')).toMatchObject({ reason: expect.stringContaining('nenhuma checagem') });
+    expect(h.notices).toHaveLength(1);
+    expect(h.notices[0]).toContain('testa na máquina');
+    expect(h.proofs).toEqual([{ ids: ['t-1'], reason: expect.stringContaining('nenhuma checagem') }]);
+    expect((await h.pusher.view('p')).temporary).not.toBeNull();
+  });
+
+  it('o prazo do commit empurrado é conferido antes do push seguinte: o push novo não apaga a falta de checagem do anterior', async () => {
+    const h = await harness();
+    await h.mergeCi('t-1');
+    await h.mergeCi('t-2'); // na mesma janela: vai no próximo push, que sai junto com o prazo vencido do primeiro
+    h.advance(NO_CI_MS);
+    await h.pusher.sweep();
+    await h.settle();
+    expect(h.pushes).toHaveLength(2);
+    expect(await h.pusher.temporary('p')).toMatchObject({ reason: expect.stringContaining('nenhuma checagem') });
+    expect(h.proofs).toEqual([{ ids: ['t-1'], reason: expect.stringContaining('nenhuma checagem') }]);
+    expect((await h.pusher.view('p')).watching).not.toBeNull(); // o t-2 segue no acompanhamento do commit novo
+  });
+
+  it('o primeiro resultado de verdade tira o temporário (aviso de volta), sem sondagem a mais: o push do lote seguinte é a sonda', async () => {
+    const h = await harness();
+    await h.mergeCi('t-1');
+    h.advance(NO_CI_MS);
+    await h.pusher.sweep();
+    expect(await h.pusher.temporary('p')).not.toBeNull();
+    h.advance(PUSH_WINDOW_MS);
+    await h.merge('t-2'); // no temporário a mescla testou na máquina, e o push continua
+    expect(h.pushes).toHaveLength(2);
+    h.ci.status = h.status('success');
+    await h.pusher.sweep();
+    expect(await h.pusher.temporary('p')).toBeNull();
+    expect(h.notices.at(-1)).toContain('voltou');
+  });
+
+  it('checagem que não termina em 30 min: temporário e prova local', async () => {
+    const h = await harness();
+    h.ci.status = h.status('pending', [{ name: 'test', state: 'pending', url: null }]);
+    await h.mergeCi('t-1');
+    h.advance(STUCK_MS);
+    await h.pusher.sweep();
+    await h.settle();
+    expect(await h.pusher.temporary('p')).toMatchObject({ reason: expect.stringContaining('não terminou') });
+    expect(h.proofs.map((p) => p.ids)).toEqual([['t-1']]);
+  });
+
+  it('CI que não rodou até o fim (cancelado, tempo esgotado): temporário, prova local, e NÃO é aviso de vermelho', async () => {
+    const h = await harness();
+    await h.mergeCi('t-1');
+    h.flags.diag = { kind: 'not-run', reason: 'o CI não rodou até o fim (timed_out)' };
+    h.ci.status = h.status('failure', [{ name: 'test', state: 'failure', url: null, conclusion: 'timed_out' }]);
+    await h.pusher.sweep();
+    await h.settle();
+    expect(h.notices.join('\n')).not.toContain('CI vermelho');
+    expect(await h.pusher.temporary('p')).toMatchObject({ reason: expect.stringContaining('timed_out') });
+    expect(h.proofs.map((p) => p.ids)).toEqual([['t-1']]);
+  });
+
+  it('cobrança do GitHub Actions: o projeto e os repositórios PRIVADOS da mesma conta testam local; o público não; o resultado de um privado tira a conta', async () => {
+    const h = await harness();
+    await h.mergeCi('t-1');
+    h.flags.diag = { kind: 'billing', reason: 'o GitHub não rodou o CI por cobrança' };
+    h.ci.status = h.status('failure', [{ name: 'test', state: 'failure', url: null, conclusion: 'failure' }]);
+    await h.pusher.sweep();
+    expect(await h.pusher.temporary('p')).toMatchObject({ reason: expect.stringContaining('cobrança') });
+    // Outro projeto da mesma conta (o repoOf falso é o mesmo `o/r`), sem estado próprio.
+    expect(await h.pusher.temporary('q')).toMatchObject({ reason: expect.stringContaining('conta o') });
+    h.flags.private = false;
+    expect(await h.pusher.temporary('q')).toBeNull();
+    h.flags.private = true;
+    // Sobrevive ao reinício.
+    expect(await h.make().temporary('q')).not.toBeNull();
+
+    h.advance(PUSH_WINDOW_MS);
+    h.ci.status = h.status('success');
+    await h.merge('t-2'); // o push sai e o CI do commit novo já responde
+    expect(await h.pusher.temporary('p')).toBeNull();
+    expect(await h.pusher.temporary('q')).toBeNull();
+  });
+
+  it('CI ilegível por 10 min: temporário e prova local', async () => {
+    const h = await harness();
+    await h.mergeCi('t-1');
+    h.ci.status = { ...h.status('unavailable'), reason: 'não consegui falar com o GitHub' };
+    h.advance(UNAVAILABLE_MS);
+    await h.pusher.sweep();
+    await h.settle();
+    expect(await h.pusher.temporary('p')).toMatchObject({ reason: expect.stringContaining('não consegui falar com o GitHub') });
+    expect(h.proofs.map((p) => p.ids)).toEqual([['t-1']]);
+  });
+
+  it('push recusado (sem credencial): UM aviso só (com o temporário), e o lote recebe a prova local', async () => {
+    const h = await harness({ push: () => new Error("fatal: could not read Username for 'https://github.com': terminal prompts disabled") });
+    await h.mergeCi('t-1');
+    await h.settle();
+    expect(h.notices).toHaveLength(1);
+    expect(h.notices[0]).toContain('gh auth login');
+    expect(h.notices[0]).toContain('testa na máquina');
+    expect(await h.pusher.temporary('p')).not.toBeNull();
+    expect(h.proofs.map((p) => p.ids)).toEqual([['t-1']]);
+  });
+
+  it('sem rede por mais de 20 min: o lote recebe a prova local e o projeto testa local; o push segue tentando', async () => {
+    const h = await harness({ push: () => new Error('fatal: unable to access https://github.com/o/r.git/: Could not resolve host: github.com') });
+    await h.mergeCi('t-1');
+    expect(await h.pusher.temporary('p')).toBeNull();
+    h.advance(PUSH_WINDOW_MS);
+    await h.pusher.sweep();
+    expect(await h.pusher.temporary('p')).toBeNull();
+    h.advance(PUSH_FALLBACK_MS - PUSH_WINDOW_MS);
+    await h.pusher.sweep();
+    await h.settle();
+    expect(await h.pusher.temporary('p')).toMatchObject({ reason: expect.stringContaining('20 minutos') });
+    expect(h.proofs.map((p) => p.ids)).toEqual([['t-1']]);
+    expect((await h.pusher.view('p')).pending).toBe(true);
+  });
+
+  it('prova local vermelha: aviso ao dono com os cards', async () => {
+    const h = await harness();
+    h.flags.proof = { ok: false, summary: 'FALHOU (`npx vitest run tests/a.test.ts`)' };
+    await h.mergeCi('t-1');
+    h.advance(NO_CI_MS);
+    await h.pusher.sweep();
+    await h.settle();
+    expect(h.notices.at(-1)).toContain('Prova local VERMELHA');
+    expect(h.notices.at(-1)).toContain('t-1');
+  });
+
+  it('a mescla decidiu pelo CI mas o push deixou de valer antes de chegar aqui: o card recebe a prova local (nunca fica sem teste)', async () => {
+    const h = await harness({ on: false });
+    await h.mergeCi('t-1');
+    await h.merge('t-2'); // testado na máquina: nada a provar
+    await h.settle();
+    expect(h.pushes).toEqual([]);
+    expect(h.proofs).toEqual([{ ids: ['t-1'], reason: expect.stringContaining('deixou de usar o CI') }]);
+  });
+
+  it('troca de branch com lote não empurrado: os cards do branch anterior recebem a prova local, e o verde do novo não é anotado neles', async () => {
+    const h = await harness();
+    h.ci.status = h.status('pending', [{ name: 'test', state: 'pending', url: null }]);
+    await h.mergeCi('t-1'); // empurra release/1.5.0 e acompanha
+    await h.mergeCi('t-2'); // fica no lote (janela)
+    await h.pusher.afterMerge('p', { base: 'feature-b', sha: 'abc1234', taskId: 't-3', title: 'Card t-3', ci: 'ficaram para o CI' });
+    await h.settle();
+    expect(h.proofs).toEqual([{ ids: ['t-2'], reason: expect.stringContaining('o branch mudou') }]);
+    h.advance(PUSH_WINDOW_MS);
+    await h.pusher.sweep(); // empurra feature-b: o acompanhamento de release/1.5.0 (t-1) se perde, e o t-1 recebe a prova local
+    await h.settle();
+    expect(h.pushes.at(-1)).toContain('feature-b:refs/heads/feature-b');
+    expect(h.proofs.at(-1)).toEqual({ ids: ['t-1'], reason: expect.stringContaining('o branch mudou') });
+    h.ci.status = h.status('success');
+    await h.pusher.sweep();
+    expect(h.notes.at(-1)).toEqual({ ids: ['t-3'], note: expect.stringContaining('verde') });
+  });
+
+  it('branch padrão do origin desconhecido: não empurra (segunda trava, além do server/ciMode.ts)', async () => {
+    const h = await harness({ defBranch: null });
+    await h.mergeCi('t-1');
+    expect(h.pushes).toEqual([]);
+    expect(h.notices[0]).toContain('git remote set-head origin --auto');
+  });
+
+  it('o projeto passou a testar local (testarLocal) com o lote pendente: o push não sai e o lote recebe a prova local', async () => {
+    const h = await harness();
+    h.ci.status = h.status('pending', [{ name: 'test', state: 'pending', url: null }]); // o CI do primeiro lote ainda roda
+    await h.mergeCi('t-1');
+    h.advance(MIN);
+    await h.mergeCi('t-2');
+    h.flags.enabled = false;
+    h.advance(PUSH_WINDOW_MS);
+    await h.pusher.sweep();
+    await h.settle();
+    expect(h.pushes).toHaveLength(1);
+    expect(h.proofs).toEqual([{ ids: ['t-2'], reason: expect.stringContaining('cancelado') }]);
+  });
+});
+
+describe('o lote que muda .github/ (workflows, actions)', () => {
+  it('não é empurrado sozinho (rodaria no GitHub com os segredos do repositório): aviso, temporário e prova local', async () => {
+    const h = await harness();
+    h.flags.workflowDiff = '.github/workflows/deploy.yml\n.github/actions/setup/action.yml\n';
+    await h.mergeCi('t-1');
+    await h.settle();
+    expect(h.pushes).toEqual([]);
+    expect(h.notices).toHaveLength(1);
+    expect(h.notices[0]).toContain('.github/workflows/deploy.yml');
+    expect(h.notices[0]).toMatch(/segredos/);
+    expect(await h.pusher.temporary('p')).not.toBeNull();
+    expect(h.proofs.map((p) => p.ids)).toEqual([['t-1']]);
+    // A conferência é contra o remoto, com três pontos (só o que é daqui).
+    expect(h.notices[0]).toContain('.github/actions/setup/action.yml');
+    expect(h.calls.find((c) => c[0] === 'diff')).toEqual(['diff', '--name-only', `${SHA}...refs/heads/${BASE}`, '--', '.github']);
+  });
+
+  it('sem referência no remoto para comparar: não empurra (fail closed)', async () => {
+    const h = await harness();
+    h.flags.remoteRef = false;
+    await h.mergeCi('t-1');
+    expect(h.pushes).toEqual([]);
+    expect(h.notices[0]).toContain('Empurre à mão');
   });
 });
 

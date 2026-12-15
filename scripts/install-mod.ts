@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { mycoHomeOf } from '../server/mycoHome';
 
 // Instala (ou remove, com --uninstall) o mod myco-tap para todas as sessões do Claude Code:
 // copia mod/myco-tap para ~/.claude/mods/myco-tap e acrescenta essa pasta ao
@@ -12,7 +13,7 @@ const SOURCE = path.resolve(import.meta.dirname, '..', 'mod', MOD);
 const CLAUDE_HOME = process.env.MYCO_CLAUDE_HOME ?? path.join(os.homedir(), '.claude');
 const TARGET = path.join(CLAUDE_HOME, 'mods', MOD);
 const SETTINGS = path.join(CLAUDE_HOME, 'settings.json');
-const BACKUPS = path.join(process.env.MYCO_HOME ?? path.join(os.homedir(), '.myco'), 'backups');
+const BACKUPS = path.join(mycoHomeOf(), 'backups');
 const FILES = ['.claude-plugin/plugin.json', 'hooks/hooks.json', 'hooks/register.ts'];
 
 const uninstall = process.argv.includes('--uninstall');

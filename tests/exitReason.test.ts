@@ -284,6 +284,9 @@ describe('parada limpa: o aviso "Por que parou" de uma saída anterior some (que
   };
 
   it('antes de parar o aviso está no log.js; markCleanStop (o `daily stop`) o apaga, marca limpo, e o log.js seguinte vem sem ele', async () => {
+    // O `writeLogSnapshot` lê o aviso pelo relógio de agora (vale 24 h): o relógio fica no dia do relatório, senão o teste vence sozinho.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(T('09:40'));
     const f = await withNotice();
     await writeLogSnapshot({ log: f.log, snapshot: f.snapshot, lastExit: f.exit });
     expect(await snapshotExit(f.snapshot)).toMatchObject({ cause: 'oom' });
