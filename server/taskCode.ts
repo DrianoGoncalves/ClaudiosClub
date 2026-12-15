@@ -57,12 +57,14 @@ export async function locateCode(projectPath: string, staffId: string | null, ow
  * Fecha a entrega numa worktree: commita o que estiver pendente (com o título da tarefa) e devolve o
  * commit. Fora de worktree, null: no projeto principal o Claudio’s Club não commita por você.
  */
-export async function checkpoint(place: CodePlace, title: string): Promise<string | null> {
+export async function checkpoint(place: CodePlace, title: string, opts: { exclude?: readonly string[] } = {}): Promise<string | null> {
   if (place.where !== 'worktree') return null;
   // Conflito aberto (o merge do principal no worktree do card, ver `mergeCard`): o `add -A` commitaria os marcadores `<<<<<<<`. Sem commit: a entrega fica sem checkpoint e a junção a recusa com o motivo.
   if ((await unresolvedFiles(place.path)).length) return null;
-  if (await dirtyCount(place.path)) {
-    await git(place.path, ['add', '-A', '--', '.', ...NOT_MYCO]);
+  // `exclude`: raízes (relativas à worktree) de repos git aninhados, de outro repositório (ver `server/externalCode.ts`): sem elas o `add -A` gravaria um gitlink no branch do card.
+  const skip = (opts.exclude ?? []).map((r) => `:(exclude,literal)${r}`);
+  if (await dirtyCount(place.path, skip)) {
+    await git(place.path, ['add', '-A', '--', '.', ...NOT_MYCO, ...skip]);
     await git(place.path, ['commit', '-m', `${title} (Claudio’s Club)`]).catch(() => {});
   }
   return (await git(place.path, ['rev-parse', 'HEAD']).catch(() => '')).trim() || null;
@@ -378,7 +380,7 @@ async function mergeCard(
     throw new CodeError('a worktree do card está com um merge em andamento: termine o commit dele (git commit) e entregue de novo', 'no-delivery');
   }
   // A ponta pode estar à frente da entrega só pelos merges da base (os de sincronização do próprio Club ou outro merge limpo do principal): ver `onlyBaseAfter` e `onlySyncSince`. As duas recusam na dúvida.
-  if ((await dirtyCount(place.path)) || !((await onlyBaseAfter(place.path, end, await parse(projectPath, 'HEAD'))) || (await onlySyncSince(projectPath, place, end, branch)))) {
+  if ((await dirtyCountOwn(place.path)) || !((await onlyBaseAfter(place.path, end, await parse(projectPath, 'HEAD'))) || (await onlySyncSince(projectPath, place, end, branch)))) {
     throw new CodeError('a worktree do card mudou depois da entrega: entregue de novo antes de mesclar', 'no-delivery');
   }
 
@@ -826,9 +828,23 @@ export async function changedFiles(dir: string, from: string, to?: string | null
   return files;
 }
 
-async function dirtyCount(dir: string): Promise<number> {
-  const out = await git(dir, ['status', '--porcelain', '--', '.', ...NOT_MYCO]).catch(() => '');
+async function dirtyCount(dir: string, extra: readonly string[] = []): Promise<number> {
+  const out = await git(dir, ['status', '--porcelain', '--', '.', ...NOT_MYCO, ...extra]).catch(() => '');
   return out.split(/\r?\n/).filter(Boolean).length;
+}
+
+/**
+ * `dirtyCount` sem os repos git aninhados sem rastreio (`?? pasta/` com `.git` dentro): são de outro repositório e o checkpoint do card os deixa de fora (ver `checkpoint`, `exclude`), então a worktree
+ * do card entregue os tem sempre "sujos". Num card sem repo aninhado dá o mesmo número.
+ */
+async function dirtyCountOwn(dir: string): Promise<number> {
+  const out = await git(dir, ['status', '--porcelain', '-z', '--', '.', ...NOT_MYCO]).catch(() => '');
+  let count = 0;
+  for (const entry of out.split('\0').filter(Boolean)) {
+    if (entry.startsWith('?? ') && entry.endsWith('/') && (await fs.stat(path.join(dir, entry.slice(3), '.git')).then(() => true, () => false))) continue;
+    count++;
+  }
+  return count;
 }
 
 /** Arquivos que o `git status` pode listar para `codeTouchedSince` conferir um a um: acima disso não há como provar nada e vale "mexeu". */

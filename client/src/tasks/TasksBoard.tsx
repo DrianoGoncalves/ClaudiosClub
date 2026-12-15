@@ -1372,6 +1372,12 @@ function TaskDetail({
           {/* O CI do PR do cartão: lido só com o detalhe aberto (e de minuto em minuto enquanto roda), nunca no quadro todo. */}
           {task.pr && /^https:\/\/github\.com\/.+\/pull\/\d+/.test(task.pr) && <CiBadge k={`task:${projectId}:${task.id}:${task.pr}`} load={() => api.taskCi(projectId, task.id)} />}
         </section>
+        {task.external && (
+          <p className="small" role="note">
+            <b>{task.external.only ? t('tasks.externalOnly') : t('tasks.externalMixed', { n: task.externalFiles?.length ?? 0 })}</b>
+            {!task.pr && <span className="muted"> {t('tasks.externalNoPr')}</span>}
+          </p>
+        )}
         {task.fallback && (
           <p className="small">
             <TaskFallbackBadge fallback={task.fallback} />
