@@ -170,11 +170,12 @@ describe('editar tarefa pela API: sempre responde no prazo', () => {
   });
 
   it('o prazo passa com a gravação já decidida: a resposta espera por ela, grava e devolve 200 (a edição que grava sempre responde)', async () => {
-    const b = board('prazo-gravando', { lockDeadlineMs: 60 });
+    // O prazo tem de passar DEPOIS de a gravação estar decidida (ler a ficha e a vez levam tempo, que sob carga passa de 60 ms) e ANTES de a gravação acabar: prazo 400 ms, rename 800 ms.
+    const b = board('prazo-gravando', { lockDeadlineMs: 400 });
     const t = await b.make('Relatório', { description: 'texto original' });
     const rename = fs.rename.bind(fs);
     const slow = vi.spyOn(fs, 'rename').mockImplementation(async (...args: Parameters<typeof fs.rename>) => {
-      await new Promise((r) => setTimeout(r, 250));
+      await new Promise((r) => setTimeout(r, 800));
       return rename(...args);
     });
     try {

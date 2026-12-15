@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { promises as fs } from 'node:fs';
+import { promises as fs, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -10,6 +10,7 @@ import { RETRY_TEXT } from '../server/chat/items';
 import { ChatManager } from '../server/chat/manager';
 import { ChatProcess } from '../server/chat/process';
 import { CodexProcess } from '../server/chat/codexProcess';
+import { capReason, capText } from '../server/chat/turnCap';
 import { backoffMs, classifyTurnError, MAX_RETRY_AFTER_MS, retryField, retryNotice, TurnRetryLedger, type TurnEnd } from '../server/chat/turnRetry';
 import { TaskService } from '../server/tasks';
 import { removeTemp } from './support/tmp';
@@ -54,6 +55,23 @@ describe('classifyTurnError: só o erro do turno, só o que passa', () => {
     expect(transient('erro', { kind: 'server_error' })).not.toBeNull();
   });
 
+  it('rede caída é passageira (ENOTFOUND, ECONNREFUSED, EAI_AGAIN, ENETUNREACH…) e o rótulo diz "conexão" só quando o erro mostra a rede', () => {
+    for (const t of ['getaddrinfo ENOTFOUND api.anthropic.com', 'connect ECONNREFUSED 127.0.0.1:443', 'getaddrinfo EAI_AGAIN api.anthropic.com', 'connect ENETUNREACH 2606:4700::1', 'connect EHOSTUNREACH 1.2.3.4', 'API Error: Unable to connect to API (ENOTFOUND)', 'read ECONNRESET']) {
+      expect(transient(t), t).toMatchObject({ label: 'falha de conexão com a API' });
+    }
+    expect(transient('Request timed out')).toMatchObject({ label: 'falha de conexão com a API' });
+    expect(transient('erro', { kind: 'timeout_error' })).toMatchObject({ label: 'falha de conexão com a API' });
+    expect(transient('erro', { kind: 'server_error' })).toMatchObject({ label: 'erro da API' });
+  });
+
+  it('passageira sem sinal de rede nem de API: o rótulo não acusa a conexão e traz o erro real (sem segredo)', () => {
+    const got = transient('MCP server "ssh" timed out after 30s starting up')!;
+    expect(got.label).not.toMatch(/conexão/);
+    expect(got.label).toBe('falha passageira sem sinal de rede ou da API ("MCP server "ssh" timed out after 30s starting up")');
+    expect(transient('hook timed out. Authorization: Bearer abcdefghijklmnop1234')!.label).not.toContain('abcdefghijklmnop1234');
+    expect(transient('hook timed out\n\n  depois   do   hook ' + 'x'.repeat(400))!.label.length).toBeLessThanOrEqual(260);
+  });
+
   it('o Codex dá o erro como JSON no texto (status e tipo dentro) ou como frase', () => {
     expect(transient(JSON.stringify({ type: 'error', status: 503, error: { type: 'server_error', message: 'The server had an error' } }))).not.toBeNull();
     expect(transient(JSON.stringify({ type: 'error', status: 429, error: { type: 'rate_limit_error', message: 'Rate limit reached for requests. Please try again in 6s.' } }))).toMatchObject({ retryAfterMs: 6_000 });
@@ -77,6 +95,7 @@ describe('classifyTurnError: só o erro do turno, só o que passa', () => {
       'Claude AI usage limit reached|1731873600',
       JSON.stringify({ type: 'error', status: 429, error: { type: 'usage_limit_reached', message: 'The usage limit has been reached' } }),
       'Execution error',
+      'API Error: Claude Code is unable to respond to this request, which appears to violate our Usage Policy; the model refused',
       'o codex saiu com código 1',
       'não foi possível iniciar o codex: spawn ENOENT',
     ];
@@ -246,6 +265,8 @@ interface Opts {
   files?: { retries: string; ledger: string; wake: string; limit: string };
   /** Ligação extra com o aviso de ociosidade (o servidor liga o `TaskService` aqui). */
   onIdle?: (sessionId: string, projectId: string, staffId: string | null, reason: 'turn' | 'background' | 'exit') => void;
+  /** Troca o `resolve` do gerente (abrir a conversa que falha, por exemplo). */
+  resolve?: () => Promise<{ sessionId: string; cwd: string; args: string[] }>;
 }
 
 /** O gerente com as quatro instâncias do servidor (limite, despertador, retomada) e o orçamento, cada um com o seu arquivo. */
@@ -269,7 +290,7 @@ function build(opts: Opts = {}, dirIn?: string) {
     transcriptsDir: dir,
     usageFile: path.join(dir, 'usage.json'),
     listLive: () => state.listLive(),
-    resolve: async (_p, sid) => ({ sessionId: sid ?? 'sx', cwd: '.', args: [] }),
+    resolve: opts.resolve ?? (async (_p, sid) => ({ sessionId: sid ?? 'sx', cwd: '.', args: [] })),
     spawnImpl: () => {
       const f = fakeClaude(4242 + procs.length);
       procs.push(f);
@@ -1642,5 +1663,161 @@ describe('o card durante a retomada', () => {
     const { id, work } = await b.make();
     await b.svc.onTurnDone(work);
     expect(await b.get(id)).toMatchObject({ status: 'waiting', waitReason: expect.stringContaining('git push origin main') });
+  });
+});
+
+describe('retomada manual pelo dono: o orçamento e o aviso de parada recomeçam', () => {
+  /** Esgota o orçamento de `s1` (3 retomadas + a 4ª falha): o aviso "não voltou depois de 3 tentativas" fica guardado. */
+  const exhaust = async (h: H, p: Fake) => {
+    for (let i = 0; i < 3; i++) {
+      p.emit(failed());
+      await settle();
+      await h.fire();
+    }
+    p.emit(failed());
+    await settle();
+    await h.m.settledRetry('s1');
+    expect(capOf(h)).toMatchObject({ kind: 'retry', why: 'exhausted', attempts: 3 });
+    expect(h.ledger.get('s1')).toMatchObject({ attempts: 3 });
+  };
+
+  /** O quadro de Ana com a conversa `s1` do gerente real: o que o servidor liga entre os dois (`resetTurnState` registra o que o disco mostrava na hora). */
+  const wire = (h: H) => {
+    const dir = path.join(root, `b-${++n}`);
+    const seen: Array<{ sessionId: string; onDisk: string | undefined }> = [];
+    const svc = new TaskService({
+      projectPath: async () => dir,
+      projectIds: async () => ['p'],
+      readProfile: async (_p, id) => (id === 'ana-1' ? staff('ana-1', 'Ana') : null),
+      send: async () => 's1',
+      sendTo: async (_p, sessionId) => sessionId,
+      branchFor: async () => null,
+      isWorking: () => false,
+      isSessionWorking: () => false,
+      lastText: () => 'feito',
+      awaitingLimit: (sid) => h.m.awaitingLimit(sid),
+      settleRetry: (sid) => h.m.settledRetry(sid),
+      turnCap: (sid) => h.m.turnCapOf(sid),
+      resetTurnState: (sessionId) => {
+        const all = JSON.parse(readFileSync(path.join(dir, '.myco', 'tasks.json'), 'utf8')) as Array<{ status: string }>;
+        seen.push({ sessionId, onDisk: all[0]?.status });
+        h.m.resetTurnState(sessionId);
+      },
+    });
+    const get = async (id: string) => (await svc.list('p'))!.find((x) => x.id === id)!;
+    return { svc, get, seen };
+  };
+
+  it('ledger esgotado + arrasto para "A fazer": a próxima falha passageira é a tentativa 1 de 3 (30 s), não esgota na hora; o reset vem antes de o card aparecer em "a fazer"', async () => {
+    const h = build();
+    const p = await h.start();
+    await exhaust(h, p);
+    const b = wire(h);
+    const t = (await b.svc.create('p', { title: 'Relatório', staffId: 'ana-1', reviewerId: null }))!;
+    await b.svc.start('p', t.id);
+    await b.svc.onTurnDone('s1'); // o fim de turno lê o aviso guardado: Aguardar, com a nota das 3 tentativas
+    expect(await b.get(t.id)).toMatchObject({ status: 'waiting', waitReason: expect.stringContaining('3 tentativas') });
+
+    await b.svc.update('p', t.id, { status: 'todo' }, true);
+    // O primeiro reset aconteceu dentro da mutação: o arquivo ainda mostrava "waiting" (a varredura nunca lê o card em "a fazer" com o aviso velho).
+    expect(b.seen[0]).toEqual({ sessionId: 's1', onDisk: 'waiting' });
+    expect(capOf(h)).toBeNull();
+    expect(h.ledger.get('s1')).toBeNull();
+    // Deixa a vez do card (resumeTodo) passar: ela também zera, e nenhum aviso velho o devolve a Aguardar.
+    for (let i = 0; i < 40 && (await b.get(t.id)).status === 'todo'; i++) {
+      await b.svc.tick();
+      await sleep(25);
+    }
+    expect(await b.get(t.id)).toMatchObject({ status: 'doing' });
+    expect(capOf(h)).toBeNull();
+
+    p.emit(failed());
+    await settle();
+    expect((await h.retries.get('s1'))!.retry).toMatchObject({ attempt: 1, max: 3 });
+    expect(await h.dueAt()).toBe(h.clock.t + 30_000);
+    expect(capOf(h)).toBeNull();
+  });
+
+  it('só o dono arrastando conta: pela API (byOwner falso) o aviso e o orçamento ficam', async () => {
+    const h = build();
+    const p = await h.start();
+    await exhaust(h, p);
+    const b = wire(h);
+    const t = (await b.svc.create('p', { title: 'Relatório', staffId: 'ana-1', reviewerId: null }))!;
+    await b.svc.start('p', t.id);
+    await b.svc.onTurnDone('s1');
+    await b.svc.update('p', t.id, { status: 'todo' });
+    expect(b.seen).toEqual([]);
+    expect(h.ledger.get('s1')).toMatchObject({ attempts: 3 });
+  });
+
+  it('o arrasto zera também a parada por erro do motor (login); se o login segue ruim, o turno falha de novo e o aviso é regravado', async () => {
+    const h = build();
+    const p = await h.start();
+    const auth = failed('API Error: 401 Invalid API key', 401);
+    p.emit(auth);
+    await settle();
+    h.m.holdEngineStop('s1'); // o que a tarefa faz ao ir para Aguardar
+    expect(h.m.engineStopOf('s1')).toMatchObject({ why: 'auth' });
+    expect(capOf(h)).toMatchObject({ kind: 'engine', why: 'auth' });
+
+    h.m.resetTurnState('s1');
+    expect(h.m.engineStopOf('s1')).toBeNull();
+    expect(capOf(h)).toBeNull();
+
+    p.emit(auth);
+    await settle();
+    h.m.holdEngineStop('s1');
+    expect(h.m.engineStopOf('s1')).toMatchObject({ why: 'auth' });
+    expect(capOf(h)).toMatchObject({ kind: 'engine', why: 'auth' });
+  });
+
+  it('mensagem do dono zera o ledger mesmo quando abrir a conversa falha (antes de `ensure` terminar)', async () => {
+    const h = build({
+      resolve: async () => {
+        throw new Error('a pasta de trabalho não existe');
+      },
+    });
+    for (let i = 0; i < 3; i++) h.ledger.take('s9', T0);
+    expect(h.ledger.get('s9')).toMatchObject({ attempts: 3 });
+    await expect(h.m.send('p', 's9', 'ana', 'tente de novo')).rejects.toThrow('a pasta de trabalho não existe');
+    expect(h.ledger.get('s9')).toBeNull();
+  });
+
+  it('a retomada automática não zera o orçamento: só a mensagem do dono', async () => {
+    const h = build();
+    const p = await h.start();
+    p.emit(failed());
+    await settle();
+    await h.fire();
+    expect(h.ledger.get('s1')).toMatchObject({ attempts: 1 });
+  });
+
+  it('falha passageira sem sinal de rede nem de API: o rótulo não diz "conexão" e a nota da parada traz o erro real', async () => {
+    const h = build();
+    const p = await h.start();
+    const text = 'MCP server "docs" timed out after 30s starting up';
+    for (let i = 0; i < 3; i++) {
+      p.emit(failed(text, null));
+      await settle();
+      expect((await h.retries.get('s1'))!.retry!.error).toBe(`falha passageira sem sinal de rede ou da API ("${text}")`);
+      await h.fire();
+    }
+    p.emit(failed(text, null));
+    await settle();
+    await h.m.settledRetry('s1');
+    const cap = capOf(h)!;
+    expect(cap).toMatchObject({ kind: 'retry', why: 'exhausted' });
+    expect(capReason(cap)).toContain(text);
+    expect(capReason(cap)).not.toMatch(/conexão/);
+    expect(capText(cap)).toContain(text);
+  });
+
+  it('rede caída (ENOTFOUND): passageira, com o rótulo de conexão', async () => {
+    const h = build();
+    const p = await h.start();
+    p.emit(failed('API Error: Unable to connect to API (ENOTFOUND api.anthropic.com)', null));
+    await settle();
+    expect((await h.retries.get('s1'))!.retry).toMatchObject({ attempt: 1, max: 3, error: 'falha de conexão com a API' });
   });
 });
