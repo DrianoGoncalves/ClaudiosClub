@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { allExternal, classifyExternal, deliveryPrUrl, hasOwnCode, nestedRoots, noMergeReason, prUrlsIn, resetExternalCache } from '../server/externalCode';
 import { FlowPolicies } from '../server/flowPolicy';
-import { checkpoint, type CodePlace } from '../server/taskCode';
+import { checkpoint, syncedTip, type CodePlace } from '../server/taskCode';
 import { TaskConflictError, TaskService, readTasks } from '../server/tasks';
 import type { StaffProfile, Task, TaskCode } from '../shared/model';
 import { removeTemp } from './support/tmp';
@@ -375,6 +375,10 @@ describe('card misto', () => {
     expect(git(wt, 'ls-tree', '-r', 'HEAD', '--name-only').split('\n')).toContain('own.txt');
     expect(git(wt, 'ls-tree', 'HEAD')).not.toMatch(/160000|ai-webapp|_ext/);
     expect(noMergeReason(out)).toBeNull(); // só o card inteiro externo fica sem mescla
+    // A conferência da retomada da mescla automática (`syncedTip`) e a da junção (`mergeCard`) passam por `syncedSince`: o repo aninhado sem rastreio não conta como "worktree mudou".
+    const place: CodePlace = { where: 'worktree', path: wt, branch: card.codeAt!.branch, card: true };
+    expect(await syncedTip(p.dir, place, out.checkpoint!.sha)).toBe(git(wt, 'rev-parse', 'HEAD'));
+    expect(git(wt, 'status', '--porcelain')).toContain('ai-webapp/'); // e ele segue lá, sujo, como de fora
     await until(async () => (await p.get(card.id)).review?.sessionId);
     expect(p.sent.find((s) => s.staffId === 'rev-1' && s.text.includes('[Revisão da tarefa'))?.text).toContain('ENTREGA COM PARTE EXTERNA');
 
@@ -408,6 +412,13 @@ describe('card normal (sem arquivo externo): o de sempre', () => {
     expect(merged.merged).toBeTruthy();
     expect(await fs.readFile(path.join(p.dir, 'own.txt'), 'utf8')).toBe('do repo\n');
     expect(merged.pr ?? null).toBeNull(); // sem link na entrega, nada preenchido
+  });
+
+  it('a PR citada na entrega de um card normal não vira o link do card (pode ser de outro trabalho)', async () => {
+    const p = await proj('pr-card-normal');
+    const card = await p.start('Cita PR alheia');
+    const out = await p.deliver(card, { 'own.txt': 'x\n' }, ['own.txt'], `Isto repete o que a ${PR} fez.`);
+    expect(out.pr ?? null).toBeNull();
   });
 
   it('a PR já escrita no card não é trocada pela citada na entrega', async () => {

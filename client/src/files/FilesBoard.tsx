@@ -357,7 +357,7 @@ export function FilesBoard({
   const previewing = kind !== null && view === 'preview';
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && void close()}>
+    <div className="modal-backdrop is-screen" onMouseDown={(e) => e.target === e.currentTarget && void close()}>
       <div className="modal files-modal" role="dialog" aria-label={t('files.dialogLabel', { name: projectName })}>
         <header className="tasks-head">
           <h2>{t('files.title', { name: projectName })}</h2>

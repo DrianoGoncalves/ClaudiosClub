@@ -70,6 +70,20 @@ describe('scopedTestCommand', () => {
     expect(await scopedTestCommand(dir, ['server/a.ts'])).toBe('npm test');
   });
 
+  it('comando canônico: a lista da entrega (ordem das edições, com repetição) e a da mescla (diff com docs) dão a mesma string', async () => {
+    const dir = await project(vitestPkg, { ...code, 'server/z.ts': 'export const z = 1;\n' });
+    // Testes diretos: já saem ordenados e sem repetição.
+    const entrega = await scopedTestCommand(dir, ['tests/a.test.ts', 'server/a.ts', 'tests/a.test.ts']);
+    const mescla = await scopedTestCommand(dir, ['docs/uso/04.md', 'server/a.ts', 'tests/a.test.ts', 'README.md']);
+    expect(entrega).toBe('npx vitest run tests/a.test.ts --passWithNoTests --maxWorkers=2');
+    expect(mescla).toBe(entrega);
+    // Nenhum teste direto: o `related`, só com o código que existe, sem repetição e em ordem alfabética (docs e arquivo removido ficam de fora).
+    const relEntrega = await scopedTestCommand(dir, ['server/z.ts', 'server/a.ts', 'server/z.ts']);
+    const relMescla = await scopedTestCommand(dir, ['docs/uso/04.md', 'server/z.ts', 'server/removido.ts', 'server/a.ts', 'README.md']);
+    expect(relEntrega).toBe('npx vitest related server/a.ts server/z.ts --run --passWithNoTests --maxWorkers=2');
+    expect(relMescla).toBe(relEntrega);
+  });
+
   it('mudança na configuração (dependências, tsconfig, config do vitest, .env): a suíte inteira', async () => {
     const dir = await project(vitestPkg, code);
     for (const cfg of ['package.json', 'package-lock.json', 'tsconfig.json', 'vitest.config.ts', 'client/vite.config.mts', '.env.local']) {
@@ -81,7 +95,8 @@ describe('scopedTestCommand', () => {
     const dir = await project(vitestPkg, code);
     expect(await scopedTestCommand(dir, ['server/removido.ts'])).toBe('npm test');
     expect(await scopedTestCommand(dir, ['packages/outro/src/x.ts'])).toBe('npm test');
-    expect(await scopedTestCommand(dir, ['README.md', 'server/a.ts'])).toBe('npx vitest related README.md server/a.ts --run --passWithNoTests --maxWorkers=2');
+    // Docs e o resto que não é código ficam fora da lista (o comando é o mesmo da entrega, que só tem código: ver `scopedTestCommand`).
+    expect(await scopedTestCommand(dir, ['README.md', 'server/a.ts'])).toBe('npx vitest related server/a.ts --run --passWithNoTests --maxWorkers=2');
   });
 
   it('só docs/CSS sem teste que cite o arquivo: vitest related com --passWithNoTests, nunca a suíte inteira', async () => {
@@ -127,8 +142,10 @@ describe('scopedTestCommand', () => {
   });
 
   it('lista grande demais para a linha de comando: a suíte do projeto', async () => {
-    const dir = await project(vitestPkg, code);
-    const many = ['server/a.ts', ...Array.from({ length: Math.ceil(RELATED_MAX_CHARS / 20) + 10 }, (_, i) => `server/arquivo-${i}.ts`)];
+    // Os arquivos existem: o comando só lista código que existe (ver `scopedTestCommand`), então é a lista real que passa do teto.
+    const names = Array.from({ length: Math.ceil(RELATED_MAX_CHARS / 20) + 10 }, (_, i) => `server/arquivo-${i}.ts`);
+    const dir = await project(vitestPkg, { ...code, ...Object.fromEntries(names.map((n) => [n, ''])) });
+    const many = ['server/a.ts', ...names];
     expect(await scopedTestCommand(dir, many)).toBe('npm test');
   });
 
@@ -145,43 +162,55 @@ describe('scopedTestCommand', () => {
   });
 });
 
-// Teto local + CI: acima de `DIRECT_TESTS_MAX` testes diretos, ou a suíte inteira, com CI do GitHub no projeto: nada roda na máquina.
+// Teto local + CI: no modo CI do projeto (`ci: true`, resolvido por server/ciMode.ts no checkout principal) só os testes diretos do tema, até `DIRECT_TESTS_MAX`, rodam na máquina; acima do
+// teto, a suíte inteira ou o tema vazio ficam para o CI. Fora do modo CI, tudo roda local.
 describe('testScope', () => {
   const ci = { '.github/workflows/ci.yml': 'on: push\n' };
+  const on = { ci: true };
   const citing = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`tests/t${String(i).padStart(2, '0')}.test.ts`, "import '../server/a';\n"]));
 
-  it('16 testes diretos com CI do GitHub: ficam para o CI, com o motivo', async () => {
+  it('16 testes diretos com a marca e workflows: ficam para o CI, com o motivo', async () => {
     const dir = await project(vitestPkg, { 'server/a.ts': 'export const a = 1;\n', ...citing(16), ...ci });
-    expect(await testScope(dir, ['server/a.ts'])).toEqual({ ci: `16 testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: ficam para o CI do GitHub` });
+    expect(await testScope(dir, ['server/a.ts'], on)).toEqual({ ci: `16 testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: ficam para o CI do GitHub` });
   });
 
-  it('16 testes diretos sem `.github/workflows`: vitest run local, como antes', async () => {
+  it('16 testes diretos com workflows mas SEM a marca (ou com `ci: false`): vitest run local, nada vai para o CI', async () => {
+    const dir = await project(vitestPkg, { 'server/a.ts': 'export const a = 1;\n', ...citing(16), ...ci });
+    for (const opts of [undefined, {}, { ci: false }]) {
+      const r = await testScope(dir, ['server/a.ts'], opts);
+      expect('command' in r && r.command?.startsWith('npx vitest run tests/t00.test.ts')).toBe(true);
+    }
+  });
+
+  it('16 testes diretos no modo CI, mesmo sem `.github/workflows` nesta pasta (a worktree de um card nascido antes dele; o modo vem do checkout principal): ficam para o CI', async () => {
     const dir = await project(vitestPkg, { 'server/a.ts': 'export const a = 1;\n', ...citing(16), '.github/outro.yml': '' });
-    const r = await testScope(dir, ['server/a.ts']);
-    expect('command' in r && r.command?.startsWith('npx vitest run tests/t00.test.ts')).toBe(true);
+    expect(await testScope(dir, ['server/a.ts'], on)).toEqual({ ci: `16 testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: ficam para o CI do GitHub` });
   });
 
-  it('15 testes diretos (o teto), com CI: local', async () => {
+  it('15 testes diretos (o teto), com a marca: local', async () => {
     const dir = await project(vitestPkg, { 'server/a.ts': 'export const a = 1;\n', ...citing(15), '.github/workflows/ci.yaml': '' });
-    const r = await testScope(dir, ['server/a.ts']);
+    const r = await testScope(dir, ['server/a.ts'], on);
     expect('command' in r && r.command?.startsWith('npx vitest run ')).toBe(true);
   });
 
-  it('configuração mudada com CI: a suíte fica para o CI; sem CI, a suíte local', async () => {
+  it('configuração mudada no modo CI: a suíte fica para o CI (com ou sem workflows nesta pasta); fora do modo CI, a suíte local', async () => {
     const withCi = await project(vitestPkg, { ...code, ...ci });
-    expect(await testScope(withCi, ['server/a.ts', 'package.json'])).toEqual({ ci: 'mudança que pede a suíte inteira (configuração mudada): a suíte fica para o CI do GitHub' });
-    expect(await testScope(await project(vitestPkg, code), ['server/a.ts', 'package.json'])).toEqual({ command: 'npm test' });
+    const reason = { ci: 'mudança que pede a suíte inteira (configuração mudada): a suíte fica para o CI do GitHub' };
+    expect(await testScope(withCi, ['server/a.ts', 'package.json'], on)).toEqual(reason);
+    expect(await testScope(withCi, ['server/a.ts', 'package.json'])).toEqual({ command: 'npm test' });
+    expect(await testScope(await project(vitestPkg, code), ['server/a.ts', 'package.json'], on)).toEqual(reason);
   });
 
-  it('MYCO_FULL_TESTS=1 com CI: a suíte local, como antes', async () => {
+  it('MYCO_FULL_TESTS=1 com a marca: a suíte local, como antes', async () => {
     const dir = await project(vitestPkg, { 'server/a.ts': 'export const a = 1;\n', ...citing(16), ...ci });
     process.env.MYCO_FULL_TESTS = '1';
-    expect(await testScope(dir, ['server/a.ts'])).toEqual({ command: 'npm test' });
-    expect(await testScope(dir, ['server/a.ts', 'package.json'])).toEqual({ command: 'npm test' });
+    expect(await testScope(dir, ['server/a.ts'], on)).toEqual({ command: 'npm test' });
+    expect(await testScope(dir, ['server/a.ts', 'package.json'], on)).toEqual({ command: 'npm test' });
   });
 
-  it('o vitest related (sem teste direto) segue sem teto, mesmo com CI', async () => {
+  it('sem teste direto (tema vazio): no modo CI fica para o CI (o `related` de um arquivo do núcleo puxa quase a suíte); fora dele, o `related` de sempre', async () => {
     const dir = await project(vitestPkg, { ...code, ...ci });
+    expect(await testScope(dir, ['server/a.ts'], on)).toEqual({ ci: 'nenhum teste direto do tema do card: a suíte inteira fica para o CI do GitHub' });
     expect(await testScope(dir, ['server/a.ts'])).toEqual({ command: 'npx vitest related server/a.ts --run --passWithNoTests --maxWorkers=2' });
   });
 });
