@@ -87,6 +87,7 @@ export const PLAYBOOK_AGENTS: Record<Playbook, string[]> = {
   'plan-big-execute-small': ['pesquisador', 'executor', 'executor-rapido', 'revisor'],
   'scout-then-build': ['pesquisador', 'executor', 'executor-rapido'],
   'review-gate': ['executor', 'executor-rapido', 'revisor'],
+  'shift-left-testing': ['executor', 'executor-rapido'],
   // Sem agents: quem implementa faz tudo na própria conversa.
   ponytail: [],
 };
