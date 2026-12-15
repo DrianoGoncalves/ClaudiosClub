@@ -1,4 +1,3 @@
-import os from 'node:os';
 import path from 'node:path';
 import type {
   CostReport,
@@ -9,6 +8,7 @@ import type {
   Session,
   UserScope,
 } from '../../../shared/model';
+import { mycoHomeOf } from '../../mycoHome';
 import { TtlCache } from '../../ttlCache';
 import type { ProjectLite, SessionQuery, ToolAdapter } from '../types';
 import { markDuplicates, readAgentsDir } from './agents';
@@ -70,7 +70,7 @@ export class ClaudeAdapter implements ToolAdapter {
     this.opts = opts;
     this.loc = opts.locations ?? defaultLocations();
     this.summaries = opts.projectsTtlMs ? new TtlCache<Project[]>(opts.projectsTtlMs) : null;
-    const mycoHome = process.env.MYCO_HOME ?? path.join(os.homedir(), '.myco');
+    const mycoHome = mycoHomeOf();
     this.costs = new CostIndex(
       path.join(this.loc.home, 'projects'),
       opts.costCacheFile ?? path.join(mycoHome, 'cache', 'claude-costs.json'),

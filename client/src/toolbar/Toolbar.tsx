@@ -3,7 +3,6 @@ import type { AccountUsage, AuthStatus, CodexUsage, QuotaBoost, UsageLimit } fro
 import { api } from '../api';
 import { pollVisible } from '../usePoll';
 import { formatAgo, formatDuration } from '../format';
-import { TerminalFilledIcon } from '../icons';
 import { locale, t } from '../i18n';
 import { installCodex, useCodexSetup } from './codexSetup';
 
@@ -140,28 +139,28 @@ export function usageLevel(pct: number): 'low' | 'mid' | 'high' {
   return pct >= 90 ? 'high' : pct >= 70 ? 'mid' : 'low';
 }
 
-const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
 
-/** Uma casa decimal, como o ritmo aparece na tela: a cor sai deste mesmo número. */
-const round1 = (n: number): number => Math.round(n * 10) / 10;
+/** Duas casas decimais, como o ritmo aparece na tela: a cor sai deste mesmo número. */
+const round2 = (n: number): number => Math.round(n * 100) / 100;
 
-export type WeekPace = { value: number; perDay: boolean; level: 'slack' | 'even' | 'tight' };
+export type WeekPace = { value: number; perHour: boolean; level: 'slack' | 'even' | 'tight' };
 
 /**
- * O que resta da cota de 7 dias. Com 1 dia ou mais até o reset: a média por dia que falta (`perDay`).
- * Nas últimas 24h "por dia" não vale: mostra o total até reiniciar. A cor sai sempre do ritmo real
- * (o que resta ÷ dias que faltam, sem fingir que falta 1 dia), arredondado como na tela.
+ * O que resta da cota de 7 dias. Com 1 hora ou mais até o reset: a média por hora que falta (`perHour`).
+ * Na última hora "por hora" não vale: mostra o total até reiniciar. A cor sai sempre do ritmo real
+ * (o que resta ÷ horas que faltam, sem fingir que falta 1 hora), arredondado como na tela.
  */
 export function weekPace(pct: number, resetMs: number): WeekPace {
   const left = Math.max(0, 100 - pct);
-  const days = resetMs / DAY_MS;
-  const rate = round1(left / days);
-  return days >= 1 ? { value: rate, perDay: true, level: paceLevel(rate) } : { value: round1(left), perDay: false, level: paceLevel(rate) };
+  const hours = resetMs / HOUR_MS;
+  const rate = round2(left / hours);
+  return hours >= 1 ? { value: rate, perHour: true, level: paceLevel(rate) } : { value: round2(left), perHour: false, level: paceLevel(rate) };
 }
 
-/** Ritmo da cota de 7 dias: 14%/dia ou mais sobra (listra verde), de 7 até abaixo de 14 aperta (amarela), abaixo de 7 está apertado (vermelha). */
-export function paceLevel(perDay: number): 'slack' | 'even' | 'tight' {
-  return perDay >= 14 ? 'slack' : perDay >= 7 ? 'even' : 'tight';
+/** Ritmo da cota de 7 dias: 0,58%/h ou mais sobra (listra verde), de 0,29 até abaixo de 0,58 aperta (amarela), abaixo de 0,29 está apertado (vermelha). */
+export function paceLevel(perHour: number): 'slack' | 'even' | 'tight' {
+  return perHour >= 0.58 ? 'slack' : perHour >= 0.29 ? 'even' : 'tight';
 }
 
 function UsageMeter({ limit, now, service, name }: { limit: UsageLimit; now: number; service: 'claude' | 'codex'; name?: string }) {
@@ -177,8 +176,8 @@ function UsageMeter({ limit, now, service, name }: { limit: UsageLimit; now: num
   const pace =
     week === null
       ? null
-      : week.perDay
-        ? t('toolbar.pacePerDay', { n: week.value.toLocaleString(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }) })
+      : week.perHour
+        ? t('toolbar.pacePerHour', { n: week.value.toLocaleString(locale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) })
         : t('toolbar.paceUntilReset', { n: week.value.toLocaleString(locale(), { maximumFractionDigits: 1 }) });
   return (
     <span className={`meter meter-${level} meter-${service}`} title={`${name ? `${name} · ` : ''}${label}: ${expired ? '—' : `${Math.round(pct)}%`} ${left}${pace ? ` · ${pace}` : ''}`}>
@@ -192,11 +191,37 @@ function UsageMeter({ limit, now, service, name }: { limit: UsageLimit; now: num
   );
 }
 
-/** Nome do serviço ao lado do ícone >_ (só texto; em tela estreita some, e o nome segue no title/aria-label do ícone). */
-function ConnName({ name }: { name: string }) {
-  return (
-    <span className="auth-name" aria-hidden="true">
-      {name}
+type ConnTone = 'ok' | 'off' | 'api' | 'wait';
+
+/**
+ * Status de login de um provedor (Claude, Codex) num elemento só: texto verde "X Conectado" ou, com `onClick`, o botão
+ * "X desconectado - Entrar". Em tela estreita (≤ 640 px) o texto vira a forma curta (`short`); o texto completo segue no
+ * aria-label/title, e o estado nunca depende só da cor.
+ */
+function ConnStatus({ tone, text, short, label, onClick, disabled, children }: {
+  tone: ConnTone;
+  text: string;
+  short?: string;
+  label: string;
+  onClick?: () => void;
+  disabled?: boolean;
+  children?: ReactNode;
+}) {
+  const body = (
+    <>
+      <span className="conn-long" aria-hidden="true">{text}</span>
+      <span className="conn-short" aria-hidden="true">{short ?? text}</span>
+      {children}
+    </>
+  );
+  const cls = `conn-status conn-${tone}`;
+  return onClick ? (
+    <button type="button" className={cls} onClick={onClick} disabled={disabled} aria-label={label} title={label}>
+      {body}
+    </button>
+  ) : (
+    <span className={cls} role="img" aria-label={label} title={label}>
+      {body}
     </span>
   );
 }
@@ -232,19 +257,15 @@ export function AuthBadge({ boost }: { boost: QuotaBoost | null }) {
   if (auth.loggedIn && auth.subscription) {
     const base = t('toolbar.cliSubscription', { method: auth.authMethod ?? '?' });
     const effort = boost?.level === 'max' ? t('toolbar.boostMax') : t('toolbar.boostXhigh');
-    const label = `${name} · ${boost ? `${base}. ${t('toolbar.boostOn', { until: formatBoostEnd(boost.until), effort })}` : base}`;
+    const label = `${t('toolbar.connOn', { name })} · ${boost ? `${base}. ${t('toolbar.boostOn', { until: formatBoostEnd(boost.until), effort })}` : base}`;
     return (
-      <span className="auth-conn">
-        <span className="auth-light auth-ok" role="img" aria-label={label} title={label}>
-          <TerminalFilledIcon />
-          {boost && (
-            <span className={boost.level === 'max' ? 'auth-plus auth-plus-max' : 'auth-plus'} aria-hidden="true">
-              {boost.level === 'max' ? '++' : '+'}
-            </span>
-          )}
-        </span>
-        <ConnName name={name} />
-      </span>
+      <ConnStatus tone="ok" text={t('toolbar.connOn', { name })} short={t('toolbar.connOnShort', { name })} label={label}>
+        {boost && (
+          <span className={boost.level === 'max' ? 'auth-plus auth-plus-max' : 'auth-plus'} aria-hidden="true">
+            {boost.level === 'max' ? '++' : '+'}
+          </span>
+        )}
+      </ConnStatus>
     );
   }
 
@@ -265,21 +286,31 @@ export function AuthBadge({ boost }: { boost: QuotaBoost | null }) {
       ? t('toolbar.reasonApi', { method: String(auth.authMethod) })
       : t('toolbar.reasonLoggedOut');
 
-  // Semáforo: amarelo = logado pela API (cobra por token) ou aguardando login; vermelho = sem sessão possível.
-  const light = waiting || (auth.cliFound && auth.loggedIn) ? 'auth-api' : 'auth-off';
+  // Vermelho = deslogado (ou sem CLI); âmbar = logado pela API (cobra por token); cinza = aguardando o login no navegador.
+  let status: ReactNode;
+  if (!auth.cliFound) {
+    const text = t('toolbar.connNoCli', { name });
+    status = <ConnStatus tone="off" text={text} short={t('toolbar.connNoCliShort', { name })} label={`${text} · ${reason}`} />;
+  } else {
+    const text = waiting
+      ? t('toolbar.connWaiting', { name })
+      : auth.loggedIn
+        ? t('toolbar.connApi', { name })
+        : t('toolbar.connOff', { name });
+    status = (
+      <ConnStatus
+        tone={waiting ? 'wait' : auth.loggedIn ? 'api' : 'off'}
+        text={text}
+        short={waiting ? t('toolbar.connWaitingShort', { name }) : t('toolbar.connOffShort', { name })}
+        label={`${text} · ${reason}`}
+        onClick={login}
+        disabled={waiting}
+      />
+    );
+  }
   return (
     <span className="auth-warn">
-      <span className={`auth-light ${light}`} role="img" aria-label={`${name} · ${reason}`} title={`${name} · ${reason}`}>
-        <TerminalFilledIcon />
-      </span>
-      <ConnName name={name} />
-      {auth.cliFound ? (
-        <button className="btn-login" onClick={login} disabled={waiting} title={reason}>
-          {waiting ? t('toolbar.waitingLogin') : auth.loggedIn ? t('toolbar.loginSubscription') : t('toolbar.loginClaude')}
-        </button>
-      ) : (
-        <span className="usage-note" title={reason}>{t('toolbar.cliNotFound')}</span>
-      )}
+      {status}
       {error && <span className="error">{error}</span>}
     </span>
   );
@@ -303,7 +334,7 @@ export function CodexUsageLine({ codex }: { codex: CodexUsage }) {
   const shown = pickLimits(cx.limits);
   const updated = cx.updatedAt ? t('toolbar.updatedAgo', { ago: formatAgo(now - Date.parse(cx.updatedAt)) }) : '';
 
-  // Depois do clique em "Entrar no Codex", confere a cada 3 s (até 3 min) se o login foi concluído no navegador.
+  // Depois do clique em "Codex desconectado - Entrar", confere a cada 3 s (até 3 min) se o login foi concluído no navegador.
   useEffect(() => {
     if (!waiting) return;
     const started = Date.now();
@@ -343,10 +374,8 @@ export function CodexUsageLine({ codex }: { codex: CodexUsage }) {
     void installCodex();
   };
 
-  // Semáforo do ícone: verde conectado, cinza lendo pela primeira vez, vermelho sem Codex utilizável.
-  const light = cx.connected ? 'auth-ok' : cx.reason === 'loading' ? 'auth-wait' : 'auth-off';
   const version = cx.version?.installed ? ` (${cx.version.installed})` : '';
-  const status = cx.connected
+  const statusText = cx.connected
     ? t('toolbar.codexConnected', { version })
     : cx.reason === 'not_installed'
       ? t('toolbar.codexNotInstalled')
@@ -355,10 +384,10 @@ export function CodexUsageLine({ codex }: { codex: CodexUsage }) {
         : cx.reason === 'loading'
           ? t('toolbar.codexLoading')
           : t('toolbar.codexError');
-  const iconLabel = !cx.connected && cx.detail ? `${status}: ${cx.detail}` : status;
+  const iconLabel = !cx.connected && cx.detail ? `${statusText}: ${cx.detail}` : statusText;
   // O erro da instalação aparece só enquanto o Codex não está instalado (depois, a linha já mostra o novo estado).
   const shownError = error ?? (!setup.installing && cx.reason === 'not_installed' ? setup.error : null);
-  // O que fazer quando não está conectado: a ação ao lado do ícone, igual ao "Entrar" do Claude.
+  // Instalando ou por instalar: a ação vem depois do status.
   let action: ReactNode = null;
   if (setup.installing) {
     action = <span className="usage-note">{t('toolbar.codexInstalling')}</span>;
@@ -368,22 +397,32 @@ export function CodexUsageLine({ codex }: { codex: CodexUsage }) {
         {t('toolbar.codexInstall')}
       </button>
     );
-  } else if (cx.reason === 'not_logged_in') {
-    action = (
-      <button className="btn-login" onClick={login} disabled={waiting} title={iconLabel}>
-        {waiting ? t('toolbar.waitingLogin') : t('toolbar.codexLogin')}
-      </button>
-    );
-  } else if (cx.reason === 'error') {
-    action = (
-      <span className="usage-note" title={iconLabel}>
-        {t('toolbar.codexDoError')}
-      </span>
-    );
   }
 
-  // Sem o Codex instalado o botão "Instalar" já diz tudo: o ícone vermelho de "não logado" seria ruído.
+  // Sem o Codex instalado o botão "Instalar" já diz tudo: um "desconectado" vermelho seria ruído.
   const notInstalled = !cx.connected && cx.reason === 'not_installed';
+
+  // Um elemento só: verde conectado, botão vermelho sem login, cinza lendo pela primeira vez (não pisca vermelho), vermelho sem leitura.
+  let conn: ReactNode;
+  if (cx.connected) {
+    conn = <ConnStatus tone="ok" text={t('toolbar.connOn', { name })} short={t('toolbar.connOnShort', { name })} label={iconLabel} />;
+  } else if (cx.reason === 'not_logged_in') {
+    const text = waiting ? t('toolbar.connWaiting', { name }) : t('toolbar.connOff', { name });
+    conn = (
+      <ConnStatus
+        tone={waiting ? 'wait' : 'off'}
+        text={text}
+        short={waiting ? t('toolbar.connWaitingShort', { name }) : t('toolbar.connOffShort', { name })}
+        label={`${text} · ${iconLabel}`}
+        onClick={login}
+        disabled={waiting}
+      />
+    );
+  } else if (cx.reason === 'loading') {
+    conn = <ConnStatus tone="wait" text={name} label={iconLabel} />;
+  } else {
+    conn = <ConnStatus tone="off" text={t('toolbar.codexDoError')} label={iconLabel} />;
+  }
 
   return (
     <div className="usage-line usage-codex">
@@ -400,14 +439,7 @@ export function CodexUsageLine({ codex }: { codex: CodexUsage }) {
           ))}
         </a>
       )}
-      {!notInstalled && (
-        <span className="auth-conn">
-          <span className={`auth-light ${light}`} role="img" aria-label={iconLabel} title={iconLabel}>
-            <TerminalFilledIcon />
-          </span>
-          <ConnName name={name} />
-        </span>
-      )}
+      {!notInstalled && conn}
       {action}
       {shownError && <span className="error">{shownError}</span>}
       {cx.version?.outdated && cx.upgradeCommand && (

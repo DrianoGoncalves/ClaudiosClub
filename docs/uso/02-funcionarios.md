@@ -27,13 +27,13 @@ Fontes: `client/src/staff/HireForm.tsx`, `AgentForm.tsx`, `agentRoles.ts`, `Play
 
 ## Cargos prontos
 
-Um cargo é um modelo de ficha: preenche o formulário, e cada campo continua editável naquele funcionário. Para mudar o modelo de um cargo, vá em **Configurações** → **Cargos** (**Cargos para contratar**): ali ficam o cargo padrão e o botão **Ver cargos**, que abre uma tela cheia com um card por cargo (nome, missão, modelo e se é pronto, editado ou seu). Use os filtros do topo (**Todos**, os nichos como **Fábrica de software**, **Sites e landing pages**, **E-commerce**, **Produto com IA**, **Infra e servidores**, **Dados e BI**, e **Meus cargos**); um mesmo cargo pode aparecer em mais de um nicho. Clique no card para **editar** (inclusive os nichos do cargo); no card também ficam **padrão** (o que já vem marcado ao contratar) e **tirar** ou **voltar ao original**; **Novo cargo** fica no topo da tela. Salve com **Salvar cargo**; **Voltar** ou Esc fecham a tela. A mudança vale para os próximos contratados.
+Um cargo é um modelo de ficha: preenche o formulário, e cada campo continua editável naquele funcionário. Para mudar o modelo de um cargo, vá em **Configurações** → **Cargos** (**Cargos para contratar**): ali ficam o cargo padrão e o botão **Ver cargos**, que abre uma tela cheia com um card por cargo: selo com o ícone do cargo, nome, missão e chips com o motor (Claude), o modelo, o esforço e se é pronto, editado ou seu; o cargo padrão leva a marca **padrão**. Num cargo pronto que você editou, o modelo ou o esforço que mudou aparece destacado em laranja e, ao passar o mouse, mostra o valor original. Use os filtros do topo (**Todos**, os nichos como **Fábrica de software**, **Sites e landing pages**, **E-commerce**, **Produto com IA**, **Infra e servidores**, **Dados e BI**, e **Meus cargos**); um mesmo cargo pode aparecer em mais de um nicho. Clique no card para **editar** (inclusive os nichos do cargo); no card também ficam **padrão** (o que já vem marcado ao contratar) e **tirar** ou **voltar ao original**; **Novo cargo** fica no topo da tela. Salve com **Salvar cargo**; **Voltar** ou Esc fecham a tela. A mudança vale para os próximos contratados.
 
 | Cargo | Modelo | Esforço | Autonomia |
 | --- | --- | --- | --- |
 | Orquestrador(a) | Opus | High | Edita sozinho |
 | Produto (PO) | Sonnet | High | Edita sozinho |
-| Arquiteto(a) | Opus | High | Só planeja |
+| Arquiteto(a) | Opus | High | Pede tudo |
 | Back-end | Sonnet | Medium | Edita sozinho |
 | Dados (DBA) | Sonnet | High | Edita sozinho |
 | Front-end | Sonnet | Medium | Edita sozinho |
@@ -112,7 +112,6 @@ Salve com **Salvar ficha** (ou **Contratar**, ao criar). **Cancelar** fecha; no 
 
 | Opção | O que faz |
 | --- | --- |
-| Só planeja | Lê e propõe; não altera arquivos nem roda comandos. |
 | Pede tudo | Pede aprovação antes de cada edição ou comando. No Codex, não pede: a sandbox fica só leitura. |
 | Edita sozinho | Edita arquivos sem perguntar; no Claude, pede antes de rodar comandos. No Codex, roda comandos sem perguntar, dentro da sandbox. |
 | Autônomo | O Claude Code decide o que é seguro rodar; o que julga arriscado (deploy em produção, apagar em massa) é recusado e ele pede a você. No Codex, não há classificador: roda na sandbox sem perguntar. |
@@ -120,15 +119,13 @@ Salve com **Salvar ficha** (ou **Contratar**, ao criar). **Cancelar** fecha; no 
 
 **Worktree criada pelo terminal só dentro de `.claude/worktrees/`.** O terminal do funcionário (Bash e PowerShell, Claude e Codex) recusa `git worktree add` e `git worktree move` cujo destino fique fora de `<pasta do projeto>/.claude/worktrees/` (por exemplo `git worktree add ..\MyCo-teste`, que deixaria uma cópia solta ao lado do projeto, fora do controle do Club). A recusa aparece no chat com o lugar certo (`git worktree add .claude/worktrees/<nome>`). As cópias que o Club cria sozinho (a do card e a da ficha) já nascem ali.
 
-**Só planeja não combina com agent que edita nem com MCP Livre.** Em **Só planeja** o agent herda o modo e não grava (no Codex, ele roda na mesma sandbox, só de leitura): marcar o `executor`, o `executor-rapido` ou qualquer agent com Edit, Write, Bash ou PowerShell nas ferramentas (ou escolher um roteiro que os chama) só gasta consumo. Se o mesmo nome existe no projeto e na conta, vale o agent do projeto. E um MCP em **Livre**, o navegador incluso, não tem trava de escrita: em **Só planeja** quem segura é o próprio modelo; para garantir, use **Só leitura**. Quando a ficha tem **Só planeja** e uma dessas marcas, o campo **Autonomia** mostra o aviso **Impasse: “Só planeja” não grava**, com os nomes, ao contratar e ao editar, no Claude e no Codex. É só um aviso: dá para salvar. Para sair do impasse, tire da ficha o agent que você marcou, ou use o `pesquisador`, que só lê, ou escolha uma autonomia que edite; se o agent vem do **Roteiro**, desmarcá-lo não adianta, porque o roteiro continua chamando (mesmo o que o projeto nem tem): troque o roteiro ou escolha uma autonomia que edite. Ponha o MCP ou o **Acesso do navegador** em **Só leitura** ou escolha uma autonomia que edite. O MCP que o **Testar** achou sem nenhuma ferramenta de escrita não entra no aviso. O **navegador** vem ligado e **Livre** por padrão, então ele já entra no aviso; no Codex ele só conta com **Permitir que o GPT use meu Chrome** ligado nas Configurações. No Codex a ficha não tem a lista de agents nem a de MCPs: lá o aviso vale para o roteiro e para o navegador.
-
 ### Servidores (SSH e FTP)
 
 Com conexões marcadas na ficha, o funcionário trabalha no servidor (por exemplo, uma VPS) sem ver a chave: quem roda o `ssh` é o Club. O cadastro das conexões fica em **Servidores**, no detalhe do projeto.
 
 - **SSH vale nos dois motores (Claude e Codex)**, pelas ferramentas do MCP `myco-ssh`. No terminal do funcionário, `ssh`, `scp`, `sftp`, `rsync` e afins ficam bloqueados, com ou sem servidor na ficha.
 - **Leitura, sempre**: status do servidor, processos, containers e logs do Docker, serviços e journal do systemd, listar pastas e ler arquivos. Pastas e arquivos só dentro de `/var/log` e da **Pasta do projeto no servidor** da conexão. `.env`, chaves e credenciais não são lidos. A saída troca segredos por `[segredo removido]` e é cortada em 64 KB.
-- **Escrita, só com as duas condições juntas**: **Permitir comandos de escrita** marcado na conexão (aba **Projeto**) e uma autonomia que altera algo (**Edita sozinho**, **Autônomo** ou **Sem travas**). Com **Só planeja** ou **Pede tudo**, o servidor fica só leitura, mesmo com a caixa marcada. Escrever é rodar um comando livre (`ssh_executar`) ou enviar um arquivo do projeto para a pasta do servidor (`ssh_enviar`).
+- **Escrita, só com as duas condições juntas**: **Permitir comandos de escrita** marcado na conexão (aba **Projeto**) e uma autonomia que altera algo (**Edita sozinho**, **Autônomo** ou **Sem travas**). Com **Pede tudo**, o servidor fica só leitura, mesmo com a caixa marcada. Escrever é rodar um comando livre (`ssh_executar`) ou enviar um arquivo do projeto para a pasta do servidor (`ssh_enviar`).
 - **Aprovação**: no Claude, a escrita segue a autonomia (em **Edita sozinho** cada comando pede o seu ok; em **Sem travas** não pede). O Codex não pergunta a cada comando: nele, as travas são a caixa de escrita e a autonomia.
 - **Envio de arquivo**: só arquivo do projeto, até 10 MB, para dentro da **Pasta do projeto no servidor** (sem ela, não envia). Não cria pastas e só troca um arquivo que já existe se o funcionário pedir. Não envia `.env`, chaves nem `.git`, e não escreve em `.ssh`, `.git` nem `authorized_keys`.
 - **Limites**: 60 segundos por comando, um comando por vez em cada conexão, e pausa de 30 segundos depois de 3 falhas seguidas de conexão. Todo comando fica no registro `~/.myco/logs/ssh-comandos.jsonl`. O `ssh` precisa estar instalado no seu computador (no Windows, o recurso opcional **Cliente OpenSSH**; no Linux, o pacote `openssh`: `sudo pacman -S openssh` no Arch, `sudo apt install openssh-client` no Debian/Ubuntu).
@@ -224,7 +221,7 @@ Deixa um funcionário de um projeto fazer uma pergunta a um funcionário de outr
 - Tipos: **HTTP**, **SSE** e **Comando local**. Valores de variáveis e cabeçalhos nunca voltam para a tela; aparece "definido".
 - Botões: **+ MCP**, **Testar**, **Editar**, **Excluir**.
 - Na ficha, cada MCP marcado tem um seletor de acesso, na linha do nome:
-  - **Livre**: segue a autonomia da ficha (como sempre). Não tem trava de escrita: em **Só planeja** quem segura é o próprio modelo, e a ficha avisa (ver **Autonomia**).
+  - **Livre**: segue a autonomia da ficha (como sempre). Não tem trava de escrita: quem segura a escrita é a autonomia da ficha (ver **Autonomia**). Para travar, use **Pede antes de escrever** ou **Só leitura**.
   - **Pede antes de escrever**: as ferramentas de leitura passam; as que escrevem pedem a sua aprovação, em qualquer autonomia. No Codex, que não pergunta, as que escrevem ficam bloqueadas.
   - **Só leitura**: as de leitura passam; as que escrevem ficam bloqueadas.
   - **Desligado**: o MCP não entra na conversa.

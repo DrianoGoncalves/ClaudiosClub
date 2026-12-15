@@ -48,6 +48,7 @@ async function project(name: string) {
   };
   const h = { notified: [] as Array<{ staffId: string; text: string; sessionId: string | null | undefined }>, notifyFails: false };
   const svc = new TaskService({
+    partialCommits: true, // o commit parcial de antes do commit adiado: estes testes cobrem a máquina das sobras (ver `TaskServiceDeps.partialCommits`)
     projectPath: async () => dir,
     projectIds: async () => ['p'],
     readProfile: async (_p, id) => people[id] ?? null,

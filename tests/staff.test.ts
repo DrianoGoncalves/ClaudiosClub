@@ -649,7 +649,9 @@ describe('infra: servidores por SSH', () => {
     const args = buildClaudeArgs(p, { sessionId: 's', resume: false, systemPromptFile: 'S', mcpConfigPath: null, firstPrompt: null, keyFiles: ['C:\\chaves\\ia', 'C:/com espaço/k'] });
     const deny = args[args.indexOf('--disallowedTools') + 1]!.split(',');
     expect(deny).toEqual(expect.arrayContaining(['Read(~/.ssh/**)', 'Read(**/.env)', 'Read(**/.vps/**)', 'Read(//c/chaves/ia)']));
-    expect(deny.join(',')).not.toContain('espaço');
+    // Chave com espaço no caminho entra com `?` no lugar do espaço (antes saía da lista); nenhuma regra de caminho tem espaço.
+    expect(deny).toContain('Read(//c/com?espaço/k)');
+    expect(deny.filter((r) => /^(Read|Edit|Write|NotebookEdit)\(/.test(r) && /\s/.test(r))).toEqual([]);
     // Com servidor, o ssh continua bloqueado no terminal: o acesso é só pelo MCP myco-ssh.
     expect(deny).toContain('Bash(ssh:*)');
     expect(deny).toContain('PowerShell(scp:*)');
@@ -971,11 +973,11 @@ describe('StaffService', () => {
 
     it('a autonomia do cargo também é limitada à do gestor', async () => {
       const svc = service();
-      // O cargo é acceptEdits; o gestor só plan: o temporário fica em plan.
+      // O cargo é acceptEdits; o gestor está em "plan", que agora vale "manual" (só planeja saiu da ficha): o temporário fica em manual.
       const { profile: boss } = (await svc.hire('proj-id', { ...input, name: 'Gestor Plan', autonomy: 'plan', canHire: true, launch: false }, true))!;
       expect(dev.autonomy).toBe('acceptEdits');
       const r = (await apiHire(svc, boss.id, { name: 'Limitado', roleId: dev.id }))!;
-      expect(r.profile.autonomy).toBe('plan');
+      expect(r.profile.autonomy).toBe('manual');
     });
 
     it('MCP: sem a chave mcps no pedido, o contratado nasce sem nenhum (não todos)', async () => {
