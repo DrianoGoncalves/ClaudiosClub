@@ -1121,18 +1121,18 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <tr><td>Orquestrador(a)</td><td>Opus</td><td>High</td><td>Edita sozinho</td></tr>
         <tr><td>Produto (PO)</td><td>Sonnet</td><td>High</td><td>Edita sozinho</td></tr>
         <tr><td>Arquiteto(a)</td><td>Opus</td><td>High</td><td>Pede tudo</td></tr>
-        <tr><td>Back-end</td><td>Sonnet</td><td>Medium</td><td>Edita sozinho</td></tr>
-        <tr><td>Dados (DBA)</td><td>Sonnet</td><td>High</td><td>Edita sozinho</td></tr>
-        <tr><td>Front-end</td><td>Sonnet</td><td>Medium</td><td>Edita sozinho</td></tr>
-        <tr><td>Design system</td><td>Sonnet</td><td>Medium</td><td>Edita sozinho</td></tr>
-        <tr><td>Web designer (sites e LP)</td><td>Opus</td><td>High</td><td>Edita sozinho</td></tr>
-        <tr><td>Tráfego (SEO e mídia paga)</td><td>Sonnet</td><td>High</td><td>Edita sozinho</td></tr>
+        <tr><td>Back-end</td><td>Sonnet</td><td>High</td><td>Edita sozinho</td></tr>
+        <tr><td>Dados (DBA)</td><td>Sonnet</td><td>Medium</td><td>Edita sozinho</td></tr>
+        <tr><td>Front-end</td><td>Opus</td><td>Medium</td><td>Edita sozinho</td></tr>
+        <tr><td>Design system</td><td>Sonnet</td><td>High</td><td>Edita sozinho</td></tr>
+        <tr><td>Web designer (sites e LP)</td><td>Sonnet</td><td>High</td><td>Edita sozinho</td></tr>
+        <tr><td>Tráfego (SEO e mídia paga)</td><td>Sonnet</td><td>Medium</td><td>Edita sozinho</td></tr>
         <tr><td>Engenharia de IA</td><td>Sonnet</td><td>High</td><td>Edita sozinho</td></tr>
         <tr><td>QA (testes)</td><td>Sonnet</td><td>Medium</td><td>Edita sozinho</td></tr>
-        <tr><td>Revisor(a) de código</td><td>Sonnet</td><td>High</td><td>Autônomo</td></tr>
-        <tr><td>Segurança (AppSec)</td><td>Opus</td><td>Xhigh</td><td>Autônomo</td></tr>
+        <tr><td>Revisor(a) de código</td><td>Opus</td><td>High</td><td>Autônomo</td></tr>
+        <tr><td>Segurança (AppSec)</td><td>Opus</td><td>High</td><td>Autônomo</td></tr>
         <tr><td>DevOps / SRE</td><td>Sonnet</td><td>High</td><td>Edita sozinho</td></tr>
-        <tr><td>Documentação</td><td>Sonnet</td><td>Medium</td><td>Edita sozinho</td></tr>
+        <tr><td>Documentação</td><td>Haiku</td><td>High</td><td>Edita sozinho</td></tr>
       </tbody>
     </table></div>
     <ul>
@@ -1256,6 +1256,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <div class="card"><h4><span class="tag">Autônomo</span></h4><p>O Claude Code decide o que é seguro rodar; o que julga arriscado (deploy em produção, apagar em massa) é recusado e ele pede a você. No Codex, não há classificador: roda na sandbox sem perguntar.</p></div>
       <div class="card"><h4><span class="tag bad">Sem travas</span></h4><p>Não pede nada. Os bloqueios de segredos (<code>.ssh</code>, <code>.env</code>) e os hooks continuam. <b>Só para quem você confia, em projeto com git.</b></p></div>
     </div>
+    <div class="note"><svg class="i ico"><use href="#i-info"/></svg><div><p><b>Worktree criada pelo terminal só dentro de <code>.claude/worktrees/</code>.</b> O terminal do funcionário (Bash e PowerShell, Claude e Codex) recusa <code>git worktree add</code> e <code>git worktree move</code> cujo destino fique fora de <code>&lt;pasta do projeto&gt;/.claude/worktrees/</code> (por exemplo <code>git worktree add ..\MyCo-teste</code>, que deixaria uma cópia solta ao lado do projeto, fora do controle do Club). A recusa aparece no chat com o lugar certo (<code>git worktree add .claude/worktrees/&lt;nome&gt;</code>). As cópias que o Club cria sozinho (a do card e a da ficha) já nascem ali.</p></div></div>
   </article>
 
   <article class="blk" id="memoria">

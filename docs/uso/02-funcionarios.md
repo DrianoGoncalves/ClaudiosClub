@@ -34,18 +34,18 @@ Um cargo é um modelo de ficha: preenche o formulário, e cada campo continua ed
 | Orquestrador(a) | Opus | High | Edita sozinho |
 | Produto (PO) | Sonnet | High | Edita sozinho |
 | Arquiteto(a) | Opus | High | Pede tudo |
-| Back-end | Sonnet | Medium | Edita sozinho |
-| Dados (DBA) | Sonnet | High | Edita sozinho |
-| Front-end | Sonnet | Medium | Edita sozinho |
-| Design system | Sonnet | Medium | Edita sozinho |
-| Web designer (sites e LP) | Opus | High | Edita sozinho |
-| Tráfego (SEO e mídia paga) | Sonnet | High | Edita sozinho |
+| Back-end | Sonnet | High | Edita sozinho |
+| Dados (DBA) | Sonnet | Medium | Edita sozinho |
+| Front-end | Opus | Medium | Edita sozinho |
+| Design system | Sonnet | High | Edita sozinho |
+| Web designer (sites e LP) | Sonnet | High | Edita sozinho |
+| Tráfego (SEO e mídia paga) | Sonnet | Medium | Edita sozinho |
 | Engenharia de IA | Sonnet | High | Edita sozinho |
 | QA (testes) | Sonnet | Medium | Edita sozinho |
-| Revisor(a) de código | Sonnet | High | Autônomo |
-| Segurança (AppSec) | Opus | Xhigh | Autônomo |
+| Revisor(a) de código | Opus | High | Autônomo |
+| Segurança (AppSec) | Opus | High | Autônomo |
 | DevOps / SRE | Sonnet | High | Edita sozinho |
-| Documentação | Sonnet | Medium | Edita sozinho |
+| Documentação | Haiku | High | Edita sozinho |
 
 O Orquestrador(a) pode contratar subfuncionários. Ao dividir o trabalho, ele segue a ordem que você pedir; sem ela, só passa na frente o bug que perde dados, abre falha de segurança ou trava um fluxo essencial (bug cosmético e melhoria viram pendência para você decidir), e só liga uma tarefa a outra quando ela realmente precisa da outra pronta. Ele e os cargos que editam código (Dados (DBA), Design system, Web designer, Tráfego (SEO e mídia paga), Engenharia de IA, QA, DevOps / SRE e Documentação) já vêm com o roteiro **Planeja grande, executa pequeno** (ver **Pensador × executor** abaixo). Back-end e Front-end vêm com **Delega o barato** (ver abaixo). Produto (PO) e Arquiteto(a) decidem e planejam, sem roteiro. O Tráfego cuida de SEO (palavras-chave, auditoria técnica, conteúdo, Search Console) e de mídia paga (Google Ads, Meta Ads) com medição de conversão. A ficha manda não criar, ativar nem pausar campanha, não mudar orçamento, lance nem público e não publicar anúncio sem o seu ok com valor e período, mas isso é instrução escrita, não uma trava: nada no sistema impede o funcionário de agir se ele descumprir. Se ele usa um MCP de anúncios (Google Ads, Meta Ads), marque o acesso desse MCP como **Pede antes de escrever** (ou **Só leitura**): aí quem segura é o sistema (ver **MCPs** abaixo). O navegador nasce ligado e usa o seu Chrome com os seus logins, que chega ao Google Ads e ao Meta Ads sem passar pelo MCP e, nele, só a instrução da ficha segura. Se ele usa o navegador para anúncio, ponha também o **Acesso do navegador** em **Pede antes de escrever** (ou **Só leitura**, que bloqueia o navegador inteiro). Construir as páginas é do Web designer. Revisor(a) e Segurança entregam parecer, não corrigem. DevOps / SRE trabalha em servidores e já nasce com autonomia que permite escrever; a escrita só vale nas conexões com **Permitir comandos de escrita** marcado (ver **Servidores (SSH e FTP)** abaixo).
 
@@ -116,6 +116,8 @@ Salve com **Salvar ficha** (ou **Contratar**, ao criar). **Cancelar** fecha; no 
 | Edita sozinho | Edita arquivos sem perguntar; no Claude, pede antes de rodar comandos. No Codex, roda comandos sem perguntar, dentro da sandbox. |
 | Autônomo | O Claude Code decide o que é seguro rodar; o que julga arriscado (deploy em produção, apagar em massa) é recusado e ele pede a você. No Codex, não há classificador: roda na sandbox sem perguntar. |
 | Sem travas | Não pede nada. Os bloqueios de segredos (.ssh, .env) e os hooks continuam. Só para quem você confia, em projeto com git. |
+
+**Worktree criada pelo terminal só dentro de `.claude/worktrees/`.** O terminal do funcionário (Bash e PowerShell, Claude e Codex) recusa `git worktree add` e `git worktree move` cujo destino fique fora de `<pasta do projeto>/.claude/worktrees/` (por exemplo `git worktree add ..\MyCo-teste`, que deixaria uma cópia solta ao lado do projeto, fora do controle do Club). A recusa aparece no chat com o lugar certo (`git worktree add .claude/worktrees/<nome>`). As cópias que o Club cria sozinho (a do card e a da ficha) já nascem ali.
 
 ### Servidores (SSH e FTP)
 
