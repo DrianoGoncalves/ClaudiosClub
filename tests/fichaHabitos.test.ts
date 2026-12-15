@@ -58,7 +58,8 @@ const COMMIT_TESTE = 'faça um commit com o teste que falha antes do commit do f
 const SAIDAS = 'na entrega, mostre a saída falhando e depois a passando';
 const SEM_COMMIT = 'Sem commit liberado, mostre as duas saídas na entrega.';
 const RELATO = 'No relato, marque o que você afirma: "medido" (rodou e viu a saída), "inferido" (deduzido do código ou de uma saída parcial) ou "chute" (palpite, sem prova). Não apresente chute como medido.';
-const CONFERE = 'Ao criar card, escreva cada item do critério de pronto como algo que se confere: um comando com a saída esperada, o que se vê na tela ou um print. Intenção ("funcionar bem", "ficar claro") não serve';
+const CONFERE = 'Critério de pronto que se confere: cada item escreva como algo que se verifica (um comando com a saída esperada, o que se vê na tela ou um print), não como intenção ("funcionar bem", "ficar claro"). Quem recebe a tarefa confere pelo que o critério diz.';
+const EQUIPE = [{ id: 'ana-1', name: 'Ana', role: 'Back-end', mission: 'Servidor. Faz a API.', temporary: false }];
 
 describe('1. plano, bug e relato: na ficha de qualquer cargo, nos dois motores', () => {
   it.each(ENGINES)('%s: cada frase entra uma vez, a seção vem depois de Definição de pronto e antes da Entrega', (engine) => {
@@ -99,11 +100,24 @@ describe('1. plano, bug e relato: na ficha de qualquer cargo, nos dois motores',
   });
 });
 
-describe('2. quem cria card: critério de pronto checável, na ficha do orquestrador', () => {
-  it('o cargo orquestrador traz a regra uma vez, e a regra entra na ficha dele', () => {
+describe('2. quem cria card: critério checável na seção Sua equipe (ficha de todo gestor), nos dois motores', () => {
+  it.each(ENGINES)('%s: um gestor com equipe recebe a frase uma vez, dentro de Sua equipe', (engine) => {
+    const md = renderFicha(person(engine), ctx({ team: EQUIPE }));
+    expect(count(md, CONFERE)).toBe(1);
+    expect(md.indexOf('## Sua equipe')).toBeLessThan(md.indexOf(CONFERE));
+    expect(md.indexOf(CONFERE)).toBeLessThan(md.indexOf('Para passar uma tarefa'));
+  });
+
+  it.each(ENGINES)('%s: sem equipe a seção não aparece, e a frase também não', (engine) => {
+    const md = renderFicha(person(engine), ctx({ team: [] }));
+    expect(md).not.toContain('## Sua equipe');
+    expect(md).not.toContain(CONFERE);
+  });
+
+  it('o cargo orquestrador não repete a frase: ela sai uma vez, da seção da equipe', () => {
     const orquestrador = BUILTIN_ROLES.find((r) => r.id === 'orquestrador')!;
-    expect(count(orquestrador.rules.join('\n'), CONFERE)).toBe(1);
-    const md = renderFicha(person('claude', { rules: orquestrador.rules }), ctx());
+    expect(count(orquestrador.rules.join('\n'), 'Critério de pronto que se confere')).toBe(0);
+    const md = renderFicha(person('claude', { rules: orquestrador.rules }), ctx({ team: EQUIPE }));
     expect(count(md, CONFERE)).toBe(1);
   });
 });
