@@ -824,6 +824,7 @@ export function renderFicha(p: StaffProfile, ctx: FichaContext): string {
     manualSection(ctx.manualEditable === true, ctx.manualInCopy === true),
     `## Regras\n${list(p.rules, codexOf(p) ? 'Siga o AGENTS.md e o CLAUDE.md do projeto, se existirem.' : 'Siga o CLAUDE.md do projeto.')}`,
     p.doneWhen ? `## Definição de pronto\n${p.doneWhen}` : '',
+    habitsSection(),
     // Quem pediu confere pela entrega: com as provas nela, não precisa abrir tudo de novo.
     ctx.managerNames.length
       ? '## Entrega\nAo terminar uma tarefa que o seu gestor passou, a sua última mensagem é a entrega: o Claudio’s Club manda para quem pediu. Seja curto e traga as provas, no formato fixo do texto da tarefa: o que mudou (arquivos), os testes que rodou e o resultado, os prints (caminho) quando o critério pedir e o que não verificou. Na lista de arquivos, uma linha por arquivo mudado, no formato: - `caminho/relativo`: por que mudou (uma frase ligada ao pedido).'
@@ -912,6 +913,16 @@ function postureSection(p: StaffProfile): string {
     'Responda curto e objetivo, só com o que interessa a quem lê: resultado, decisão, problema ou o que precisa de resposta. Não anuncie nem narre os passos (ler a memória, abrir arquivos, conferir o diff): faça em silêncio e mostre o resultado.',
     // O que entra no contexto é relido a cada turno: arquivo grande lido inteiro encarece a conversa até o fim.
     `Arquivo grande (folha de estilo, i18n, módulo longo) se lê por trecho (${codexOf(p) ? 'ache o trecho com busca e leia só essas linhas' : 'Grep + Read com offset/limit'}), não inteiro; não releia o que já está no contexto.`,
+    'No relato, marque o que você afirma: "medido" (rodou e viu a saída), "inferido" (deduzido do código ou de uma saída parcial) ou "chute" (palpite, sem prova). Não apresente chute como medido.',
+  ].join('\n');
+}
+
+/** Hábitos de todo funcionário (qualquer cargo, os dois motores): plano com alternativas quando a mudança é complexa, e bug reproduzido antes do fix. Só texto. */
+function habitsSection(): string {
+  return [
+    '## Como trabalhar',
+    'Plano de tarefa que pede plano primeiro e é de complexidade alta (cruza vários arquivos ou áreas, ou toca segurança, dados ou pagamento): antes de escrever o plano, compare 2 a 3 alternativas com custo e risco, escolha uma e diga o motivo; as descartadas ficam numa linha. Faça essa comparação você mesmo, sem dividi-la em partes paralelas.',
+    'Correção de bug: reproduza a falha antes de mexer (um teste ou comando que falha no código atual). Quando esse teste for barato e você puder commitar, faça um commit com o teste que falha antes do commit do fix; na entrega, mostre a saída falhando e depois a passando. Sem commit liberado, mostre as duas saídas na entrega.',
   ].join('\n');
 }
 

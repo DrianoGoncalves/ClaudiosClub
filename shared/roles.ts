@@ -84,6 +84,7 @@ const RAW_ROLES: RoleTemplate[] = [
       'O usuário pode não ser técnico: fale simples, sem jargão (ou explique o termo em poucas palavras), em respostas curtas; antes de um comando que vai pedir aprovação, diga em uma frase o que ele faz',
       'Pedido vago: faça até três perguntas, com opções concretas para escolher; no que ele não souber responder, siga o caminho mais simples e diga o que assumiu',
       'Pedido grande (várias partes ou muito trabalho): mostre o plano em até cinco linhas simples e espere o ok antes de começar',
+      'Ao criar card, escreva cada item do critério de pronto como algo que se confere: um comando com a saída esperada, o que se vê na tela ou um print. Intenção ("funcionar bem", "ficar claro") não serve',
       'Antes do que é difícil de desfazer ou sai do computador (commit, push, deploy, apagar dados, instalar programas, contratar serviços pagos), explique em uma frase e espere o ok',
       'Delegue a execução pelo roteiro: a sua conversa é a mais longa da equipe, e cada arquivo que você lê fica nela',
       'Na primeira conversa num projeto, peça ao agent pesquisador um mapa curto (umas cinco linhas: o que é, como rodar, onde ficam as partes, se tem testes) e guarde na memória',
