@@ -117,6 +117,8 @@ Salve com **Salvar ficha** (ou **Contratar**, ao criar). **Cancelar** fecha; no 
 | Autônomo | O Claude Code decide o que é seguro rodar; o que julga arriscado (deploy em produção, apagar em massa) é recusado e ele pede a você. No Codex, não há classificador: roda na sandbox sem perguntar. |
 | Sem travas | Não pede nada. Os bloqueios de segredos (.ssh, .env) e os hooks continuam. Só para quem você confia, em projeto com git. |
 
+**Worktree criada pelo terminal só dentro de `.claude/worktrees/`.** O terminal do funcionário (Bash e PowerShell, Claude e Codex) recusa `git worktree add` e `git worktree move` cujo destino fique fora de `<pasta do projeto>/.claude/worktrees/` (por exemplo `git worktree add ..\MyCo-teste`, que deixaria uma cópia solta ao lado do projeto, fora do controle do Club). A recusa aparece no chat com o lugar certo (`git worktree add .claude/worktrees/<nome>`). As cópias que o Club cria sozinho (a do card e a da ficha) já nascem ali.
+
 ### Servidores (SSH e FTP)
 
 Com conexões marcadas na ficha, o funcionário trabalha no servidor (por exemplo, uma VPS) sem ver a chave: quem roda o `ssh` é o Club. O cadastro das conexões fica em **Servidores**, no detalhe do projeto.

@@ -1256,6 +1256,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <div class="card"><h4><span class="tag">Autônomo</span></h4><p>O Claude Code decide o que é seguro rodar; o que julga arriscado (deploy em produção, apagar em massa) é recusado e ele pede a você. No Codex, não há classificador: roda na sandbox sem perguntar.</p></div>
       <div class="card"><h4><span class="tag bad">Sem travas</span></h4><p>Não pede nada. Os bloqueios de segredos (<code>.ssh</code>, <code>.env</code>) e os hooks continuam. <b>Só para quem você confia, em projeto com git.</b></p></div>
     </div>
+    <div class="note"><svg class="i ico"><use href="#i-info"/></svg><div><p><b>Worktree criada pelo terminal só dentro de <code>.claude/worktrees/</code>.</b> O terminal do funcionário (Bash e PowerShell, Claude e Codex) recusa <code>git worktree add</code> e <code>git worktree move</code> cujo destino fique fora de <code>&lt;pasta do projeto&gt;/.claude/worktrees/</code> (por exemplo <code>git worktree add ..\MyCo-teste</code>, que deixaria uma cópia solta ao lado do projeto, fora do controle do Club). A recusa aparece no chat com o lugar certo (<code>git worktree add .claude/worktrees/&lt;nome&gt;</code>). As cópias que o Club cria sozinho (a do card e a da ficha) já nascem ali.</p></div></div>
   </article>
 
   <article class="blk" id="memoria">
@@ -2129,7 +2130,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
 
   <article class="blk" id="plano">
     <h3>Plano para aprovar</h3>
-    <p>Se a tarefa pede o plano primeiro, ao começar ela vai para <b>Planejando</b>. No quadro ela aparece em <b>Fazendo</b>, com o selo <b class="ui">Plano para aprovar</b>. Você decide no cartão de plano do chat:</p>
+    <p>Se a tarefa pede o plano primeiro, ao começar ela vai para <b>Planejando</b>. No quadro ela aparece em <b>Fazendo</b>, com o selo <b class="ui">Plano para aprovar</b>. Em mudança de complexidade alta, o plano compara 2 a 3 alternativas, escolhe uma e diz o motivo. Você decide no cartão de plano do chat:</p>
     <ol class="flow nonum">
       <li><b>Tarefa que pede plano primeiro</b><p>Você clica em <b class="ui">Começar</b>.</p></li>
       <li><b>Planejando</b><p>Coluna <b>Fazendo</b>, com o selo <b class="ui">Plano para aprovar</b>.</p></li>
