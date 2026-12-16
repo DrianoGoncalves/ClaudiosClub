@@ -108,7 +108,7 @@ export type StaffLink = { projectId: string; staffId: string; managerId: string 
  * `dy2`: barra de baixo, acima da entrada do funcionário.
  */
 export type EdgeDetour = { dx: number; dy1: number; dy2: number };
-export type BoardEdgeData = { kind: 'contains' | 'side' | 'borrow' | 'delegates'; active?: boolean; link?: StaffLink; detour?: EdgeDetour };
+export type BoardEdgeData = { kind: 'contains' | 'side' | 'borrow' | 'delegates'; active?: boolean; /** As bolinhas sobem (subordinado → gestor) em vez de descer. */ reverse?: boolean; link?: StaffLink; detour?: EdgeDetour };
 export type BoardEdge = Edge<BoardEdgeData, 'rough'>;
 
 export interface GraphOptions {
@@ -511,17 +511,33 @@ function delegateEdges(nodes: BoardNode[], shelved: Array<{ item: BoardNode; she
  * conversa está passando por elas. Se foi você que pediu no chat, só a borda do cartão anima.
  */
 function markActive(edges: BoardEdge[], nodes: BoardNode[]) {
-  const busy = new Set(
-    nodes
-      .filter((n) => {
-        const live = n.type === 'employee' ? n.data.session?.live : null;
-        return live?.alive && live.status === 'busy' && live.delegated;
-      })
-      .map((n) => n.id),
-  );
+  const byId = new Map(nodes.map((n) => [n.id, n]));
   for (const e of edges) {
-    if (e.data?.kind === 'contains' && busy.has(e.target)) e.data = { ...e.data, active: true };
+    if (e.data?.kind !== 'contains') continue;
+    const flow = conversationFlow(byId.get(e.source), byId.get(e.target));
+    if (flow) e.data = { ...e.data, active: true, ...(flow === 'up' ? { reverse: true } : {}) };
   }
+}
+
+/** O trabalho delegado em andamento no funcionário do nó (e quem o pediu, quando o servidor sabe). */
+function delegatedWork(n: BoardNode | undefined): { by?: string } | null {
+  const live = n?.type === 'employee' ? n.data.session?.live : null;
+  return live?.alive && live.status === 'busy' && live.delegated ? { by: live.delegatedBy } : null;
+}
+
+/**
+ * Sentido da conversa na linha gestor (`from`) → subordinado (`to`), ou null se não há conversa nela:
+ * 'down' = o gestor pediu ao subordinado; 'up' = o subordinado mandou ao gestor (o gestor está trabalhando nisso).
+ * Sem remetente conhecido (`delegatedBy` ausente) vale o antigo: o subordinado ocupado recebeu do gestor, descendo.
+ */
+export function conversationFlow(from: BoardNode | undefined, to: BoardNode | undefined): 'down' | 'up' | null {
+  const fromId = from?.type === 'employee' ? from.data.staff?.id : undefined;
+  const toId = to?.type === 'employee' ? to.data.staff?.id : undefined;
+  const down = delegatedWork(to);
+  if (down && (!down.by || down.by === fromId)) return 'down';
+  const up = delegatedWork(from);
+  if (up?.by && up.by === toId) return 'up';
+  return null;
 }
 
 /** Linhas de hierarquia entre dois funcionários com ficha: guardam o vínculo, para poder desfazê-lo. */

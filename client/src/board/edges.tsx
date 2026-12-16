@@ -71,7 +71,7 @@ function RoughEdge(props: EdgeProps<BoardEdge>) {
           <path key={i} d={p.d} style={{ stroke: p.stroke, strokeWidth: p.strokeWidth, fill: 'none', strokeDasharray: s.dash }} />
         ))}
       </g>
-      {data?.active && animations && <ConversationDots path={d} />}
+      {data?.active && animations && <ConversationDots path={d} reverse={data.reverse} />}
       {(s.label || (link && hover)) && (
         <EdgeLabelRenderer>
           {s.label && (
@@ -107,16 +107,18 @@ function RoughEdge(props: EdgeProps<BoardEdge>) {
  * É animação SVG nativa (animateMotion): o navegador move as bolinhas sem redesenhar o React,
  * e só existe nas linhas de quem está trabalhando. Com "animações" desligado no topo nem entra no DOM (quem chama).
  */
-function ConversationDots({ path }: { path: string }) {
+function ConversationDots({ path, reverse }: { path: string; reverse?: boolean }) {
+  // Subindo: a mesma linha percorrida do fim para o começo.
+  const flow = reverse ? { keyPoints: '1;0', keyTimes: '0;1', calcMode: 'linear' } : {};
   return (
     <g className="edge-dots" aria-hidden="true">
       {/* Só no sentido da mensagem: de quem manda (origem da linha) para quem recebe. Duas bolinhas
           defasadas no mesmo sentido dão a ideia de fluxo contínuo. */}
       <circle r={4.5} className="edge-dot edge-dot-down">
-        <animateMotion dur="1.8s" repeatCount="indefinite" path={path} />
+        <animateMotion dur="1.8s" repeatCount="indefinite" path={path} {...flow} />
       </circle>
       <circle r={3.5} className="edge-dot edge-dot-down">
-        <animateMotion dur="1.8s" begin="0.9s" repeatCount="indefinite" path={path} />
+        <animateMotion dur="1.8s" begin="0.9s" repeatCount="indefinite" path={path} {...flow} />
       </circle>
     </g>
   );
