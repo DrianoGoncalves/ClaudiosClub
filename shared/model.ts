@@ -451,7 +451,7 @@ export interface UsageStopHit {
   projectName?: string;
 }
 
-export type Playbook = 'plan-big-execute-small' | 'scout-then-build' | 'review-gate' | 'ponytail';
+export type Playbook = 'plan-big-execute-small' | 'scout-then-build' | 'review-gate' | 'ponytail' | 'shift-left-testing';
 
 /** Como o usuário avaliou a entrega de um subagent. */
 export type RunMark = 'used' | 'partial' | 'discarded';

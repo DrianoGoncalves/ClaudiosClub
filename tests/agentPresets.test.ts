@@ -63,7 +63,7 @@ describe('prontos de agent', () => {
     for (const [pb, agents] of Object.entries(PLAYBOOK_AGENTS)) {
       if (agents.includes('executor')) expect(agents, pb).toContain('executor-rapido');
     }
-    for (const pb of ['scout-then-build', 'review-gate'] as const) {
+    for (const pb of ['scout-then-build', 'review-gate', 'shift-left-testing'] as const) {
       const delega = PLAYBOOK_STEPS[pb].steps.find((s) => typeof s !== 'string' && /executor-rapido/.test(s.claude));
       expect(delega, pb).toBeTruthy();
       if (typeof delega === 'string' || !delega) continue;
