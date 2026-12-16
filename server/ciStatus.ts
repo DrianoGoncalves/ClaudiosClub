@@ -16,6 +16,16 @@ const TOKEN_TTL_MS = 10 * 60_000;
 /** Teto do que fica guardado (commits e PRs). */
 const CACHE_MAX = 500;
 const SHA = /^[0-9a-f]{40}$/;
+/** Se o repositório é privado não muda à toa: lido no máximo uma vez por dia. */
+const PRIVACY_TTL_MS = 24 * 60 * 60_000;
+/** Conclusões de checagem que dizem que o CI não rodou até o fim (não é falha de teste). */
+const NOT_RUN = new Set(['cancelled', 'timed_out', 'action_required', 'stale', 'startup_failure']);
+/**
+ * O texto do GitHub quando o job não começa por cobrança ("…recent account payments have failed or your spending limit needs to be increased…", "…account is locked due to a billing
+ * issue…"). Só vale na anotação do próprio GitHub (caminho `.github`): a mensagem de um teste que fala em "billing" não tira os repositórios da conta do CI.
+ */
+const BILLING = /spending limit needs to be increased|account payments have failed|account is locked due to a billing issue/i;
+const isBillingNote = (n: { path?: string; message: string }) => n.path === '.github' && BILLING.test(n.message);
 
 export interface CiDeps {
   client: GitHubCiClient;
@@ -36,6 +46,7 @@ export class CiService {
   private commits = new Map<string, Cached<CiStatus>>();
   private pulls = new Map<string, Cached<{ state: 'open' | 'closed'; merged: boolean; headSha: string; mergeSha: string | null }>>();
   private tokenCache: { value: string | null; at: number } | null = null;
+  private privacy = new Map<string, { value: boolean; at: number }>();
 
   constructor(private readonly deps: CiDeps) {}
 
@@ -79,9 +90,49 @@ export class CiService {
       const runs = await this.deps.client.checkRuns(repo.owner, repo.repo, sha, await this.token());
       const s = summarizeChecks(runs);
       const value: CiStatus = { state: s.state, sha, checks: s.checks, checkedAt: new Date(this.now()).toISOString() };
-      return this.remember(this.commits, key, value, s.state !== 'pending');
+      // Só o resultado (verde ou vermelho) fica guardado de vez. "Sem checagem" não: logo depois do push o GitHub ainda não criou as checagens, e guardar o `none` deixaria o commit sem CI
+      // para sempre (server/ciPush.ts cairia no teste local por engano).
+      return this.remember(this.commits, key, value, s.state === 'success' || s.state === 'failure');
     } catch (err) {
       return this.remember(this.commits, key, this.unavailable(sha, err), false);
+    }
+  }
+
+  /**
+   * Por que o CI de um commit ficou vermelho (ver server/ciPush.ts). `test`: falha de teste de verdade. `not-run`: o CI não rodou até o fim (cancelado, tempo esgotado, ação pedida, não
+   * iniciou). `billing`: o GitHub não rodou por cobrança (cota de minutos esgotada ou pagamento recusado), lido das anotações da checagem que falhou (só nela: nada a mais no verde).
+   * Sem poder ler as anotações, vale `test` (o vermelho segue como hoje). Nunca lança.
+   */
+  async diagnose(projectId: string, st: CiStatus): Promise<{ kind: 'test' | 'not-run' | 'billing'; reason: string }> {
+    const failed = st.checks.filter((c) => c.state === 'failure');
+    if (failed.length && failed.every((c) => c.conclusion && NOT_RUN.has(c.conclusion))) return { kind: 'not-run', reason: `o CI não rodou até o fim (${[...new Set(failed.map((c) => c.conclusion))].join(', ')})` };
+    const client = this.deps.client;
+    const repo = await this.deps.repoOf(projectId).catch(() => null);
+    if (!repo || !client.annotations) return { kind: 'test', reason: 'falha de teste' };
+    const token = await this.token();
+    for (const c of failed.filter((x) => typeof x.id === 'number').slice(0, 3)) {
+      // O adaptador recusa entrada inválida lançando na hora (antes da promessa): o `then` traz isso para o `catch`.
+      const notes = await Promise.resolve()
+        .then(() => client.annotations!(repo.owner, repo.repo, c.id!, token))
+        .catch(() => [] as Array<{ path?: string; message: string }>);
+      if (notes.some(isBillingNote)) return { kind: 'billing', reason: 'o GitHub não rodou o CI por cobrança (cota de minutos do GitHub Actions esgotada ou pagamento recusado na conta)' };
+    }
+    return { kind: 'test', reason: 'falha de teste' };
+  }
+
+  /** O repositório do projeto é privado (o CI consome a cota da conta)? Guardado 24 h. Não deu para saber: null. Nunca lança. */
+  async isPrivate(projectId: string): Promise<boolean | null> {
+    const repo = await this.deps.repoOf(projectId).catch(() => null);
+    if (!repo || !this.deps.client.repoPrivate) return null;
+    const key = `${repo.owner}/${repo.repo}`;
+    const hit = this.privacy.get(key);
+    if (hit && this.now() - hit.at < PRIVACY_TTL_MS) return hit.value;
+    try {
+      const value = await this.deps.client.repoPrivate(repo.owner, repo.repo, await this.token());
+      this.privacy.set(key, { value, at: this.now() });
+      return value;
+    } catch {
+      return null;
     }
   }
 

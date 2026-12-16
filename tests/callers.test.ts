@@ -413,7 +413,7 @@ describe('o servidor (server/index.ts) usa tudo isso', () => {
       'chat/get',
       'chat/send',
       'chat/wake',
-      'chat/wake',
+      'chat/wake/cancel',
       'chat/changes',
       'chat/mcp',
     ]);
