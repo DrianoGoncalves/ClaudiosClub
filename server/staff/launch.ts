@@ -30,6 +30,7 @@ import { PLAYBOOK_AGENTS } from '../../shared/agentPresets';
 import { buildSkillPlugin } from '../skillLibrary';
 import { listSkillDirs, skillPlanOf, type SkillSource } from '../skillAccess';
 import { hasGuide } from '../projectGuide';
+import { guideRoleOf, guidesFor, projectGuides } from '../docGuides';
 import { readConsultGuide } from './consultGuide';
 import { ensureMemory, fichaFile, historyDir, memoryFile, profileFile, staffDir, writeAtomic } from './store';
 import { readPersonMemory } from './personalMemory';
@@ -912,6 +913,8 @@ export async function writeFicha(
     skillPlan: await skillPlanOf(profile.skills, { globalSkills: ctx.globalSkills ?? [], projectSkills: ctx.projectSkills ?? [] }),
     // Lido a cada sessão (writeFicha roda em prepareRun): criar ou apagar o SPEC.md vale na próxima conversa.
     guide: await hasGuide(ctx.projectPath),
+    // Lido a cada sessão, como o SPEC: a config dos guias (ligado e caminho) e o cargo da ficha (ver server/docGuides.ts).
+    guides: await guidesFor(await projectGuides.settings(profile.projectId), ctx.projectPath, guideRoleOf(profile)),
     codex: ctx.codex,
     internetAccess: ctx.internetAccess,
     clubGuard: ctx.clubGuard,

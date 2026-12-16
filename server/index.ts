@@ -83,6 +83,7 @@ import { applyUpdate, checkUpdate, GitHubInstallBatchInput, GitHubInstallInput, 
 import { GitHubError, GitHubRateLimited, githubActions, githubCi } from './adapters/github/client';
 import { FileError, projectImageUrl, readAccountRules, readProjectImage, saveAccountRules, saveProjectImage } from './files';
 import { createGuide, GuideExistsError, guideStatus, readShowcase } from './projectGuide';
+import { GuidesPatchSchema, guidesStatus, projectGuides } from './docGuides';
 import { checkProjectHealth } from './health/scan';
 import { GuideActionError, runGuideAction } from './guideActions';
 import { deleteAttachment, listAttachments, MAX_ATTACHMENT_BYTES, readAttachment, saveAttachment } from './projectAttachments';
@@ -2625,6 +2626,23 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       if (!dir) return null;
       await createGuide(dir);
       return guideStatus(dir);
+    },
+  ],
+  // Os guias do projeto além do SPEC (ADR, Arquitetura, Design system; ver server/docGuides.ts): `{ guides }` com cada um (ligado, caminho, padrão, existe, cargos).
+  // Ler é livre; gravar `{ adr?, arquitetura?, design? }` com `{ on?, path? }` (path null = padrão). Só a tela: o funcionário não tem esta rota na lista de apiPolicy.ts.
+  ['GET', new RegExp(`^/api/projects/${ID}/guides$`), async ({ params: [id] }) => {
+    const dir = await projectPathOf(id!);
+    return dir ? { guides: await guidesStatus(await projectGuides.settings(id!), dir) } : null;
+  }],
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/guides$`),
+    async ({ params: [id], body }) => {
+      const dir = await projectPathOf(id!);
+      if (!dir) return null;
+      const parsed = GuidesPatchSchema.safeParse(body);
+      if (!parsed.success) throw new BadRequest(parsed.error.issues[0]?.message ?? 'config de guias inválida');
+      return { guides: await guidesStatus(await projectGuides.update(id!, parsed.data), dir) };
     },
   ],
   // Ações do guia (teste de compreensão, divergência, rascunho): abrem uma conversa nova do funcionário, com o texto da ação.
