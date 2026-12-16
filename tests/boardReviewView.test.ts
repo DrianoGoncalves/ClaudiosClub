@@ -149,7 +149,8 @@ describe('dono revisa', () => {
     const box = renderToStaticMarkup(createElement(ReviewWho, { plan: self, ...props }));
     expect(box).toContain('task-owner-box');
     expect(box).toContain('Ana é o responsável pela revisão e fez esta tarefa');
-    expect(box).toContain('mande o ajuste na conversa da tarefa');
+    // Reprovar virou o botão do X com o motivo (077edc9, t-53b094), no lugar de mandar o ajuste na conversa.
+    expect(box).toContain('Reprovar: botão do X ao lado dele, com o motivo');
 
     const off = reviewPlan({ staffId: 'ana', reviewerId: null, reviewRounds: 0, review: null }, null);
     expect(renderToStaticMarkup(createElement(OwnerBadge, { plan: off }))).toBe('');

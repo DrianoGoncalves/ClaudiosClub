@@ -69,8 +69,9 @@ describe('Claude: agents da ficha em worktree', () => {
   it('com roteiro: os do roteiro seguem criados e inline, e os da ficha somam; o preset só nasce para o roteiro', async () => {
     const e = await env({ project: ['pesquisador', 'escritor'] });
     const run = await prepareRun(profile({ playbook: 'review-gate', agents: ['pesquisador', 'escritor', 'fantasma'] }), e.launch, 'sess-roteiro', e.wt);
-    expect(await inlineOf(run.agentsFile)).toEqual(['escritor', 'executor', 'pesquisador', 'revisor']);
-    expect(await projectAgents(e)).toEqual(['escritor.md', 'executor.md', 'pesquisador.md', 'revisor.md']);
+    // O review-gate (Quality Review) também chama o executor-rapido (c352258, t-068cda).
+    expect(await inlineOf(run.agentsFile)).toEqual(['escritor', 'executor', 'executor-rapido', 'pesquisador', 'revisor']);
+    expect(await projectAgents(e)).toEqual(['escritor.md', 'executor-rapido.md', 'executor.md', 'pesquisador.md', 'revisor.md']);
   });
 
   it('um agent da ficha que é preset conhecido, mas não existe, não é criado sem roteiro', async () => {

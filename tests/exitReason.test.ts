@@ -436,11 +436,28 @@ describe('mescla do git com conflito (readMergeConflict, mergeConflictCheck)', (
   });
 
   it('git lento de verdade: o processo é morto no prazo e a resposta é null', async () => {
-    // Sem `git` de mentira: o prazo é o do próprio execFile. Um prazo de 1 ms mata qualquer git antes de responder.
+    // Sem `git` de mentira: o prazo é o do próprio execFile. No Windows, só criar o processo passa de 1 ms, e o prazo de 1 ms mata o git antes de responder.
+    // No Linux o git chega a responder em menos de 1 ms (corrida): a config global aponta para um FIFO sem quem escreva, e o git de verdade fica parado lendo
+    // a config até ser morto no prazo.
     const dir = await repoWithConflict();
-    const t0 = Date.now();
-    expect(await readMergeConflict(dir, undefined, undefined, 1)).toBeNull();
-    expect(Date.now() - t0).toBeLessThan(5_000);
+    const before = process.env.GIT_CONFIG_GLOBAL;
+    let timeoutMs = 1;
+    if (process.platform !== 'win32') {
+      const fifoDir = await fs.mkdtemp(path.join(os.tmpdir(), 'myco-merge-fifo-'));
+      dirs.push(fifoDir);
+      const fifo = path.join(fifoDir, 'gitconfig');
+      execFileSync('mkfifo', [fifo]);
+      process.env.GIT_CONFIG_GLOBAL = fifo;
+      timeoutMs = 300;
+    }
+    try {
+      const t0 = Date.now();
+      expect(await readMergeConflict(dir, undefined, undefined, timeoutMs)).toBeNull();
+      expect(Date.now() - t0).toBeLessThan(5_000);
+    } finally {
+      if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+      else process.env.GIT_CONFIG_GLOBAL = before;
+    }
   });
 
   it('mergeConflictCheck: frase com a mescla; null sem ela; sem resposta do git, vale a última', async () => {

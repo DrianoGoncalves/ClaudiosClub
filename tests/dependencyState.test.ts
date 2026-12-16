@@ -90,7 +90,8 @@ describe('Task.dependencies: o que segura o card bloqueado', () => {
     const p = await project('so-pendentes', [
       { id: 't-done', status: 'done' },
       { id: 't-joined', status: 'done', codeAt: worktree, merged } as Partial<Task> & { id: string },
-      { id: 't-unjoined', status: 'done', codeAt: worktree } as Partial<Task> & { id: string },
+      // Com o commit da entrega (há código por juntar): sem ele, a pronta não segura ninguém (cf105bf, t-eed87a).
+      { id: 't-unjoined', status: 'done', codeAt: worktree, checkpoint: { sha: 'def5678', at: AT } } as Partial<Task> & { id: string },
       { id: 't-x', blockedBy: ['t-done', 't-joined', 't-gone', 't-unjoined'] },
       { id: 't-y', blockedBy: ['t-done', 't-joined'] },
       { id: 't-z' },

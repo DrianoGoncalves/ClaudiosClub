@@ -18,7 +18,7 @@ const task = (over: Partial<Task> = {}): Task =>
 
 const STOPPED = { detail: 'desisti depois de 5 tentativas: o projeto principal tem 9 arquivos alterados sem commit', at: ago(10) };
 const blocker = (over: Partial<Task> = {}): Task =>
-  task({ id: 't-973be5', title: 'Mescla do plano', status: 'review', review: { verdict: 'approved' } as Task['review'], autoMerge: { verdict: { sessionId: 's', deliveryAt: null }, sha: 'abc', by: 'Dave', since: ago(30), stopped: STOPPED }, ...over });
+  task({ id: 't-973be5', title: 'Mescla do plano', status: 'review', review: { staffId: 'ana-1', verdict: 'approved' } as Task['review'], autoMerge: { verdict: { sessionId: 's', deliveryAt: null }, sha: 'abc', by: 'Dave', since: ago(30), stopped: STOPPED }, ...over });
 const wait = (kind: NonNullable<Task['inboxWait']>['kind'], over: Partial<NonNullable<Task['inboxWait']>> = {}): Task['inboxWait'] => ({ kind, by: 'owner', itemId: 'i1', since: ago(5), ...over });
 
 /** O painel de verdade (SSR), do `<aside>` em diante; `others` entram no quadro (a bloqueadora). */
@@ -105,9 +105,11 @@ describe('Selo "Esperando": bloqueadora aprovada', () => {
     expect(shownBlockers([blocker()]).map((o) => o.id)).toEqual(['t-973be5']);
   });
 
-  it('o cartão da dependente mostra o selo "Esperando" com a bloqueadora parada', () => {
+  // O selo "Esperando: …" virou a linha "Depende de …" (e67c0f3, t-e23fd5); sem `dependencies` do servidor, fica o título e a coluna.
+  it('o cartão da dependente mostra o selo da dependência com a bloqueadora parada', () => {
     const t = task({ id: 't-e00efa', blockedBy: ['t-973be5'] });
     const html = renderToStaticMarkup(createElement(TasksBoard, { projectId: 'p', projectName: 'Projeto', staff: [ANA], costs: null, onClose: noop, onOpenStaff: noop, onChanged: noop, initialTasks: [t, blocker()], onOpenInbox: noop }));
-    expect(html).toContain('Esperando: “Mescla do plano”');
+    expect(html).toContain('Depende de “Mescla do plano” (t-973be5): em Revisão');
+    expect(html).not.toContain('undefined');
   });
 });
