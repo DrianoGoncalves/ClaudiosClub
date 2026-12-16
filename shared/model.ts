@@ -652,6 +652,12 @@ export interface Routine {
  */
 export const TASK_STATUSES = ['waiting', 'todo', 'planning', 'doing', 'review', 'done', 'cancelled'] as const;
 
+/**
+ * Quantas vezes o dono pode continuar, pelo botão "Continuar" do aviso do teto de minutos do turno, o mesmo card (`Task.capContinues`; ver `TaskService.continueCapped`).
+ * Passou disso, a rota recusa (409) e só sobra "Ignorar" ou escrever na conversa.
+ */
+export const TURN_CONTINUE_MAX = 2;
+
 /** Temporário (contratado por outro funcionário) parado há mais que isso sai do quadro. */
 export const TEMP_IDLE_DAYS = 3;
 /** Por quantos dias "Continuar esperando" esconde da caixa o aviso de uma bloqueadora cancelada; passado o prazo, o item volta (ver `stuckDependencies`). */
@@ -1222,6 +1228,13 @@ export interface Task {
    * (`queuedForce`). Sai ao usar ou quando o card muda de coluna.
    */
   cutAck?: boolean;
+  /**
+   * Quantas vezes o dono continuou este card pelo botão "Continuar" do aviso do teto de minutos do turno (no máximo `TURN_CONTINUE_MAX`, ver `TaskService.continueCapped`). Nunca zera:
+   * é por card, não por parada. Só o servidor grava; nenhuma edição (tela ou API) aceita este campo.
+   */
+  capContinues?: number;
+  /** A continuação pelo botão está na fila de "a fazer": a vez do card manda a mensagem guiada (`CAP_CONTINUE_TEXT`) junto da retomada. Sai ao usar ou quando o card muda de coluna. Só o servidor grava. */
+  capGuide?: boolean;
   /** Motivo de estar em Aguardar (opcional, texto puro, até 200 caracteres). Limpo ao sair da coluna. */
   waitReason?: string | null;
   /** Mensagens suas nesta conversa esperando o funcionário terminar outra tarefa. */

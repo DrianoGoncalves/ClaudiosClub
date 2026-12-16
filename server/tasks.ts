@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { ACK_CANCELLED_DAYS, AUTO_REVIEW_ROUNDS, CHANGED_FILES_MAX, CHECKPOINTS_MAX, COMMIT_LIST_MAX, COMMIT_REDOS_MAX, FILE_OVERLAPS_MAX, TASK_STATUSES, awaitsMerge, isClosed, satisfiesDependency, type Autonomy, type BackgroundTask, type BoardCommitConfig, type BoardConfig, type BoardCardWorktreeConfig, type BoardWriterConfig, type CancelRequest,type ChatItem, type ChatSnapshot, type Engine, type EngineOverride, type FileOverlap, type FollowUp, type FollowUpCardResult, type FollowUpResult, type HeldMessage, type HumanAction, type PermissionWait, type ProjectPause, type StaffProfile, type Task,type TaskCode, type TaskCommit, type TaskCreateResult, type TaskCreateWarning, type TaskDelivery, type TaskEngineStop, type TaskCapAccepted, type TaskCapItem, type TaskCapWait, type TaskFallback, type TaskHandoff, type TaskPause, type TaskPlanWait, TaskRetry, type TaskQuestion, type TaskSession, type TaskStatus, type TaskSubtaskRef, type TaskSummary, type TestRun, type TurnCapHit, type UsageStopHit } from '../shared/model';
+import { ACK_CANCELLED_DAYS, AUTO_REVIEW_ROUNDS, CHANGED_FILES_MAX, CHECKPOINTS_MAX, COMMIT_LIST_MAX, COMMIT_REDOS_MAX, FILE_OVERLAPS_MAX, TASK_STATUSES, TURN_CONTINUE_MAX, awaitsMerge, isClosed, satisfiesDependency, type Autonomy, type BackgroundTask, type BoardCommitConfig, type BoardConfig, type BoardCardWorktreeConfig, type BoardWriterConfig, type CancelRequest,type ChatItem, type ChatSnapshot, type Engine, type EngineOverride, type FileOverlap, type FollowUp, type FollowUpCardResult, type FollowUpResult, type HeldMessage, type HumanAction, type PermissionWait, type ProjectPause, type StaffProfile, type Task,type TaskCode, type TaskCommit, type TaskCreateResult, type TaskCreateWarning, type TaskDelivery, type TaskEngineStop, type TaskCapAccepted, type TaskCapItem, type TaskCapWait, type TaskFallback, type TaskHandoff, type TaskPause, type TaskPlanWait, TaskRetry, type TaskQuestion, type TaskSession, type TaskStatus, type TaskSubtaskRef, type TaskSummary, type TestRun, type TurnCapHit, type UsageStopHit } from '../shared/model';
 import { kanbanProgress } from '../shared/kanbanProgress';
 import { commitMessage, commitPaths, commitTaskFiles, leftText, ownerWrote, summarize, type SharedHold, type SlotFound } from './autoCommit';
 import { autoLeft } from './commitAuto';
@@ -25,7 +25,7 @@ import { BRIEF_RULES, REVIEW_RUBRIC } from './deliveryRules';
 import { failureBlock } from './testFailures';
 import { failureWeight, generateProofs, proofBaseSha, proofsBlock, unavailableProofs } from './deliveryProofs';
 import { maskSecretQuery } from './chat/secrets';
-import { capReason, presumedStop } from './chat/turnCap';
+import { CAP_CONTINUE_TEXT, capReason, presumedStop } from './chat/turnCap';
 import { isAuthText } from './chat/turnRetry';
 import { PERMISSION_TIMEOUT_LIMIT } from './chat/projectPermissions';
 import { ChatClosingError } from './chat/manager';
@@ -2991,6 +2991,49 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     return (await this.fresh(projectId, taskId)) ?? out;
   }
 
+  /**
+   * O motivo de o botão "Continuar" não valer para o card (null = vale): só o card em Aguardar, com conversa, parado pelo teto de MINUTOS do turno (o aviso guardado da conversa, `turnCap`:
+   * o "Ignorar" só esconde o item da caixa, o aviso segue), e com continuações sobrando (`TURN_CONTINUE_MAX`). Teto de ferramentas, erro do motor, ação cortada e o resto não passam por aqui.
+   */
+  private continueRefusal(t: Task): string | null {
+    if (isClosed(t)) return 'a tarefa está encerrada';
+    if (t.status !== 'waiting' || !t.sessionId || !t.staffId) return 'a tarefa não está em Aguardar com uma conversa para continuar';
+    if (this.deps.turnCap?.(t.sessionId)?.kind !== 'minutes') return 'a tarefa não está parada pelo limite de minutos do turno: o botão Continuar só vale para esse aviso';
+    if ((t.capContinues ?? 0) >= TURN_CONTINUE_MAX) return `o limite de ${TURN_CONTINUE_MAX} continuações pelo botão já foi usado nesta tarefa: use Ignorar ou escreva na conversa`;
+    return null;
+  }
+
+  /**
+   * "Continuar" do aviso do teto de minutos do turno: retoma o card pelo caminho de sempre (leva a "a fazer" na fila do responsável e a vez dele retoma a MESMA conversa, ver `resumeTodo`;
+   * a mesma ciência do dono de arrastar o card, `cutAck`), com a mensagem guiada `CAP_CONTINUE_TEXT` junto. No máximo `TURN_CONTINUE_MAX` por card (`Task.capContinues`, gravado na mesma mudança que
+   * decide, então dois cliques seguidos não passam do teto). `fromBrowser` é o do pedido (navegador pareado), nunca do corpo: sem ele, 403 (TaskForbiddenError), antes de ler a tarefa. Tarefa que
+   * não existe: null (404). Fora do caso (ver `continueRefusal`): 409 (TaskConflictError) com o motivo. Vale para Claude e Codex (o aviso é do motor, a retomada é a mesma). Devolve a tarefa como ficou.
+   * A retomada em si segue as regras da fila (responsável ocupado, linha de consumo, dependência): o card espera em "a fazer" até a vez dele.
+   */
+  async continueCapped(projectId: string, taskId: string, fromBrowser: boolean): Promise<Task | null> {
+    if (!fromBrowser) throw new TaskForbiddenError('só você, pelo Claudio’s Club, continua a tarefa parada pelo limite de minutos do turno');
+    const startedAt = Date.now();
+    const task = await this.fresh(projectId, taskId);
+    if (!task) return null;
+    const why = this.continueRefusal(task);
+    if (why) throw new TaskConflictError(why);
+    let refused = null as string | null;
+    const out = await this.change(projectId, taskId, (t) => {
+      // Conferido de novo na vez da gravação: o card pode ter saído de Aguardar (ou o aviso, ter saído com uma mensagem, ou outro clique ter tomado a vaga) desde a leitura.
+      refused = this.continueRefusal(t);
+      if (refused) return t;
+      const n = (t.capContinues ?? 0) + 1;
+      // O aviso guardado e o orçamento de tentativas recomeçam no mesmo bloco síncrono que muda a coluna (como o `update` do dono): a varredura nunca lê o card em "a fazer" com o aviso velho.
+      this.deps.resetTurnState?.(t.sessionId!);
+      return moved({ ...t, capContinues: n, capGuide: true, cutAck: true, queuedAt: new Date().toISOString(), queuedForce: false, resourceWait: null, startRetry: undefined, unqueued: undefined }, 'todo', 'you', `você continuou depois do limite de minutos do turno (${n}/${TURN_CONTINUE_MAX}): ${CAP_CONTINUE_TEXT}`);
+    });
+    if (!out) return null;
+    if (refused) throw new TaskConflictError(refused);
+    // O card já está na fila: a resposta não espera mais que o prazo pela vez do responsável (o `kick` a espera, e ela pode estar presa).
+    if (task.staffId) await settleWithin(this.kick(projectId, task.staffId), this.lockDeadline() - (Date.now() - startedAt));
+    return (await this.fresh(projectId, taskId)) ?? out;
+  }
+
   /** O projeto da tarefa cuja conversa (trabalho, revisão, deploy) é `sessionId`; null se a conversa não é de tarefa. */
   async projectOfSession(sessionId: string): Promise<string | null> {
     return (await this.where(sessionId))?.projectId ?? null;
@@ -4141,7 +4184,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     // A vez dele é uma mensagem de retomada na conversa: o orçamento de tentativas e o aviso de parada guardados recomeçam antes de qualquer passo que possa falhar (abrir a conversa, o envio).
     this.deps.resetTurnState?.(sessionId);
     const lost = toPrimary ? null : await this.lostEngine(task, profile);
-    const resumeLine = 'A tarefa voltou para "A fazer" e chegou a sua vez: retome-a de onde parou (o que já foi feito vale).';
+    // Continuação pelo botão do teto de minutos (`continueCapped`): a mensagem guiada vai junto, em qualquer das conversas (a de sempre, a nova no principal, a que substitui a perdida).
+    const guide = task.capGuide ? ` ${CAP_CONTINUE_TEXT}` : '';
+    const resumeLine = `A tarefa voltou para "A fazer" e chegou a sua vez: retome-a de onde parou (o que já foi feito vale).${guide}`;
     // Conversa perdida (o motor não acha mais o histórico): a vez dele abre uma conversa nova com o contexto do card, em vez de retomar a que não existe (ver `replaceLost`).
     const back = toPrimary ? await this.moveToPrimary(projectId, task, profile, resumeLine) : lost ? await this.replaceLost(projectId, task, profile, resumeLine, lost) : null;
     if (back) sessionId = back.sessionId;
@@ -4152,7 +4197,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (stop) throw new UsageStopError(stop);
       const text = [
         `[Tarefa "${task.title}"]`,
-        'A tarefa voltou para "A fazer" e chegou a sua vez: retome-a nesta conversa, de onde parou (o que já foi feito vale).',
+        `A tarefa voltou para "A fazer" e chegou a sua vez: retome-a nesta conversa, de onde parou (o que já foi feito vale).${guide}`,
         ...(await this.requesterLines(projectId, task)),
         task.description,
         task.goal && `Meta: ${task.goal}`,
@@ -4170,7 +4215,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (t.status !== 'todo' || t.sessionId !== sessionId) return t;
       const next: TaskStatus = profile.autonomy === 'plan' && !t.plan ? 'planning' : 'doing';
       const how = back ? (lost ? `retomada na fila, em conversa nova (a anterior se perdeu), com ${profile.name}` : `retomada na fila, em conversa nova no motor principal, com ${profile.name}`) : `retomada na fila, na conversa que ela já tinha, com ${profile.name}`;
-      return moved({ ...t, queuedAt: null, queuedForce: false, resourceWait: null, startRetry: undefined, unqueued: undefined, cutAck: undefined, runId }, next, 'auto', task.cutAck ? `${how}; você tinha confirmado a retomada, sem a checagem de ação cortada` : how);
+      const said = task.capGuide ? `${how}; continuação pedida por você (${task.capContinues ?? 1}/${TURN_CONTINUE_MAX}) depois do teto de minutos, com a mensagem guiada` : how;
+      return moved({ ...t, queuedAt: null, queuedForce: false, resourceWait: null, startRetry: undefined, unqueued: undefined, cutAck: undefined, capGuide: undefined, runId }, next, 'auto', task.cutAck ? `${said}; você tinha confirmado a retomada, sem a checagem de ação cortada` : said);
     });
   }
 
@@ -11187,7 +11233,7 @@ function moved(t: Task, status: TaskStatus, by: 'you' | 'auto', note?: string): 
   // A espera pelas provas (proofWait) também era da entrega que estava em revisão.
   const leavesReview = t.status === 'review' && (t.reviewRetry || t.ownerGate || t.autoMerge || t.capWait || t.proofWait) ? { reviewRetry: undefined, ownerGate: undefined, autoMerge: undefined, capWait: undefined, proofWait: undefined } : {};
   // A ciência do corte era para a retomada na fila (em "a fazer"): em outra coluna já não vale.
-  const leavesTodo = status !== 'todo' && t.cutAck ? { cutAck: undefined } : {};
+  const leavesTodo = status !== 'todo' && (t.cutAck || t.capGuide) ? { cutAck: undefined, capGuide: undefined } : {};
   // A espera das subtarefas e a do segundo plano eram do "fazendo", e o "voltou de revisão por mensagem" (`reopened`) também: em outra coluna (entrega, Aguardar, cancelada) já não valem.
   const leavesDoing = status !== 'doing' && (t.awaitingSubtasks || t.noCode || t.backgroundWait || t.reopened || t.contest) ? { awaitingSubtasks: undefined, noCode: undefined, backgroundWait: undefined, reopened: undefined, contest: undefined } : {};
   // O plano pendente era do "planejando": em outra coluna (decisão, entrega, Aguardar, cancelada) já não vale.
