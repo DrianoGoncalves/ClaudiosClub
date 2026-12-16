@@ -49,7 +49,7 @@ import { planPending, planSessions } from './planPending';
 import { PermissionGo, PermissionWaitBadge, PermissionWaitBlock, permissionTarget, permissionText, type PermissionText } from './PermissionWait';
 import { FollowUpBadge, FollowUpBlock } from './TaskFollowUps';
 import { followUpsOf } from './followUp';
-import { chatFollowUpIds, conversationItemFor, verdictShown } from './followUpNotice';
+import { cardVerdict, chatFollowUpIds, conversationItemFor } from './followUpNotice';
 import { giveBackBody, giveBackHeldNote, noCodeOf } from './noCode';
 import { NoCodeBadge, NoCodeBlock } from './TaskNoCode';
 import { TaskPlanBlock } from './TaskPlanBlock';
@@ -829,12 +829,13 @@ function StatusBadge({ task, hasDeploy, planWaiting }: { task: Task; hasDeploy: 
  * pendentes ocupa o lugar dele (ver `verdictShown`); decididos todos, volta.
  */
 function VerdictBadge({ task, nameOf }: { task: Task; nameOf: (id: string | null) => string | null }) {
-  const verdict = task.review?.verdict;
-  if (!verdict || !verdictShown(task)) return null;
+  const shown = cardVerdict(task);
+  if (!shown) return null;
+  const { verdict, byOwner } = shown;
   const name = nameOf(task.review!.staffId) ?? task.review!.staffId;
   return (
     <span className={`task-badge small ${cardTone(verdict === 'approved' ? 'approved' : 'rejected')}`}>
-      {t(verdict === 'approved' ? 'tasks.verdictApproved' : 'tasks.verdictRejected', { name })}
+      {byOwner ? t('tasks.verdictApprovedByOwner') : t(verdict === 'approved' ? 'tasks.verdictApproved' : 'tasks.verdictRejected', { name })}
     </span>
   );
 }

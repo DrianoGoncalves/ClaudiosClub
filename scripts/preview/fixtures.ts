@@ -101,8 +101,21 @@ const demoFollowUps = [
   },
 ];
 
+/** t-demo08: o revisor reprovou e o dono usou "Aprovar entrega" depois: o selo e o resumo da seção de código dizem "Aprovada por você". */
+const ownerApproved = {
+  ...task('t-demo08', P1, 'Exportar relatório', 'done', 'ana-0002'),
+  sessionId: 's-ana',
+  review: { staffId: 'bruno-0003', sessionId: 's-bruno', at: ago(300), doneAt: ago(280), verdict: 'rejected', superseded: true },
+  history: [
+    { at: ago(600), status: 'doing', by: 'you' },
+    { at: ago(280), status: 'review', by: 'auto', note: 'reprovada por Bruno' },
+    { at: ago(30), status: 'done', by: 'you' },
+  ],
+} as unknown as Task;
+
 export const tasks: Record<string, Task[]> = {
   [P1]: [
+    ownerApproved,
     task('t-demo01', P1, 'Tela de checkout no celular', 'doing', 'ana-0002'),
     task('t-demo02', P1, 'API de pedidos', 'todo', 'bruno-0003'),
     task('t-demo03', P1, 'Revisar carrinho', 'review', 'ana-0002'),
