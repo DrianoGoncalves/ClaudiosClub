@@ -12,7 +12,8 @@ import { allocateCardPort, cardWorktreeAvailable, cardWorktreeFor, ensureCardWor
 import type { Worktree } from './staff/worktree';
 import { pathKey, readOwnerWrites } from './ownerEdits';
 import { changedSince, readSnapshots, takeSnapshot, updateSnapshots } from './slotSnapshot';
-import { codePath, type CodeEdit } from './chat/codeEdits';
+import { codeFile, type CodeEdit } from './chat/codeEdits';
+import { allExternal, classifyExternal, deliveryPrUrl, hasOwnCode, nestedRoots, noMergeReason } from './externalCode';
 import { findSecret } from './chat/secrets';
 import type { SecondOpinionInput } from './adapters/codex';
 import { buildHandoff, collectGit, oldConversationExtract } from './fallbackHandoff';
@@ -4273,7 +4274,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const { dir, task, profile } = await this.context(projectId, taskId);
     const place = await locateTaskCode(dir, task, !!profile?.worktree);
     if (!place) throw new TaskError('o projeto não é um repositório git');
-    return readCode(dir, place, deliveredAt(task));
+    const code = await readCode(dir, place, deliveredAt(task));
+    const nothing = noMergeReason(task);
+    return nothing ? { ...code, canMerge: false, whyNot: nothing } : code;
   }
 
   /** Roda os testes onde está o código da tarefa e guarda o resultado no cartão. */
@@ -4300,6 +4303,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
 
   /** A worktree do card não tem nada para juntar: nenhum commit além da base e nenhum arquivo mexido (card de análise, de pesquisa). Sem poder ler, devolve falso (não se dispensa a junção sem ter olhado). */
   private async cardEmpty(dir: string, task: Task, place: CodePlace): Promise<boolean> {
+    // Nada a mesclar por outro motivo que não o git (hoje: a entrega externa, ver `noMergeReason`): sem ler o código, e vale também na worktree do funcionário (não só na do card).
+    if (noMergeReason(task)) return true;
     if (!task.codeAt?.card) return false;
     const code = await readCode(dir, place, deliveredAt(task)).catch(() => null);
     return !!code && !code.files.length && !code.commits.length && !code.uncommitted;
@@ -4432,6 +4437,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const { dir, task, profile } = await this.context(projectId, taskId);
     // Cancelada não é entrega: mesclar a levaria para "pronto" e liberaria quem depende dela.
     if (task.status === 'cancelled') throw new TaskConflictError('a tarefa foi cancelada: não dá para mesclar');
+    // Nada a mesclar neste projeto (entrega externa): o branch do card não tem o código; o "pronto" é pelo botão de concluir (ver `cardEmpty`).
+    const nothing = noMergeReason(task);
+    if (nothing) throw new TaskConflictError(nothing);
     // Versão aberta (ver server/release.ts): só as tarefas dela mesclam, para o commit da versão levar só o escopo.
     const scope = await this.deps.releaseScope?.(projectId).catch(() => null);
     if (scope && !scope.ids.has(taskId)) throw new TaskConflictError(`a versão ${scope.version} está aberta e esta tarefa não está nela: a mescla espera a versão ser preparada (ou inclua a tarefa na versão)`);
@@ -4572,6 +4580,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       fresh.length && `Arquivos novos, sem rastreio (o diff não os mostra, leia o arquivo): ${fresh.join(', ')}`,
       quiet.length && `Sem diferença contra o HEAD (já commitados ou desfeitos): ${quiet.join(', ')}. O que entrou, veja com \`git log -p -n 3 -- <arquivo>\`.`,
       scoped && odd > 0 && 'Arquivos com nome fora do comum ficaram fora da lista: veja o resto com `git status`.',
+      task.external && externalNote(task),
       // Entrega que o Club não conseguiu provar vazia (ver `holdNoCode`): vai para revisão, mas com a marca. Vale para Claude e Codex (nenhum vê a edição por shell).
       !task.changedFiles?.length && profile?.autonomy !== 'plan' && NO_EDIT_MARK,
       !scoped && code && 'Esta tarefa não tem lista de arquivos (edição só por shell não é detectada): o diff é o do projeto inteiro e pode trazer mudanças de outras tarefas. Avalie só o que for da tarefa.',
@@ -5861,17 +5870,20 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const dir = await this.deps.projectPath(ev.projectId);
     if (!dir) return;
     // Primeiro o que é barato: memória, ficha e o que está fora do projeto saem aqui, sem tocar no quadro.
-    const files = [...new Set(ev.files.map((f) => codePath(f, ev.cwd, dir)).filter((f): f is string => !!f))];
+    const placed = ev.files.map((f) => codeFile(f, ev.cwd, dir)).filter((f): f is { root: string; rel: string } => !!f);
+    const files = [...new Set(placed.map((f) => f.rel))];
     if (!files.length) return;
     this.noteScreenEdit(ev.sessionId, files, at);
+    // Os que são de outro repositório (repo aninhado ou caminho ignorado): ficam em `changedFiles`, marcados em `externalFiles` (ver `server/externalCode.ts`). Cache por raiz: a edição repetida não toca o disco nem o git. Falha vale "nenhum".
+    const external = [...new Set(await classifyExternal(placed).catch(() => [] as string[]))];
     const where = await this.whereOwned(ev.sessionId);
     // O trabalho de uma tarefa comum: a edição entra na lista dela, que é a prova de "nada editado ainda" da dúvida escalada (ver `releasesStaff`).
-    if (where?.role === 'work' && !where.auto) return this.noteTaskEdit(where.projectId, where.taskId, ev.sessionId, dir, files);
+    if (where?.role === 'work' && !where.auto) return this.noteTaskEdit(where.projectId, where.taskId, ev.sessionId, dir, files, external);
     // A conversa já é de uma tarefa (revisão, deploy ou dúvida), ou a troca de motor a deixou para trás: o card é o dela.
     if (where ? !(where.role === 'work' && where.auto) : await this.isTaskConversation(ev.sessionId)) return;
     const board = await readActiveTasks(dir);
     const open = board.find(openAutoCard(ev.sessionId));
-    if (open && files.every((f) => open.changedFiles?.includes(f))) return this.noteOverlaps(ev.projectId, board, open, files);
+    if (open && files.every((f) => open.changedFiles?.includes(f)) && external.every((f) => open.externalFiles?.includes(f))) return this.noteOverlaps(ev.projectId, board, open, files);
     const profile = await this.deps.readProfile(ev.projectId, ev.staffId);
     if (!profile) return;
     // O que só o card novo precisa (o aberto já tem): fora da gravação, que é uma por vez por projeto.
@@ -5897,6 +5909,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       updatedAt: now,
       autoCreated: true,
       changedFiles: files.slice(0, CHANGED_FILES_MAX),
+      ...(external.length && { externalFiles: external.slice(0, CHANGED_FILES_MAX) }),
       history: [{ at: now, status: 'doing', by: 'auto', note: `card automático: ${profile.name} alterou código do projeto` }],
     };
     const seen: { created?: Task; card?: Task } = {};
@@ -5911,8 +5924,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       }
       seen.card = cur;
       const merged = [...new Set([...(cur.changedFiles ?? []), ...files])].slice(0, CHANGED_FILES_MAX);
-      if (merged.length === (cur.changedFiles?.length ?? 0)) return tasks;
-      return tasks.map((t) => (t.id === cur.id ? { ...t, changedFiles: merged, updatedAt: now } : t));
+      const marked = withExternalFiles(cur, external);
+      if (merged.length === (cur.changedFiles?.length ?? 0) && marked === cur) return tasks;
+      return tasks.map((t) => (t.id === cur.id ? { ...marked, changedFiles: merged, updatedAt: now } : t));
     });
     if (ok && seen.created) this.bySession.set(ev.sessionId, { projectId: ev.projectId, taskId: seen.created.id, role: 'work', auto: true });
     // O quadro de DEPOIS da própria gravação: de duas edições juntas, a que grava por último vê o arquivo da outra (ver `noteOverlaps`).
@@ -5942,7 +5956,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   }
 
   /** Junta `files` à lista da tarefa comum cuja conversa de trabalho é `sessionId` (só enquanto a tarefa está aberta e a conversa é a atual dela). Sem novidade, não grava. */
-  private async noteTaskEdit(projectId: string, taskId: string, sessionId: string, dir: string, files: string[]): Promise<void> {
+  private async noteTaskEdit(projectId: string, taskId: string, sessionId: string, dir: string, files: string[], external: string[]): Promise<void> {
     const board = await readActiveTasks(dir);
     const current = board.find((t) => t.id === taskId);
     if (!current || current.sessionId !== sessionId || isClosed(current)) return;
@@ -5955,12 +5969,13 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         const last = reworking(t);
         return last && t.status === 'doing' && t.sessionId === sessionId ? { ...t, rejections: [...t.rejections!.slice(0, -1), { ...last, editedAt: new Date().toISOString() }] } : t;
       });
-    if (files.every((f) => current.changedFiles?.includes(f))) return this.noteOverlaps(projectId, board, current, files);
+    if (files.every((f) => current.changedFiles?.includes(f)) && external.every((f) => current.externalFiles?.includes(f))) return this.noteOverlaps(projectId, board, current, files);
     await this.mutate(projectId, (tasks) =>
       tasks.map((t) => {
         if (t.id !== taskId || t.sessionId !== sessionId || isClosed(t)) return t;
         const merged = [...new Set([...(t.changedFiles ?? []), ...files])].slice(0, CHANGED_FILES_MAX);
-        return merged.length === (t.changedFiles?.length ?? 0) ? t : { ...t, changedFiles: merged };
+        const marked = withExternalFiles(t, external);
+        return merged.length === (t.changedFiles?.length ?? 0) ? marked : { ...marked, changedFiles: merged };
       }),
     );
     // O quadro de DEPOIS da própria gravação: de duas edições juntas, a que grava por último vê o arquivo da outra (ver `noteOverlaps`).
@@ -6845,6 +6860,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const task = all.find((t) => t.id === taskId);
     const am = task?.autoMerge;
     if (!task || !am || am.stopped || task.status !== 'review') return;
+    // Sem o que mesclar (entrega externa, ver `noMergeReason`): a marca sai e o principal nem é consultado. A regra de testes verdes da mescla não muda para os outros cards.
+    const nothing = noMergeReason(task);
+    if (nothing) return async () => void (await this.change(projectId, taskId, (t) => (t.autoMerge ? noted({ ...t, autoMerge: undefined }, `mescla automática descartada: ${nothing}`) : t)));
     if (await this.checkTaskBudget(projectId, taskId, am.retry ? 'retries' : undefined)) return;
     // A aprovação vale para ESTA entrega: entrega nova (ou outra revisão) não é a que o revisor aprovou, e a marca sai sem mesclar nada.
     if (!verdictHolds(task, am) || am.sha !== deliveredAt(task)) {
@@ -8996,7 +9014,10 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const lastEdit = this.lastEditOf(task) ?? task.delivery?.lastEdit;
     const delivery: TaskDelivery = { at: new Date().toISOString(), summary: fitDeliverySummary(full), ...(notes && { notes }), ...(lastEdit && { lastEdit }) };
     // A mesma escrita guarda a resposta do executor à última reprovação (a entrega é a resposta dele ao ajuste): `withReply` lê a entrega de ANTES.
-    return (await this.change(projectId, task.id, (t) => ({ ...withReply(t, full, delivery.at), delivery }))) ?? task;
+    // A PR que a entrega cita (a única, ver `deliveryPrUrl`) vira o link do card, sem trocar o que já está lá (o do dono, ou o de uma entrega anterior). Só em card com arquivo de outro repositório: num card normal
+    // a PR citada pode ser de outro trabalho, e o selo de CI dela apareceria no card.
+    const pr = deliveryPrUrl(full);
+    return (await this.change(projectId, task.id, (t) => ({ ...withReply(t, full, delivery.at), delivery, ...(pr && !t.pr && (t.externalFiles?.length || t.external) && { pr }) }))) ?? task;
   }
 
   /**
@@ -9144,15 +9165,20 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (!dir || !task.staffId) return null;
     try {
       const profile = await this.deps.readProfile(projectId, task.staffId);
+      // Entrega externa: o tsc e os testes deste repositório não dizem nada sobre o código de outro. Indisponível ESTRUTURAL (sem `transient`): vai dita no pedido de revisão e nunca segura a aprovação (`proofHold`).
+      if (task.external?.only) return { proofs: unavailableProofs(`entrega externa: o código está em outro repositório; o tsc e os testes deste projeto não o cobrem (confira pela PR de lá)`), tests: null };
       const place = await locateTaskCode(dir, task, !!profile?.worktree).catch(() => null);
       const cwd = place?.path ?? dir;
       const base = this.deps.runTests ?? runTests;
-      const run = (c: string, cmd: string, timeoutMs: number, queueAs: string, wait?: HeavyWaitFn, o?: HeavyRunOpts) => base(c, cmd, timeoutMs, queueAs, wait, undefined, undefined, o);
+      // Só os arquivos deste repositório: os externos não existem aqui (o tsc e o `related` olhariam caminho que não é deste projeto).
+      const external = new Set((task.externalFiles ?? []).map(pathKey));
+      const own = (task.changedFiles ?? []).filter((f) => !external.has(pathKey(f)));
+      const run =(c: string, cmd: string, timeoutMs: number, queueAs: string, wait?: HeavyWaitFn, o?: HeavyRunOpts) => base(c, cmd, timeoutMs, queueAs, wait, undefined, undefined, o);
       const scope = scopeConfigOf(await this.flowOf(projectId));
       const treeBefore = place?.where === 'worktree' ? await cleanTree(cwd).catch(() => null) : null;
       // A repetição (com `prior`) mantém a vez de quando a prova chegou e espera a vez sem teto (em segundo plano); a primeira, numa chamada que não pode ficar presa, tem teto.
       const { proofs, testRun } = await generateProofs(
-        { projectDir: dir, cwd, changed: task.changedFiles ?? [], baseSha: await proofBaseSha(dir, place, task.codeAt?.base), onWait, ci: await this.deps.githubCi?.(projectId), scope, arrivedAt: prior ? Date.parse(prior.since) : undefined, waitMaxMs: prior ? undefined : PROOF_INLINE_WAIT_MS },
+        { projectDir: dir, cwd, changed: own, baseSha: await proofBaseSha(dir, place, task.codeAt?.base), onWait, ci: await this.deps.githubCi?.(projectId), scope, arrivedAt: prior ? Date.parse(prior.since) : undefined, waitMaxMs: prior ? undefined : PROOF_INLINE_WAIT_MS },
         { run },
       );
       // A árvore testada (só com a worktree limpa, a do commit da entrega) antes e depois: mudou no meio, a rodada não vale para a mescla reaproveitar (ver testLedger.ts).
@@ -9167,6 +9193,28 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   }
 
   /**
+   * A entrega de um card com arquivo de outro repositório (`externalFiles`): grava `Task.external` (`only`: nenhum código do próprio repo, ver `hasOwnCode`) e diz as raízes dos repos aninhados que o checkpoint
+   * deixa de fora. Só os arquivos externos da lista contam; o git é lido uma vez (só quando TODOS os editados são externos). Sem poder ler o código, não é "só externo": o fluxo normal segue (fail closed:
+   * commitar a mais é recuperável, deixar código de fora não). Nunca lança.
+   */
+  private async externalDelivery(projectId: string, dir: string, task: Task, place: CodePlace): Promise<{ only: boolean; roots: string[] }> {
+    const roots = await nestedRoots(place.path, task.externalFiles ?? []).catch(() => [] as string[]);
+    let only = false;
+    if (allExternal(task)) {
+      const code = await readCode(dir, place, null, undefined, { dirty: false }).catch(() => null);
+      only = !!code && !hasOwnCode(code, roots);
+    }
+    const at = new Date().toISOString();
+    await this.change(projectId, task.id, (t) =>
+      noted(
+        { ...t, external: { only, at } },
+        only ? 'entrega externa: o código está em outro repositório; sem commit no branch do card nem mescla' : 'entrega com parte externa (outro repositório): só a parte deste repositório entra no commit',
+      ),
+    ).catch(() => {});
+    return { only, roots };
+  }
+
+  /**
    * Foi para revisão numa worktree: commita a entrega com o título da tarefa e guarda o commit. A
    * próxima tarefa dele começa na mesma worktree; a mescla desta vai só até aqui.
    */
@@ -9175,7 +9223,10 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const profile = dir && task.staffId ? await this.deps.readProfile(projectId, task.staffId) : null;
     if (!dir || (!profile?.worktree && task.codeAt?.where !== 'worktree')) return;
     const place = await locateTaskCode(dir, task, true).catch(() => null);
-    const outcome = place ? await checkpointOutcome(place, task.title).catch(() => ({ sha: null } as { sha: string | null; failed?: string })) : { sha: null as string | null };
+    // Código em outro repositório (repo aninhado ou caminho ignorado, ver `server/externalCode.ts`): a parte externa nunca entra no commit do branch do card e, sem código do próprio repo, não há commit nenhum.
+    const external = place && task.externalFiles?.length ? await this.externalDelivery(projectId, dir, task, place) : null;
+    if (external?.only) return;
+    const outcome = place ? await checkpointOutcome(place, task.title, external?.roots.length ? { exclude: external.roots } : undefined).catch(() => ({ sha: null } as { sha: string | null; failed?: string })) : { sha: null as string | null };
     const sha = outcome.sha;
     // O git recusou o commit (hook, `index.lock`…): sem checkpoint, e o pedido de revisão cita o snapshot do que está na worktree (`snapshotDelivery`), não o HEAD de outra entrega.
     if (!sha && outcome.failed) await this.change(projectId, task.id, (t) => noted(t, `entrega sem commit: o git recusou o commit (${oneLine(outcome.failed!, 200)}); o revisor recebe um snapshot do que está na worktree`));
@@ -10472,6 +10523,22 @@ const overlapKey = (o: Pick<FileOverlap, 'taskId' | 'file'>): string => `${o.tas
 
 /** Os arquivos em comum com outra tarefa que ainda não chegaram à conversa desta (`toldAt` ausente). */
 const pendingOverlaps = (t: Task | undefined): FileOverlap[] => (t?.fileOverlaps ?? []).filter((o) => !o.toldAt);
+
+/** O aviso da entrega externa para o pedido de revisão: onde está o código e o que NÃO há neste branch. Só chamado com `task.external`. */
+function externalNote(task: Task): string {
+  const files = (task.externalFiles ?? []).filter((f) => SAFE_NAME.test(f));
+  const list = `${files.slice(0, 8).map((f) => `\`${f}\``).join(', ')}${files.length > 8 ? ` e mais ${files.length - 8}` : ''}`;
+  const pr = task.pr ? ` A PR: ${untrustedLine(task.pr, 200)}.` : ' O card ainda não tem o link da PR.';
+  return task.external!.only
+    ? `ENTREGA EXTERNA: o código está em outro repositório (arquivos: ${list || 'veja a conversa'}); este branch não tem commit nem diff dele, e o tsc/testes deste projeto não o cobrem. Revise pela PR de lá, não pelo diff acima.${pr}`
+    : `ENTREGA COM PARTE EXTERNA: os arquivos ${list || 'listados na conversa'} são de outro repositório (fora do commit e da mescla deste branch); revise essa parte pela PR de lá.${pr}`;
+}
+
+/** `t` com `files` somados a `externalFiles` (os de outro repositório, ver `classifyExternal`). O próprio `t` quando não há nada novo: quem chama compara por identidade. */
+function withExternalFiles(t: Task, files: readonly string[]): Task {
+  const merged = [...new Set([...(t.externalFiles ?? []), ...files])].slice(0, CHANGED_FILES_MAX);
+  return merged.length === (t.externalFiles?.length ?? 0) ? t : { ...t, externalFiles: merged };
+}
 
 /**
  * Os pares novos de `files` (os que `me` acabou de registrar): cada arquivo que outra tarefa ABERTA, de outra pessoa, também tem em `changedFiles` e que o par ainda não registrou

@@ -73,8 +73,13 @@ export async function headSha(dir: string): Promise<string | null> {
  * Fecha a entrega numa worktree: commita o que estiver pendente (com o título da tarefa) e devolve o
  * commit. Fora de worktree, null: no projeto principal o Claudio’s Club não commita por você.
  */
-export async function checkpoint(place: CodePlace, title: string): Promise<string | null> {
-  return (await checkpointOutcome(place, title)).sha;
+export async function checkpoint(place: CodePlace, title: string, opts: CheckpointOpts = {}): Promise<string | null> {
+  return (await checkpointOutcome(place, title, opts)).sha;
+}
+
+/** `exclude`: raízes (relativas à worktree) de repos git aninhados, de outro repositório (ver `server/externalCode.ts`): sem elas o `add -A` gravaria um gitlink no branch do card. */
+export interface CheckpointOpts {
+  exclude?: readonly string[];
 }
 
 /** O resultado do checkpoint: o commit, ou `sha` null e, se o git recusou o `add` ou o `commit`, o motivo em `failed` (conflito aberto e fora de worktree não são falha: `failed` ausente). */
@@ -87,20 +92,21 @@ export interface CheckpointOutcome {
  * `checkpoint` com o motivo da falha. O commit que o git recusa (hook, `index.lock`, identidade) NÃO devolve mais o HEAD: com a mudança ainda por commitar, o HEAD é o commit de OUTRA
  * entrega, e guardá-lo como "a entrega desta tarefa" mandava o revisor atrás de um commit que não tem o trabalho (t-804828). Sem commit, o pedido de revisão usa o snapshot (`snapshotDelivery`).
  */
-export async function checkpointOutcome(place: CodePlace, title: string): Promise<CheckpointOutcome> {
+export async function checkpointOutcome(place: CodePlace, title: string, opts: CheckpointOpts = {}): Promise<CheckpointOutcome> {
   if (place.where !== 'worktree') return { sha: null };
   // Conflito aberto (o merge do principal no worktree do card, ver `mergeCard`): o `add -A` commitaria os marcadores `<<<<<<<`. Sem commit: a entrega fica sem checkpoint e a junção a recusa com o motivo.
   if ((await unresolvedFiles(place.path)).length) return { sha: null };
-  if (await dirtyCount(place.path)) {
+  const skip = (opts.exclude ?? []).map((r) => `:(exclude,literal)${r}`);
+  if (await dirtyCount(place.path, skip)) {
     let failed: string | undefined;
     try {
-      await git(place.path, ['add', '-A', '--', '.', ...NOT_MYCO]);
+      await git(place.path, ['add', '-A', '--', '.', ...NOT_MYCO, ...skip]);
       await git(place.path, ['commit', '-m', `${title} (Claudio’s Club)`]);
     } catch (err) {
       failed = firstLine((err as Error).message);
     }
     // Recusa que não deixou nada por commitar (ex.: "nothing to commit") não é falha; com sujeira ainda de pé, é.
-    if (failed && (await dirtyCount(place.path))) return { sha: null, failed };
+    if (failed && (await dirtyCount(place.path, skip))) return { sha: null, failed };
   }
   return { sha: (await git(place.path, ['rev-parse', 'HEAD']).catch(() => '')).trim() || null };
 }
@@ -313,7 +319,8 @@ export const WORKTREE_CHANGED = 'a worktree do card mudou depois da entrega: ent
 
 /** A worktree do card está limpa e, desde a entrega `end`, só andou por merges da base (ver `onlyBaseAfter` e `onlySyncSince`)? As duas recusam na dúvida. */
 async function syncedSince(projectPath: string, place: CodePlace, end: string, branch: string): Promise<boolean> {
-  if (await dirtyCount(place.path)) return false;
+  // Sem os repos git aninhados sem rastreio: são de outro repositório e o checkpoint os deixa de fora (ver `dirtyCountOwn`). `mergeCard` e `syncedTip` passam por aqui.
+  if (await dirtyCountOwn(place.path)) return false;
   const mainHead = (await git(projectPath, ['rev-parse', '--verify', 'HEAD'])).trim();
   return (await onlyBaseAfter(place.path, end, mainHead)) || (await onlySyncSince(projectPath, place, end, branch));
 }
@@ -1092,9 +1099,23 @@ export async function changedFiles(dir: string, from: string, to?: string | null
   return files;
 }
 
-async function dirtyCount(dir: string): Promise<number> {
-  const out = await git(dir, ['status', '--porcelain', '--', '.', ...NOT_MYCO]).catch(() => '');
+async function dirtyCount(dir: string, extra: readonly string[] = []): Promise<number> {
+  const out = await git(dir, ['status', '--porcelain', '--', '.', ...NOT_MYCO, ...extra]).catch(() => '');
   return out.split(/\r?\n/).filter(Boolean).length;
+}
+
+/**
+ * `dirtyCount` sem os repos git aninhados sem rastreio (`?? pasta/` com `.git` dentro): são de outro repositório e o checkpoint do card os deixa de fora (ver `checkpoint`, `exclude`), então a worktree
+ * do card entregue os tem sempre "sujos". Num card sem repo aninhado dá o mesmo número.
+ */
+async function dirtyCountOwn(dir: string): Promise<number> {
+  const out = await git(dir, ['status', '--porcelain', '-z', '--', '.', ...NOT_MYCO]).catch(() => '');
+  let count = 0;
+  for (const entry of out.split('\0').filter(Boolean)) {
+    if (entry.startsWith('?? ') && entry.endsWith('/') && (await fs.stat(path.join(dir, entry.slice(3), '.git')).then(() => true, () => false))) continue;
+    count++;
+  }
+  return count;
 }
 
 /** A árvore git (hash do tree) do HEAD de `dir`, só com a worktree limpa (fora de `.myco`): suja ou sem git é null, porque o que rodou então não é o que o commit guarda. */

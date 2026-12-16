@@ -1288,6 +1288,16 @@ export interface Task {
    */
   changedFiles?: string[];
   /**
+   * Os arquivos de `changedFiles` que são de OUTRO repositório: dentro de um repo git aninhado na pasta do card, ou num caminho que o `.gitignore` do projeto ignora. Continuam em `changedFiles` (os
+   * guardas de "sem edição" dependem dele), mas nunca entram em commit nem em mescla do branch do card. Só o servidor grava (`classifyExternal`, no registro da edição).
+   */
+  externalFiles?: string[];
+  /**
+   * A entrega é externa: o código do card está em outro repositório e a entrega real é a PR de lá (o link em `pr`). Gravado a cada entrega. `only`: não há código do próprio repo (nenhum commit de
+   * checkpoint, nenhuma mescla, o card vai direto a pronto); falso: card misto, a parte do próprio repo segue o fluxo normal e a parte externa só é avisada.
+   */
+  external?: { only: boolean; at: string };
+  /**
    * Os arquivos de `changedFiles` que outra tarefa aberta, de OUTRA pessoa, também alterou (no mesmo momento ou depois): o diff deles pode trazer mudança da outra tarefa, e as duas
    * conversas são avisadas ("releia antes de editar e não desfaça mudança alheia"), uma vez por par de tarefas e arquivo. Mesma pessoa não conta (a fila dela já serializa), nem tarefa
    * fechada, nem quem trabalha numa worktree (a cópia dela é outra). No máximo `FILE_OVERLAPS_MAX`. Só o servidor grava.
