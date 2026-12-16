@@ -4,6 +4,7 @@ import { PLAYBOOK_AGENTS } from '../../shared/agentPresets';
 import { personalityName, personalitySection } from '../../shared/personality';
 import { FTP_MCP_NAME, GIT_MCP_NAME, GIT_READ_TOOLS, GIT_WRITE_TOOLS, GPT_MCP_NAME, GPT_TOOL_NAME, MEMORIA_MCP_NAME, TAREFA_MCP_NAME, TEMP_IDLE_DAYS, type Autonomy, type Playbook, type ServerInfo, type StaffProfile } from '../../shared/model';
 import { GUIDE_PATH } from '../projectGuide';
+import { GUIDES_FILE, type GuideRef } from '../docGuides';
 import { PROPORTIONAL_CRITERIA_LINE, REQUIRED_PROOFS_LINE, REVIEW_RUBRIC } from '../deliveryRules';
 import { MYCO_HOME } from '../config';
 import { ROOT } from '../root';
@@ -47,6 +48,8 @@ export interface FichaContext {
   team?: TeamMember[];
   /** Há SPEC.md (guia do projeto) na raiz: a ficha manda consultá-lo (ver guideSection). Quem monta o ctx confere (ver writeFicha). */
   guide?: boolean;
+  /** Guias do projeto além do SPEC (ADR, Arquitetura, Design system) que estão ligados, do cargo e com o caminho no projeto (ver server/docGuides.ts). Ausente = nenhum. */
+  guides?: GuideRef[];
   /** Cargos prontos (e seus) que este funcionário pode usar ao contratar (`roleId`). Só para quem tem canHire. */
   roles?: { id: string; label: string }[];
   /** Codex ligado nas configurações (`codexReview`): o funcionário do Claude ganha a ferramenta `perguntar_gpt` e o roteiro manda usá-la. */
@@ -284,6 +287,8 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
   const mycoConfig = ruleDirOf(path.join(MYCO_HOME, 'config.json'));
   // A política de fluxo dos projetos (server/flowPolicy.ts): quem leva a tarefa a "pronto" e quem aprova o plano. Só a tela muda; um agente que a ampliasse tiraria o dono do portão. Com o `.bad` e o temporário da gravação.
   const flowPolicies = ruleDirOf(path.join(MYCO_HOME, 'flow-policies.json'));
+  // Os guias do projeto (ADR, Arquitetura, Design system), ligados e caminhos por projeto (server/docGuides.ts): só a tela muda; o funcionário não liga um guia por fora.
+  const docGuides = ruleDirOf(GUIDES_FILE);
   const taskBudgets = ruleDirOf(path.join(MYCO_HOME, 'task-budgets'));
   const toolsList = ruleDirOf(path.join(MYCO_HOME, 'mcp-tools.json'));
   // Os vínculos e os registros da consulta entre projetos (server/consult/): só o Club grava. Um funcionário que forjasse um vínculo, ou um registro `answered`, teria a "resposta" entregue a outro.
@@ -334,6 +339,8 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
     `Write(${mycoConfig})`,
     `Edit(${flowPolicies}*)`,
     `Write(${flowPolicies}*)`,
+    `Edit(${docGuides})`,
+    `Write(${docGuides})`,
     `Edit(${taskBudgets}/**)`,
     `Write(${taskBudgets}/**)`,
     `Edit(${consult}/**)`,
@@ -842,7 +849,7 @@ export function renderFicha(p: StaffProfile, ctx: FichaContext): string {
     codexOf(p)
       ? [codexAgentsSection(ctx), codexSkillsSection(ctx)].filter(Boolean).join('\n\n')
       : `## Agents e skills indicados\nAgents: ${agentList(p)}.\nSkills: ${skillList(p, ctx)}.\nPrefira estes quando a tarefa pedir; os demais do projeto continuam disponíveis.`,
-    guideSection(ctx),
+    guidesSection(ctx),
     `## Conhecimento (leia antes de começar)\n${list(p.knowledge, codexOf(p) ? 'Nada específico além do AGENTS.md e do CLAUDE.md do projeto, se existirem.' : 'Nada específico além do CLAUDE.md do projeto.')}`,
     postureSection(p),
     questionsSection(p),
@@ -919,13 +926,32 @@ function consultSection(p: StaffProfile, ctx: FichaContext): string {
   ].join('\n');
 }
 
-/** Só com SPEC.md na raiz do projeto (ctx.guide); sem ele, a ficha fica como antes. */
-function guideSection(ctx: FichaContext): string {
-  if (!ctx.guide) return '';
+/**
+ * Guias do projeto: o SPEC.md (sempre que existir) e, à parte, os guias opcionais que a config liga e que existem (ctx.guides, ver server/docGuides.ts).
+ * Cada um sai sozinho: um ausente ou desligado não tira o outro. Sem nenhum, a seção não existe (a ficha fica como antes).
+ */
+function guidesSection(ctx: FichaContext): string {
+  const lines = (ctx.guides ?? []).map(guideLine);
+  if (!ctx.guide && !lines.length) return '';
   return [
-    '## Guia do projeto',
-    `Leia \`${GUIDE_PATH}\` (raiz do projeto) antes de começar algo novo e sempre que tiver dúvida sobre o que o projeto precisa; não faça nada que contrarie ou fuja dele. Se o pedido conflitar com o guia, aponte o conflito em vez de seguir.`,
-  ].join('\n');
+    '## Guias do projeto',
+    ctx.guide
+      ? `Leia \`${GUIDE_PATH}\` (raiz do projeto) antes de começar algo novo e sempre que tiver dúvida sobre o que o projeto precisa; não faça nada que contrarie ou fuja dele. Se o pedido conflitar com o guia, aponte o conflito em vez de seguir.`
+      : '',
+    lines.length ? 'Os guias abaixo são opcionais: consulte só quando a tarefa pedir.' : '',
+    ...lines,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+/** Uma linha por guia opcional: o que ele é e quando consultar. O caminho já foi validado (ver guidePathError). */
+function guideLine(g: GuideRef): string {
+  if (g.id === 'adr') {
+    return `- ADR (decisões de arquitetura): \`${g.path}\`. Consulte ao tomar uma decisão de arquitetura, para não contradizer uma já tomada; não leia a pasta inteira antes de começar. Decisão nova de arquitetura vira um ADR novo nessa pasta${g.readme ? `; o índice é \`${g.path}/README.md\`` : ''}.`;
+  }
+  if (g.id === 'arquitetura') return `- Arquitetura: \`${g.path}\`. Consulte para achar onde mexer, antes de varrer o código.`;
+  return `- Design system: \`${g.path}\`. Use os componentes e os tokens dele nas telas; visual novo é com quem cuida do design system.`;
 }
 
 /** Postura de todo funcionário: testar a ideia antes de concordar. Fixa, sem depender do projeto. */
