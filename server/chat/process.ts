@@ -104,6 +104,9 @@ export function rememberRules(tool: string, suggestions: Suggestion[], where: Re
   return [{ type: 'addRules', rules: rules.length ? rules : [{ toolName: tool }], behavior: 'allow', destination: where === 'session' ? 'session' : 'localSettings' }];
 }
 
+/** Ferramentas que abrem um subagente (o `Agent`; `Task` é o nome antigo dele). */
+const SUBAGENT_TOOLS = new Set(['Agent', 'Task']);
+
 function backgroundTask(t: z.infer<typeof BackgroundTasks>[number]): BackgroundTask {
   const kind = t.task_type === 'local_agent' ? 'agent' : t.task_type === 'local_bash' ? 'shell' : (t.task_type ?? 'tarefa');
   const label = [t.subagent_type, t.description].filter(Boolean).join(': ') || t.task_id;
@@ -236,7 +239,7 @@ export class ChatProcess {
   };
   protected window: number | null = null;
   /** Pedidos de controle nossos esperando resposta (troca de modo, modelo, esforço): o que avisar no fim. */
-  private readonly controls = new Map<string, { label: string; onOk?: (response: Record<string, unknown>) => void; mode?: boolean }>();
+  private readonly controls = new Map<string, { label: string; onOk?: (response: Record<string, unknown>) => void; onErr?: () => void; mode?: boolean }>();
   /** Pedidos que esperam a resposta (ver `request`). */
   private readonly waiters = new Map<string, { resolve: (r: Record<string, unknown>) => void; reject: (e: Error) => void }>();
   /** O próximo resultado com erro é de um turno que nós paramos (botão Parar ou mensagem `now`). */
@@ -249,6 +252,12 @@ export class ChatProcess {
   /** Conta do turno em andamento contra o teto (ferramentas e minutos; ver turnCap.ts). */
   protected readonly budget = new TurnBudget();
   private capTimer: NodeJS.Timeout | null = null;
+  /** Subagentes em primeiro plano abertos por esta conversa (id do tool_use do `Agent`) ainda sem resultado. */
+  private readonly foregroundAgents = new Set<string>();
+  /** O modo de permissão que o Claudio’s Club acredita estar valendo: o último que o claude relatou ou que nós pedimos (o que for mais novo). */
+  private modeInEffect: string | null = null;
+  /** Troca para "sem travas" esperando o subagente terminar (ver `setPermissionMode`); o último pedido vale. */
+  private deferredMode: { mode: string; label: string } | null = null;
 
   constructor(protected readonly opts: ChatProcessOptions) {
     this.sessionId = opts.sessionId;
@@ -566,11 +575,67 @@ export class ChatProcess {
     return { items: this.snapshot().items, awaitingAnswer: this.awaitingAnswer, background: [...this.state.background] };
   }
 
-  /** Troca o modo de permissão do processo aberto, sem reiniciar (a ficha mudou de autonomia). */
+  /**
+   * Troca o modo de permissão do processo aberto, sem reiniciar (a ficha mudou de autonomia).
+   *
+   * Sair do `auto` com um subagente (que nasceu no `auto`) rodando o deixa preso: no fim ele não consegue devolver o
+   * relatório ("Only the auto-mode classifier can allow SubagentHandback"; Claude Code 2.1.323). Por isso, para "sem
+   * travas" a troca espera o subagente terminar (ver `releaseDeferredMode`); para um modo mais restrito vale na hora,
+   * com aviso (restrição nunca espera). Um pedido novo substitui o que estava esperando.
+   */
   setPermissionMode(mode: string, label: string) {
     // Consulta: o modo `default` é o que mantém a leitura dentro da pasta do projeto (ver buildClaudeConsultArgs); nenhuma troca vale.
     if (this.opts.denyPermissions) return;
-    this.control({ subtype: 'set_permission_mode', mode }, label, { mode: true });
+    const waiting = this.deferredMode;
+    this.deferredMode = null;
+    const inAuto = this.effectiveMode === 'auto';
+    // Voltou para o `auto` antes de a troca entrar: ainda estamos nele, não há o que mandar.
+    if (waiting && mode === 'auto' && inAuto) {
+      this.addNotice(`${label} (a troca que esperava o subagente terminar foi cancelada)`);
+      return;
+    }
+    if (inAuto && mode !== 'auto' && this.subagentRunning) {
+      if (mode === 'bypassPermissions') {
+        this.deferredMode = { mode, label };
+        this.addNotice(`${label} (entra quando o subagente terminar, para ele conseguir devolver o relatório)`);
+        return;
+      }
+      this.addNotice('O subagente que está rodando começou no modo automático e pode não conseguir devolver o relatório com esta troca. Se ele parar, é só pedir ao funcionário para continuar.', 'warn');
+    }
+    this.sendMode(mode, label);
+  }
+
+  /** Há um subagente rodando: em primeiro plano (sem resultado ainda) ou em segundo plano (na lista do claude). */
+  private get subagentRunning(): boolean {
+    return this.foregroundAgents.size > 0 || this.state.background.some((t) => t.kind === 'agent');
+  }
+
+  private get effectiveMode(): string | null {
+    return this.modeInEffect ?? this.state.permissionMode;
+  }
+
+  /** Manda a troca de modo ao claude. Vale como feita desde já; se ele recusar, volta ao que era. */
+  private sendMode(mode: string, label: string) {
+    const before = this.effectiveMode;
+    this.control({ subtype: 'set_permission_mode', mode }, label, {
+      mode: true,
+      onErr: () => {
+        if (this.modeInEffect === mode) this.modeInEffect = before;
+      },
+    });
+    this.modeInEffect = mode;
+  }
+
+  /** A troca que esperava entra quando nenhum subagente roda mais. */
+  private releaseDeferredMode() {
+    const next = this.deferredMode;
+    if (!next || this.subagentRunning) return;
+    this.deferredMode = null;
+    try {
+      this.sendMode(next.mode, next.label);
+    } catch {
+      // sem processo aberto: a conversa reabre no modo da ficha
+    }
   }
 
   /** Troca o modelo desta conversa, na hora (a ficha continua como está). */
@@ -630,7 +695,7 @@ export class ChatProcess {
   }
 
   /** `mode`: troca de autonomia (se não der, a conversa reabre com a ficha nova). */
-  private control(request: Record<string, unknown>, label: string, opts: { onOk?: (response: Record<string, unknown>) => void; mode?: boolean } = {}) {
+  private control(request: Record<string, unknown>, label: string, opts: { onOk?: (response: Record<string, unknown>) => void; onErr?: () => void; mode?: boolean } = {}) {
     const requestId = randomUUID();
     this.controls.set(requestId, { label, ...opts });
     this.write({ type: 'control_request', request_id: requestId, request });
@@ -900,6 +965,7 @@ export class ChatProcess {
       case 'system': {
         const subtype = ev.subtype;
         const mode = typeof ev.permissionMode === 'string' ? ev.permissionMode : null;
+        if (mode) this.modeInEffect = mode;
         // Cada turno começa com um init, inclusive o da mensagem que esperou na fila (`later`).
         if (subtype === 'init') {
           // Turno que o próprio claude começa (mensagem da fila dele): a conta começa aqui; com turno já contado, não muda nada.
@@ -925,6 +991,7 @@ export class ChatProcess {
           const tasks = BackgroundTasks.safeParse(ev.tasks);
           if (tasks.success) {
             this.setState({ background: tasks.data.map(backgroundTask) });
+            this.releaseDeferredMode();
             if (!tasks.data.length) this.idleCheck('background');
           }
         }
@@ -978,6 +1045,8 @@ export class ChatProcess {
             if (command && this.toolCommands.size < 1_000) this.toolCommands.set(b.id, command);
             this.scan(input, 'tool-input', file);
             this.putItem({ kind: 'tool', id: `t:${b.id}`, name, summary: toolSummary(name, b.input), input, result: null, isError: false, at });
+            // Subagente em primeiro plano: conta como rodando até o resultado dele chegar (em segundo plano vale a lista do claude).
+            if (SUBAGENT_TOOLS.has(name) && (b.input as { run_in_background?: unknown } | undefined)?.run_in_background !== true) this.foregroundAgents.add(b.id);
           }
         }
         const u = msg.usage;
@@ -994,6 +1063,7 @@ export class ChatProcess {
         const msg = ev.message as { content?: unknown } | undefined;
         for (const b of (Array.isArray(msg?.content) ? msg!.content : []) as Array<Record<string, unknown>>) {
           if (b.type !== 'tool_result' || typeof b.tool_use_id !== 'string') continue;
+          this.foregroundAgents.delete(b.tool_use_id);
           const tool = this.items.get(`t:${b.tool_use_id}`);
           const result = resultText(b.content);
           const file = this.toolFiles.get(b.tool_use_id);
@@ -1013,6 +1083,8 @@ export class ChatProcess {
           // texto de um aviso que ficou esperando por este id, e a espera dele não pode ficar para sempre.
           this.denialNotices.delete(b.tool_use_id);
         }
+        // Só depois de todos os resultados da mensagem (agents em paralelo chegam juntos).
+        this.releaseDeferredMode();
         return;
       }
       case 'control_response': {
@@ -1029,6 +1101,7 @@ export class ChatProcess {
         this.controls.delete(res.request_id);
         const { label, mode } = entry;
         if (res.subtype === 'success') entry.onOk?.(res.response ?? {});
+        else entry.onErr?.();
         // Sem rótulo: deu certo em silêncio (outra troca do mesmo pedido já avisa); erro sempre aparece.
         if (res.subtype === 'success' && !label) return;
         this.putItem(
@@ -1172,6 +1245,10 @@ export class ChatProcess {
         }
         this.endTurnBudget();
         this.setState({ busy: false, compacting: false });
+        // Fim de verdade do turno: nenhum subagente em primeiro plano sobrevive a ele. A troca que esperava entra agora,
+        // a não ser que um agent em segundo plano siga rodando (aí entra quando a lista do claude esvaziar).
+        this.foregroundAgents.clear();
+        this.releaseDeferredMode();
         this.idleCheck('turn');
         return;
       }
@@ -1245,6 +1322,9 @@ export class ChatProcess {
     this.controls.clear();
     this.unanswered.length = 0;
     this.modelRetried = false;
+    // A conversa reabre no modo da ficha: a troca que esperava e a conta dos subagentes não valem mais.
+    this.deferredMode = null;
+    this.foregroundAgents.clear();
     for (const w of this.waiters.values()) w.reject(new Error('a conversa fechou'));
     this.waiters.clear();
     this.waitingReply = false;
