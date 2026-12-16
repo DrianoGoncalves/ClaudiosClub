@@ -29,10 +29,11 @@ describe('agents do roteiro', () => {
   it('cria no projeto os que faltam, com o modelo do pronto', async () => {
     const d = await dirs('a');
     const r = await ensurePlaybookAgents({ playbook: 'review-gate' }, d);
-    expect(r.created).toEqual(['executor', 'revisor']);
-    expect(Object.keys(r.inline).sort()).toEqual(['executor', 'revisor']); // os criados também vão por --agents, com as regras-base
+    expect(r.created).toEqual(['executor', 'executor-rapido', 'revisor']);
+    expect(Object.keys(r.inline).sort()).toEqual(['executor', 'executor-rapido', 'revisor']); // os criados também vão por --agents, com as regras-base
     const executor = await readAgentSource(path.join(d.projectPath, '.claude', 'agents'), 'executor');
     expect(executor).toMatchObject({ model: 'sonnet', effort: 'medium', tools: expect.arrayContaining(['Edit', 'Bash']) });
+    expect((await readAgentSource(path.join(d.projectPath, '.claude', 'agents'), 'executor-rapido'))?.model).toBe('haiku');
     expect((await readAgentSource(path.join(d.projectPath, '.claude', 'agents'), 'revisor'))?.model).toBe('sonnet');
     // Na segunda vez não cria nada.
     expect((await ensurePlaybookAgents({ playbook: 'review-gate' }, d)).created).toEqual([]);
@@ -46,7 +47,7 @@ describe('agents do roteiro', () => {
     await fs.mkdir(d.userAgentsDir, { recursive: true });
     await fs.writeFile(path.join(d.userAgentsDir, 'pesquisador.md'), '---\nname: pesquisador\ndescription: pesquisador da conta inteira\n---\n\nda conta\n');
     const r = await ensurePlaybookAgents({ playbook: 'scout-then-build' }, d);
-    expect(r.created).toEqual([]);
+    expect(r.created).toEqual(['executor-rapido']); // o executor é do projeto e o pesquisador é da conta: só falta o rápido
     expect(await fs.readFile(own, 'utf8')).toContain('model: sonnet');
     expect(await readAgentSource(path.join(d.projectPath, '.claude', 'agents'), 'pesquisador')).toBeNull();
   });

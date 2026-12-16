@@ -451,7 +451,7 @@ export interface UsageStopHit {
   projectName?: string;
 }
 
-export type Playbook = 'plan-big-execute-small' | 'scout-then-build' | 'review-gate' | 'ponytail';
+export type Playbook = 'plan-big-execute-small' | 'scout-then-build' | 'review-gate' | 'ponytail' | 'shift-left-testing';
 
 /** Como o usuário avaliou a entrega de um subagent. */
 export type RunMark = 'used' | 'partial' | 'discarded';
@@ -1287,6 +1287,16 @@ export interface Task {
    * node -e, scripts) não entra: o Club só vê as ferramentas de edição.
    */
   changedFiles?: string[];
+  /**
+   * Os arquivos de `changedFiles` que são de OUTRO repositório: dentro de um repo git aninhado na pasta do card, ou num caminho que o `.gitignore` do projeto ignora. Continuam em `changedFiles` (os
+   * guardas de "sem edição" dependem dele), mas nunca entram em commit nem em mescla do branch do card. Só o servidor grava (`classifyExternal`, no registro da edição).
+   */
+  externalFiles?: string[];
+  /**
+   * A entrega é externa: o código do card está em outro repositório e a entrega real é a PR de lá (o link em `pr`). Gravado a cada entrega. `only`: não há código do próprio repo (nenhum commit de
+   * checkpoint, nenhuma mescla, o card vai direto a pronto); falso: card misto, a parte do próprio repo segue o fluxo normal e a parte externa só é avisada.
+   */
+  external?: { only: boolean; at: string };
   /**
    * Os arquivos de `changedFiles` que outra tarefa aberta, de OUTRA pessoa, também alterou (no mesmo momento ou depois): o diff deles pode trazer mudança da outra tarefa, e as duas
    * conversas são avisadas ("releia antes de editar e não desfaça mudança alheia"), uma vez por par de tarefas e arquivo. Mesma pessoa não conta (a fila dela já serializa), nem tarefa

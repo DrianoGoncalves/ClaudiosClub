@@ -549,17 +549,43 @@ export const PLAYBOOK_STEPS: Record<Playbook, { title: string; steps: PlaybookSt
     steps: [
       'Antes de planejar, se a mudança passa de 2 arquivos ou toca uma área que você ainda não conhece, mande o agent `pesquisador` mapear o terreno: onde está o código envolvido, as convenções e os testes que já existem. Pedido pequeno em código que você já conhece dispensa o mapa.',
       'Com o mapa em mãos (quando houver), escreva o plano sem reler o que o pesquisador já trouxe.',
-      'Delegue a construção ao agent `executor`, tarefa por tarefa, mandando os arquivo:linha que o pesquisador apontou.',
+      {
+        claude:
+          'Delegue a construção, tarefa por tarefa, mandando os arquivo:linha que o pesquisador apontou: o trabalho mecânico, sem julgamento (busca e troca, transformação determinística, rodar um comando), ao `executor-rapido` (Haiku); o que já está decidido e pede implementação, ao `executor` (Sonnet).',
+        codex:
+          'Delegue a construção, tarefa por tarefa, mandando os arquivo:linha que o pesquisador apontou: o trabalho mecânico, sem julgamento (busca e troca, transformação determinística, rodar um comando), ao `executor-rapido` (esforço baixo); o que já está decidido e pede implementação, ao `executor` (esforço médio).',
+      },
       'Confira cada entrega e termine com um resumo do que foi feito e do que ficou pendente.',
     ],
   },
   'review-gate': {
-    title: 'Portão de revisão',
+    title: 'Quality Review',
     steps: [
-      'Planeje e delegue as tarefas ao agent `executor`.',
+      {
+        claude:
+          'Planeje e delegue as tarefas: o trabalho mecânico, sem julgamento (busca e troca, transformação determinística, rodar um comando), ao agent `executor-rapido` (Haiku); o que pede implementação ou julgamento, ao agent `executor` (Sonnet).',
+        codex:
+          'Planeje e delegue as tarefas: o trabalho mecânico, sem julgamento (busca e troca, transformação determinística, rodar um comando), ao agent `executor-rapido` (esforço baixo); o que pede implementação ou julgamento, ao agent `executor` (esforço médio).',
+      },
       'Cada entrega vai ao agent `revisor` antes de seguir: mande o que foi pedido e os arquivos alterados.',
       'Reprovada, a tarefa volta ao executor com os achados do revisor. No máximo duas voltas; depois, resolva você ou pergunte ao usuário.',
       'Só avance quando o revisor aprovar. No resumo final, liste o que ele apontou e como ficou.',
+    ],
+  },
+  'shift-left-testing': {
+    title: 'Shift-Left Testing',
+    steps: [
+      'Antes de implementar, transforme o critério de pronto em teste(s): cada item que o pedido exige vira pelo menos um teste que hoje falha. Escreva esses testes você mesmo, pois eles são o desenho da mudança.',
+      'Em bug, o primeiro teste reproduz o erro e falha pelo motivo do bug; só depois vem a correção. Um teste que já passa antes da mudança não prova nada: ajuste-o até falhar pelo motivo certo.',
+      {
+        claude:
+          'Delegue a implementação mandando os testes que precisam passar (arquivo e nome): o trabalho mecânico, sem julgamento (busca e troca, transformação determinística, rodar um comando), ao agent `executor-rapido` (Haiku); o que pede implementação ou julgamento, ao agent `executor` (Sonnet).',
+        codex:
+          'Delegue a implementação mandando os testes que precisam passar (arquivo e nome): o trabalho mecânico, sem julgamento (busca e troca, transformação determinística, rodar um comando), ao agent `executor-rapido` (esforço baixo); o que pede implementação ou julgamento, ao agent `executor` (esforço médio).',
+      },
+      'Rode só os testes do assunto (`npx vitest run <arquivos> --maxWorkers=2`) e depois o tsc, um de cada vez. Não rode a suíte inteira nem `vitest related` em arquivo do núcleo: puxa quase tudo e trava a fila de validação.',
+      'Mudança trivial ou só de texto ou tela, sem lógica, dispensa o teste prévio: o teste vale onde uma regressão custa caro.',
+      'Na entrega, liste os testes criados antes da implementação (arquivo e nome), quantos falharam antes da mudança e quantos passam depois.',
     ],
   },
   // Inspirado no ponytail (github.com/DietrichGebert/ponytail, MIT), com texto próprio. Sem agents: quem implementa faz tudo nesta conversa.

@@ -326,8 +326,8 @@ describe('ficha do Codex com agents', () => {
     expect(text).toContain('## Agents indicados');
     expect(text).toContain('Agents: executor, revisor.');
     expect(text).toContain('Não encontrados no projeto: pesquisador');
-    expect(text).toContain('## Roteiro: Portão de revisão');
-    expect(text).toContain('1. Planeje e delegue as tarefas ao agent `executor`.');
+    expect(text).toContain('## Roteiro: Quality Review');
+    expect(text).toContain('1. Planeje e delegue as tarefas: o trabalho mecânico, sem julgamento (busca e troca, transformação determinística, rodar um comando), ao agent `executor-rapido` (esforço baixo); o que pede implementação ou julgamento, ao agent `executor` (esforço médio).');
     expect(text).toContain('spawn_agent');
     expect(text).toContain('fork_turns');
     expect(text).toContain('wait_agent');

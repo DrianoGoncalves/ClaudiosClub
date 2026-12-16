@@ -34,6 +34,12 @@ export const PLAYBOOK_OPTIONS: { value: Playbook; label: string; help: string; a
     help: t('staff.playbookPonytailHelp'),
     agents: PLAYBOOK_AGENTS.ponytail,
   },
+  {
+    value: 'shift-left-testing',
+    label: t('staff.playbookShiftLeftLabel'),
+    help: t('staff.playbookShiftLeftHelp'),
+    agents: PLAYBOOK_AGENTS['shift-left-testing'],
+  },
 ];
 
 export const AUTONOMY_OPTIONS: { value: Autonomy; label: string; help: string }[] = [
