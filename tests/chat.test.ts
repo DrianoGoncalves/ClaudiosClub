@@ -1175,6 +1175,235 @@ describe('ChatProcess: segundo plano', () => {
   });
 });
 
+describe('ChatProcess: sair do auto com subagente rodando', () => {
+  // Claude Code 2.1.323: ao sair do `auto`, o subagente que nasceu nele não consegue devolver o relatório (SubagentHandback).
+  const open = (mode = 'auto') => {
+    const f = fakeClaude();
+    const chat = new ChatProcess({ sessionId: 's-auto', cwd: '.', args: [], spawnImpl: f.spawnImpl });
+    chat.start();
+    f.emit({ type: 'system', subtype: 'init', permissionMode: mode });
+    return { f, chat };
+  };
+  const agent = (id: string, input: object = { description: 'x', prompt: 'y' }, name = 'Agent') => ({
+    type: 'assistant',
+    message: { id: `m-${id}`, content: [{ type: 'tool_use', id, name, input }] },
+  });
+  const result = (...ids: string[]) => ({
+    type: 'user',
+    message: { content: ids.map((id) => ({ type: 'tool_result', tool_use_id: id, content: 'relatório' })) },
+  });
+  const modes = (f: ReturnType<typeof fakeClaude>) =>
+    (f.written as Array<{ request?: { subtype?: string; mode?: string } }>).filter((w) => w.request?.subtype === 'set_permission_mode').map((w) => w.request!.mode);
+  const notices = (chat: ChatProcess) => chat.snapshot().items.flatMap((i) => (i.kind === 'notice' ? [[i.tone, i.text]] : []));
+
+  it('subagente em primeiro plano: a troca para sem travas espera o resultado dele', async () => {
+    const { f, chat } = open();
+    f.emit(agent('ag1'));
+    await tick();
+    chat.setPermissionMode('bypassPermissions', 'Autonomia agora: sem travas');
+    await tick();
+    expect(modes(f)).toEqual([]);
+    expect(notices(chat)).toEqual([['info', 'Autonomia agora: sem travas (entra quando o subagente terminar, para ele conseguir devolver o relatório)']]);
+    f.emit(result('ag1'));
+    await tick();
+    expect(modes(f)).toEqual(['bypassPermissions']);
+    // O rótulo guardado é o que avisa quando o claude confirmar.
+    const sent = f.written.at(-1) as { request_id: string };
+    f.emit({ type: 'control_response', response: { subtype: 'success', request_id: sent.request_id, response: {} } });
+    await tick();
+    expect(notices(chat).at(-1)).toEqual(['info', 'Autonomia agora: sem travas']);
+  });
+
+  it('também com o nome antigo (Task) e com o resultado em erro', async () => {
+    const { f, chat } = open();
+    f.emit(agent('ag1', { description: 'x', prompt: 'y' }, 'Task'));
+    chat.setPermissionMode('bypassPermissions', 'sem travas');
+    f.emit({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'ag1', content: 'caiu', is_error: true }] } });
+    await tick();
+    expect(modes(f)).toEqual(['bypassPermissions']);
+  });
+
+  it('dois subagentes em paralelo: só depois dos dois resultados', async () => {
+    const { f, chat } = open();
+    f.emit({
+      type: 'assistant',
+      message: {
+        id: 'm2',
+        content: [
+          { type: 'tool_use', id: 'a1', name: 'Agent', input: { prompt: 'um' } },
+          { type: 'tool_use', id: 'a2', name: 'Agent', input: { prompt: 'dois' } },
+        ],
+      },
+    });
+    chat.setPermissionMode('bypassPermissions', 'sem travas');
+    f.emit(result('a1'));
+    await tick();
+    expect(modes(f)).toEqual([]);
+    f.emit(result('a2'));
+    await tick();
+    expect(modes(f)).toEqual(['bypassPermissions']);
+  });
+
+  it('o último pedido vale; voltar para o auto cancela a troca (nada é mandado)', async () => {
+    const { f, chat } = open();
+    f.emit(agent('ag1'));
+    chat.setPermissionMode('bypassPermissions', 'primeiro');
+    chat.setPermissionMode('bypassPermissions', 'segundo');
+    f.emit(result('ag1'));
+    await tick();
+    expect(modes(f)).toEqual(['bypassPermissions']);
+    expect(f.written.filter((w) => (w as { request?: { subtype?: string } }).request?.subtype === 'set_permission_mode')).toHaveLength(1);
+    const sent = f.written.at(-1) as { request_id: string };
+    f.emit({ type: 'control_response', response: { subtype: 'success', request_id: sent.request_id, response: {} } });
+    await tick();
+    expect(notices(chat).at(-1)).toEqual(['info', 'segundo']);
+
+    // Outro subagente, agora com a troca cancelada antes de ele terminar.
+    const g = open();
+    g.f.emit(agent('ag2'));
+    g.chat.setPermissionMode('bypassPermissions', 'sem travas');
+    g.chat.setPermissionMode('auto', 'Autonomia agora: automático');
+    g.f.emit(result('ag2'));
+    await tick();
+    expect(modes(g.f)).toEqual([]);
+    expect(notices(g.chat).at(-1)).toEqual(['info', expect.stringContaining('Autonomia agora: automático')]);
+  });
+
+  it('auto para um modo mais restrito com subagente rodando: vale na hora, com aviso', async () => {
+    const { f, chat } = open();
+    f.emit(agent('ag1'));
+    chat.setPermissionMode('default', 'Autonomia agora: pergunta antes');
+    await tick();
+    expect(modes(f)).toEqual(['default']);
+    expect(notices(chat)).toEqual([['warn', expect.stringMatching(/subagente.*não conseguir devolver o relatório.*continuar/)]]);
+    // Nada ficou esperando: o resultado do subagente não manda outra troca.
+    f.emit(result('ag1'));
+    await tick();
+    expect(modes(f)).toEqual(['default']);
+  });
+
+  it('restrição também derruba a troca que esperava (o último pedido vale)', async () => {
+    const { f, chat } = open();
+    f.emit(agent('ag1'));
+    chat.setPermissionMode('bypassPermissions', 'sem travas');
+    chat.setPermissionMode('acceptEdits', 'edita sozinho');
+    f.emit(result('ag1'));
+    await tick();
+    expect(modes(f)).toEqual(['acceptEdits']);
+  });
+
+  it('subagente em segundo plano (local_agent): espera a lista esvaziar; comando em segundo plano não conta', async () => {
+    const { f, chat } = open();
+    f.emit({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'b1', task_type: 'local_bash', description: 'npm test' }] });
+    chat.setPermissionMode('bypassPermissions', 'sem travas');
+    await tick();
+    expect(modes(f)).toEqual(['bypassPermissions']); // só um comando rodando: segue como hoje
+
+    const g = open();
+    g.f.emit({
+      type: 'system',
+      subtype: 'background_tasks_changed',
+      tasks: [
+        { task_id: 'a1', task_type: 'local_agent', subagent_type: 'executor', description: 'Cliente' },
+        { task_id: 'b1', task_type: 'local_bash', description: 'npm test' },
+      ],
+    });
+    g.chat.setPermissionMode('bypassPermissions', 'sem travas');
+    await tick();
+    expect(modes(g.f)).toEqual([]);
+    // O agent saiu da lista, o comando ficou: a troca entra.
+    g.f.emit({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'b1', task_type: 'local_bash', description: 'npm test' }] });
+    await tick();
+    expect(modes(g.f)).toEqual(['bypassPermissions']);
+  });
+
+  it('Agent com run_in_background:true não conta como primeiro plano', async () => {
+    const { f, chat } = open();
+    f.emit(agent('ag1', { prompt: 'y', run_in_background: true }));
+    chat.setPermissionMode('bypassPermissions', 'sem travas');
+    await tick();
+    expect(modes(f)).toEqual(['bypassPermissions']);
+  });
+
+  it('o fim de verdade do turno solta a troca, mesmo sem o resultado do subagente; interromper sozinho não', async () => {
+    const { f, chat } = open();
+    f.emit(agent('ag1'));
+    chat.send('faz');
+    chat.setPermissionMode('bypassPermissions', 'sem travas');
+    chat.interrupt();
+    await tick();
+    expect(modes(f)).toEqual([]);
+    // Resultado de aviso (não encerra o turno): segue esperando.
+    f.emit({ type: 'result', subtype: 'success', is_error: false, num_turns: 0, result: '', origin: { kind: 'task-notification' } });
+    await tick();
+    expect(modes(f)).toEqual([]);
+    f.emit({ type: 'result', subtype: 'error_during_execution', is_error: true });
+    await tick();
+    expect(modes(f)).toEqual(['bypassPermissions']);
+  });
+
+  it('fim do turno com agent em segundo plano ainda rodando: a troca espera a lista esvaziar', async () => {
+    const { f, chat } = open();
+    f.emit(agent('ag1'));
+    f.emit({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'a9', task_type: 'local_agent', description: 'Longo' }] });
+    chat.send('faz');
+    chat.setPermissionMode('bypassPermissions', 'sem travas');
+    f.emit({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, result: 'ok' });
+    await tick();
+    expect(modes(f)).toEqual([]);
+    f.emit({ type: 'system', subtype: 'background_tasks_changed', tasks: [] });
+    await tick();
+    expect(modes(f)).toEqual(['bypassPermissions']);
+  });
+
+  it('o processo que sai descarta a troca e a conta dos subagentes', async () => {
+    const { f, chat } = open();
+    f.emit(agent('ag1'));
+    chat.setPermissionMode('bypassPermissions', 'sem travas');
+    await tick();
+    const before = f.written.length;
+    f.proc.emit('exit', 0);
+    await tick();
+    // Reaberta (o processo novo começa no modo da ficha): nem o fim do turno nem o resultado tardio soltam a troca antiga.
+    chat.start();
+    f.emit(result('ag1'));
+    f.emit({ type: 'result', is_error: false });
+    await tick();
+    expect(f.written).toHaveLength(before);
+    expect(modes(f)).toEqual([]);
+  });
+
+  it('fora do auto (pergunta antes para sem travas), com subagente rodando: manda na hora, como sempre', async () => {
+    const { f, chat } = open('default');
+    f.emit(agent('ag1'));
+    chat.setPermissionMode('bypassPermissions', 'sem travas');
+    await tick();
+    expect(modes(f)).toEqual(['bypassPermissions']);
+    expect(notices(chat)).toEqual([]);
+  });
+
+  it('o modo pedido conta como valendo: depois de sair do auto, o subagente seguinte não segura a troca', async () => {
+    const { f, chat } = open();
+    chat.setPermissionMode('default', 'pergunta antes'); // sem subagente: vale na hora
+    f.emit(agent('ag1'));
+    chat.setPermissionMode('bypassPermissions', 'sem travas');
+    await tick();
+    expect(modes(f)).toEqual(['default', 'bypassPermissions']);
+  });
+
+  it('se o claude recusa a troca, o modo valendo volta ao que era', async () => {
+    const { f, chat } = open();
+    chat.setPermissionMode('default', 'pergunta antes');
+    await tick();
+    const sent = f.written.at(-1) as { request_id: string };
+    f.emit({ type: 'control_response', response: { subtype: 'error', request_id: sent.request_id, error: 'nao deu' } });
+    f.emit(agent('ag1'));
+    chat.setPermissionMode('bypassPermissions', 'sem travas');
+    await tick();
+    expect(modes(f)).toEqual(['default']); // ainda no auto: a segunda espera
+  });
+});
+
 let root: string;
 beforeAll(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'myco-chat-'));
