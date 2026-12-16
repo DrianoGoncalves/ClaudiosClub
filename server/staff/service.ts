@@ -90,6 +90,7 @@ import {
   StaffInputSchema,
   type StaffInputParsed,
   RoutinesSchema,
+  knownRoleId,
   withProfileLock,
   writeAtomic,
 } from './store';
@@ -579,6 +580,7 @@ export class StaffService {
       rules: src.rules,
       doneWhen: src.doneWhen,
       ...(src.engine && { engine: src.engine }),
+      ...(src.roleId ? { roleId: src.roleId } : {}),
       model: src.model,
       effort: src.effort,
       ...(src.personality && { personality: src.personality }),
@@ -710,6 +712,7 @@ export class StaffService {
           if (!role) throw new Error(`cargo pronto ${m.roleId} não existe (modelo ${template.id})`);
           const input = StaffInputSchema.parse({
             ...roleFieldsOf(role),
+            roleId: role.id,
             name: m.name,
             reportsTo: m.reportsTo.map((key) => ids.get(key)!),
             canHire: !!role.canHire,
@@ -797,6 +800,10 @@ export class StaffService {
     const flags = ApplyToCopiesBody.safeParse(body);
     if (!flags.success) throw new StaffError('applyToCopies tem que ser true ou false');
     const { portraitDataUrl, launch: _launch, adoptSessionId: _adopt, force: _force, fallback, ...fields } = parsed.data;
+    // Cargo: um pronto troca o `roleId`; desconhecido é ignorado (fica o da ficha); sem `roleId` no pedido, fica o da ficha (renomear o texto não o muda).
+    const cargo = knownRoleId(fields.roleId);
+    if (cargo) fields.roleId = cargo;
+    else delete fields.roleId;
     // Pedido sem `sshWrite` (a tela ainda não manda o campo): fica o que a ficha já tinha, para editar não zerar a escrita SSH.
     if (!(typeof body === 'object' && body !== null && 'sshWrite' in body)) fields.sshWrite = current.sshWrite ?? [];
     // O mesmo com `canRelease`: a tela ainda não manda a permissão, e editar a ficha não pode desligá-la (o padrão do schema é desligado).

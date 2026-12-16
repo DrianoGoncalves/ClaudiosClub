@@ -2466,6 +2466,8 @@ export interface StaffProfile {
   personId?: string;
   name: string;
   role: string;
+  /** Cargo pronto de que a ficha veio (id de shared/roles.ts). Ausente = ficha antiga ou sem cargo pronto; ver `knownRoleId` em server/staff/store.ts. */
+  roleId?: string;
   /** Nome do arquivo do retrato ao lado da ficha, se houver. */
   portrait: string | null;
   /**
