@@ -350,6 +350,7 @@ type DeliverRest = [
   consult?: ConsultStamp,
   place?: Worktree,
   beforeFirstMessage?: (sessionId: string) => Promise<void>,
+  fromStaffId?: string,
 ];
 
 /** Conversas abertas pelo Claudio’s Club, uma por sessão (= funcionário). */
@@ -398,6 +399,8 @@ export class ChatManager {
   private readonly guardOffNow = new Set<string>();
   /** Conversas cuja última mensagem veio de outro funcionário (delegação), e não de você. */
   private readonly delegated = new Set<string>();
+  /** Quem mandou o trabalho delegado (id da ficha), quando a API disse: o quadro desenha a animação no sentido da mensagem. */
+  private readonly delegatedBy = new Map<string, string>();
   /** As conversas de consulta de outro projeto abertas aqui (sessão → id da consulta; ver `isConsultSession`). Só em memória: o carimbo na ficha e o registro das consultas guardam o resto. */
   private readonly consultSessions = new Map<string, string>();
   /** Registros de pid que a conferência de identidade achou em outro processo (`pid:startedAt` do arquivo de sessão): não contam como conversa aberta em outro lugar. Só na memória. */
@@ -502,6 +505,11 @@ export class ChatManager {
   /** O trabalho atual desta conversa foi pedido por outro funcionário (ver `send`)? */
   isDelegated(sessionId: string): boolean {
     return this.delegated.has(sessionId);
+  }
+
+  /** O funcionário (id da ficha) que pediu o trabalho delegado atual, se se sabe. */
+  delegatedByOf(sessionId: string): string | null {
+    return this.delegated.has(sessionId) ? (this.delegatedBy.get(sessionId) ?? null) : null;
   }
 
   /** Pids dos processos abertos pelo Claudio’s Club (não contam como "aberto em outro lugar"). */
@@ -694,8 +702,9 @@ export class ChatManager {
     consult?: ConsultStamp,
     place?: Worktree,
     beforeFirstMessage?: (sessionId: string) => Promise<void>,
+    fromStaffId?: string,
   ): Promise<string> {
-    return this.deliver(projectId, sessionId, staffId, text, priority, images, files, delegated, false, origin, engineOverride, undefined, reviewOnly, consult, place, beforeFirstMessage);
+    return this.deliver(projectId, sessionId, staffId, text, priority, images, files, delegated, false, origin, engineOverride, undefined, reviewOnly, consult, place, beforeFirstMessage, fromStaffId);
   }
 
   /**
@@ -857,6 +866,7 @@ export class ChatManager {
     consult?: ConsultStamp,
     place?: Worktree,
     beforeFirstMessage?: (sessionId: string) => Promise<void>,
+    fromStaffId?: string,
   ): Promise<string> {
     this.assertOpen();
     // Antes de qualquer mudança de estado (a retomada abaixo, o que `ensure` abre): a conversa aberta de outro projeto não é desta chamada.
@@ -876,8 +886,17 @@ export class ChatManager {
       await this.opts.retries?.cancel(chat.sessionId, 'message');
       this.wakeStreak.delete(chat.sessionId); // alguém falou: a conta dos despertadores seguidos recomeça
     }
-    if (delegated) this.delegated.add(chat.sessionId);
-    else this.delegated.delete(chat.sessionId);
+    if (delegated) {
+      this.delegated.add(chat.sessionId);
+      // "continue"/despertador (auto) não mudam quem pediu o trabalho; mensagem nova de colega sem remetente conhecido o apaga.
+      if (!auto) {
+        if (fromStaffId) this.delegatedBy.set(chat.sessionId, fromStaffId);
+        else this.delegatedBy.delete(chat.sessionId);
+      }
+    } else {
+      this.delegated.delete(chat.sessionId);
+      this.delegatedBy.delete(chat.sessionId);
+    }
     this.inbox.setQuestion(chat.sessionId, null); // respondeu (ou mandou outra coisa): a pergunta sai da caixa
     this.inbox.setTurnCap(chat.sessionId, null); // turno novo: o aviso do teto (caixa e tarefa) já não vale
     if (!auto) this.engineStops.delete(chat.sessionId); // e o erro do motor do turno de antes (o "continue" da plataforma não o apaga: a conversa segue parada)

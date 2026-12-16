@@ -61,6 +61,8 @@ export interface LiveSession {
   activeAgents?: string[];
   /** O trabalho atual foi pedido por outro funcionário (delegação), e não por você no chat. */
   delegated?: boolean;
+  /** Id da ficha de quem pediu o trabalho delegado (a API sabe pelo token); ausente = não se sabe. Dá o sentido da animação no organograma. */
+  delegatedBy?: string;
 }
 
 export interface Session {

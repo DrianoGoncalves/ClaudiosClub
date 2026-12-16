@@ -1632,7 +1632,7 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
         // a mensagem pode seguir numa conversa nova se o assunto da atual fechou (ver contextPolicy.ts).
         const sessionId = fromBrowser
           ? await chats.sendFromUser(pid!, b.sessionId, b.staffId, b.text, priority, b.images, b.files)
-          : await chats.send(pid!, b.sessionId, b.staffId, b.text, priority, b.images, b.files, true, origin);
+          : await chats.send(pid!, b.sessionId, b.staffId, b.text, priority, b.images, b.files, true, origin, undefined, false, undefined, undefined, undefined, (caller?.projectId === pid ? (caller?.staffId ?? undefined) : undefined));
         return { sessionId: received(sessionId) };
       } catch (err) {
         releaseAsk?.();
@@ -3333,7 +3333,11 @@ function isLocalOrigin(origin: string | undefined): boolean {
  */
 async function liveForBoard(): Promise<LiveSession[]> {
   const claude = await adapter.listLiveSessions();
-  return [...claude, ...chats.codexLive(claude)].map((s) => (chats.isDelegated(s.sessionId) ? { ...s, delegated: true } : s));
+  return [...claude, ...chats.codexLive(claude)].map((s) => {
+    if (!chats.isDelegated(s.sessionId)) return s;
+    const by = chats.delegatedByOf(s.sessionId);
+    return by ? { ...s, delegated: true, delegatedBy: by } : { ...s, delegated: true };
+  });
 }
 
 async function getBoard(opts: { includeOld?: boolean } = {}): Promise<Board> {

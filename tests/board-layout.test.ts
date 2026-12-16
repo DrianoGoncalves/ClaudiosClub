@@ -204,6 +204,27 @@ describe('buildGraph', () => {
     expect(line(busy(true))?.data?.active).toBe(true);
   });
 
+  it('bolinhas seguem o sentido da mensagem: chefe → subordinado desce, subordinado → chefe sobe', () => {
+    const live = (sessionId: string, delegatedBy?: string) =>
+      ({ sessionId, pid: 9, cwd: A, name: null, status: 'busy', alive: true, entrypoint: null, kind: null, startedAt: null, statusUpdatedAt: null, delegated: true, delegatedBy }) as const;
+    const mk = (l: ReturnType<typeof live>[]) =>
+      ({ ...board(), staff: [staffProfile('ana', ['s-a1']), staffProfile('bia', ['s-a2'], ['ana'])], live: l }) as Board;
+    const line = (b: Board) => buildGraph(b, {}).edges.find((e) => e.source === 'h:a:ana' && e.target === 'h:a:bia');
+    // Ana (chefe) pediu a Bia: desce.
+    expect(line(mk([live('s-a2', 'ana')]))?.data).toMatchObject({ active: true });
+    expect(line(mk([live('s-a2', 'ana')]))?.data?.reverse).toBeFalsy();
+    // Sem remetente conhecido: o antigo, descendo.
+    expect(line(mk([live('s-a2')]))?.data?.reverse).toBeFalsy();
+    expect(line(mk([live('s-a2')]))?.data?.active).toBe(true);
+    // Bia mandou a Ana: Ana trabalha no que Bia pediu, e a linha anima subindo.
+    expect(line(mk([live('s-a1', 'bia')]))?.data).toMatchObject({ active: true, reverse: true });
+    // Ana no topo (sob o cabeçalho do projeto) recebendo de Bia: a linha de cima, que não tem ficha, não anima descendo.
+    const edges = buildGraph(mk([live('s-a1', 'bia')]), {}).edges;
+    const head = edges.filter((e) => e.target === 'h:a:ana');
+    expect(head.length).toBeGreaterThan(0);
+    expect(head.every((e) => !e.data?.active)).toBe(true);
+  });
+
   it('a grade segue a proporção da tela: deitada cresce para a direita, em pé para baixo', () => {
     const projects = Array.from({ length: 12 }, (_, i) => project(`p${i}`, `C:\\www\\p${i}`));
     const b: Board = { ...board(), projects, inventories: {}, sessions: {} };
