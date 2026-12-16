@@ -24,10 +24,11 @@ const STARTS = { timeout: 20_000, interval: 50 };
 const AT = '2026-11-25T12:00:00.000Z';
 const card = (id: string, status: Task['status'], extra: Partial<Task> = {}): Task => ({ id, title: `Card ${id}`, status, blockedBy: [], history: [], createdAt: AT, updatedAt: AT, ...extra }) as unknown as Task;
 const joined = { at: AT, sha: 'abc1234', branch: 'myco/ana-1', base: 'main' };
+const checkpoint = { sha: 'abc1234', at: AT };
 
 describe('a regra pura: pronta só satisfaz com o código juntado', () => {
   it('pronta com o código numa worktree e sem `merged` aguarda a junção; juntada, no projeto principal ou sem `codeAt` (anterior ao campo) satisfaz', () => {
-    const unmerged = card('t-un', 'done', { codeAt: { where: 'worktree', branch: 'myco/ana-1' } });
+    const unmerged = card('t-un', 'done', { codeAt: { where: 'worktree', branch: 'myco/ana-1' }, checkpoint });
     expect(awaitsMerge(unmerged)).toBe(true);
     expect(satisfiesDependency(unmerged)).toBe(false);
 
@@ -43,8 +44,24 @@ describe('a regra pura: pronta só satisfaz com o código juntado', () => {
 
   it('a worktree por card (`codeAt.card`) entra na mesma regra: pronta sem `merged` aguarda; com `merged` satisfaz', () => {
     const codeAt = { where: 'worktree' as const, branch: 'myco-card/t-x', path: 'C:/p/.claude/worktrees/myco-card-t-x', card: true as const };
-    expect(satisfiesDependency(card('t-card', 'done', { codeAt }))).toBe(false);
-    expect(satisfiesDependency(card('t-card', 'done', { codeAt, merged: { ...joined, branch: 'myco-card/t-x' } }))).toBe(true);
+    expect(satisfiesDependency(card('t-card', 'done', { codeAt, checkpoint }))).toBe(false);
+    expect(satisfiesDependency(card('t-card', 'done', { codeAt, checkpoint, merged: { ...joined, branch: 'myco-card/t-x' } }))).toBe(true);
+  });
+
+  it('pronta em worktree sem nada a juntar (t-eed87a): sem checkpoint e sem `changedFiles` satisfaz; com `changedFiles` sem checkpoint, ou com checkpoint sem `merged`, aguarda', () => {
+    const codeAt = { where: 'worktree' as const, branch: 'myco/ana-1' };
+    const empty = card('t-empty', 'done', { codeAt, changedFiles: [], checkpoint: null });
+    expect(awaitsMerge(empty)).toBe(false);
+    expect(satisfiesDependency(empty)).toBe(true);
+    expect(satisfiesDependency(card('t-empty', 'done', { codeAt }))).toBe(true);
+    expect(stuckState(empty)).toBeNull(); // sem "espera ser juntada": nada a juntar
+
+    const failedCommit = card('t-failed', 'done', { codeAt, changedFiles: ['server/a.ts'] }); // o commit da entrega falhou: há código só no branch
+    expect(satisfiesDependency(failedCommit)).toBe(false);
+    expect(stuckState(failedCommit)).toMatchObject({ humanAction: 'decide' });
+    expect(satisfiesDependency(card('t-ck', 'done', { codeAt, checkpoint }))).toBe(false);
+    expect(satisfiesDependency(card('t-ck', 'done', { codeAt, checkpoint, merged: joined }))).toBe(true);
+    expect(openBlockers({ blockedBy: ['t-empty', 't-failed'] }, [empty, failedCommit]).map((o) => o.id)).toEqual(['t-failed']);
   });
 
   it('aprovada em revisão, a fazer, cancelada: seguem sem satisfazer (a regra de antes), com ou sem worktree', () => {
@@ -59,7 +76,7 @@ describe('a regra pura: pronta só satisfaz com o código juntado', () => {
     const dep = card('t-dep', 'todo', { blockedBy: ['t-un', 't-merged', 't-project', 't-legacy', 't-gone'] });
     const board = [
       dep,
-      card('t-un', 'done', { codeAt: { where: 'worktree', branch: 'myco/ana-1' } }),
+      card('t-un', 'done', { codeAt: { where: 'worktree', branch: 'myco/ana-1' }, checkpoint }),
       card('t-merged', 'done', { codeAt: { where: 'worktree', branch: 'myco/ana-1' }, merged: joined }),
       card('t-project', 'done', { codeAt: { where: 'project', branch: 'main' } }),
       card('t-legacy', 'done'),
@@ -69,7 +86,7 @@ describe('a regra pura: pronta só satisfaz com o código juntado', () => {
   });
 
   it('o motivo da espera diz quem espera ser juntada; aparece para o dono (`stuckDependencies`) só enquanto a junção falta', () => {
-    const un = card('t-un', 'done', { codeAt: { where: 'worktree', branch: 'myco/ana-1' } });
+    const un = card('t-un', 'done', { codeAt: { where: 'worktree', branch: 'myco/ana-1' }, checkpoint });
     const dep = card('t-dep', 'todo', { blockedBy: ['t-un'] });
     expect(stuckState(un)).toMatchObject({ reason: expect.stringContaining('espera t-un ser juntada ao projeto'), selfHeals: false, humanAction: 'decide' });
     expect(stuckDependencies([dep, un])).toMatchObject([{ task: { id: 't-dep' }, blocker: { id: 't-un' }, reason: expect.stringContaining('espera t-un ser juntada ao projeto'), humanAction: 'decide' }]);
@@ -81,7 +98,7 @@ describe('a regra pura: pronta só satisfaz com o código juntado', () => {
   });
 
   it('a tela usa a mesma regra: `openBlockers` mantém a pronta por juntar e solta a juntada', () => {
-    const un = card('t-un', 'done', { codeAt: { where: 'worktree', branch: 'myco/ana-1' } });
+    const un = card('t-un', 'done', { codeAt: { where: 'worktree', branch: 'myco/ana-1' }, checkpoint });
     const dep = { blockedBy: ['t-un'] };
     expect(openBlockers(dep, [un]).map((o) => o.id)).toEqual(['t-un']);
     expect(openBlockers(dep, [{ ...un, merged: joined }])).toEqual([]);
@@ -184,6 +201,32 @@ describe('a fila: a dependente só começa com o trabalho da bloqueadora no proj
 
     await f.svc.merge('p', a, true);
     await vi.waitFor(() => expect(f.benSessions()).toHaveLength(1), STARTS);
+    expect(stuckDependencies((await f.svc.list('p'))!)).toEqual([]);
+  });
+
+  it('pronta SEM código (o dono a levou a "Pronto" sem edição), como já está gravada no quadro (t-eed87a): o tick acorda a dependente sozinho; com `changedFiles` e sem checkpoint, não', async () => {
+    const f = await flow('pronta-sem-codigo', { worktree: true });
+    const a = (await f.svc.create('p', { title: 'Só análise', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
+    await f.svc.start('p', a.id);
+    const d = await f.dependent(a.id);
+    expect(await f.get(d)).toMatchObject({ status: 'todo' });
+
+    // O estado de antes da correção, direto no disco: pronta, `codeAt` na worktree, sem `merged`, sem checkpoint, sem `changedFiles` e a worktree já apagada.
+    const file = path.join(f.dir, '.myco', 'tasks.json');
+    const setBlocker = async (extra: Partial<Task>) => {
+      const board = JSON.parse(await fs.readFile(file, 'utf8')) as Task[];
+      await fs.writeFile(file, JSON.stringify(board.map((t) => (t.id === a.id ? { ...t, status: 'done', checkpoint: null, changedFiles: undefined, ...extra } : t))));
+    };
+    await setBlocker({ changedFiles: ['server/a.ts'] });
+    await f.svc.tick(new Date(), 'p');
+    expect(f.benSessions()).toEqual([]); // há código sem checkpoint: segue esperando a junção
+    expect(await f.get(d)).toMatchObject({ status: 'todo', sessionId: null });
+
+    await setBlocker({});
+    expect(awaitsMerge(await f.get(a.id))).toBe(false);
+    await f.svc.tick(new Date(), 'p');
+    await vi.waitFor(async () => expect(await f.get(d)).toMatchObject({ status: 'doing' }), STARTS);
+    expect(f.benSessions()).toHaveLength(1);
     expect(stuckDependencies((await f.svc.list('p'))!)).toEqual([]);
   });
 
