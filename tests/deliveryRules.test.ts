@@ -64,6 +64,14 @@ describe('os textos fixos', () => {
     expect(REVIEW_RUBRIC).toContain('Na dúvida sobre a premissa do pedido (o código já é outro, o arquivo citado não existe), pergunte em vez de reprovar.');
   });
 
+  it('a rubrica: 🔴 só com prova (comando + saída, ou item do critério citado); sem execução nem item do critério é no máximo 🟡', () => {
+    expect(REVIEW_RUBRIC).toContain('- 🔴 só com prova: o comando que você executou e a saída que mostra a falha, ou o item do critério de pronto (ou o trecho do guia) que não foi cumprido, citando o trecho.');
+    expect(REVIEW_RUBRIC).toContain('Achado sem execução e sem item do critério, só de leitura ou suposição, é no máximo 🟡.');
+    // Vem antes do que não reprova e depois do que reprova: a rubrica lê de cima para baixo.
+    expect(REVIEW_RUBRIC.indexOf('- Reprova (🔴)')).toBeLessThan(REVIEW_RUBRIC.indexOf('- 🔴 só com prova'));
+    expect(REVIEW_RUBRIC.indexOf('- 🔴 só com prova')).toBeLessThan(REVIEW_RUBRIC.indexOf('- Não reprova'));
+  });
+
   it('a rubrica das provas do Club: não cobra do executor, só falha nova que toca a tarefa conta, o resto é no máximo 🟡, indisponível não reprova nem consome rodada', () => {
     expect(REVIEW_RUBRIC).toContain('Provas do Claudio’s Club (tsc e testes relacionados, anexados ao pedido): quem executou não as redigita, e a falta delas no relato dele não reprova.');
     expect(REVIEW_RUBRIC).toContain('Só falha NOVA (que não já falhava na base) e que vem dos arquivos da tarefa conta contra a entrega');
