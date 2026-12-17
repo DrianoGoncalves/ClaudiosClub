@@ -6,7 +6,7 @@ import { ADD_TIMEOUT_MS, withBase } from './baseCheckout';
 import { HEAVY_RANK, HeavyAbortedError, type HeavyRunOpts, type HeavyWaitFn } from './heavyQueue';
 import { fileKey, putBaseline, readBaseline, suiteKey, tscKey, type BaselineEntry, type BaselineStore } from './proofBaseline';
 import { runGit, type GitRun } from './staff/worktree';
-import { detectTest, formatLimit, testScope } from './taskCode';
+import { detectTest, formatLimit, testScope, typecheckCommand } from './taskCode';
 import { IDS_MAX, ISOLATED_MAX, importGraph, isolateFailures, testFileOf } from './testFailures';
 import { decideScope, reductionText, SAFE_TEST_ARG, TEST_CONFIG_FILE, type ScopeConfig } from './testScope';
 
@@ -82,7 +82,6 @@ export interface TestsPlan {
 
 const TS_FILE = /\.(?:ts|tsx|mts|cts)$/i;
 const CODE_FILE = /\.[cm]?[jt]sx?$/;
-const TYPECHECK_SCRIPTS = ['typecheck', 'type-check', 'tsc', 'check:types', 'types'];
 
 const isFile = (p: string) => fs.stat(p).then((s) => s.isFile(), () => false);
 
@@ -118,11 +117,8 @@ export async function typecheckPlan(cwd: string, changed: string[], cfg: ProofCo
   // Modo CI do projeto (server/ciMode.ts, que já conferiu o workflow no checkout principal: `cwd` pode ser a worktree de um card nascido antes dele): o tsc do projeto inteiro (o mais pesado
   // da entrega) não roda na máquina; roda uma vez por lote no CI do GitHub, depois da mescla. Um comando próprio em `.myco/proofs.json` (acima) continua valendo: é escolha do projeto.
   if (ci) return { kind: 'na', reason: 'o tsc do projeto inteiro fica para o CI do GitHub (uma vez por lote, depois da mescla)' };
-  const scripts = await scriptsOf(cwd);
-  const name = TYPECHECK_SCRIPTS.find((n) => typeof scripts[n] === 'string' && (scripts[n] as string).trim());
-  if (name) return { kind: 'run', command: `npm run ${name}` };
-  const tsc = ['tsc', 'tsc.cmd'].map((n) => path.join(cwd, 'node_modules', '.bin', n));
-  if ((await isFile(path.join(cwd, 'tsconfig.json'))) && (await Promise.all(tsc.map(isFile))).some(Boolean)) return { kind: 'run', command: 'npx tsc --noEmit' };
+  const command = await typecheckCommand(cwd);
+  if (command) return { kind: 'run', command };
   return { kind: 'na', reason: 'o projeto não tem script de tipos (typecheck, type-check, tsc) nem tsconfig com o tsc instalado' };
 }
 
