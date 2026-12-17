@@ -551,6 +551,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <li><a href="#nivel">Nível de uso</a></li>
         <li><a href="#modelos">Equipe pronta</a></li>
         <li><a href="#projeto">Primeiro projeto</a></li>
+        <li><a href="#guias-projeto">Guias do projeto</a></li>
         <li><a href="#workspaces">Workspaces</a></li>
         <li><a href="#problemas-comecando">Tela em branco</a></li>
       </ul>
@@ -943,6 +944,29 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     </ol>
     <div class="note ok"><svg class="i ico"><use href="#i-check"/></svg><div><p>Nada muda nas pastas deles.</p></div></div>
     <p>Depois do projeto, <a href="#contratar">contrate o primeiro funcionário</a>.</p>
+  </article>
+
+  <article class="blk" id="guias-projeto">
+    <h3>Guias do projeto</h3>
+    <p>No detalhe do projeto, o bloco <b class="ui">Guias do projeto</b> diz à equipe onde estão os documentos do projeto. São 4 guias, cada um opcional e independente dos outros:</p>
+    <ul>
+      <li><b>SPEC</b> (<code>SPEC.md</code>, na raiz): a equipe consulta antes de começar algo novo e em caso de dúvida sobre o que o projeto precisa.</li>
+      <li><b>ADR</b> (<code>docs/adr</code>, pasta): consultado ao decidir algo de arquitetura, para não contradizer uma decisão já tomada. Decisão nova de arquitetura vira um ADR novo nessa pasta.</li>
+      <li><b>Arquitetura</b> (<code>docs/arquitetura.md</code>): consultado para achar onde mexer, antes de varrer o código.</li>
+      <li><b>Design system</b> (<code>docs/design-system.md</code>): consultado ao montar telas, para usar os componentes e os tokens dele. <b>Só</b> os cargos Front-end, Design system e Web designer recebem este guia.</li>
+    </ul>
+    <p>Cada guia mostra o estado (<b class="ui">Encontrado</b> ou <b class="ui">Não encontrado</b>) e o caminho.</p>
+    <h4>SPEC</h4>
+    <p>Sem arquivo, o bloco oferece <b class="ui">Criar guia</b> (a partir de um modelo) e <b class="ui">Gerar rascunho a partir do código</b>. Com arquivo, oferece <b class="ui">Abrir</b>, <b class="ui">Testar o guia</b> e <b class="ui">Verificar com o código</b>. O SPEC não tem interruptor nem caminho editável: é sempre o <code>SPEC.md</code> da raiz.</p>
+    <h4>ADR, Arquitetura e Design system</h4>
+    <p>Cada um tem um interruptor <b class="ui">Ligado/Desligado</b> e um campo de caminho.</p>
+    <ol class="flow">
+      <li><b>Deixar de fora</b><p>Clique em <b class="ui">Ligado</b> para virar <b class="ui">Desligado</b>. A equipe deixa de ver o guia; o arquivo não é apagado.</p></li>
+      <li><b>Trocar o caminho</b><p>Edite o campo e clique no ✓ (<b class="ui">Salvar caminho</b>). O caminho é relativo à pasta do projeto (sem <code>..</code>, sem caminho absoluto); se o servidor recusar, o motivo aparece na linha do guia.</p></li>
+      <li><b>Voltar ao padrão</b><p>O botão de desfazer (<b class="ui">Voltar ao caminho padrão</b>) aparece quando o caminho foi trocado.</p></li>
+    </ol>
+    <p>Guia <b class="ui">Não encontrado</b>: a equipe só recebe o guia quando o caminho existir; os outros guias não são afetados. A escolha vale por projeto e fica no computador do Club, fora da pasta do projeto: não vai para o git e a equipe não consegue alterá-la.</p>
+    <div class="note"><svg class="i ico"><use href="#i-info"/></svg><div><p><b>Para não duplicar:</b> com o guia ADR ligado, a seção <b class="ui">Decisões</b> do <code>SPEC.md</code> só aponta para a pasta dos ADRs (por exemplo: “Decisões: ver <code>docs/adr</code>”), em vez de repetir cada decisão nos dois lugares.</p></div></div>
   </article>
 
   <article class="blk" id="workspaces">
