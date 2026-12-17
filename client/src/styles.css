@@ -943,7 +943,7 @@ textarea.q-field { resize: vertical; }
 .guide-switch { margin-left: auto; }
 .guide-docs { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 12px; }
 .guide-doc { border-top: 1px solid var(--line); padding-top: 10px; }
-.guide-doc.is-off .guide-name, .guide-doc.is-off .guide-path { opacity: 0.6; }
+.guide-doc.is-off .guide-name { opacity: 0.6; }
 .guide-doc p { margin: 4px 0 0; }
 .guide-path-form { display: flex; align-items: center; gap: 6px; }
 .guide-path-input { flex: 1 1 auto; min-width: 0; box-sizing: border-box; min-height: var(--btn-h); font: inherit; font-size: var(--fs-md); color: var(--ink); background: var(--board); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }

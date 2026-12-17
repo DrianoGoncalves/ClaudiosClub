@@ -10,13 +10,13 @@ const LABEL_KEY = {
 } as const;
 
 /** Nome do guia, estado (achado ou não) e caminho: a mesma cabeça para o SPEC e para os guias novos. */
-export function GuideHead({ label, path, exists, children }: { label: string; path: string; exists: boolean; children?: React.ReactNode }) {
+export function GuideHead({ label, path, exists, children }: { label: string; path?: string; exists: boolean; children?: React.ReactNode }) {
   return (
     <div className="guide-head">
       <strong className="guide-name">{label}</strong>
       <span className={`badge${exists ? '' : ' warn'}`}>{t(exists ? 'detail.docGuideFound' : 'detail.docGuideMissing')}</span>
       {children}
-      <code className="guide-path small">{path}</code>
+      {path && <code className="guide-path small">{path}</code>}
     </div>
   );
 }
@@ -73,7 +73,7 @@ export function DocGuides({ projectId }: { projectId: string }) {
         const hint = `guide-doc-hint-${g.id}`;
         return (
           <li key={g.id} className={`guide-doc${g.on ? '' : ' is-off'}`} data-guide={g.id}>
-            <GuideHead label={name} path={g.path} exists={g.exists}>
+            <GuideHead label={name} exists={g.exists}>
               <button
                 type="button"
                 className="btn-secondary btn-toggle btn-with-icon guide-switch"
