@@ -269,6 +269,15 @@ export function AuthBadge({ boost }: { boost: QuotaBoost | null }) {
     );
   }
 
+  // A consulta falhou sem estado bom antes: não é deslogado, então neutro (cinza, sem "Entrar").
+  if (auth.unknown) {
+    return (
+      <span className="auth-warn">
+        <ConnStatus tone="wait" text={name} label={name} />
+      </span>
+    );
+  }
+
   const login = async () => {
     setError(null);
     try {

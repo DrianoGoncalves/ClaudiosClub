@@ -208,6 +208,7 @@ Deixa um funcionário de um projeto fazer uma pergunta a um funcionário de outr
 - Para desfazer um vínculo, clique em **Desfazer vínculo** na linha entre os dois. A ficha anterior fica no histórico.
 - **Reorganizar o quadro** (botão do canto do quadro) desfaz os arrastos e refaz a grade de salas mantendo a ordem de agora (de cima para baixo, da esquerda para a direita) dentro de cada workspace.
 - Quem tem mais de um gestor fica uma linha abaixo do mais fundo deles e recebe a mesma linha de cada um.
+- O contorno do funcionário usa a **cor do alerta mais grave** que está pendente na caixa de entrada para ele (ou para as conversas dele), a mesma cor que o alerta tem na caixa: **vermelho** (erro, segredo, ação barrada) vale mais que **amarelo** (espera você: pergunta, permissão, plano, follow-up), que vale mais que **laranja** (fila que não anda). Aviso **verde** (resolvido) ou **azul** (informativo) não marca o funcionário; sem alerta pendente, o contorno segue o padrão (azul trabalhando, neutro parado).
 - Legenda: **projeto**, **funcionário / agent**, **skill**.
 
 ## RH
