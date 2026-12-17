@@ -1114,6 +1114,10 @@ export const api = {
   showcaseStatus: (projectId: string) => get<ShowcaseStatus>(`/api/projects/${projectId}/showcase/status`),
   /** A vitrine em HTML (abre em outra aba; o servidor serve com CSP sandbox). 404 se ainda não existe. */
   showcaseUrl: (projectId: string) => `/api/projects/${projectId}/showcase`,
+  /** Guias além do SPEC (ADR, Arquitetura, Design system): ligado/desligado, caminho e se existe no projeto. */
+  docGuides: (projectId: string) => get<{ guides: DocGuide[] }>(`/api/projects/${projectId}/guides`),
+  /** Grava só o que veio (`path: null` volta ao padrão); devolve todos. 400 com o motivo em português se o caminho não vale. */
+  saveDocGuides: (projectId: string, patch: DocGuidesPatch) => post<{ guides: DocGuide[] }>(`/api/projects/${projectId}/guides`, patch),
   accountRules: () => get<{ path: string; text: string | null }>('/api/account/rules'),
   saveAccountRules: (text: string) => post<{ path: string; text: string | null }>('/api/account/rules', { text }),
 };
@@ -1122,6 +1126,21 @@ export const api = {
  * Guia do projeto. `ignored` = está no .gitignore (só conta com `isGit`).
  * `lastCheck`/`changedSince`: última conferência com o código e quantos arquivos mudaram desde ela (ausentes sem base).
  */
+export type DocGuideId = 'adr' | 'arquitetura' | 'design';
+
+export interface DocGuide {
+  id: DocGuideId;
+  label: string;
+  on: boolean;
+  path: string;
+  defaultPath: string;
+  exists: boolean;
+  /** Cargos que recebem o guia; null = todos. */
+  roles: string[] | null;
+}
+
+export type DocGuidesPatch = Partial<Record<DocGuideId, { on?: boolean; path?: string | null }>>;
+
 export interface ProjectGuide {
   path: string;
   exists: boolean;
