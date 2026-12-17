@@ -3011,8 +3011,8 @@ export type TurnCapHit =
 export interface DenialInfo {
   layer: 'classifier' | 'classifierError' | 'club' | 'safety' | 'settings' | 'other';
   reason?: string;
-  /** `servers`: dar acesso a servidores; `autonomy`: o classificador do Autônomo barrou; `retry`: tentar de novo. */
-  hint: 'servers' | 'autonomy' | 'retry' | null;
+  /** `servers`: dar acesso a servidores; `autonomy`: o classificador do Autônomo barrou; `retry`: tentar de novo; `local`: a execução local do projeto (staging) barrou. */
+  hint: 'servers' | 'autonomy' | 'retry' | 'local' | null;
 }
 
 /** Quem barrou, no alerta "ação barrada" da caixa: as camadas do Claude (`DenialInfo.layer`) mais a sandbox do Codex (`sandbox`, ver server/chat/denied.ts). */
