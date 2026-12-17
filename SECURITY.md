@@ -44,6 +44,12 @@ Este documento diz o que o Club protege, de quem, onde cada proteção mora e o 
 - `remote-guard.mjs`, `git-guard.mjs`, `mcp-write-guard.mjs`, `memory-guard.mjs`, `club-guard.mjs`.
 - `club-guard.mjs` barra a porta do servidor, `claudio.localhost` e as origens registradas em `<MYCO_HOME>/run/origins` (o Vite do dev, 5173; `scripts/hooks/club-origins.mjs`). Não vê redirecionamento feito pela página.
 
+**Execução local por projeto** (`server/localExecPolicy.ts`, `scripts/hooks/local-exec-lib.mjs`, `scripts/hooks/local-exec-guard.mjs`)
+- Política por projeto em `<MYCO_HOME>/local-exec-policies.json`, fora do projeto: ligada/desligada e a lista de comandos (padrão: `docker`, `docker-compose`, `podman`, `nerdctl`). Só a tela grava (`POST /api/projects/:id/local-exec`); a ficha não edita o arquivo.
+- Claude: o hook nega o comando em posição de comando (início de cada segmento depois de `;`, `&&`, `||`, `|`, `&`, `$(`, `(`, `{`, ou depois de `sudo`, `npx`, `cmd /c`, `wsl`, `Start-Process`/`start`), e o Docker Desktop por `Start-Process`/caminho. `--disallowedTools` nega o início do comando. Erro de leitura da entrada nega (fail-closed). Política estragada = ligada com a lista padrão.
+- Codex: **lacuna**. A regra vai só no prompt da ficha (a mesma linha do Claude), sem hook. O Codex com `hooks.json` na conta não roda hook de nenhum tipo (ver `server/chat/codexArgs.ts`, `accountHooksFile`), e no Windows a sandbox não nega o pipe do Docker. A tela recebe o aviso `codexWarning`: "No Codex a política é só instrução, não bloqueio." Se o Codex passar a rodar os hooks da conta, a regra do Claude vale no Codex sem mudar nada aqui (ainda sem hook próprio: o hook do Codex é uma tarefa à parte).
+- Lacunas do Claude (não são barreira de segurança, é proteção operacional da máquina): o que um script do projeto sobe (`npm run`, Makefile, `package.json` que chama `docker compose`); interpretadores (`node -e`, `python -c`, `powershell -Command`, `bash -c`) e `-EncodedCommand`; a escrita no arquivo da política por Bash (`echo >`), que só o `Edit`/`Write` nega. Ligar vale na próxima conversa (a regra de `--disallowedTools` é da abertura); desligar vale na hora para o hook.
+
 **Servidor remoto**
 - Só pelos MCPs `myco-ssh` e `myco-ftp`, e só nas conexões marcadas na ficha.
 - Escrita exige permissão de escrita e autonomia (`server/staff/launch.ts`, `server/staff/sshMcp.ts`, `server/staff/ftpMcp.ts`).
