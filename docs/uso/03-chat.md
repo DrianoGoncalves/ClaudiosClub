@@ -85,7 +85,7 @@ O botão **Inbox** fica no topo do quadro, com um contador. Clique para abrir a 
   | **Dar acesso a servidores** | O Club bloqueou um `ssh`, `scp`, `sftp` ou `rsync` porque a ficha não tem conexão. | A ficha, aba **Projeto**, onde se marca a conexão. |
   | **Abrir a conversa** | O classificador não respondeu (vale tentar de novo). | A conversa, no aviso, onde está o botão **Pedir para tentar de novo**. |
 
-  Sem dica (arquivo protegido, regra de arquivo ou outra negação) não há atalho: clique no item para abrir a conversa. O **×** ignora o aviso e ele não volta pelo resto daquele turno; uma negação de um turno novo traz o aviso de novo. O item só vive na memória do servidor: some num reinício. No Codex só entra a recusa explícita da sandbox.
+  Sem dica (arquivo protegido, regra de arquivo ou outra negação) não há atalho: clique no item para abrir a conversa. O **×** ignora o aviso e ele não volta pelo resto daquele turno; uma negação de um turno novo traz o aviso de novo. Na própria conversa, o aviso de ação barrada (o último, com ou sem atalho) traz o botão **Ignorar**, ao lado do atalho: tem o mesmo efeito do **×**, tira o item da caixa e o funcionário deixa de ficar marcado no organograma por ele. Se a conversa não mostra o aviso (por exemplo, uma negação sem dica), o Club o mostra num balão com a mesma frase da caixa, também com o **Ignorar**. O item só vive na memória do servidor: some num reinício. No Codex só entra a recusa explícita da sandbox.
 - Se nada espera você, a lista diz: "Nada espera você agora."
 - A caixa tem a opção **avisar no sistema (inclusive quando alguém termina)**.
 
