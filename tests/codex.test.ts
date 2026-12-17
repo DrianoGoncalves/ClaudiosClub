@@ -49,8 +49,51 @@ describe('segunda opinião do Codex', () => {
     expect(await missing.check()).toEqual({ available: false, reason: expect.stringMatching(/não está instalado/) });
     // Pelo cmd do Windows, comando inexistente sai com 9009.
     expect((await new CodexAdapter(fakeCodex({ code: 9009 }, []).runner).check()).reason).toMatch(/não está instalado/);
-    const logout = new CodexAdapter(fakeCodex({ code: 1 }, []).runner);
+    const logout = new CodexAdapter(fakeCodex({ code: 1, stdout: 'Not logged in\n' }, []).runner);
     expect((await logout.check()).reason).toMatch(/sem login/);
+  });
+
+  it('só a saída "Not logged in" é sem login; timeout ou saída sem resposta é consulta que falhou (neutro, sem botão)', async () => {
+    const timeout = new CodexAdapter(fakeCodex({ code: null, timedOut: true }, []).runner);
+    expect(await timeout.check()).toEqual({ available: false, reason: 'não consegui confirmar o login do Codex agora', unknown: true });
+    const killed = new CodexAdapter(fakeCodex({ code: null, spawnError: Object.assign(new Error('EPERM'), { code: 'EPERM' }) }, []).runner);
+    expect((await killed.check()).unknown).toBe(true);
+    const silent = new CodexAdapter(fakeCodex({ code: 1, stdout: '', stderr: '' }, []).runner);
+    expect((await silent.check()).unknown).toBe(true);
+  });
+
+  it('consulta que falha mantém a última resposta boa; deslogado confirmado e logado mantêm o TTL de 5 min; falha, 30 s', async () => {
+    let t = 0;
+    let next: Partial<CodexRun> = { code: 0 };
+    let calls = 0;
+    const runner: CodexRunner = async () => {
+      calls++;
+      return { code: 0, stdout: '', stderr: '', ...next };
+    };
+    const codex = new CodexAdapter(runner, { now: () => t });
+    expect(await codex.check()).toEqual({ available: true, reason: null });
+    // Falhou agora (pergunta de novo, com `fresh`): continua logado, sem virar "sem login".
+    next = { code: null, timedOut: true };
+    t = 1_000;
+    expect(await codex.check(true)).toEqual({ available: true, reason: null });
+    // Falha guardada 30 s: dentro desse prazo não pergunta de novo; passado, pergunta.
+    t = 20_000;
+    expect(await codex.check()).toEqual({ available: true, reason: null });
+    expect(calls).toBe(2);
+    t = 31_001;
+    await codex.check();
+    expect(calls).toBe(3);
+    // Deslogado confirmado: a saída explícita vale 5 min.
+    next = { code: 1, stdout: 'Not logged in\n' };
+    t = 400_000;
+    expect((await codex.check(true)).reason).toMatch(/sem login/);
+    t = 400_000 + 4 * 60_000;
+    const before = calls;
+    expect((await codex.check()).reason).toMatch(/sem login/);
+    expect(calls).toBe(before);
+    t = 400_000 + 5 * 60_000 + 1;
+    await codex.check();
+    expect(calls).toBe(before + 1);
   });
 
   it('roda numa pasta vazia, só leitura e sem sessão; tenta de novo uma vez e abre o disjuntor', async () => {
