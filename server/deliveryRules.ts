@@ -37,6 +37,7 @@ export const PROPORTIONAL_CRITERIA_LINE =
 export const REVIEW_RUBRIC = [
   'Rubrica da revisão (a mesma para quem revisa):',
   '- Reprova (🔴): bug, regressão, falha de segurança, item do critério de pronto não cumprido e falta de prova que o critério exige.',
+  '- 🔴 só com prova: o comando que você executou e a saída que mostra a falha, ou o item do critério de pronto (ou o trecho do guia) que não foi cumprido, citando o trecho. Achado sem execução e sem item do critério, só de leitura ou suposição, é no máximo 🟡.',
   '- Não reprova (no máximo 🟡 ou 🟢): prova que o critério não pede (se valer a pena, vira follow-up) e arquivo fora da lista do pedido quando é do assunto (a lista é orientação, não limite); só escopo fora do assunto reprova.',
   '- Prova velha: um print (ou outra prova) só é velho se a própria tarefa alterou os arquivos da tela depois dele; edição de outra tarefa no mesmo arquivo não invalida a prova (no máximo 🟡). O pedido de revisão lista os arquivos da entrega que outra tarefa também alterou e avisa do print anterior à última edição da própria tarefa.',
   '- Prova que o critério exige e que não dá para produzir no ambiente de quem fez a tarefa (ex.: teclado virtual aberto em navegador sem janela) vira pergunta a quem pediu, não reprovação.',

@@ -531,6 +531,8 @@ export interface AuthStatus {
   subscription: boolean;
   error: string | null;
   checkedAt: string;
+  /** A consulta falhou e não há estado bom anterior: não é deslogado, o selo fica neutro (sem "Entrar"). */
+  unknown?: boolean;
 }
 
 /** Anexo do projeto: arquivo guardado em `<projeto>/.myco/attachments/` (sem subpastas). */
