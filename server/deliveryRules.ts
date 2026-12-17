@@ -26,6 +26,24 @@ export const BRIEF_RULES: string[] = [SCOPE_LINE, PREMISE_LINE, DELIVERY_FORMAT]
 export const REQUIRED_PROOFS_LINE =
   'Provas exigidas: o critério de pronto (acceptance) diz quais provas a entrega precisa trazer (ex.: prints em 360, claro e escuro; teste de X; docs/uso), e só elas. A revisão cobra o que o critério pede: falta de prova exigida reprova, prova que o critério não pede não. O tsc e os testes relacionados aos arquivos alterados o Claudio’s Club roda e anexa ao pedido de revisão (com comando, saída, contagem e a comparação com a base): não exija que quem executa os digite no critério de pronto. A entrega chega em formato fixo, sem repetir o que o Claudio’s Club já anexa (cada item do critério pelo número, com feito, não feito ou parcial, sem copiar o texto; testes do tema com arquivos e contagem, sem a saída; caminho absoluto e hora de cada print quando o critério pedir; o que ficou de fora).';
 
+/** A partir de qual reprovação do card o ajuste exige a premissa (a 2ª seguida: a 1ª não). Não se detecta "mesma falha": o 🔴 não traz o item do critério, e classificar não vale o risco. */
+export const PREMISE_FROM_ROUND = 2;
+
+/** A linha que a resposta ao ajuste abre com a premissa testada (o Club e a rubrica a procuram por esta marca). */
+export const PREMISE_TAG = 'PREMISSA:';
+
+/** A resposta traz a linha `PREMISSA:` (no começo da linha, tolerando markdown em volta)? */
+export const hasPremiseLine = (text: string): boolean => /^[\s>*_`#-]*PREMISSA\s*:/im.test(text);
+
+/**
+ * O que o ajuste de uma reprovação exige ANTES de qualquer novo ajuste, a partir da 2ª reprovação seguida do card (`round` = o número da reprovação); vazio na 1ª.
+ * Quebra o ciclo de ajustes que repetem a mesma suposição errada (attack-the-premise). O texto vale para os dois motores.
+ */
+export function premiseDemand(round: number): string {
+  if (round < PREMISE_FROM_ROUND) return '';
+  return `Esta é a reprovação ${round} seguida deste card: o que foi tentado até aqui não bastou, e a premissa por trás das tentativas pode estar errada. ANTES de qualquer novo ajuste: (1) escreva em uma frase a premissa que as tentativas anteriores assumiram (o que se tomou como verdade, ex.: "o erro vem de X", "a prova rodava no arquivo Y"); (2) teste-a com uma observação que daria outro resultado se a premissa fosse falsa (rodar um comando, ler o código, reproduzir o erro) e anote o resultado; (3) só então ajuste, e se a observação derrubar a premissa, corrija a causa nova, não a antiga. Na entrega, a primeira linha da resposta é \`${PREMISE_TAG} <a frase> — observação: <o que você fez e o que viu>\`, antes das linhas por item.`;
+}
+
 /** A rubrica única do revisor (pedido de revisão e ficha do gestor): o que reprova e o que não reprova. */
 export const REVIEW_RUBRIC = [
   'Rubrica da revisão (a mesma para quem revisa):',
@@ -33,4 +51,5 @@ export const REVIEW_RUBRIC = [
   '- Não reprova (no máximo 🟡 ou 🟢): prova que o critério não pede (se valer a pena, vira follow-up) e arquivo fora da lista do pedido quando é do assunto (a lista é orientação, não limite); só escopo fora do assunto reprova.',
   '- Provas do Claudio’s Club (tsc e testes relacionados, anexados ao pedido): quem executou não as redigita, e a falta delas no relato dele não reprova. Só falha NOVA (que não já falhava na base) e que vem dos arquivos da tarefa conta contra a entrega; erro de tsc ou falha de teste que já existia na base ou que não vem dos arquivos da tarefa é no máximo 🟡. Prova "não se aplica" não reprova. Prova "indisponível" por limitação do projeto (sem comando para rodar, lista de arquivos grande demais) não é falha da entrega, mas NÃO vale como prova passada: confira você mesmo o essencial dos arquivos da tarefa. A prova que falhou por fila cheia ou tempo esgotado nem chega a você: o Club a refaz antes de pedir a revisão.',
   '- Na dúvida sobre a premissa do pedido (o código já é outro, o arquivo citado não existe), pergunte em vez de reprovar.',
+  `- Entrega que responde à 2ª reprovação seguida do card (3ª rodada em diante): a resposta tem de trazer uma linha \`${PREMISE_TAG}\` com a premissa que as tentativas anteriores assumiram, escrita em uma frase, e a observação que a testou (algo que daria outro resultado se ela fosse falsa) com o resultado. Sem a premissa escrita e testada é 🔴, mesmo que o resto passe; a 1ª e a 2ª rodada não são cobradas.`,
 ].join('\n');
