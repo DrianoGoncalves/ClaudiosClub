@@ -314,6 +314,9 @@ function argOf(args: string[], flag: string): string | null {
   return i >= 0 && i + 1 < args.length ? args[i + 1]! : null;
 }
 
+/** Ordem dos esforços do Claude: a folga de cota só sobe a conversa, nunca a rebaixa. */
+const EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max'];
+
 /** "sáb., 14:00": quando a folga de cota acaba (o reset da cota de 7 dias), no fuso desta máquina. */
 function boostEnd(iso: string): string {
   return new Date(iso).toLocaleString('pt-BR', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
@@ -938,7 +941,7 @@ export class ChatManager {
    * do nível (xhigh ou max) sem trocar o modelo; troca de nível troca o esforço; acabou, volta ao esforço
    * com que abriu. Devolve o aviso para o funcionário (os agents também mudam de esforço), só na troca.
    * Se você trocou o modelo ou o esforço à mão nesta conversa (ou a conversa abriu com uma escolha
-   * gravada), vale a sua escolha.
+   * gravada), vale a sua escolha. Nível abaixo ou igual ao esforço de abertura (ex.: max pela ficha) não mexe nem avisa.
    */
   private async applyBoost(chat: ChatProcess): Promise<string | null> {
     // A folga de cota é do Claude: numa conversa do Codex nunca mexe no esforço.
@@ -954,6 +957,9 @@ export class ChatManager {
       // Sem esforço na linha de comando, o padrão do Claude Code (alto).
       return `${BOOST_NOTICE} acabou: esta conversa voltou ao esforço de antes. Chame os agents sem effort (vale o de cada um).`;
     }
+    // Sem esforço na linha de comando, o padrão do Claude Code (alto), como na volta acima.
+    const opened = EFFORT_ORDER.indexOf(this.launched.get(chat)?.effort ?? 'high');
+    if (EFFORT_ORDER.indexOf(boost.level) <= opened) return null;
     if (boost.level === state) return null;
     this.boosts.set(chat, boost.level);
     const end = boostEnd(boost.until);
