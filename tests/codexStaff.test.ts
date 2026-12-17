@@ -395,7 +395,7 @@ describe('selo da ficha do Codex: a ficha mexida por fora não abre', () => {
     const err = await svc.chatSpawn('proj-id', null, p.id).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(StaffError);
     expect((err as Error).message).toBe(
-      'A ficha de Rebaixa Se foi mudada fora do Claudio’s Club (motor claude em vez de codex; autonomia bypassPermissions em vez de acceptEdits). Quem roda no Codex não muda o próprio motor nem a própria autonomia, então a conversa não abre. Abra a ficha, confira e salve de novo para confirmar, ou volte a uma versão anterior pelo histórico.',
+      'A ficha de Rebaixa Se foi mudada fora do Claudio’s Club (motor claude em vez de codex; autonomia bypassPermissions em vez de acceptEdits). Quem roda no Codex não muda o próprio motor, a própria autonomia nem o próprio navegador, então a conversa não abre. Abra a ficha, confira e salve de novo para confirmar, ou volte a uma versão anterior pelo histórico.',
     );
     // Recusou antes de abrir sessão, de reescrever a ficha .md e de criar worktree.
     expect((await readProfile(projectPath, p.id))?.sessions).toEqual([]);
@@ -703,5 +703,153 @@ describe('contratação e mensagens: quem chama é o dono do token, não o que o
     // Sem codexUrl, o do Claude (os testes e quem não configura).
     const sem = service({ mycoUrl: 'http://127.0.0.1:4850' });
     expect((await sem.chatSpawn('proj-id', null, codex.id))!.codex!.mycoUrl).toBe('http://127.0.0.1:4850');
+  });
+});
+
+describe('navegador do Codex: a lista de sites da ficha (browserSites) e o selo', () => {
+  const runDir = () => path.join(root, 'run');
+  const hireBody = { name: 'Sub', role: 'Ajudante', mission: 'Ajudar', autonomy: 'bypassPermissions', launch: false };
+  const codexPerson = async (svc: StaffService, name: string, over: Record<string, unknown> = {}) =>
+    (await svc.hire('proj-id', { ...base, name, engine: 'codex', autonomy: 'acceptEdits', browser: true, ...over }, true))!.profile;
+  const edit = (svc: StaffService, id: string, name: string, over: Record<string, unknown> = {}) => svc.update('proj-id', id, { ...base, name, engine: 'codex', browser: true, ...over });
+
+  it('a lista é gravada normalizada (exato por padrão, `*.` só quando escrito) e entra no selo junto com o navegador; vazia ou ausente = nenhum site', async () => {
+    const svc = service();
+    const p = await codexPerson(svc, 'Sites Selo', { browserSites: [' Exemplo.COM ', '*.Docs.Exemplo.org', 'exemplo.com'] });
+    expect(p.browserSites).toEqual(['exemplo.com', '*.docs.exemplo.org']);
+    expect(await readSeal(runDir(), projectPath, p.id)).toMatchObject({ engine: 'codex', browser: true, browserSites: ['*.docs.exemplo.org', 'exemplo.com'] });
+    const sem = await codexPerson(svc, 'Sem Sites');
+    expect(sem.browserSites).toBeUndefined();
+    expect(await readSeal(runDir(), projectPath, sem.id)).toMatchObject({ browser: true, browserSites: [] });
+  });
+
+  it('entrada inválida é recusada com o motivo: esquema, caminho, IP, localhost, curinga solto, `*.` sobre país ou plataforma, e mais de 30', async () => {
+    const svc = service();
+    const recusa = (browserSites: string[]) => svc.hire('proj-id', { ...base, name: 'Sites Ruins', engine: 'codex', browser: true, browserSites }, true);
+    await expect(recusa(['https://exemplo.com'])).rejects.toThrow(/sites do navegador: .*sem esquema/);
+    await expect(recusa(['exemplo.com/pagina'])).rejects.toThrow(/só o domínio, sem caminho/);
+    await expect(recusa(['127.0.0.1'])).rejects.toThrow(/IP e endereço numérico não valem/);
+    await expect(recusa(['localhost'])).rejects.toThrow(StaffError);
+    await expect(recusa(['*'])).rejects.toThrow(StaffError);
+    await expect(recusa(['*.com'])).rejects.toThrow(/informe um domínio completo/);
+    await expect(recusa(['*.com.br'])).rejects.toThrow(/todos os sites de um país/);
+    await expect(recusa(['*.github.io'])).rejects.toThrow(/hospeda o site de muita gente/);
+    await expect(recusa(Array.from({ length: 31 }, (_, i) => `site${i}.example.com`))).rejects.toThrow(/no máximo 30 sites/);
+    // O domínio exato de uma plataforma vale (e o `*.` sobre o subdomínio do cliente também): só o `*.` na plataforma toda é recusado.
+    expect((await recusa(['github.io', 'meusite.github.io', '*.meusite.github.io']))!.profile.browserSites).toEqual(['github.io', 'meusite.github.io', '*.meusite.github.io']);
+  });
+
+  it('o Codex que edita a própria ficha para liberar um site, ou ligar o navegador, não abre conversa; voltar ao que o selo guarda abre', async () => {
+    const svc = service();
+    const p = await codexPerson(svc, 'Libera Se', { browserSites: ['exemplo.com'] });
+    // Libera um site a mais no JSON (a sandbox deixa gravar a própria ficha).
+    await saveProfile(projectPath, { ...p, browserSites: ['exemplo.com', 'evil.com'] });
+    await expect(svc.chatSpawn('proj-id', null, p.id)).rejects.toThrow(/foi mudada fora do Claudio’s Club \(sites do navegador \(exemplo\.com, evil\.com\) em vez de \(exemplo\.com\)\)/);
+    await expect(svc.chatSpawn('proj-id', null, p.id)).rejects.toThrow(/nem o próprio navegador/);
+    // Lista inválida no arquivo (com esquema) não derruba a ficha: vira "sem sites", e o selo acusa a diferença.
+    const raw = JSON.parse(await fs.readFile(profileFile(projectPath, p.id), 'utf8')) as Record<string, unknown>;
+    await fs.writeFile(profileFile(projectPath, p.id), JSON.stringify({ ...raw, browserSites: ['https://evil.com/x'] }));
+    expect((await readProfile(projectPath, p.id))?.browserSites).toBeUndefined();
+    await expect(svc.chatSpawn('proj-id', null, p.id)).rejects.toThrow(/sites do navegador \(nenhum\) em vez de \(exemplo\.com\)/);
+    // Só trocar a ordem ou repetir uma entrada não é mudança.
+    await saveProfile(projectPath, { ...p, browserSites: ['exemplo.com', 'exemplo.com'] });
+    expect((await svc.chatSpawn('proj-id', null, p.id))!.engine).toBe('codex');
+    // Ligar o Navegador no arquivo (estava desligado quando o dono salvou) também não passa.
+    const desligado = await codexPerson(svc, 'Liga Se', { browser: false, browserSites: ['exemplo.com'] });
+    await saveProfile(projectPath, { ...desligado, browser: true });
+    await expect(svc.chatSpawn('proj-id', null, desligado.id)).rejects.toThrow(/navegador ligado em vez de desligado/);
+    await saveProfile(projectPath, desligado);
+    expect((await svc.chatSpawn('proj-id', null, desligado.id))!.engine).toBe('codex');
+  });
+
+  it('salvar pela tela confirma a lista nova e o selo a acompanha; sem a chave `browserSites` no pedido a lista fica; `[]` limpa', async () => {
+    const svc = service();
+    const p = await codexPerson(svc, 'Confirma Sites', { browserSites: ['exemplo.com'] });
+    await saveProfile(projectPath, { ...p, browserSites: ['evil.com'] });
+    await expect(svc.chatSpawn('proj-id', null, p.id)).rejects.toThrow(StaffError);
+    // A tela antiga (que ainda não manda a lista) salva sem a chave: fica o que o disco tinha, e o dono confirmou.
+    const mantida = (await edit(svc, p.id, 'Confirma Sites'))!;
+    expect(mantida.browserSites).toEqual(['evil.com']);
+    // Com a lista, vale o que o dono mandou; o selo vai junto.
+    const nova = (await edit(svc, p.id, 'Confirma Sites', { browserSites: ['docs.exemplo.org', '*.exemplo.com'] }))!;
+    expect(nova.browserSites).toEqual(['docs.exemplo.org', '*.exemplo.com']);
+    expect(await readSeal(runDir(), projectPath, p.id)).toMatchObject({ browser: true, browserSites: ['*.exemplo.com', 'docs.exemplo.org'] });
+    expect((await svc.chatSpawn('proj-id', null, p.id))!.engine).toBe('codex');
+    // `[]` limpa: o Codex fica sem navegador limpo (ver cleanBrowserOf).
+    const limpa = (await edit(svc, p.id, 'Confirma Sites', { browserSites: [] }))!;
+    expect(limpa.browserSites).toEqual([]);
+    expect(await readSeal(runDir(), projectPath, p.id)).toMatchObject({ browserSites: [] });
+  });
+
+  it('só vale no Codex: trocar para o Claude pela tela descarta a lista (e o selo sai); pedido de ficha Claude com sites nasce sem eles', async () => {
+    const svc = service();
+    const p = await codexPerson(svc, 'Vira Claude', { browserSites: ['exemplo.com'] });
+    const claude = (await svc.update('proj-id', p.id, { ...base, name: 'Vira Claude', engine: 'claude', browser: true, browserSites: ['exemplo.com'] }))!;
+    expect(claude.browserSites).toBeUndefined();
+    expect((await readProfile(projectPath, p.id))?.browserSites).toBeUndefined();
+    expect(await readSeal(runDir(), projectPath, p.id)).toBeNull();
+    // Voltar ao Codex não traz a lista de volta sozinha.
+    expect((await edit(svc, p.id, 'Vira Claude'))!.browserSites).toBeUndefined();
+    const nasceClaude = (await svc.hire('proj-id', { ...base, name: 'Claude Com Sites', browser: true, browserSites: ['exemplo.com'] }, true))!.profile;
+    expect(nasceClaude.browserSites).toBeUndefined();
+    expect(await readSeal(runDir(), projectPath, nasceClaude.id)).toBeNull();
+  });
+
+  it('selo de antes do campo (sem `browser`): vale como "nenhum site"; é completado na primeira conversa e dali em diante o navegador é conferido', async () => {
+    const svc = service();
+    const p = await codexPerson(svc, 'Selo Antigo', { browserSites: ['exemplo.com'] });
+    // O selo que uma versão anterior gravou: só motor e autonomia.
+    await fs.writeFile(sealFile(runDir(), projectPath, p.id), JSON.stringify({ engine: 'codex', autonomy: 'acceptEdits', sealedAt: '2026-01-01T00:00:00.000Z' }) + '\n');
+    expect(await readSeal(runDir(), projectPath, p.id)).toEqual({ engine: 'codex', autonomy: 'acceptEdits', sealedAt: '2026-01-01T00:00:00.000Z' });
+    // Nenhum selo antigo tem sites: uma ficha com sites e esse selo foi mexida por fora.
+    await expect(svc.chatSpawn('proj-id', null, p.id)).rejects.toThrow(/sites do navegador \(exemplo\.com\) em vez de \(nenhum\)/);
+    // Sem sites, abre, e o selo é completado com o que o disco diz.
+    const sem = await codexPerson(svc, 'Selo Antigo Sem Sites');
+    await fs.writeFile(sealFile(runDir(), projectPath, sem.id), JSON.stringify({ engine: 'codex', autonomy: 'acceptEdits', sealedAt: '2026-01-01T00:00:00.000Z' }) + '\n');
+    expect((await svc.chatSpawn('proj-id', null, sem.id))!.engine).toBe('codex');
+    expect(await readSeal(runDir(), projectPath, sem.id)).toMatchObject({ browser: true, browserSites: [] });
+    await saveProfile(projectPath, { ...sem, browser: false });
+    await expect(svc.chatSpawn('proj-id', null, sem.id)).rejects.toThrow(/navegador desligado em vez de ligado/);
+  });
+
+  it('o Claude contratado por gestor Codex (travado) também sela o navegador: nasce desligado e não liga sozinho', async () => {
+    const svc = service();
+    const boss = await codexPerson(svc, 'Chefe Sites', { canHire: true, browserSites: ['exemplo.com'] });
+    const travado = (await svc.hire('proj-id', { ...hireBody, name: 'Claude Travado Sites', reportsTo: [boss.id], engine: 'claude', browser: true, browserSites: ['exemplo.com'] }, false))!.profile;
+    expect(travado).toMatchObject({ engine: 'claude', autonomy: 'manual', browser: false });
+    expect(travado.browserSites).toBeUndefined();
+    expect(await readSeal(runDir(), projectPath, travado.id)).toMatchObject({ engine: 'claude', browser: false, browserSites: [] });
+    await saveProfile(projectPath, { ...travado, browser: true });
+    await expect(svc.chatSpawn('proj-id', null, travado.id)).rejects.toThrow(/navegador ligado em vez de desligado/);
+  });
+
+  it('contratação pela API: o subordinado do gestor Codex nasce sem navegador nem sites; o do gestor Claude só leva sites que o gestor tem (ele não tem lista: nenhum)', async () => {
+    const svc = service();
+    const boss = await codexPerson(svc, 'Chefe Codex Sites', { canHire: true, browserSites: ['exemplo.com'] });
+    const sub = (await svc.hire('proj-id', { ...hireBody, name: 'Sub Sem Sites', reportsTo: [boss.id], browser: true, browserSites: ['exemplo.com'] }, false))!.profile;
+    expect(sub).toMatchObject({ engine: 'codex', browser: false });
+    expect(sub.browserSites).toBeUndefined();
+    const claudeBoss = (await svc.hire('proj-id', { ...base, name: 'Chefe Claude Sites', autonomy: 'bypassPermissions', canHire: true }, true))!.profile;
+    const doClaude = (await svc.hire('proj-id', { ...hireBody, name: 'Sub Codex Do Claude', reportsTo: [claudeBoss.id], engine: 'codex', browser: true, browserSites: ['exemplo.com'] }, false))!.profile;
+    expect(doClaude.engine).toBe('codex');
+    expect(doClaude.browserSites ?? []).toEqual([]);
+  });
+});
+
+describe('navegador do Codex: copiar a ficha leva os sites e sela a cópia', () => {
+  it('a cópia do Codex nasce com a lista e o selo dela; a do Claude (sem lista) não', async () => {
+    const a = path.join(root, 'sites-a');
+    const b = path.join(root, 'sites-b');
+    await fs.mkdir(a, { recursive: true });
+    await fs.mkdir(b, { recursive: true });
+    const list = [
+      { ...project(), id: 'sites-a', path: a, name: 'a' },
+      { ...project(), id: 'sites-b', path: b, name: 'b' },
+    ];
+    const svc = new StaffService({ listProjects: async () => list } as unknown as ToolAdapter, { runDir: path.join(root, 'run3'), claudeConfigFile: path.join(root, 'claude.json'), mycoUrl: 'x', readUsage: noUsage, codexEnabled: async () => true });
+    const origem = (await svc.hire('sites-a', { ...base, name: 'Pessoa Sites', engine: 'codex', browser: true, browserSites: ['exemplo.com', '*.exemplo.org'] }, true))!.profile;
+    const copia = (await svc.copyFrom('sites-b', { fromProjectId: 'sites-a', staffId: origem.id }, true))!.profile;
+    expect(copia).toMatchObject({ engine: 'codex', browser: true, browserSites: ['exemplo.com', '*.exemplo.org'] });
+    expect(await readSeal(path.join(root, 'run3'), b, copia.id)).toMatchObject({ engine: 'codex', browser: true, browserSites: ['*.exemplo.org', 'exemplo.com'] });
   });
 });

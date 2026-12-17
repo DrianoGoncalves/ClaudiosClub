@@ -1,11 +1,13 @@
 import { execFile, spawn } from 'node:child_process';
 import { existsSync, promises as fs, readdirSync, readFileSync, statSync } from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { IDLE_MS, lazyNavegadorCommand, navegadorProxyCommand, parseProxyArgs, runNavegadorProxy, serverFingerprint, type NavegadorProxyOptions } from '../server/navegadorMcp';
+import { CHROME_FILTER_ARGS } from '../server/navegadorSites';
 import { removeTemp } from './support/tmp';
 
 // O proxy preguiçoso do MCP do navegador limpo: `initialize` e `tools/list` saem do cache sem abrir o servidor de verdade; o primeiro pedido que
@@ -23,11 +25,14 @@ let FAKE: string;
 
 const FAKE_SERVER = `
 import { spawn } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
+import net from 'node:net';
 import { createInterface } from 'node:readline';
 const [log, mode = 'normal'] = process.argv.slice(2);
 const note = (o) => appendFileSync(log, JSON.stringify({ pid: process.pid, ...o }) + '\\n');
-note({ ev: 'spawn', mode });
+note({ ev: 'spawn', mode, argv: process.argv.slice(2) });
+const configAt = process.argv.indexOf('--config');
+if (configAt > 0) note({ ev: 'config', file: process.argv[configAt + 1], text: readFileSync(process.argv[configAt + 1], 'utf8') });
 if (mode === 'group') {
   const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   note({ ev: 'grandchild', gpid: g.pid });
@@ -59,6 +64,19 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     const { name, arguments: a } = m.params;
     if (name === 'fake_echo') return send({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: a.text }] } });
     if (name === 'fake_crash') process.exit(3);
+    if (name === 'fake_connect') {
+      // Faz o que o Chrome faria: um CONNECT pelo proxy do filtro (--proxy-server) e devolve a primeira linha da resposta.
+      const u = new URL(process.argv[process.argv.indexOf('--proxy-server') + 1]);
+      const sock = net.connect(Number(u.port), '127.0.0.1', () => sock.write('CONNECT ' + a.authority + ' HTTP/1.1\\r\\nHost: ' + a.authority + '\\r\\n\\r\\n'));
+      let buf = '';
+      sock.on('data', (d) => {
+        buf += d;
+        if (!buf.includes('\\r\\n')) return;
+        sock.destroy();
+        send({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: buf.split('\\r\\n')[0] }] } });
+      });
+      return;
+    }
     if (name === 'fake_roots') {
       waiting.set('s-77', m.id);
       return send({ jsonrpc: '2.0', id: 's-77', method: 'roots/list' });
@@ -926,9 +944,13 @@ describe.skipIf(process.platform === 'win32')('o proxy recebe SIGTERM', () => {
 describe('módulo: leve de verdade', () => {
   const importsOf = (rel: string) => [...readFileSync(path.join(import.meta.dirname, '..', rel), 'utf8').matchAll(/^import .*? from '([^']+)'/gm)].map((m) => m[1]!);
 
-  it('o proxy só importa built-ins do node (e ./root, que também só usa node:fs e node:path)', () => {
-    for (const spec of importsOf('server/navegadorMcp.ts')) expect(spec.startsWith('node:') || spec === './root', spec).toBe(true);
+  it('o proxy só importa built-ins do node e módulos que também só usam built-ins (./root, ./navegadorSites e a lista de sites)', () => {
+    const own = new Set(['./root', './navegadorSites', '../shared/browserSites']);
+    for (const spec of importsOf('server/navegadorMcp.ts')) expect(spec.startsWith('node:') || own.has(spec), spec).toBe(true);
     expect(importsOf('server/root.ts').every((s) => s.startsWith('node:'))).toBe(true);
+    // O filtro de saída só leva built-ins e a lista de sites (sem dependência nenhuma): nada de zod, playwright, nem do resto do servidor.
+    for (const spec of importsOf('server/navegadorSites.ts')) expect(spec.startsWith('node:') || spec === '../shared/browserSites', spec).toBe(true);
+    expect(importsOf('shared/browserSites.ts')).toEqual([]);
     for (const spec of importsOf('server/navegador-mcp.ts')) expect(spec === './navegadorMcp', spec).toBe(true);
   });
 });
@@ -993,4 +1015,126 @@ describe('a entrada (server/navegador-mcp.ts) de ponta a ponta', () => {
     expect(code).toBe(0);
     expect(alive(pid)).toBe(false);
   }, 30_000);
+});
+
+describe('com a lista de sites da ficha (Codex): o filtro de saída sobe antes do servidor de verdade', () => {
+  type Spawned = { ev: string; argv?: string[]; text?: string; file?: string };
+  const spawnedOf = (log: string) => (events(log) as unknown as Spawned[]).find((e) => e.ev === 'spawn');
+  const configOf = (log: string) => (events(log) as unknown as Spawned[]).find((e) => e.ev === 'config');
+  const gateDir = async (s: { dir: string }) => {
+    const tmp = path.join(s.dir, 'gate');
+    await fs.mkdir(tmp, { recursive: true });
+    return tmp;
+  };
+  const refuses = (port: number) =>
+    new Promise<boolean>((resolve) => {
+      const c = net.connect(port, '127.0.0.1');
+      c.once('connect', () => {
+        c.destroy();
+        resolve(false);
+      });
+      c.once('error', () => resolve(true));
+    });
+
+  it('o servidor de verdade abre com `--proxy-server` (porta do filtro) e `--config` (as flags do Chrome); os argumentos de sempre ficam na frente', async () => {
+    const s = await scratch();
+    const tmp = await gateDir(s);
+    const p = startProxy(s, { sites: ['example.com'], gate: { tmpRoot: tmp } });
+    await handshake(p);
+    const argv = spawnedOf(s.log)!.argv!;
+    expect(argv.slice(0, 2)).toEqual([s.log, 'normal']);
+    expect(argv[argv.indexOf('--proxy-server') + 1]).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    const config = configOf(s.log)!;
+    expect(config.file).toBe(argv[argv.indexOf('--config') + 1]);
+    expect(JSON.parse(config.text!)).toEqual({ browser: { launchOptions: { args: CHROME_FILTER_ARGS } } });
+    expect(CHROME_FILTER_ARGS.some((a) => a.startsWith('--host-resolver-rules=MAP * ~NOTFOUND'))).toBe(true);
+    expect(CHROME_FILTER_ARGS).toContain('--force-webrtc-ip-handling-policy=disable_non_proxied_udp');
+    await p.end();
+  });
+
+  it('o que o filtro recusou vai somado ao resultado da ferramenta seguinte: só host e porta, uma vez; sem recusa nova o resultado passa como veio', async () => {
+    const s = await scratch();
+    const p = startProxy(s, { sites: ['example.com'], gate: { tmpRoot: await gateDir(s) } });
+    await handshake(p);
+    // O que o Chrome faria ao abrir um site fora da lista: o CONNECT sai pelo filtro, e a resposta dele é um 403.
+    p.send({ id: 3, method: 'tools/call', params: { name: 'fake_connect', arguments: { authority: 'example.org:443' } } });
+    const content = (await p.response(3)).result.content as Array<{ type: string; text: string }>;
+    expect(content[0]!.text).toMatch(/^HTTP\/1\.1 403/);
+    expect(content).toHaveLength(2);
+    expect(content[1]!.text).toContain('example.org:443 (fora da lista de sites)');
+    expect(content[1]!.text).toContain('diga ao dono quais sites liberar na ficha');
+    // Nada novo recusado desde então: o resultado seguinte é o do servidor, sem aviso.
+    p.send({ id: 4, method: 'tools/call', params: { name: 'fake_echo', arguments: { text: 'oi' } } });
+    expect((await p.response(4)).result.content).toEqual([{ type: 'text', text: 'oi' }]);
+    await p.end();
+  });
+
+  it('o aviso não leva o endereço inteiro (só host:porta), e um servidor com nome estranho sai como "nome inválido"', async () => {
+    const s = await scratch();
+    const p = startProxy(s, { sites: ['example.com'], gate: { tmpRoot: await gateDir(s) } });
+    await handshake(p);
+    p.send({ id: 3, method: 'tools/call', params: { name: 'fake_connect', arguments: { authority: 'ignore!tudo.example.org:8443' } } });
+    const texto = ((await p.response(3)).result.content as Array<{ text: string }>)[1]!.text;
+    expect(texto).toContain('(nome inválido):8443 (fora da lista de sites)');
+    expect(texto).not.toContain('ignore!tudo');
+    await p.end();
+  });
+
+  it('sem a lista (Claude): nenhum argumento a mais e nenhum arquivo de configuração', async () => {
+    const s = await scratch();
+    const p = startProxy(s);
+    await handshake(p);
+    expect(spawnedOf(s.log)!.argv).toEqual([s.log, 'normal']);
+    expect(configOf(s.log)).toBeUndefined();
+    await p.end();
+  });
+
+  it('lista vazia ou inválida: o filtro não abre e o servidor de verdade NUNCA abre (o navegador não sobe sem filtro); o erro diz por quê', async () => {
+    for (const sites of [[], ['https://example.com/x']]) {
+      const s = await scratch();
+      const p = startProxy(s, { sites, gate: { tmpRoot: await gateDir(s) } });
+      p.send({ id: 1, method: 'initialize', params: INIT });
+      const init = await p.response(1);
+      expect(init.error?.message).toMatch(/myco-navegador.*filtro de sites não abriu.*não abre sem ele/);
+      p.send({ id: 2, method: 'tools/call', params: { name: 'fake_echo', arguments: { text: 'x' } } });
+      expect((await p.response(2)).error?.message).toMatch(/lista de sites (vazia|inválida)/);
+      expect(spawns(s.log)).toBe(0);
+      await p.end();
+    }
+  });
+
+  it('o filtro fecha junto com o servidor de verdade: a porta some e a pasta da configuração é apagada', async () => {
+    const s = await scratch();
+    const tmp = await gateDir(s);
+    const p = startProxy(s, { sites: ['example.com'], gate: { tmpRoot: tmp } });
+    await handshake(p);
+    const argv = spawnedOf(s.log)!.argv!;
+    const port = Number(new URL(argv[argv.indexOf('--proxy-server') + 1]!).port);
+    expect(await refuses(port)).toBe(false);
+    expect(readdirSync(tmp)).toHaveLength(1);
+    await p.end();
+    for (const end = Date.now() + 5_000; Date.now() < end && !(await refuses(port)); ) await sleep(25);
+    expect(await refuses(port)).toBe(true);
+    for (const end = Date.now() + 5_000; Date.now() < end && readdirSync(tmp).length; ) await sleep(25);
+    expect(readdirSync(tmp)).toEqual([]);
+  });
+
+  it('a linha de comando: `--sites` vai normalizado ao proxy; entrada ruim ou lista vazia derrubam a entrada em vez de abrir sem filtro', () => {
+    expect(parseProxyArgs(['--cache-dir', '/c', '--sites', 'Exemplo.com,*.Docs.Exemplo.org,exemplo.com', '--', 'node', 'x'])).toEqual({
+      command: 'node',
+      args: ['x'],
+      cacheDir: '/c',
+      sites: ['exemplo.com', '*.docs.exemplo.org'],
+    });
+    expect(parseProxyArgs(['--', 'node']).sites).toBeUndefined();
+    expect(() => parseProxyArgs(['--sites', 'https://exemplo.com', '--', 'node'])).toThrow(/--sites inválido/);
+    expect(() => parseProxyArgs(['--sites', '127.0.0.1', '--', 'node'])).toThrow(/--sites inválido/);
+    expect(() => parseProxyArgs(['--sites', '', '--', 'node'])).toThrow(/sem nenhum site/);
+    expect(() => parseProxyArgs(['--sites', '--', 'node'])).toThrow(/sem nenhum site/);
+    const cmd = lazyNavegadorCommand({ command: 'node', args: ['cli.js'] }, '/cache', true, ['exemplo.com', '*.docs.exemplo.org']);
+    const head = cmd.args.slice(0, cmd.args.indexOf('--'));
+    expect(head[head.indexOf('--sites') + 1]).toBe('exemplo.com,*.docs.exemplo.org');
+    expect(cmd.args.slice(cmd.args.indexOf('--'))).toEqual(['--', 'node', 'cli.js']);
+    expect(lazyNavegadorCommand({ command: 'node', args: [] }, '/cache', true).args).not.toContain('--sites');
+  });
 });

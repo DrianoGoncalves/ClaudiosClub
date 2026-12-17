@@ -109,6 +109,7 @@ Na aba **Projeto**:
 - **MCPs**: marque os que ele usa e, em cada um, escolha o acesso: **Livre**, **Pede antes de escrever**, **Só leitura** ou **Desligado** (ver **MCPs** abaixo).
 - **Servidores (SSH e FTP)**: clique em **+ dar acesso a servidores (SSH e FTP)** e marque as conexões que ele pode usar. A chave fica no seu computador; a ficha guarda só o nome da conexão. Em cada conexão SSH há **Permitir comandos de escrita** (ver **Servidores (SSH e FTP)** abaixo).
 - **Usar o navegador (Claude in Chrome)**: usa o seu Chrome, com os seus logins. Envios, compras e formulários pedem o seu ok. Precisa da extensão instalada. Com ele marcado, **Acesso do navegador** limita o que ele faz (ver **MCPs** abaixo).
+- **Sites do navegador** (só no GPT, o motor Codex): os sites que o navegador dele pode abrir, um por linha (ver **Navegador do GPT: só nos sites que você liberou** abaixo).
 
 Salve com **Salvar ficha** (ou **Contratar**, ao criar). **Cancelar** fecha; no painel, o botão é **Desfazer**. Mudanças na ficha e nos MCPs valem a partir da próxima sessão.
 
@@ -233,6 +234,29 @@ Deixa um funcionário de um projeto fazer uma pergunta a um funcionário de outr
 - No modo sem travas, e sempre no GPT, *Pede antes de escrever* vira *Só leitura*, porque não há quem confirme.
 - O **navegador** tem um seletor só, **Acesso do navegador**, que aparece com **Usar o navegador** marcado. Vale para o Claude in Chrome e para o Chrome do GPT, que são o mesmo navegador (vale o mais restritivo dos dois). Ele não tem teste: **Só leitura** bloqueia o navegador inteiro e **Pede antes de escrever** pede a cada ação.
 - A lista de MCPs (Global e Projeto) e o acesso de cada um valem nos dois motores, Claude e GPT (Codex); o GPT recebe os marcados na ficha pelo arquivo de lançamento da conversa. O **Acesso do navegador** também vale nos dois.
+
+**Navegador do GPT: só nos sites que você liberou**
+
+Quem roda no GPT (Codex) e tem **Usar o navegador** marcado recebe um navegador do Claudio’s Club: um Chrome à parte, sem janela, sem login e sem os seus cookies, que **só abre os sites da lista** **Sites do navegador** da ficha. Sem nenhum site na lista, ele **não recebe navegador** (a ficha diz o motivo).
+
+> **Mudou:** antes, o GPT com **Usar o navegador** marcado abria qualquer site. Agora fica sem o navegador até você liberar sites. Quem já usava precisa abrir a ficha e preencher a lista.
+
+- **Como escrever**: um domínio por linha, só o domínio (sem `https://`, caminho nem porta). Até 30 sites.
+  - `exemplo.com` abre **só esse endereço**: `www.exemplo.com` e `docs.exemplo.com` **não** abrem. Se o site usa `www`, liste `www.exemplo.com`.
+  - `*.exemplo.com` abre **todos os subdomínios** (`www`, `docs`, `a.b`…), mas **não** o `exemplo.com` em si; para os dois, liste os dois.
+  - Não valem: IP, `localhost`, nomes de rede local, `*` solto, `*.com`, `*.com.br` (todo um país) e `*.` sobre serviços onde cada cliente tem o seu subdomínio (`github.io`, `blogspot.com`, `vercel.app`…); para esses, liste o endereço exato do site.
+- **O que o navegador recusa**: tudo o que não está na lista, **inclusive imagens, fontes, scripts e anúncios de outros endereços**, redirecionamentos para fora da lista e WebSocket. Também recusa sempre o seu computador e a sua rede local (`localhost`, IP privado, e nome público cujo DNS aponte para eles). Por isso uma página pode abrir **quebrada** se depende de um serviço que você não liberou (uma CDN de imagens ou fontes, por exemplo).
+- **Como descobrir o que falta**: quando algo é recusado, o resultado da ferramenta traz um aviso com o **endereço recusado** (só servidor e porta, nunca o endereço completo da página), e o GPT é orientado a avisar você. Libere esse servidor na lista, se confiar nele.
+- **A lista vale como o selo da ficha**: o GPT consegue gravar a própria ficha, então a lista (e o **Usar o navegador**) ficam guardadas fora do projeto. Se a ficha for mudada por fora do Claudio’s Club, a conversa não abre e a mensagem diz o que mudou; abra a ficha, confira e salve de novo.
+- **Contratar**: quem o GPT contrata não tem navegador, e quem sai do GPT (troca de motor) perde a lista. Copiar a ficha para outro projeto leva a lista.
+
+**O que a lista não faz** (limites):
+
+- Ela **restringe para onde o navegador vai, mas não impede vazamento para um site liberado**: o que o GPT abre ou digita num site da lista chega a esse site. Libere só sites em que você confia.
+- **Não vale para a busca na web do GPT** (`web_search` do Codex) **nem para o Chrome do seu computador** (**Permitir que o GPT use meu Chrome**, com os seus logins), que continuam com as regras próprias e ligados só quando você permite.
+- O Chrome faz alguns pedidos sozinhos ao abrir (verificação do Navegação Segura); eles também são recusados, mas não aparecem no aviso.
+- **WebRTC** (chamada de vídeo no navegador) é fechado por uma opção do Chrome (`disable_non_proxied_udp`), conferida na linha de comando dele, mas o efeito numa página real **não foi testado**. Tráfego UDP direto a um endereço IP (por exemplo WebTransport) **não passa pelo filtro** e não foi verificado: é um limite conhecido. O GPT não executa JavaScript na página; quem roda scripts ali é só o site que você liberou.
+- Depois de uma recusa, a **primeira** navegação seguinte pode falhar com "interrupted by another navigation to chrome-error" (a página de erro do Chrome); repetir o pedido resolve.
 - Cada MCP ligado que roda no seu computador ocupa memória, mas o peso de cada um não foi medido (a ficha diz "peso não medido"). O que foi medido, e o que gasta o limite de uso, está em **O que pesa e quando vale ligar**, abaixo.
 - **Voltar atrás na migração** (só se for voltar a uma versão do Club anterior aos escopos Global e Projeto): com o Club fechado, rode `npm run mcp:rollback` na pasta do Club. Ele tira do `~/.claude.json` só as entradas que a migração gravou e que você não mexeu, devolve às fichas o `mcps` de antes e às ferramentas testadas as chaves antigas, e apaga o relatório `~/.myco/mcps-migracao.json`. Antes de gravar, guarda cópia do `~/.claude.json` e do `mcp-tools.json` em `~/.myco/backups`. Sem o relatório não há o que desfazer; a versão nova migra de novo no próximo boot.
 

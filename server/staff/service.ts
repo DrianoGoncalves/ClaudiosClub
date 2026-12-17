@@ -44,6 +44,7 @@ import { readUsage } from '../usage';
 import { atMostAutonomy } from '../taskFallback';
 import { projectBudgetHit, usageStopHit, UsageStopError } from '../usageStop';
 import { isClosed, TEMP_IDLE_DAYS } from '../../shared/model';
+import { sitesWithin } from '../../shared/browserSites';
 import { BUILTIN_ROLES, type RoleTemplate } from '../../shared/roles';
 import { codexModelOrNull, codexProfileArgs, sandboxOfAutonomy, type CodexSpawn } from '../chat/codexArgs';
 import type { CodexEnvStatus } from '../codexEnv';
@@ -431,6 +432,8 @@ export class StaffService {
       input.canRelease = false; // nem liga a pausa de versão: essa permissão é só sua, pela tela
       input.servers = input.servers.filter((s) => hirer.servers.includes(s)); // nem acessa servidor que o gestor não acessa
       input.browser = input.browser && hirer.browser; // nem usa o navegador se o gestor não usa
+      // Nem abre no navegador um site que o gestor não pode abrir: cada entrada pedida tem que caber dentro de uma do gestor (e sem lista dele, nenhuma).
+      if (input.browserSites) input.browserSites = sitesWithin(input.browserSites, hirer.browserSites ?? []);
       if (hirer.mcps !== null) {
         // Nem MCP que o gestor não usa (se o gestor tem todos, `null`, o pedido vale como veio).
         const allowed = (await this.mcpRefsOf(project, hirer.mcps)) ?? [];
@@ -442,6 +445,7 @@ export class StaffService {
       if (codexManagers.length || caller?.engine === 'codex') {
         input.servers = [];
         input.browser = false;
+        input.browserSites = undefined; // sem navegador, sem sites
         if (input.engine === 'claude') {
           lockedClaude = true;
           input.autonomy = 'manual';
@@ -458,6 +462,8 @@ export class StaffService {
     }
     // A escrita SSH só vale para conexão que ficou na ficha (os filtros acima podem ter tirado servidores).
     input.sshWrite = (input.sshWrite ?? []).filter((n) => input.servers.includes(n));
+    // Os sites do navegador só valem no Codex (com o motor já decidido): na ficha de outro motor não ficam.
+    if (input.engine !== 'codex') input.browserSites = undefined;
     // Acesso por MCP: a tela antiga (legado) vira mcpAccess; contratado por outro, nunca mais solto que o gestor (o pedido não afrouxa).
     input.mcpAccess = mcpAccessOfInput(input);
     if (hirer) input.mcpAccess = mergeMcpAccess(input.mcpAccess, hirer.mcpAccess);
@@ -591,6 +597,8 @@ export class StaffService {
       servers: [],
       sshWrite: [],
       browser: src.browser,
+      // A lista de sites do navegador (só do Codex) vai junto: são domínios que o dono escolheu, não algo deste projeto.
+      ...(src.engine === 'codex' && src.browserSites?.length && { browserSites: src.browserSites }),
       portraitDataUrl: portrait ? `data:${portrait.type};base64,${portrait.bytes.toString('base64')}` : null,
     };
     const now = new Date();
@@ -806,6 +814,10 @@ export class StaffService {
     else delete fields.roleId;
     // Pedido sem `sshWrite` (a tela ainda não manda o campo): fica o que a ficha já tinha, para editar não zerar a escrita SSH.
     if (!(typeof body === 'object' && body !== null && 'sshWrite' in body)) fields.sshWrite = current.sshWrite ?? [];
+    // E com `browserSites`: a tela ainda não manda a lista, e editar a ficha não pode zerá-la.
+    if (!(typeof body === 'object' && body !== null && 'browserSites' in body)) fields.browserSites = current.browserSites;
+    // Os sites só valem no Codex: quem sai dele (ou nunca foi) fica sem a lista.
+    if ((fields.engine ?? current.engine) !== 'codex') fields.browserSites = undefined;
     // O mesmo com `canRelease`: a tela ainda não manda a permissão, e editar a ficha não pode desligá-la (o padrão do schema é desligado).
     if (!(typeof body === 'object' && body !== null && 'canRelease' in body)) fields.canRelease = current.canRelease ?? false;
     // Sem `mcpAccess` no pedido, a tela antiga (legado) só aperta o que a ficha tem; sem nada, fica o da ficha; `{}` limpa.
@@ -1633,6 +1645,8 @@ export class StaffService {
     const violation = sealViolation(profile, seal);
     if (violation) throw new StaffError(violation);
     if (!seal && profile.engine === 'codex') await this.seal(project, profile);
+    // Selo de antes do navegador entrar nele (sem `browser`): completado agora com o que o disco diz, para o Navegador passar a ser conferido.
+    else if (seal && seal.browser === undefined) await this.seal(project, profile, seal.engine === 'claude');
   }
 
   /**

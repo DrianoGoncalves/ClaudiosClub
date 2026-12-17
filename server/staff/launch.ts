@@ -456,13 +456,15 @@ export function cleanBrowserChannel(platform: NodeJS.Platform = process.platform
  * O navegador limpo (MCP `myco-navegador`): um Chrome à parte, sem janela, sem login nem cookies do dono. Entra quando a ficha pede Navegador
  * (`wanted`, sem depender da extensão do Chrome) e nenhum motivo barra: a internet desligada (o navegador é acesso à internet), um servidor SSH
  * na conversa (no Codex, por ser canal para o conteúdo do servidor sair), o pacote ausente ou nenhum Chrome/Edge. `info` é o que a ficha diz
- * (undefined: a ficha não pede navegador).
+ * (undefined: a ficha não pede navegador). `sites`: só no Codex, a lista `browserSites` da ficha; com ela o MCP sobe com o filtro de saída
+ * (ver navegadorSites.ts) e só abre esses sites, e lista vazia deixa o navegador de fora (`sem-sites`). Sem `sites` (Claude), nada muda.
  */
 export function cleanBrowserOf(
   wanted: boolean,
   ctx: Pick<LaunchContext, 'internetAccess' | 'chromeMcpCli' | 'clubGuard' | 'clubPorts' | 'cleanBrowserChannel' | 'cleanBrowserExecutable'>,
   sshAttached: boolean,
   dir: string,
+  sites?: readonly string[],
 ): { mcp: CodexMcpServer | null; info?: CleanBrowserInfo } {
   if (!wanted) return { mcp: null };
   const cli = ctx.chromeMcpCli ?? CHROME_MCP_CLI;
@@ -478,8 +480,13 @@ export function cleanBrowserOf(
   if (sshAttached) motivos.push('ssh');
   if (!existsSync(cli)) motivos.push('indisponivel');
   if (!channel) motivos.push('sem-chrome');
+  // No Codex o navegador só abre os sites da ficha; sem nenhum, não há navegador (nunca "qualquer site").
+  if (sites && !sites.length) motivos.push('sem-sites');
   if (!channel || motivos.length) return { mcp: null, info: { mcp: false, motivos } };
   return {
+    // Com `sites`: o proxy preguiçoso sobe, antes do Playwright, o filtro de saída (navegadorSites.ts) e soma `--proxy-server` e `--config` aos
+    // argumentos abaixo. O `--allowed-origins` do Playwright não entra de propósito: não pega redirecionamento nem WebSocket (provado com Chrome real) e
+    // abortaria o pedido antes do filtro, que é quem diz ao agente o host recusado.
     // --isolated: perfil em memória, apagado ao fechar (nada no disco, nenhum cookie nem login do dono). --headless: sem janela, não rouba o foco
     // do dono e deixa vários funcionários rodarem juntos; a captura de tela e o snapshot saem iguais. --browser: o Chrome ou o Edge já instalados
     // (no Linux, Chromium e Brave de pacote vão pelo canal `chrome` com --executable-path), sem baixar um do Playwright. --no-webmcp: o que a página registra seria ferramenta de terceiros (injeção). --blocked-origins: a tela do Club
@@ -494,10 +501,12 @@ export function cleanBrowserOf(
           args: [cli, '--isolated', '--headless', '--browser', channel, ...(found?.executablePath ? ['--executable-path', found.executablePath] : []), '--no-webmcp', '--output-dir', dir, ...(ctx.clubGuard === false ? [] : ['--blocked-origins', clubBlockedOrigins(undefined, ctx.clubPorts)])],
         },
         NAVEGADOR_CACHE_DIR,
+        undefined,
+        sites,
       ),
       cwd: dir,
     },
-    info: { mcp: true, motivos: [] },
+    info: { mcp: true, motivos: [], ...(sites && { sites: [...sites] }) },
   };
 }
 
@@ -674,7 +683,8 @@ export async function prepareCodexRun(profile: StaffProfile, ctx: LaunchContext,
   if (chrome.mcp) await mkdir(chromeDir, { recursive: true });
   // Navegador limpo: depois do Chrome, com a mesma regra de SSH. Não depende da extensão do Chrome (a ficha que pede Navegador).
   const cleanDir = path.join(ctx.runDir, sessionId, 'navegador');
-  const clean = cleanBrowserOf(ctx.cleanBrowser ?? profile.browser, ctx, sshMcp !== null, cleanDir);
+  // Codex: o navegador limpo só abre os sites liberados na ficha (`browserSites`); sem eles, não entra.
+  const clean = cleanBrowserOf(ctx.cleanBrowser ?? profile.browser, ctx, sshMcp !== null, cleanDir, profile.browserSites ?? []);
   if (clean.mcp) await mkdir(cleanDir, { recursive: true });
   // MCPs da biblioteca e da ficha (projeto, usuário, local), pelo lançador: o arquivo de lançamento fica na pasta da conversa (a sandbox nega).
   // Sem lançador (o build não existe), os que precisam dele ficam de fora e a ficha diz. Os de HTTP sem cabeçalho não precisam.

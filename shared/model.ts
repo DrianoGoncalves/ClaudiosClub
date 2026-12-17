@@ -2548,6 +2548,11 @@ export interface StaffProfile {
   sshWrite?: string[];
   /** Usa o seu Chrome pela extensão Claude in Chrome (`--chrome`). */
   browser: boolean;
+  /**
+   * Só no Codex: os sites que o navegador limpo pode abrir (shared/browserSites.ts: `exemplo.com` exato, `*.exemplo.com` com subdomínios). Ausente ou
+   * vazio = o Codex fica sem navegador limpo. No Claude não vale (a ficha não guarda). Entra no selo da ficha (server/staff/seal.ts).
+   */
+  browserSites?: string[];
   /** Rotinas agendadas (o Claudio’s Club manda a mensagem no horário). Só pelo Claudio’s Club; fichas antigas não têm. */
   routines?: Routine[];
   /** Quem contratou pela API (id do funcionário); ausente = você, pelo Claudio’s Club. */

@@ -183,6 +183,24 @@ describe('cleanBrowserOf: o navegador limpo entra sem motivo, com perfil isolado
 
   it('sem a ficha pedir Navegador: nada, nem a informação para a ficha', () => {
     expect(cleanBrowserOf(false, ok(), false, dir())).toStrictEqual({ mcp: null });
+    expect(cleanBrowserOf(false, ok(), false, dir(), ['example.com'])).toStrictEqual({ mcp: null });
+  });
+
+  it('com a lista de sites (Codex): o proxy leva `--sites` e o servidor de verdade não muda; sem lista (Claude), nada de `--sites`', () => {
+    const d = dir();
+    const sem = cleanBrowserOf(true, ok(), false, d);
+    expect(sem.mcp!.args).not.toContain('--sites');
+    expect(sem.info).toEqual({ mcp: true, motivos: [] });
+    const com = cleanBrowserOf(true, ok(), false, d, ['example.com', '*.docs.example.org']);
+    const cabeca = com.mcp!.args.slice(0, com.mcp!.args.indexOf('--'));
+    expect(cabeca[cabeca.indexOf('--sites') + 1]).toBe('example.com,*.docs.example.org');
+    expect(proxied(com.mcp!).real).toEqual(proxied(sem.mcp!).real); // o filtro soma `--proxy-server` ao subir; os argumentos de segurança de sempre ficam
+    expect(com.info).toEqual({ mcp: true, motivos: [], sites: ['example.com', '*.docs.example.org'] });
+  });
+
+  it('lista vazia (Codex sem sites liberados): não entra, com o motivo `sem-sites`, antes e junto dos outros', () => {
+    expect(cleanBrowserOf(true, ok(), false, dir(), [])).toEqual({ mcp: null, info: { mcp: false, motivos: ['sem-sites'] } });
+    expect(cleanBrowserOf(true, ok({ internetAccess: false }), false, dir(), [])).toEqual({ mcp: null, info: { mcp: false, motivos: ['internet', 'sem-sites'] } });
   });
 
   it('nunca --extension (o Chrome do usuário) nem npx', () => {
@@ -358,18 +376,22 @@ describe('prepareCodexRun: o navegador limpo na conversa e na ficha', () => {
   it('pedido na ficha, sem SSH e sem o Chrome do usuário: entra com a pasta da conversa fora do projeto; a ficha tem a parte limpa e as regras uma vez', async () => {
     const proj = path.join(root, 'proj-clean-on');
     await fs.mkdir(proj, { recursive: true });
-    const run = await prepareCodexRun(profile(), launch(proj, { chromeMcpCli: CLI, cleanBrowserChannel: 'chrome' }), 'sess-clean', proj);
+    const run = await prepareCodexRun(profile({ browserSites: ['example.com', '*.docs.example.org'] }), launch(proj, { chromeMcpCli: CLI, cleanBrowserChannel: 'chrome' }), 'sess-clean', proj);
     const pasta = CLEAN_DIR('sess-clean');
     expect(run.cleanMcp?.cwd).toBe(pasta);
     expect(proxied(run.cleanMcp!).real).toEqual({
       command: process.execPath,
       args: [CLI, '--isolated', '--headless', '--browser', 'chrome', '--no-webmcp', '--output-dir', pasta, '--blocked-origins', clubBlockedOrigins()],
     });
+    // No Codex o proxy preguiçoso leva a lista da ficha (`--sites`): é ele quem sobe o filtro de saída antes do Playwright.
+    const cabeca = run.cleanMcp!.args.slice(0, run.cleanMcp!.args.indexOf('--'));
+    expect(cabeca[cabeca.indexOf('--sites') + 1]).toBe('example.com,*.docs.example.org');
     expect(run.chromeMcp).toBeNull();
     expect(existsSync(pasta)).toBe(true);
     expect(pasta.startsWith(proj)).toBe(false);
     const md = await fichaDe(proj);
-    expect(md).toContain(CLEAN_ON);
+    expect(md).toContain('Navegador limpo (só nos sites liberados): o MCP `myco-navegador` abre um Chrome à parte');
+    expect(md).toContain('Sites liberados: `example.com` (só esse endereço); `*.docs.example.org` (todos os subdomínios, não o `docs.example.org` em si).');
     expect(md).toContain('O Chrome do usuário não entra nesta conversa: a opção "Permitir que o GPT use meu Chrome" está desligada nas Configurações.');
     expect(md).not.toContain('Sem navegador nesta conversa');
     expect(count(md, 'Antes de enviar mensagem')).toBe(1);
@@ -380,7 +402,7 @@ describe('prepareCodexRun: o navegador limpo na conversa e na ficha', () => {
     const proj = path.join(root, 'proj-clean-ssh');
     await fs.mkdir(proj, { recursive: true });
     const run = await prepareCodexRun(
-      profile({ servers: ['srv1'] }),
+      profile({ servers: ['srv1'], browserSites: ['example.com'] }),
       { ...launch(proj, { chromeMcpCli: CLI, cleanBrowserChannel: 'chrome', servers: [ssh('srv1')] }), sshMcpBundle: BUNDLE },
       'sess-clean-ssh',
       proj,
@@ -394,7 +416,7 @@ describe('prepareCodexRun: o navegador limpo na conversa e na ficha', () => {
   it('internet desligada nas Configurações: não entra, e a ficha diz por quê', async () => {
     const proj = path.join(root, 'proj-clean-net');
     await fs.mkdir(proj, { recursive: true });
-    const run = await prepareCodexRun(profile(), launch(proj, { chromeMcpCli: CLI, cleanBrowserChannel: 'chrome', internetAccess: false }), 'sess-clean-net', proj);
+    const run = await prepareCodexRun(profile({ browserSites: ['example.com'] }), launch(proj, { chromeMcpCli: CLI, cleanBrowserChannel: 'chrome', internetAccess: false }), 'sess-clean-net', proj);
     expect(run.cleanMcp).toBeNull();
     expect(await fichaDe(proj)).toContain('Navegador limpo indisponível nesta conversa: a opção "Permitir acesso à internet" está desligada nas Configurações.');
   });
@@ -406,6 +428,30 @@ describe('prepareCodexRun: o navegador limpo na conversa e na ficha', () => {
     expect(run.cleanMcp).toBeNull();
     expect(existsSync(CLEAN_DIR('sess-clean-sem'))).toBe(false);
     expect(await fichaDe(proj)).not.toContain('## Navegador');
+  });
+
+  it('Codex com Navegador e SEM sites na ficha: o navegador não entra (nunca "qualquer site"), a pasta não é criada e a ficha diz o motivo', async () => {
+    for (const sites of [undefined, []] as const) {
+      const proj = path.join(root, `proj-clean-sem-sites-${sites ? 'vazio' : 'ausente'}`);
+      await fs.mkdir(proj, { recursive: true });
+      const sessao = `sess-sem-sites-${sites ? 'v' : 'a'}`;
+      const run = await prepareCodexRun(profile(sites ? { browserSites: [...sites] } : {}), launch(proj, { chromeMcpCli: CLI, cleanBrowserChannel: 'chrome' }), sessao, proj);
+      expect(run.cleanMcp).toBeNull();
+      expect(existsSync(CLEAN_DIR(sessao))).toBe(false);
+      const md = await fichaDe(proj);
+      expect(md).toContain('Navegador limpo indisponível nesta conversa: nenhum site foi liberado na sua ficha');
+      expect(md).not.toContain('Sites liberados:');
+    }
+  });
+
+  it('a ficha diz os limites da lista: não impede o vazamento para um site liberado, não vale para o web_search nem para o myco-chrome', async () => {
+    const proj = path.join(root, 'proj-clean-limites');
+    await fs.mkdir(proj, { recursive: true });
+    await prepareCodexRun(profile({ browserSites: ['example.com'] }), launch(proj, { chromeMcpCli: CLI, cleanBrowserChannel: 'chrome' }), 'sess-limites', proj);
+    const md = await fichaDe(proj);
+    expect(md).toContain('não impede que o que você abre ou digita num site liberado chegue a esse site');
+    expect(md).toContain('não vale para a busca na web do Codex (`web_search`) nem para o Chrome do usuário (`myco-chrome`)');
+    expect(md).toContain('diga ao dono quais sites liberar na ficha e não tente contornar a recusa');
   });
 });
 

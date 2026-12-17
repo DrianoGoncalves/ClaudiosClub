@@ -139,7 +139,9 @@ export interface CodexChromeInfo {
 /** Estado do navegador limpo (MCP `myco-navegador`), para a ficha: entrou, ou os motivos de não ter entrado (ver `cleanBrowserOf` em launch.ts). */
 export interface CleanBrowserInfo {
   mcp: boolean;
-  motivos: ('internet' | 'ssh' | 'indisponivel' | 'sem-chrome')[];
+  motivos: ('internet' | 'ssh' | 'indisponivel' | 'sem-chrome' | 'sem-sites')[];
+  /** Só no Codex: os sites que o navegador abre (a lista `browserSites` da ficha). Ausente = sem lista (Claude). */
+  sites?: string[];
 }
 
 export interface TeamMember {
@@ -701,13 +703,33 @@ const CLEAN_MOTIVO: Record<CleanBrowserInfo['motivos'][number], string> = {
   ssh: 'esta conversa tem acesso a servidor, e o navegador seria um canal para o conteúdo dele sair',
   indisponivel: CHROME_MOTIVO.indisponivel,
   'sem-chrome': process.platform === 'linux' ? 'nem Chrome, Edge, Chromium nem Brave estão instalados neste computador' : 'nem o Google Chrome nem o Microsoft Edge estão instalados neste computador',
+  'sem-sites': 'nenhum site foi liberado na sua ficha (o dono libera na ficha, em "Sites do navegador"): sem lista, o navegador não abre',
 };
+
+/** Uma entrada de `browserSites` em palavras para o funcionário: `exemplo.com` abre só ele; `*.exemplo.com`, os subdomínios. */
+function siteLine(site: string): string {
+  return site.startsWith('*.') ? `\`${site}\` (todos os subdomínios, não o \`${site.slice(2)}\` em si)` : `\`${site}\` (só esse endereço)`;
+}
+
+/**
+ * Navegador limpo com lista de sites (Codex): só abre os sites da ficha. A seção diz também o que a lista NÃO faz, para ninguém contar com ela
+ * como proteção do que se envia a um site liberado.
+ */
+function cleanBrowserSitesLines(sites: readonly string[]): string[] {
+  return [
+    'Navegador limpo (só nos sites liberados): o MCP `myco-navegador` abre um Chrome à parte, sem janela, sem login e sem os cookies do usuário (perfil em memória, apagado ao fechar). Ele só abre os sites que o dono liberou nesta ficha, e tudo o mais é recusado pelo próprio navegador: outros sites, imagens e scripts de outros endereços, redirecionamentos, a máquina local e a rede local. Ferramentas: navegar, ler a página e screenshot, clicar, digitar, passar o mouse, selecionar, redimensionar, console, abas e espera.',
+    `Sites liberados: ${sites.map(siteLine).join('; ')}.`,
+    'Se uma página abrir quebrada, ou o resultado de uma ferramenta trouxer "recusou estes pedidos", é a lista de sites funcionando (por exemplo, a CDN de imagens ou fontes que ela usa não está liberada): diga ao dono quais sites liberar na ficha e não tente contornar a recusa. Depois de uma recusa, a primeira navegação seguinte pode falhar com "interrupted by another navigation to chrome-error": é a página de erro do Chrome; repita o mesmo pedido.',
+    'O que a lista não faz: ela limita para onde o navegador vai, mas não impede que o que você abre ou digita num site liberado chegue a esse site, e não vale para a busca na web do Codex (`web_search`) nem para o Chrome do usuário (`myco-chrome`), que seguem as regras próprias deles.',
+  ];
+}
 
 /** O navegador limpo (MCP `myco-navegador`), igual nos dois motores: entrou (o que é e o que faz), ou os motivos. Sem `cleanBrowser`, nada. */
 function cleanBrowserLines(ctx: FichaContext): string[] {
   const clean = ctx.cleanBrowser;
   if (!clean) return [];
   if (!clean.mcp) return [`Navegador limpo indisponível nesta conversa: ${clean.motivos.map((m) => CLEAN_MOTIVO[m]).join('; ')}.`];
+  if (clean.sites) return cleanBrowserSitesLines(clean.sites);
   return [
     'Navegador limpo: o MCP `myco-navegador` abre um Chrome à parte, sem janela, sem login e sem os cookies do usuário (perfil em memória, apagado ao fechar). Use-o para testar sem login (página pública, layout, celular com `browser_resize`) e em site que não seja de confiança; o Chrome do usuário só quando precisar da sessão dele. Ferramentas: navegar, ler a página e screenshot, clicar, digitar, passar o mouse, selecionar, redimensionar, console, abas e espera.',
   ];
