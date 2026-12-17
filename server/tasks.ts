@@ -6500,9 +6500,11 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     }
     const staffId = task.staffId;
     const work = task.sessionId;
+    // Regra que sai de um 🔴: teste, lint ou checagem primeiro, dentro deste mesmo ajuste; texto só quando exige julgamento e não dá para checar (com um exemplo da falha).
+    const check = 'Se algum 🔴 mostra uma regra do projeto que pode se repetir (não um erro pontual), transforme-a em teste, lint ou checagem dentro deste mesmo ajuste: regra que um teste guarda não precisa de texto.';
     const lesson = (await hasGuide(dir))
-      ? 'Se algum 🔴 mostra uma regra do projeto que pode se repetir (não um erro pontual), registre-a em uma linha, com a data, na seção "Lições da revisão" do `SPEC.md` (crie a seção no fim se não existir). Antes, confira se já não está lá ou em outra seção; no máximo 15 lições: ao passar disso, junte ou tire as velhas. Erro pontual não vira lição.'
-      : 'Se algum 🔴 mostra uma regra do projeto que pode se repetir (não um erro pontual), registre-a em uma linha na sua memória, substituindo o que ficou velho. Erro pontual não vira lição.';
+      ? `${check} Só quando ela exige julgamento e não dá para checar, registre-a em uma linha, com a data e um exemplo da falha, na seção "Lições da revisão" do \`SPEC.md\` (crie a seção no fim se não existir). Antes, confira se já não está lá ou em outra seção; no máximo 15 lições: ao passar disso, junte ou tire as velhas. Erro pontual não vira lição.`
+      : `${check} Só quando ela exige julgamento e não dá para checar, registre-a em uma linha, com um exemplo da falha, na sua memória, substituindo o que ficou velho. Erro pontual não vira lição.`;
     await this.locked(projectId, staffId, `reprovar ${taskId}`, async () => {
       // Na vez dele, de novo: cancelada (ou fora de revisão, ou de outra rodada) enquanto esperava, nada é guardado nem mandado à conversa dela.
       const now = ((await this.list(projectId)) ?? []).find((t) => t.id === taskId);
