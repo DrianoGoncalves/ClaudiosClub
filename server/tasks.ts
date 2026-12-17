@@ -28,6 +28,8 @@ import { checkDeliveryPrints, citedPrints, printBlock, touchesScreen } from './p
 import { failureBlock } from './testFailures';
 import { PROOF_INLINE_WAIT_MS, failureWeight, generateProofs, proofBaseSha, proofsBlock, unavailableProofs } from './deliveryProofs';
 import { reviewerApproves, reviewStageOf } from './reviewStage';
+import { dueMerges } from './mergeOrder';
+import type { NowInputs } from './taskNow';
 import { maskSecretQuery } from './chat/secrets';
 import { CAP_CONTINUE_TEXT, capReason, presumedStop } from './chat/turnCap';
 import { isAuthText } from './chat/turnRetry';
@@ -546,6 +548,11 @@ export interface TaskServiceDeps {
    * não barra. Só a janela (5h/7d) dispara a troca; o orçamento espera na fila, como antes.
    */
   stopHit?: (projectId: string, staffId: string, engine: Engine) => Promise<UsageStopHit | null>;
+  /**
+   * O marco do código que este servidor tem no ar (ms), se `projectDir` é o próprio Claudio’s Club: o que foi mesclado nele depois disso só entra reiniciando (ver `Task.now` `merged-restart` e server/pendingRestart.ts).
+   * Null: outro projeto, onde "reiniciar" não existe. Só leitura de memória; sem ela, nenhum projeto é o do Club.
+   */
+  serverBuild?: (projectDir: string) => number | null;
   /** Espera o agendamento do limite desta conversa terminar (se houve um), antes de cancelar o "continue". */
   settleLimit?: (sessionId: string) => Promise<void>;
   /** Tira o "continue" e o despertador da conversa (motivo: troca de motor ou cancelamento da tarefa; não entrega nada). Devolve a hora do despertador, se havia um. */
@@ -632,6 +639,9 @@ type BudgetAction = 'apply' | 'reset' | 'close';
 class TaskBudgetError extends TaskConflictError {}
 
 const OCCUPIED: TaskStatus[] = ['planning', 'doing'];
+
+/** Quanto tempo o estado "agora" reaproveita a consulta da trava de consumo de um funcionário (ver `TaskService.nowInputs`). */
+const NOW_USAGE_TTL_MS = 30_000;
 /** Tarefas cuja conversa de troca volta no boot e segue no secundário: tudo, menos pronta (que sai do quadro ou é arquivada). */
 const RESTORABLE: TaskStatus[] = ['todo', 'waiting', 'planning', 'doing', 'review'];
 /** Leitura do limite do Codex na fila de início: guardada por este tempo (não abre um `codex` a cada tick). O meio do turno lê fresco. */
@@ -796,6 +806,8 @@ export class TaskService {
   /** Commits automáticos em andamento (ver `commitSoon`) e a fila de cada projeto (ver `autoCommit`): um commit por vez por projeto. */
   private readonly commitRuns = new Set<Promise<void>>();
   private readonly commitQueues = new Map<string, Promise<unknown>>();
+  /** A trava de consumo que barra a partida de um funcionário, vista pelo estado "agora" (`nowInputs`): vale `NOW_USAGE_TTL_MS`, para a listagem em polling não consultar o consumo a cada leitura. */
+  private readonly usageNow = new Map<string, { at: number; resetsAt: string | null | undefined }>();
   /** As mesclas automáticas em andamento (ver `mergeSoon`) e as que já estão na fila ou rodando (`projeto:tarefa`): duas varreduras juntas não enfileiram a mesma duas vezes. */
   private readonly mergeRuns = new Set<Promise<void>>();
   private readonly mergeQueued = new Set<string>();
@@ -5762,6 +5774,40 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     });
   }
 
+  /**
+   * O que o estado "agora" (`Task.now`, ver server/taskNow.ts) precisa além do quadro, para a listagem `list`: as entregas em processamento (memória), a trava de consumo que barra a cabeça de cada fila
+   * de "a fazer" (uma consulta por funcionário, guardada por `NOW_USAGE_TTL_MS`; o `readProfile` e o `stopHit` não leem git nem gravam nada) e o marco do código no ar. Nenhuma leitura de git, nenhuma
+   * gravação no quadro. Só quem tem fila esperando e nada em andamento consulta o consumo. Erro ao consultar: sem a trava (o estado sai como fila comum).
+   */
+  async nowInputs(projectId: string, tasks: Task[]): Promise<NowInputs> {
+    const at = Date.now();
+    const prefix = `${projectId}:`;
+    const deliveries = [...this.deliveries].filter(([key]) => key.startsWith(prefix)).map(([key, d]) => ({ taskId: key.slice(prefix.length), ...d }));
+    const usage = new Map<string, { taskId: string; resetsAt: string | null }>();
+    const stopHit = this.deps.stopHit;
+    if (stopHit) {
+      const staffIds = new Set(tasks.filter((t) => inQueue(t)).map((t) => t.staffId!));
+      for (const staffId of staffIds) {
+        const queue = queueOf(tasks, staffId);
+        if (queue.some((t) => t.resourceWait || t.projectPaused) || occupant(tasks, staffId) || this.staffTurning(projectId, tasks, staffId)) continue;
+        const next = queue.find((t) => !heldFirst(t) && !blockers(t, tasks).length && (!t.startRetry || retryDue(t.startRetry, at)));
+        if (!next || next.queuedForce) continue;
+        const key = `${prefix}${staffId}:${next.id}:${next.fallback?.engine ?? ''}`;
+        let seen = this.usageNow.get(key);
+        if (!seen || at - seen.at >= NOW_USAGE_TTL_MS) {
+          const profile = await this.deps.readProfile(projectId, staffId).catch(() => null);
+          const hit = profile ? await stopHit(projectId, staffId, next.fallback?.engine ?? primaryEngine(profile)).catch(() => null) : null;
+          seen = { at, resetsAt: hit ? (hit.resetsAt ?? null) : undefined };
+          this.usageNow.set(key, seen);
+          if (this.usageNow.size > 200) for (const [k, v] of this.usageNow) if (at - v.at >= NOW_USAGE_TTL_MS) this.usageNow.delete(k);
+        }
+        if (seen.resetsAt !== undefined) usage.set(staffId, { taskId: next.id, resetsAt: seen.resetsAt });
+      }
+    }
+    const dir = await this.deps.projectPath(projectId);
+    return { at, tasks, deliveries, usage, buildMark: (dir && this.deps.serverBuild?.(dir)) || null };
+  }
+
   /** A listagem de tarefas com `Task.commitLeft` (o estado do aviso de commit parcial, ver server/commitLeft.ts). Projeto desconhecido ou erro ao calcular: a lista sai como veio. */
   async commitLeftOf(projectId: string, list: Task[] | null): Promise<Task[] | null> {
     if (!list) return list;
@@ -6500,9 +6546,11 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     }
     const staffId = task.staffId;
     const work = task.sessionId;
+    // Regra que sai de um 🔴: teste, lint ou checagem primeiro, dentro deste mesmo ajuste; texto só quando exige julgamento e não dá para checar (com um exemplo da falha).
+    const check = 'Se algum 🔴 mostra uma regra do projeto que pode se repetir (não um erro pontual), transforme-a em teste, lint ou checagem dentro deste mesmo ajuste: regra que um teste guarda não precisa de texto.';
     const lesson = (await hasGuide(dir))
-      ? 'Se algum 🔴 mostra uma regra do projeto que pode se repetir (não um erro pontual), registre-a em uma linha, com a data, na seção "Lições da revisão" do `SPEC.md` (crie a seção no fim se não existir). Antes, confira se já não está lá ou em outra seção; no máximo 15 lições: ao passar disso, junte ou tire as velhas. Erro pontual não vira lição.'
-      : 'Se algum 🔴 mostra uma regra do projeto que pode se repetir (não um erro pontual), registre-a em uma linha na sua memória, substituindo o que ficou velho. Erro pontual não vira lição.';
+      ? `${check} Só quando ela exige julgamento e não dá para checar, registre-a em uma linha, com a data e um exemplo da falha, na seção "Lições da revisão" do \`SPEC.md\` (crie a seção no fim se não existir). Antes, confira se já não está lá ou em outra seção; no máximo 15 lições: ao passar disso, junte ou tire as velhas. Erro pontual não vira lição.`
+      : `${check} Só quando ela exige julgamento e não dá para checar, registre-a em uma linha, com um exemplo da falha, na sua memória, substituindo o que ficou velho. Erro pontual não vira lição.`;
     await this.locked(projectId, staffId, `reprovar ${taskId}`, async () => {
       // Na vez dele, de novo: cancelada (ou fora de revisão, ou de outra rodada) enquanto esperava, nada é guardado nem mandado à conversa dela.
       const now = ((await this.list(projectId)) ?? []).find((t) => t.id === taskId);
@@ -6872,7 +6920,11 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const asked = (await readActiveTasks(dir)).filter((t) => t.status === 'review' && t.autoMerge && !t.autoMerge.stopped);
     // Antes de qualquer fila: o que já está no principal só se finaliza, sem esperar a vez do projeto atrás de uma mescla de 30 min (ver `finishIntegrated`).
     const finished = await this.finishIntegrated(projectId, dir, asked);
-    const due = asked.filter((t) => !finished.has(t.id) && mergeDue(t.autoMerge!, now.getTime())).sort((a, b) => a.autoMerge!.since.localeCompare(b.autoMerge!.since));
+    // A ordem é a de `mergeOrder.ts`: o estado "agora" do card (`Task.now`) calcula a posição na fila por ela, e as duas não podem divergir.
+    const due = dueMerges(
+      asked.filter((t) => !finished.has(t.id)),
+      now.getTime(),
+    );
     const jobs: Array<Promise<boolean>> = [];
     for (const t of due) jobs.push(this.mergeOne(projectId, dir, t.id, now));
     // Um card entrou no principal: quem esperava por ele (o commit dele estava no caminho) já pode seguir, sem esperar o próximo tick. Só se andou, então não há laço.
@@ -10395,14 +10447,14 @@ function newCapWait(t: Task, to: 'manager' | 'owner', at: string): TaskCapWait {
 }
 
 /** Esta entrega foi aceita como trade-off no limite de revisões (`Task.capAccepted`)? Aí ela não está mais parada no limite: segue o caminho da aprovação (mescla, ou a espera do dono). */
-const capAcceptedHere = (t: Task): boolean => !!t.capAccepted && t.capAccepted.deliveryAt === (t.delivery?.at ?? null);
+export const capAcceptedHere = (t: Task): boolean => !!t.capAccepted && t.capAccepted.deliveryAt === (t.delivery?.at ?? null);
 
 /**
  * A tarefa em "revisão" parou no limite de revisões automáticas (a conta de `stuckState`)? reviewRounds sobe logo depois de pedir a revisão: com a última em curso já é
  * AUTO_REVIEW_ROUNDS. Por isso o limite só conta com a última revisão respondida (`doneAt`) e sem aprovação (aprovada, ela só espera a mescla). A nota do limite como última linha do
  * histórico (de qualquer N) também vale: é a tarefa que parou no limite antigo (2) e a entrega seguinte ficou sem revisar. A entrega aceita como trade-off (`capAcceptedHere`) já não está parada.
  */
-const reviewCapped = (t: Task): boolean =>
+export const reviewCapped = (t: Task): boolean =>
   t.status === 'review' && !!t.reviewerId && !!t.review?.doneAt && t.review.verdict !== 'approved' && !capAcceptedHere(t) && ((t.reviewRounds ?? 0) >= AUTO_REVIEW_ROUNDS || CAP_NOTE.test(t.history.at(-1)?.note ?? ''));
 
 /**
@@ -10662,7 +10714,7 @@ export function releasesStaff(t: Task): boolean {
 const parked = (t: Task, all: Task[]): boolean => releasesStaff(t) || !!t.held?.some((m) => m.doubt) || waitsOnSubtasks(t, all) || markedNoCode(t) || waitsPlan(t);
 
 /** O fim de turno de `t` o deixou marcado "sem código" (ver `holdNoCode`)? Só vale em "fazendo": em outra coluna a marca já saiu (`moved`). */
-const markedNoCode = (t: Task): boolean => !!t.noCode && t.status === 'doing';
+export const markedNoCode = (t: Task): boolean => !!t.noCode && t.status === 'doing';
 
 /** O plano de `t` espera a decisão de quem pediu (ver `holdPlan`)? Só vale em "planejando": em outra coluna a marca já saiu (`moved`). */
 const waitsPlan = (t: Task): boolean => !!t.planWait && t.status === 'planning';
@@ -10721,7 +10773,7 @@ const planLineOf = (t: Task, profile: Pick<StaffProfile, 'autonomy'>): string =>
 const openSubtasks = (t: Task, all: Task[]): Task[] => all.filter((s) => s.parentTaskId === t.id && !isClosed(s));
 
 /** O fim de turno de `t` o deixou aguardando subtarefas (`awaitSubtasks`) e alguma segue aberta? Fechadas todas, ele volta a ocupar: o desfecho já vai à conversa dele. */
-const waitsOnSubtasks = (t: Task, all: Task[]): boolean => !!t.awaitingSubtasks && t.status === 'doing' && openSubtasks(t, all).length > 0;
+export const waitsOnSubtasks = (t: Task, all: Task[]): boolean => !!t.awaitingSubtasks && t.status === 'doing' && openSubtasks(t, all).length > 0;
 
 /**
  * O card de que a tarefa que `staffId` acaba de pedir, pelo token da conversa `sessionId`, é subtarefa: o card não encerrado dele cuja conversa de trabalho é essa
@@ -10781,7 +10833,7 @@ function idleTodo(t: Task, all: Task[]): boolean {
 }
 
 /** Card com conversa e ajuste guardado: quem retoma a conversa é o ajuste (ver `takeNext`), não a vez da fila, que mandaria a retomada por cima dele. */
-const heldFirst = (t: Task): boolean => !!t.sessionId && !!t.held?.length;
+export const heldFirst = (t: Task): boolean => !!t.sessionId && !!t.held?.length;
 
 /** As conversas de revisão que `staffId` conduz (de qualquer rodada ou tarefa): rodam em paralelo com o trabalho dele, que não espera por elas (ver `staffBusy`). */
 function reviewSessionsOf(tasks: Task[], staffId: string): string[] {
@@ -10803,10 +10855,10 @@ const inQueue = (t: Task): boolean => t.status === 'todo' && !!t.staffId && !!t.
 const queueCmp = (a: Task, b: Task): number => (a.queueRank ?? Infinity) - (b.queueRank ?? Infinity) || a.queuedAt!.localeCompare(b.queuedAt!);
 
 /** A fila de um funcionário na ordem em que anda. Inclui as bloqueadas e as esperando nova tentativa: o `takeNext` só as pula na hora de começar. */
-const queueOf = (tasks: Task[], staffId: string): Task[] => tasks.filter((t) => t.staffId === staffId && inQueue(t)).sort(queueCmp);
+export const queueOf = (tasks: Task[], staffId: string): Task[] => tasks.filter((t) => t.staffId === staffId && inQueue(t)).sort(queueCmp);
 
 /** `Task.queuePos` de cada card que está em alguma fila (1 = a próxima do funcionário). */
-function queuePositions(tasks: Task[]): Map<string, number> {
+export function queuePositions(tasks: Task[]): Map<string, number> {
   const pos = new Map<string, number>();
   for (const staffId of new Set(tasks.filter(inQueue).map((t) => t.staffId!))) queueOf(tasks, staffId).forEach((t, i) => pos.set(t.id, i + 1));
   return pos;
@@ -10846,7 +10898,7 @@ const shortTitle = (title: string): string => {
 };
 
 /** A tarefa que ocupa o funcionário (planejando ou fazendo, com conversa aberta), fora `except`. O card automático não ocupa: é só o registro de uma conversa direta. A parada (`parked`) também não. */
-function occupant(tasks: Task[], staffId: string, except?: string): Task | undefined {
+export function occupant(tasks: Task[], staffId: string, except?: string): Task | undefined {
   return tasks.find((t) => t.staffId === staffId && t.id !== except && t.sessionId && !t.autoCreated && OCCUPIED.includes(t.status) && !parked(t, tasks));
 }
 
@@ -11006,7 +11058,7 @@ function outcomeLine(t: Task): string {
  * rodadas (ver `stuckState`), mas veredito, cobrança e re-pedido só valem para a que passa por aqui: a conversa velha segue viva e responde, e o que ela
  * diz é da entrega que ela já julgou.
  */
-function liveReview(t: Task): TaskHandoff | undefined {
+export function liveReview(t: Task): TaskHandoff | undefined {
   const r = t.review;
   return r && !r.superseded && !(t.delivery && r.at < t.delivery.at) ? r : undefined;
 }
@@ -11063,7 +11115,7 @@ function reviewLost(t: Task): boolean {
 }
 
 /** A última entrada da tarefa em "revisão" no histórico (a primeira da sequência final de entradas "revisão"), ou undefined. */
-const enteredReview = (t: Task) => t.history.filter((h, i) => h.status === 'review' && t.history[i - 1]?.status !== 'review').at(-1);
+export const enteredReview = (t: Task) => t.history.filter((h, i) => h.status === 'review' && t.history[i - 1]?.status !== 'review').at(-1);
 const selfReview = (t: Task) =>!!t.reviewerId && t.reviewerId === t.requestedBy;
 
 /**
@@ -11513,8 +11565,6 @@ const stillAsked = (t: Task, am: TaskAutoMerge): boolean => t.status === 'review
 /** O pedido de mescla ainda vale para a entrega de agora? Do dono (`byOwner`): sim, enquanto a entrega for a do pedido (nova entrega apaga a marca); senão, o veredito da revisão tem de ser o desta entrega. */
 const verdictHolds = (t: Task, am: TaskAutoMerge): boolean => (am.byOwner ? am.sha === deliveredAt(t) : isVerdictOf(t, am.verdict));
 
-/** A mescla automática está na hora de tentar? Esperando um card do meio, a cada varredura (conferir é barato e não conta tentativa); em backoff, quando vence; senão, já. */
-const mergeDue = (am: TaskAutoMerge, at: number): boolean => am.wait?.why === 'open-card' || !am.retry || retryDue(am.retry, at);
 
 /** O card do meio do caminho (o commit dele entra com a mescla de outro) é de uma entrega já aprovada ou integrada? Pronto, mesclado ou em revisão com o veredito aprovado desta entrega. */
 const approvedOrIntegrated = (t: Task): boolean => t.status === 'done' || !!t.merged || (t.status === 'review' && reviewerApproves(liveReview(t)));
@@ -11559,7 +11609,7 @@ const approvedIdle = (x: Task): boolean => x.status === 'review' && !x.autoMerge
 const mainRedWait = (t: Task) => (t.status === 'review' && t.autoMerge && !t.autoMerge.stopped && t.autoMerge.wait?.why === 'main-red' ? t.autoMerge.wait : undefined);
 
 /** A mescla automática parada nesta entrega (só o que o dono destrava): ver `stuckState`. */
-const stoppedMerge = (t: Task) => (t.status === 'review' && t.autoMerge?.stopped && t.autoMerge.verdict.deliveryAt === (t.delivery?.at ?? null) ? t.autoMerge.stopped : undefined);
+export const stoppedMerge = (t: Task) => (t.status === 'review' && t.autoMerge?.stopped && t.autoMerge.verdict.deliveryAt === (t.delivery?.at ?? null) ? t.autoMerge.stopped : undefined);
 
 /** O "erro sem detalhe" repetido na mesma conversa vale como conversa perdida dentro desta janela, e o card troca de conversa por esse motivo no máximo uma vez nela (ver `recoverLostTurn`). */
 const LOST_WINDOW_MS = 5 * 60_000;
@@ -11767,7 +11817,7 @@ const awaitsReply = (t: Task): boolean => {
 const CONTEST_REPLY_MAX = 3000;
 
 /** A última reprovação do card, se ele ainda não foi entregue de novo desde ela (então o turno de agora é o do ajuste); senão undefined. */
-function reworking(t: Task): Rejection | undefined {
+export function reworking(t: Task): Rejection | undefined {
   const last = t.rejections?.at(-1);
   return last && t.delivery && last.deliveryAt === t.delivery.at ? last : undefined;
 }

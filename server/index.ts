@@ -122,7 +122,7 @@ import { gitState } from './git';
 import { buildOrchestration, buildSavings, MarkBody, readAllMarks, readMarks, saveMark, savingsSince, withRunInfo } from './orchestration';
 import { buildCostReview, COST_REVIEW_MAX_DAYS, parseCostReviewDays } from './costReview';
 import { CostReviewApplyError, runCostReviewApply } from './costReviewApply';
-import type { Board, CommitWaitingSummary, CostReport, InboxItem, InboxKind, LiveSession, Project, TurnNotice } from '../shared/model';
+import type { Board, CommitWaitingSummary, CostReport, InboxItem, InboxKind, LiveSession, Project, Task, TurnNotice } from '../shared/model';
 import { TurnWatcher } from './turns';
 import { ProjectPauses } from './projectPause';
 import { ReleaseError, ReleaseService, type ReleaseDeps } from './release';
@@ -166,7 +166,7 @@ import type { Worktree } from './staff/worktree';
 import { StateBusyError } from './atomicWrite';
 import { BoardCorruptError, boardIncidents, boardIncidentSummary, dismissBoardIncident } from './boardGuard';
 import { lastRetentionRun, nextRetentionDelay, retentionPreview, runRetentionSweep, setRetentionDeletion, type RetentionDeps } from './retentionSweep';
-import { editPersonMemory, parsePersonalEdit, readPersonMemory, readPersonMemoryVersion, savePersonMemory } from './staff/personalMemory';
+import { PersonMemoryConflict, editPersonMemory, parsePersonalEdit, readPersonMemory, readPersonMemoryVersion, savePersonMemory } from './staff/personalMemory';
 import { memoryReviewAccessError, memoryReviewOf } from './staff/memoryReview';
 import { writeOwnerFile } from './ownerEdits';
 import { START_DEADLINE_MS, TaskBusyError, TaskConflictError, TaskError, TaskForbiddenError, TaskService, cancelRequest, commitAlerts, deleteRequest, followUpAlerts, notStartedTasks, ownAlerts, readTasks, reasonRequest, stuckDependencies, stuckState } from './tasks';
@@ -175,7 +175,8 @@ import { listRoles, removeRole, restoreBuiltins, RoleError, saveRole, setDefault
 import { ROOT } from './root';
 import { cleanRunDir } from './runCleanup';
 import { SelfUpdater, UpdateError } from './selfUpdate';
-import { pendingRestartCheck } from './pendingRestart';
+import { loadedMark, pendingRestartCheck } from './pendingRestart';
+import { withNow } from './taskNow';
 import { conversationScopes, reapChatScopes } from './scopeCommand';
 import { CLUB_PORT, registerClubServer } from './clubAddress';
 import { Pairing } from './pairing';
@@ -202,6 +203,12 @@ installOwnership(ownership);
 process.once('exit', () => ownership.releaseSync());
 /** Código no disco mais novo que o no ar (marco: o pacote carregado agora, ou a subida pelo tsx). */
 const pendingRestart = pendingRestartCheck({ entry: import.meta.filename, startedAt: Date.parse(STARTED_AT) });
+/** A listagem do quadro com `Task.now` (ver server/taskNow.ts): só nas rotas que a tela lê, nunca dentro de `TaskService.list`, que a fila e o tick chamam. Sem git, sem gravar. */
+async function nowOf(projectId: string, list: Task[] | null): Promise<Task[] | null> {
+  return list ? withNow(list, await tasks.nowInputs(projectId, list)) : list;
+}
+/** O marco do código no ar (ms), lido uma vez: o `Task.now` `merged-restart` compara o que foi mesclado no próprio Club com ele (sem git). */
+const BUILD_MARK = loadedMark(import.meta.filename, Date.parse(STARTED_AT));
 /** Novidades do próprio Claudio’s Club no remoto (GitHub). */
 const updater = new SelfUpdater();
 
@@ -831,6 +838,8 @@ const tasks = new TaskService({
   settleLimit: (sessionId) => chats.settledLimit(sessionId),
   // A linha de parada 5h/7d da empresa conta para a troca de motor (o orçamento do projeto não: espera, como antes).
   stopHit: usageStopHit,
+  // "Falta reiniciar": só o projeto que é o próprio Club tem código no ar (ver `Task.now`).
+  serverBuild: (dir) => (path.relative(path.resolve(dir), path.resolve(ROOT)) === '' ? BUILD_MARK : null),
   // Tira o "continue" e o despertador da conversa antiga: ela não volta sozinha no motor principal. Devolve a hora do despertador.
   cancelContinue: async (sessionId) => {
     const wake = await wakeups.get(sessionId);
@@ -2020,7 +2029,7 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   ['GET', /^\/api\/tasks\/summary$/, () => tasks.summary()],
   // Com `inboxWait`: o card parado esperando um item da caixa (derivado, ver server/inboxWait.ts).
   // E `commitLeft`: o estado do aviso de commit parcial do card (waiting, ready ou failed; derivado, ver server/commitLeft.ts).
-  ['GET', new RegExp(`^/api/projects/${ID}/tasks$`), async ({ params: [id] }) => tasks.withReviewStage(id!, await tasks.commitLeftOf(id!, withInboxWait(await tasks.list(id!), id!, chats.attention())))],
+  ['GET', new RegExp(`^/api/projects/${ID}/tasks$`), async ({ params: [id] }) => nowOf(id!, await tasks.withReviewStage(id!, await tasks.commitLeftOf(id!, withInboxWait(await tasks.list(id!), id!, chats.attention()))))],
   // Refazer o commit das sobras de uma tarefa pronta (ver `TaskService.redoLeftovers`): o GET mostra os arquivos, o diff e o `digest`; o POST `{ digest }` faz o commit complementar. Só pela tela
   // (o serviço responde 403 a quem não é a tela; o gate já barra o POST de funcionário e as rotas nem estão na lista de apiPolicy.ts). 404 se o projeto ou a tarefa não existem; 409 com o motivo se não dá.
   // O GET confere o cookie do pareamento (`paired`), como /api/consult/links: o navegador não manda Origin num GET do próprio site, então `fromBrowser` era sempre
@@ -3384,6 +3393,8 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse) {
         if (err instanceof ShowcaseRefusedError) return send(res, err.status, { error: err.message });
         // Mescla recusada (sem testes, teste vermelho, conflito): 409 com o motivo; `no-tests` dá para confirmar.
         if (err instanceof CodeError) return send(res, 409, { error: err.message, code: err.code });
+        // Memória pessoal: a revisão lida já não é a atual (o texto mudou): 409, nada gravado; antes do StaffError genérico (400).
+        if (err instanceof PersonMemoryConflict) return send(res, 409, { error: err.message });
         // Ficha em uso (conversa trabalhando): 409, antes do StaffError genérico (400).
         if (err instanceof StaffOpenTasksError) return send(res, 409, { error: err.message, code: err.code, openTasks: err.openTasks });
         if (err instanceof StaffTeamExistsError) return send(res, 409, { error: err.message, code: err.code });

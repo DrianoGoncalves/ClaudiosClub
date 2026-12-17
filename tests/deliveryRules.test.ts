@@ -89,6 +89,14 @@ describe('os textos fixos', () => {
     expect(hasPremiseLine('')).toBe(false);
   });
 
+  it('a rubrica: 🔴 só com prova (comando + saída, ou item do critério citado); sem execução nem item do critério é no máximo 🟡', () => {
+    expect(REVIEW_RUBRIC).toContain('- 🔴 só com prova: o comando que você executou e a saída que mostra a falha, ou o item do critério de pronto (ou o trecho do guia) que não foi cumprido, citando o trecho.');
+    expect(REVIEW_RUBRIC).toContain('Achado sem execução e sem item do critério, só de leitura ou suposição, é no máximo 🟡.');
+    // Vem antes do que não reprova e depois do que reprova: a rubrica lê de cima para baixo.
+    expect(REVIEW_RUBRIC.indexOf('- Reprova (🔴)')).toBeLessThan(REVIEW_RUBRIC.indexOf('- 🔴 só com prova'));
+    expect(REVIEW_RUBRIC.indexOf('- 🔴 só com prova')).toBeLessThan(REVIEW_RUBRIC.indexOf('- Não reprova'));
+  });
+
   it('a rubrica (t-7e8c79): print só é velho por edição da PRÓPRIA tarefa, e prova impossível de produzir vira pergunta, não reprovação', () => {
     expect(REVIEW_RUBRIC).toContain('só é velho se a própria tarefa alterou os arquivos da tela depois dele; edição de outra tarefa no mesmo arquivo não invalida a prova (no máximo 🟡)');
     expect(REVIEW_RUBRIC).toContain('O pedido de revisão lista os arquivos da entrega que outra tarefa também alterou e avisa do print anterior à última edição da própria tarefa');

@@ -130,6 +130,25 @@ describe.each(['claude', 'codex'] as const)('reprovação com itens, revisor no 
     expect(request).not.toContain('Rodada anterior');
   });
 
+  it.each([
+    { guide: false, where: 'na sua memória' },
+    { guide: true, where: 'na seção "Lições da revisão" do `SPEC.md`' },
+  ])('o ajuste manda transformar a regra do 🔴 em teste/checagem primeiro; texto só se exigir julgamento, com exemplo ($where)', async ({ guide, where }) => {
+    const b = await club(`licao-${engine}-${guide}`, engine);
+    if (guide) await fs.writeFile(path.join(root, `licao-${engine}-${guide}`, 'SPEC.md'), '# Guia\n', 'utf8');
+    const { id, work } = await begin(b);
+    const { review } = await deliver(b, id, work, 'Fiz a tela.');
+    await verdict(b, review, REJECT);
+    const msg = adjustment(b, work);
+    expect(msg).toContain('transforme-a em teste, lint ou checagem dentro deste mesmo ajuste');
+    expect(msg).toContain('Só quando ela exige julgamento e não dá para checar, registre-a em uma linha');
+    expect(msg).toContain('um exemplo da falha');
+    expect(msg).toContain(where);
+    expect(msg.indexOf('transforme-a em teste')).toBeLessThan(msg.indexOf('Só quando ela exige julgamento')); // teste primeiro, texto depois
+    expect(msg).not.toContain('registre-a em uma linha na sua memória, substituindo o que ficou velho. Erro pontual'); // a orientação antiga (direto para texto) caiu
+    expect(msg).toContain('Erro pontual não vira lição.');
+  });
+
   it('bloco válido: os 🔴 no topo como checklist, o texto completo depois (sem repetir o bloco), resposta item a item e DÚVIDA ao revisor; a reprovação fica no card', async () => {
     const b = await club(`bloco-${engine}`, engine);
     const { id, work } = await begin(b);
