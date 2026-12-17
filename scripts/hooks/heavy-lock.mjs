@@ -8,10 +8,15 @@
 // Tirar uma órfã confere o conteúdo logo antes de apagar; sobra uma janela mínima em que duas esperas apagam a trava uma da outra
 // (o pior caso é rodar duas validações juntas, como era sem a fila).
 
-import { promises as fs } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { promises as fs, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 export const LOCK_FILE = 'heavy.lock';
+/** Pasta, dentro da pasta da trava, das esperas em fila: um arquivo por espera (quem é, de que processo, com que prioridade e desde quando). */
+const WAIT_DIR = 'espera';
+/** A prioridade na fila (menor pega antes): a mescla de card aprovado, a prova da entrega (para pedir a revisão), o terminal dos funcionários (padrão). */
+export const RANK = Object.freeze({ merge: 0, proof: 1, terminal: 2 });
 /** Trava que não dá para ler (ainda sendo escrita): vale por tanto tempo, depois é lixo. */
 const UNREADABLE_MS = 5_000;
 
@@ -77,13 +82,21 @@ async function staleness(file, lock, now, alive) {
  * Tenta pegar a trava. Devolve `null` quando pegou, ou o registro de quem a segura. `undefined`: tirou uma órfã, tente de novo já.
  * `owner` igual ao do registro (com outra `key`): a chamada anterior do mesmo dono já acabou (negada ou interrompida, sem hook de saída):
  * a trava é dele, e é reaproveitada.
+ * EPERM/EBUSY (Windows: o arquivo acabou de ser apagado por outro processo, ou o antivírus o segura) tenta de novo logo; persistindo, erra como disco quebrado.
  */
 async function attempt(file, rec, now, alive) {
-  try {
-    await fs.writeFile(file, JSON.stringify(rec), { flag: 'wx' });
-    return null;
-  } catch (err) {
-    if (err?.code !== 'EEXIST') throw err;
+  for (let tries = 0; ; tries++) {
+    try {
+      await fs.writeFile(file, JSON.stringify(rec), { flag: 'wx' });
+      return null;
+    } catch (err) {
+      if (err?.code === 'EEXIST') break;
+      if ((err?.code === 'EPERM' || err?.code === 'EBUSY') && tries < 20) {
+        await sleep(50);
+        continue;
+      }
+      throw err;
+    }
   }
   const lock = await readLock(file);
   if (!lock) return undefined; // saiu entre o `wx` e a leitura
@@ -102,30 +115,105 @@ async function attempt(file, rec, now, alive) {
  * `key` identifica a chamada (quem pega solta com a mesma); `owner`, quem a pediu (uma conversa); `pid`, o processo que a segura
  * enquanto vale (morreu = órfã); `leaseMs`, o prazo. `signal`: quem pediu desistiu da vez; a espera acaba na hora com `acquired: false, aborted: true`
  * (e a trava não é pega: quem chama não deve rodar nada).
+ * Fila: quem espera entra num registro em `espera/`. A vaga livre é pega só pelo primeiro da fila: menor `rank` (ver `RANK`), empate por `arrivedAt`
+ * (quando a espera começou; padrão, a chegada a esta chamada). Sem `rank` (todos iguais), é a ordem de chegada. `waiterPid`: o processo que espera (morto = sai da fila).
  */
-export async function acquire({ dir, key, owner = null, pid, label = '', leaseMs, maxWaitMs, pollMs = 1_000, onWait, signal, now = () => Date.now(), alive = pidAlive }) {
+export async function acquire({
+  dir,
+  key,
+  owner = null,
+  pid,
+  label = '',
+  leaseMs,
+  maxWaitMs,
+  pollMs = 1_000,
+  onWait,
+  signal,
+  rank = RANK.terminal,
+  arrivedAt,
+  waiterPid = process.pid,
+  now = () => Date.now(),
+  alive = pidAlive,
+}) {
   await fs.mkdir(dir, { recursive: true });
   const file = path.join(dir, LOCK_FILE);
   const started = now();
+  const me = { key, owner, rank, since: arrivedAt ?? started, pid: waiterPid, label: String(label).slice(0, 120) }; // owner: a conversa (o relógio do turno a lê, ver waitingSince)
   let notified = null; // a chave de quem segura a vez que `onWait` já ouviu: avisa de novo só quando a trava muda de mãos
-  for (;;) {
-    if (signal?.aborted) return { acquired: false, aborted: true, waitedMs: now() - started, holder: null };
-    const at = now();
-    const rec = { key, owner, pid, label: String(label).slice(0, 120), since: at, expiresAt: at + leaseMs };
-    const holder = await attempt(file, rec, at, alive);
-    if (holder === null) return { acquired: true, waitedMs: now() - started, holder: null };
-    if (holder === undefined) {
-      await sleep(25); // tirou uma órfã (ou a trava saiu sozinha): tenta já, sem girar à toa se o disco recusar
+  // Com folga aleatória (as esperas não batem juntas na trava), sem passar do limite de espera.
+  const pause = () => sleep(Math.max(10, Math.min(pollMs + Math.random() * pollMs * 0.5, maxWaitMs - (now() - started))), signal);
+  await enlist(dir, me);
+  try {
+    for (;;) {
+      if (signal?.aborted) return { acquired: false, aborted: true, waitedMs: now() - started, holder: null };
+      const at = now();
+      const lock = await readLock(file);
+      // Trava da mesma conversa (chamada anterior negada ou interrompida, sem hook de saída): é reaproveitada, não se espera a si mesmo (ver `attempt`).
+      const again = !!owner && lock?.rec?.owner === owner;
+      if (lock && !again && !(await staleness(file, lock, at, alive))) {
+        const holder = lock.rec ?? { key: '', owner: null, pid: 0, label: '', since: at, expiresAt: at + UNREADABLE_MS };
+        if (now() - started >= maxWaitMs) return { acquired: false, waitedMs: now() - started, holder };
+        if (notified !== holder.key) {
+          notified = holder.key;
+          onWait?.(holder);
+        }
+        await pause();
+        continue;
+      }
+      // Vaga livre, órfã ou da mesma conversa: só pega quem está na frente da fila (a própria conversa não espera a fila).
+      const first = again ? null : await blocker(dir, me, alive);
+      if (first) {
+        if (now() - started >= maxWaitMs) return { acquired: false, waitedMs: now() - started, holder: first };
+        await pause();
+        continue;
+      }
+      const rec = { key, owner, pid, label: me.label, since: at, expiresAt: at + leaseMs };
+      const holder = await attempt(file, rec, at, alive);
+      if (holder === null) return { acquired: true, waitedMs: now() - started, holder: null };
+      if (holder === undefined) {
+        await sleep(25); // tirou uma órfã (ou a trava saiu sozinha): tenta já, sem girar à toa se o disco recusar
+        continue;
+      }
+      // Outro pegou entre a leitura e o `wx`: a próxima volta o vê como ocupada.
+      await pause();
+    }
+  } finally {
+    await delist(dir, key);
+  }
+}
+
+/** Entra na fila de espera (o arquivo é o que as outras esperas leem). */
+async function enlist(dir, me) {
+  await fs.mkdir(path.join(dir, WAIT_DIR), { recursive: true });
+  await fs.writeFile(waitFile(dir, me.key), JSON.stringify(me));
+}
+
+/** Sai da fila de espera. */
+const delist = (dir, key) => fs.unlink(waitFile(dir, key)).catch(() => {});
+
+const waitFile = (dir, key) => path.join(dir, WAIT_DIR, `${createHash('sha256').update(String(key)).digest('hex').slice(0, 32)}.json`);
+
+/** Ordem da fila: menor `rank`, depois quem chegou antes (`since`), e a chave como último desempate. Negativo: `a` vem antes de `b`. */
+const order = (a, b) => Number(a.rank) - Number(b.rank) || Number(a.since) - Number(b.since) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+
+/**
+ * Quem está na frente de `me` na fila e ainda espera (null: `me` é o primeiro). Espera de processo morto é tirada aqui; arquivo ilegível (gravação em curso) não conta.
+ */
+async function blocker(dir, me, alive) {
+  const names = await fs.readdir(path.join(dir, WAIT_DIR)).catch(() => []);
+  let first = null;
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    const file = path.join(dir, WAIT_DIR, name);
+    const rec = await fs.readFile(file, 'utf8').then((raw) => JSON.parse(raw), () => null);
+    if (!rec || typeof rec !== 'object' || rec.key === me.key) continue;
+    if (!alive(rec.pid)) {
+      await fs.unlink(file).catch(() => {});
       continue;
     }
-    if (now() - started >= maxWaitMs) return { acquired: false, waitedMs: now() - started, holder };
-    if (notified !== holder.key) {
-      notified = holder.key;
-      onWait?.(holder);
-    }
-    // Com folga aleatória (as esperas não batem juntas na trava), sem passar do limite de espera.
-    await sleep(Math.max(10, Math.min(pollMs + Math.random() * pollMs * 0.5, maxWaitMs - (now() - started))), signal);
+    if (order(rec, me) < 0 && (!first || order(rec, first) < 0)) first = rec;
   }
+  return first;
 }
 
 /** Solta a trava, só se ainda for a desta chamada (o prazo pode tê-la passado a outra). */
@@ -133,6 +221,33 @@ export async function release(dir, key) {
   const file = path.join(dir, LOCK_FILE);
   const lock = await readLock(file);
   if (lock?.rec?.key === key) await fs.unlink(file).catch(() => {});
+}
+
+/**
+ * Desde quando (ms) a conversa `session` espera a vez: a espera registrada em `espera/` (ver acquire) de quem tem essa conversa como `owner`
+ * (ou um subagent dela), com o processo do hook vivo. null = não espera. Para o relógio do turno (server/chat/turnCap.ts). Nunca lança.
+ */
+export function waitingSince(dir, session, { alive = pidAlive } = {}) {
+  if (!session) return null;
+  let names;
+  try {
+    names = readdirSync(path.join(dir, WAIT_DIR));
+  } catch {
+    return null;
+  }
+  let since = null;
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    try {
+      const rec = JSON.parse(readFileSync(path.join(dir, WAIT_DIR, name), 'utf8'));
+      const mine = rec?.owner === session || (typeof rec?.owner === 'string' && rec.owner.startsWith(`${session}:`));
+      if (!mine || !alive(rec.pid) || typeof rec.since !== 'number') continue;
+      since = since === null ? rec.since : Math.min(since, rec.since);
+    } catch {
+      // arquivo sumiu ou está sendo escrito: passa
+    }
+  }
+  return since;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------

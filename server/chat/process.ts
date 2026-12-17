@@ -9,10 +9,12 @@ import { cacheTtlOf } from './contextPolicy';
 import { claudeEditedFile, claudeToolCommand, claudeToolFile } from './codeEdits';
 import { classifyDenial, denialNotice } from './denial';
 import { claudeDenied, type DeniedInfo } from './denied';
-import { hasCheckpoint, inputText, resultText, stripCheckpoint, toolSummary } from './items';
+import { hasCheckpoint, inputText, resultText, staffSenderName, stripCheckpoint, toolSummary } from './items';
 import { ASK_TOOL, cleanAnswers, forManager, parseQuestions } from './questions';
 import { PERMISSION_TIMEOUT_LIMIT } from './projectPermissions';
 import { killTree } from './registry';
+import { heavyLockDir } from '../heavyQueue';
+import { waitingSince } from '../../scripts/hooks/heavy-lock.mjs';
 import { conversationCommand, conversationScopes, splitScopeMarker } from '../scopeCommand';
 import { scanSecrets, type ClassifiedSecret, type SecretSource } from './secrets';
 import { capText, TurnBudget, type TurnCaps } from './turnCap';
@@ -558,6 +560,7 @@ export class ChatProcess {
       ...(images.length && { images: images.length }),
       ...(files.length && { files: files.map((f) => f.name) }),
       ...(fromStaff && { fromStaff }),
+      ...(fromStaff && staffSenderName(notice) && { fromStaffName: staffSenderName(notice) }),
     });
     this.waitingReply = true;
     this.streamError = null;
@@ -678,7 +681,7 @@ export class ChatProcess {
     this.finishTurnTime = this.opts.onTurnTime?.(() => this.budget.elapsedMs(this.clock()));
     const caps = this.opts.turnCaps?.();
     if (caps) void caps.then((c) => { this.budget.setCaps(c); this.checkTurnCap(); }, () => {});
-    this.capTimer = setInterval(() => this.checkTurnCap(), 15_000);
+    this.capTimer = setInterval(() => { this.syncQueueWait(); this.checkTurnCap(); }, 15_000);
     this.capTimer.unref?.();
   }
 
@@ -707,6 +710,14 @@ export class ChatProcess {
     } catch {
       // sem processo aberto: o turno já tinha acabado
     }
+  }
+
+  /**
+   * A conversa espera a vez na fila de validação pesada (o hook do terminal grava a marca, ver heavy-guard.mjs)? Então o relógio do
+   * teto para, como no pedido seu. Lido junto do teto (a cada 15 s): a espera começa e acaba com até 15 s de atraso.
+   */
+  protected syncQueueWait(): void {
+    this.budget.setQueued(waitingSince(heavyLockDir(), this.opts.sessionId) !== null, this.clock());
   }
 
   /** Pedido seu (permissão ou pergunta) entrou ou saiu da fila: o relógio do teto para enquanto você decide. */

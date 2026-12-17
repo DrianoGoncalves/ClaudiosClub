@@ -108,7 +108,8 @@ describe.each(KINDS)('snapshot da entrega: worktree $kind', ({ make }) => {
     const wt = await make(dir, 't-snap03');
     const place: CodePlace = { where: 'worktree', path: wt.path, branch: wt.branch };
     const head = git(wt.path, 'rev-parse', 'HEAD');
-    await fs.writeFile(path.join(dir, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\necho "bloqueado pelo hook do teste" >&2\nexit 1\n');
+    // Executável: no Linux o git ignora hook sem o bit de execução (no Windows ele roda de qualquer jeito).
+    await fs.writeFile(path.join(dir, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\necho "bloqueado pelo hook do teste" >&2\nexit 1\n', { mode: 0o755 });
     await dirtyWork(wt.path);
 
     const out = await checkpointOutcome(place, 'Filtro de datas');

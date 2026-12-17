@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Engine, StaffProfile } from '../shared/model';
-import { BRIEF_RULES, DELIVERY_FORMAT, PREMISE_LINE, REQUIRED_PROOFS_LINE, REVIEW_RUBRIC, SCOPE_LINE } from '../server/deliveryRules';
+import { BRIEF_RULES, DELIVERY_FORMAT, PREMISE_LINE, PROPORTIONAL_CRITERIA_LINE, REQUIRED_PROOFS_LINE, REVIEW_RUBRIC, SCOPE_LINE, SUBAGENT_BASE_RULES } from '../server/deliveryRules';
+import { BUILTIN_ROLES } from '../shared/roles';
 import { renderFicha, type FichaContext } from '../server/staff/ficha';
 import { TaskService } from '../server/tasks';
 import { removeTemp } from './support/tmp';
@@ -72,6 +73,20 @@ describe('os textos fixos', () => {
     expect(REVIEW_RUBRIC.indexOf('- 🔴 só com prova')).toBeLessThan(REVIEW_RUBRIC.indexOf('- Não reprova'));
   });
 
+  it('a rubrica (t-7e8c79): print só é velho por edição da PRÓPRIA tarefa, e prova impossível de produzir vira pergunta, não reprovação', () => {
+    expect(REVIEW_RUBRIC).toContain('só é velho se a própria tarefa alterou os arquivos da tela depois dele; edição de outra tarefa no mesmo arquivo não invalida a prova (no máximo 🟡)');
+    expect(REVIEW_RUBRIC).toContain('O pedido de revisão lista os arquivos da entrega que outra tarefa também alterou e avisa do print anterior à última edição da própria tarefa');
+    expect(REVIEW_RUBRIC).toContain('não dá para produzir no ambiente de quem fez a tarefa (ex.: teclado virtual aberto em navegador sem janela) vira pergunta a quem pediu, não reprovação');
+    expect(REVIEW_RUBRIC).not.toMatch(/revisor/i); // vai na ficha do Codex também
+  });
+
+  it('o critério proporcional ao risco: método viável no ambiente de quem faz, 1 print em 360 px para mudança visual pequena, sem pedir o que o Club já anexa', () => {
+    expect(PROPORTIONAL_CRITERIA_LINE).toContain('cada prova que você exige precisa de um método viável de comprovação no ambiente de quem faz a tarefa (ex.: não peça teclado virtual aberto em navegador sem janela)');
+    expect(PROPORTIONAL_CRITERIA_LINE).toContain('mudança visual pequena pede 1 print em 360 px, não a matriz completa de tamanhos e temas');
+    expect(PROPORTIONAL_CRITERIA_LINE).toContain('não peça tsc nem testes quando o Claudio’s Club já os anexa ao pedido de revisão');
+    expect(PROPORTIONAL_CRITERIA_LINE).not.toMatch(/pesquisador|executor|revisor/i); // vai na ficha do Codex também
+  });
+
   it('a rubrica das provas do Club: não cobra do executor, só falha nova que toca a tarefa conta, o resto é no máximo 🟡, indisponível não reprova nem consome rodada', () => {
     expect(REVIEW_RUBRIC).toContain('Provas do Claudio’s Club (tsc e testes relacionados, anexados ao pedido): quem executou não as redigita, e a falta delas no relato dele não reprova.');
     expect(REVIEW_RUBRIC).toContain('Só falha NOVA (que não já falhava na base) e que vem dos arquivos da tarefa conta contra a entrega');
@@ -82,6 +97,21 @@ describe('os textos fixos', () => {
     expect(REVIEW_RUBRIC).not.toContain('não consome rodada'); // a prova indisponível já não é desculpa para aprovar pelo diff
     // Os dois textos entram na ficha do gestor, e a do Codex não pode ter estas palavras (tests/codexEngine.test.ts: "no Codex a ficha não manda usar Agent…").
     for (const text of [REVIEW_RUBRIC, REQUIRED_PROOFS_LINE]) expect(text).not.toMatch(/pesquisador|executor|revisor/i);
+  });
+});
+
+// As regras-base de todo subagent do Club (t-846b60): o texto é guardado linha a linha, porque o agent não tem a ficha e cada linha é uma regra.
+describe('as regras-base dos subagents', () => {
+  it('são 5 regras numeradas, com cabeçalho, em no máximo 10 linhas', () => {
+    const lines = SUBAGENT_BASE_RULES.split('\n');
+    expect(lines).toHaveLength(6);
+    expect(lines[0]).toBe('Regras-base (valem para todo agent do Claudio’s Club):');
+    expect(lines[1]).toBe('1. O critério de pronto de quem te chamou é o critério inteiro: não crie checagem própria além dele.');
+    expect(lines[2]).toBe('2. Problema que já existia antes da sua tarefa: uma linha no relato, sem bloquear a entrega.');
+    expect(lines[3]).toBe('3. Prove no artefato real: comando rodado com a saída lida, arquivo aberto. "Compila" ou o seu próprio relato não é prova.');
+    expect(lines[4]).toBe('4. Não pergunte ao usuário: se falta decisão, pare e devolva uma linha começando com DÚVIDA: para quem te chamou.');
+    expect(lines[5]).toBe('5. Marque o que afirma: medido (você viu), inferido (deduziu do código) ou chute (não verificou).');
+    expect(lines.length).toBeLessThanOrEqual(10);
   });
 });
 
@@ -274,9 +304,37 @@ describe('a ficha do gestor (seção de equipe), nos dois motores', () => {
     expect(md).not.toContain('se faltar prova, peça');
   });
 
+  // A regra vale para a ficha que já existe, sem recontratar: o texto sai na hora de gerar a ficha, não da cópia das regras do cargo que o perfil guardou.
+  const NEW_ROLE_RULE = 'Critério de pronto proporcional ao risco: cada prova exigida precisa';
+  const orchestrator = () => BUILTIN_ROLES.find((r) => r.id === 'orquestrador')!;
+
+  it.each(ENGINES)('o critério proporcional entra na ficha de quem passa tarefa, também na ficha antiga (sem a regra no perfil), %s', (engine) => {
+    const old = orchestrator().rules.filter((r) => !r.startsWith(NEW_ROLE_RULE));
+    expect(old.length).toBe(orchestrator().rules.length - 1); // a ficha "antiga" é o cargo sem a regra nova
+    const md = renderFicha({ ...profile(engine), rules: old }, ctx());
+    expect(md).not.toContain(NEW_ROLE_RULE);
+    expect(md).toContain(PROPORTIONAL_CRITERIA_LINE);
+    expect(md).toContain(REVIEW_RUBRIC); // e a rubrica com as duas regras novas (print velho só por edição da própria tarefa; prova impossível vira pergunta)
+    // Na seção de equipe, junto das provas exigidas e antes de "Para passar uma tarefa".
+    expect(md.indexOf(REQUIRED_PROOFS_LINE)).toBeLessThan(md.indexOf(PROPORTIONAL_CRITERIA_LINE));
+    expect(md.indexOf(PROPORTIONAL_CRITERIA_LINE)).toBeLessThan(md.indexOf('Para passar uma tarefa:'));
+  });
+
+  it.each(ENGINES)('o cargo pronto de Orquestrador(a) traz a regra, e a ficha feita dele a mostra (%s)', (engine) => {
+    const rule = orchestrator().rules.find((r) => r.startsWith(NEW_ROLE_RULE));
+    expect(rule).toContain('método viável de comprovação no ambiente de quem faz a tarefa (não peça teclado virtual aberto em navegador sem janela)');
+    expect(rule).toContain('mudança visual pequena pede 1 print em 360 px, não a matriz completa de tamanhos e temas');
+    expect(rule).toContain('não peça tsc nem testes quando o Claudio’s Club já os anexa ao pedido de revisão');
+    expect(rule).not.toMatch(/revisor/i);
+    const md = renderFicha({ ...profile(engine), rules: orchestrator().rules }, ctx());
+    expect(md).toContain(rule!);
+    expect(md).toContain(PROPORTIONAL_CRITERIA_LINE);
+  });
+
   it('sem equipe, não há seção de equipe (nem provas exigidas nem rubrica); a seção Entrega de quem recebe tarefa segue o formato fixo', () => {
     const solo = renderFicha(profile('claude'), ctx({ team: [] }));
     expect(solo).not.toContain(REQUIRED_PROOFS_LINE);
+    expect(solo).not.toContain(PROPORTIONAL_CRITERIA_LINE);
     expect(solo).not.toContain(REVIEW_RUBRIC);
     const worker = renderFicha(profile('claude'), ctx({ team: [], managerNames: ['Denzel'] }));
     expect(worker).toContain('no formato fixo do texto da tarefa');
@@ -320,5 +378,8 @@ describe('a rubrica no pedido de revisão (revisor do card, do quadro ou gestor;
     expect(text.indexOf(REVIEW_RUBRIC)).toBeLessThan(text.indexOf('Responda com APROVADO ou REPROVADO na primeira linha'));
     // O que já valia segue valendo: só 🔴 reprova.
     expect(text).toContain('REPROVADO só se houver algum 🔴');
+    // A ficha de quem revisa não precisa ter mudado (o texto sai na hora do pedido): print velho só por edição da própria tarefa, e prova impossível vira pergunta.
+    expect(text).toContain('só é velho se a própria tarefa alterou os arquivos da tela depois dele; edição de outra tarefa no mesmo arquivo não invalida a prova (no máximo 🟡)');
+    expect(text).toContain('vira pergunta a quem pediu, não reprovação');
   });
 });
