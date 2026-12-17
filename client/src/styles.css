@@ -936,6 +936,21 @@ textarea.q-field { resize: vertical; }
 .guide-hints { margin: 8px 0 0; padding-left: 16px; display: grid; gap: 4px; }
 /* "N arquivos mudaram desde …" (ou o aviso de que nada mudou), logo abaixo dos botões. */
 .guide-since { margin: 8px 0 0; }
+/* Bloco "Guias do projeto": cabeça (nome, estado, caminho) igual para o SPEC e para ADR, Arquitetura e Design system. */
+.guide-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 0 0 6px; }
+.guide-name { font-size: var(--fs-md); }
+.guide-path { min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
+.guide-switch { margin-left: auto; }
+.guide-docs { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 12px; }
+.guide-doc { border-top: 1px solid var(--line); padding-top: 10px; }
+.guide-doc.is-off .guide-name { opacity: 0.6; }
+.guide-doc p { margin: 4px 0 0; }
+.guide-path-form { display: flex; align-items: center; gap: 6px; }
+.guide-path-input { flex: 1 1 auto; min-width: 0; box-sizing: border-box; min-height: var(--btn-h); font: inherit; font-size: var(--fs-md); color: var(--ink); background: var(--board); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+.guide-path-input:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40%, transparent); border-color: var(--ink-blue); }
+.guide-path-input[aria-invalid='true'] { border-color: var(--danger); }
+.btn-secondary.guide-icon-btn { flex: none; width: var(--btn-h); height: var(--btn-h); padding: 0; display: inline-grid; place-items: center; }
+.guide-doc .guide-doc-error { color: var(--danger); font-size: var(--fs-md); }
 @media (max-width: 640px) {
   .files-body { grid-template-columns: minmax(0, 1fr); }
   .files-body.is-editing .files-tree, .files-body:not(.is-editing) .files-editor { display: none; }
