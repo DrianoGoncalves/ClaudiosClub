@@ -43,13 +43,13 @@ import { writeAtomic } from './staff/store';
 import { cancelWith, impasseWith, limitWith, tarefaMcpOn, tarefaToolName } from './staff/tarefaText';
 import { assertOwner, ownsProject } from './projectOwner';
 import { metricOf, recordLedger, testsNote as mergeRunNote } from './testLedger';
-import { abortStaleMerge, checkpointHolds, checkpointOutcome, cleanTree, CodeError, codeTouchedSince, commitExists, commitsToMerge, detectTest, dropReviewRef, formatLimit, headOf, headSha, integratedSha, ledgerProbe, locateCode, mergeCode, mergeCollision, mergeTestsNote, readCode, REVIEW_DIFF_MAX, reviewRefHolds, reviewRefShas, runTests, snapshotDelivery, syncedTip, testScope, unresolvedFiles, WORKTREE_CHANGED, type CodePlace, type MainRed, type MergeResult, type SnapshotResult } from './taskCode';
+import { abortStaleMerge, checkpointHolds, checkpointOutcome, cleanTree, CodeError, codeTouchedSince, commitExists, commitsToMerge, detectTest, dropReviewRef, formatLimit, headOf, headSha, integratedSha, ledgerProbe, locateCode, mergeCode, mergeCollision, mergeTestsNote, readCode, REVIEW_DIFF_MAX, reviewRefHolds, reviewRefShas, runTests, snapshotDelivery, syncedTip, TEST_TIMEOUT_MS, testScope, unresolvedFiles, WORKTREE_CHANGED, type CodePlace, type MainRed, type MergeResult, type SnapshotResult } from './taskCode';
 import { recordFlaky } from './flakyTests';
 import { scopeConfigOf } from './testScope';
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
 import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
 import { UsageStopError } from './usageStop';
-import { AUTO_MERGE_MAX_TRIES, BACKGROUND_WAIT_MS, ESCALATE_AFTER_MS, HELD_MAX_FAILS, OUTCOME_HOLD_MAX_MS, PERMISSION_STUCK_MS, PROOF_MAX_TRIES, PermanentError, REASK_AFTER_MS, REVIEW_WAIT_MS, failedRetry, isTransient, nextRetry, queuedRetry, retryDue } from './retryPolicy';
+import { AUTO_MERGE_MAX_TRIES, AUTO_MERGE_TIMEOUT_MAX_TRIES, BACKGROUND_WAIT_MS, ESCALATE_AFTER_MS, HELD_MAX_FAILS, OUTCOME_HOLD_MAX_MS, PERMISSION_STUCK_MS, PROOF_MAX_TRIES, PermanentError, REASK_AFTER_MS, REVIEW_WAIT_MS, failedRetry, isTransient, nextRetry, queuedRetry, retryDue } from './retryPolicy';
 import { BLOCKERS_FORMAT, CONTEST_FORMAT, REJECTIONS_MAX, REPLY_MAX, citedIds, contestItems, doubtIsAboutRejection, fitReviewText, keptContestIds, nextBlockerId, parseBlockers, parseContestAnswer, priorBlockers, type ParsedBlock } from './reviewBlockers';
 import type { CommitLeftovers, CommitLeftoversDone, DeliveryPhase, DeliveryProofs, FlowGates, FlowPolicy, QueueColumn, QueueDelivery, QueueReview, QueueWait, Rejection, ReviewBlocker, StaffQueue, TaskAutoMerge, TaskCommitLeft, TaskContest, TaskContestItem, TaskImpasse, TaskOwnerGate, TaskPlanAi, TaskPlanApproval, TaskProofWait } from '../shared/model';
 import { FlowPolicyInput, applyFlowInput, legacyPolicy, ownerGateOf, type FlowPolicies } from './flowPolicy';
@@ -6729,7 +6729,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   private async reconcileMerges(projectId: string, onlyChanged = false): Promise<void> {
     const dir = await this.deps.projectPath(projectId);
     if (!dir || this.deps.closing?.()) return;
-    const stopped = (x: Task) => !!x.autoMerge?.stopped && (LEGACY_DIRTY_STOP.test(x.autoMerge.stopped.detail) || !!stopCodeOf(x.autoMerge.stopped));
+    const stopped = (x: Task) => !!x.autoMerge?.stopped && (LEGACY_DIRTY_STOP.test(x.autoMerge.stopped.detail) || LEGACY_TIMEOUT_STOP.test(x.autoMerge.stopped.detail) || !!stopCodeOf(x.autoMerge.stopped));
     const candidates = (await readActiveTasks(dir)).filter((x) => x.status === 'review' && (stopped(x) || approvedIdle(x)));
     // O que já não é candidato (pronto, mesclado, com pedido) sai do guardado; o map não cresce com o quadro.
     const live = new Set(candidates.map((x) => `${projectId}:${x.id}`));
@@ -6747,8 +6747,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (am?.stopped) {
         if (!(on || am.byOwner) || !verdictHolds(t, am)) continue;
         const at = am.stopped.at;
-        const code = LEGACY_DIRTY_STOP.test(am.stopped.detail) ? undefined : stopCodeOf(am.stopped);
-        let note = 'mescla automática retomada: o principal sujo só trava a mescla nos arquivos dela';
+        const legacyTimeout = LEGACY_TIMEOUT_STOP.test(am.stopped.detail);
+        const code = LEGACY_DIRTY_STOP.test(am.stopped.detail) || legacyTimeout ? undefined : stopCodeOf(am.stopped);
+        let note = legacyTimeout ? 'mescla automática retomada: acima do teto de testes diretos a mescla local roda o tsc e os testes diretos até o teto, e o resto fica para o CI do PR' : 'mescla automática retomada: o principal sujo só trava a mescla nos arquivos dela';
         let resumed: TaskAutoMerge['resumed'];
         if (code) {
           // A parada que o Club reavalia (ver `TaskAutoMerge.stopped`): só retoma se a causa sumiu, e uma vez por causa (`sig`). Terminal: o resto (entrega mudou de verdade, conflito, teste vermelho…) nem chega aqui.
@@ -6985,7 +6986,16 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     // Principal com mudança sem commit num arquivo que a mescla altera (ou uma mescla do dono em andamento): causa que sai sozinha quando o dono commita ou guarda, então espera sem contar tentativa
     // nem parar no teto; a mescla roda quando ficar limpo (o tick, o fim de cada commit automático). Nunca vira parada definitiva.
     if (err instanceof CodeError && err.code === 'main-dirty') return this.waitDirty(projectId, task, am, await this.dirtyDetail(projectId, err, task));
-    // Testes cortados no tempo, falha de git: passageiro, tenta de novo com backoff até o teto.
+    // Testes cortados no tempo-limite (t-f616e9): a suíte inteira (`npm test`) cortada sai igual a cada tentativa, então não tenta de novo: para na hora e diz o motivo. Os testes escopados (vitest/tsc) podem
+    // ter pego a máquina cheia: uma nova tentativa só, e depois para (antes eram 5 rodadas iguais de 30 min).
+    if (err instanceof CodeError && err.code === 'tests-timeout') {
+      const limit = formatLimit(tests?.limitMs ?? TEST_TIMEOUT_MS);
+      if (tests && !/^(npx|npm run) /.test(tests.command)) {
+        return this.stopMerge(projectId, task, am, `a suíte inteira (\`${oneLine(tests.command, 80)}\`) passou do tempo-limite de ${limit}: tentar de novo sairia igual. Mescle pelo card (o CI do PR roda a suíte) ou rode os testes por fora`, tests);
+      }
+      return this.retryMerge(projectId, task, am, 'retry', detail, tests, { max: AUTO_MERGE_TIMEOUT_MAX_TRIES, giveUp: (n) => `os testes da mescla passaram do tempo-limite de ${limit} em ${n} tentativas seguidas, então não tento mais` });
+    }
+    // Falha de git: passageiro, tenta de novo com backoff até o teto.
     await this.retryMerge(projectId, task, am, 'retry', detail, tests);
   }
 
@@ -7070,7 +7080,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   }
 
   /** Falha passageira: marca a próxima tentativa (backoff com jitter, ver `failedRetry`); no teto, para. A nota sai na primeira falha e no fim. */
-  private async retryMerge(projectId: string, task: Task, am: TaskAutoMerge, why: 'main-dirty' | 'retry', detail: string, tests: TestRun | null): Promise<void> {
+  private async retryMerge(projectId: string, task: Task, am: TaskAutoMerge, why: 'main-dirty' | 'retry', detail: string, tests: TestRun | null, opts: { max?: number; giveUp?: (attempts: number) => string } = {}): Promise<void> {
     // O fim da tentativa, não o começo: o `now` da varredura é de ANTES da fila e dos testes (até 30 min), e a próxima tentativa já nasceria vencida.
     const now = new Date();
     let stopped = null as Task | null;
@@ -7079,8 +7089,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const cur = t.autoMerge!;
       const retry = failedRetry(cur.retry, new Error(detail), now);
       const withTests = tests ? withMergeTests(t, tests) : t;
-      if (retry.attempts >= AUTO_MERGE_MAX_TRIES) {
-        const text = `desisti depois de ${retry.attempts} tentativas: ${detail}`;
+      if (retry.attempts >= (opts.max ?? AUTO_MERGE_MAX_TRIES)) {
+        const text = opts.giveUp ? `${opts.giveUp(retry.attempts)}: ${detail}` : `desisti depois de ${retry.attempts} tentativas: ${detail}`;
         return (stopped = noted({ ...withTests, autoMerge: { ...cur, merging: undefined, wait: undefined, retry, stopped: { detail: text, at: now.toISOString() } } }, `mescla automática parou: ${text}`));
       }
       const next = { ...withTests, autoMerge: { ...cur, merging: undefined, retry, wait: { why, detail, since: cur.wait?.since ?? now.toISOString() } } };
@@ -11526,6 +11536,9 @@ function blocksMerge(o: Task, end: string, inRange: ReadonlySet<string>): boolea
 
 /** A parada de antes do gate por colisão: "desisti depois de N tentativas: o projeto principal tem N arquivos alterados sem commit" (a contagem de sujos do dono, que hoje nem trava a mescla). Só esta se reabre (ver `reconcileMerges`). */
 const LEGACY_DIRTY_STOP = /^desisti depois de \d+ tentativas: o projeto principal tem \d+ arquivos? alterados? sem commit/;
+
+/** A parada de antes do teto na mescla local (t-f616e9): "desisti depois de 5 tentativas: os testes passaram do tempo-limite de 30 min no worktree do card…" (a suíte inteira cortada 5 vezes). Também se reabre, uma vez: a de hoje diz outra coisa (ver `mergeFailed`), então não volta a casar. */
+const LEGACY_TIMEOUT_STOP = /^desisti depois de \d+ tentativas: os testes passaram do tempo-limite de \d+ min no worktree do card/;
 
 /** A parada por política (`TaskAutoMerge.stopped.code` `policy`): o texto que `autoMergeOne` grava, e com ele se reconhece a parada antiga, gravada sem código. */
 const POLICY_STOP = 'a política de fluxo do projeto não manda mais a IA concluir: a mescla fica com você';

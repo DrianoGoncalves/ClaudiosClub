@@ -540,6 +540,7 @@ textarea.q-field { resize: vertical; }
 /* Aviso de negação com botão (dica do servidor): o texto e, embaixo, o botão com alvo de toque de 36px. */
 .chat-notice.has-action { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; }
 .chat-notice.has-action .chat-notice-btn { min-height: var(--btn-h); }
+.chat-notice-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
 /* O balão que o aviso da caixa "precisa de mim" apontou: pisca de leve e volta ao normal (2,5 s, ver useChatFocus.ts). */
 .chat-list .is-flash { outline: 2px solid transparent; outline-offset: 2px; animation: msg-flash 2.5s ease-out; }
 @keyframes msg-flash {
@@ -936,6 +937,21 @@ textarea.q-field { resize: vertical; }
 .guide-hints { margin: 8px 0 0; padding-left: 16px; display: grid; gap: 4px; }
 /* "N arquivos mudaram desde …" (ou o aviso de que nada mudou), logo abaixo dos botões. */
 .guide-since { margin: 8px 0 0; }
+/* Bloco "Guias do projeto": cabeça (nome, estado, caminho) igual para o SPEC e para ADR, Arquitetura e Design system. */
+.guide-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 0 0 6px; }
+.guide-name { font-size: var(--fs-md); }
+.guide-path { min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
+.guide-switch { margin-left: auto; }
+.guide-docs { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 12px; }
+.guide-doc { border-top: 1px solid var(--line); padding-top: 10px; }
+.guide-doc.is-off .guide-name { opacity: 0.6; }
+.guide-doc p { margin: 4px 0 0; }
+.guide-path-form { display: flex; align-items: center; gap: 6px; }
+.guide-path-input { flex: 1 1 auto; min-width: 0; box-sizing: border-box; min-height: var(--btn-h); font: inherit; font-size: var(--fs-md); color: var(--ink); background: var(--board); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+.guide-path-input:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40%, transparent); border-color: var(--ink-blue); }
+.guide-path-input[aria-invalid='true'] { border-color: var(--danger); }
+.btn-secondary.guide-icon-btn { flex: none; width: var(--btn-h); height: var(--btn-h); padding: 0; display: inline-grid; place-items: center; }
+.guide-doc .guide-doc-error { color: var(--danger); font-size: var(--fs-md); }
 @media (max-width: 640px) {
   .files-body { grid-template-columns: minmax(0, 1fr); }
   .files-body.is-editing .files-tree, .files-body:not(.is-editing) .files-editor { display: none; }
@@ -2271,6 +2287,11 @@ a.usage:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40
 .inbox-list li { position: relative; }
 span.inbox-dismiss { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 12px; padding: 0 10px 6px calc(var(--inbox-kind-w) + 20px); }
 .toolbar span.inbox-dismiss button { padding: 0; }
+/* "Continuar" do aviso do teto de minutos (inbox/capContinue.ts): botão de ícone com o tamanho do design system; o motivo do desligado vai numa linha antes, para quem não tem mouse. */
+.toolbar span.inbox-cap .btn-icon { flex: none; width: var(--btn-h); height: var(--btn-h); display: inline-grid; place-items: center; }
+.inbox-cap .inbox-cap-spent { flex: 1 1 100%; text-align: right; }
+/* O × do item fica centrado à direita (e o item cresce com esta linha): a linha deixa a coluna dele livre. */
+span.inbox-cap { padding-right: 36px; }
 /* Itens que só se dispensam: X do padrão .drawer-close, centrado à direita; o item reserva o espaço dele. */
 .toolbar .inbox-has-x .inbox-item { padding-right: 36px; }
 .toolbar .inbox-x { top: 50%; right: 6px; transform: translateY(-50%); width: 26px; height: 26px; padding: 0; border: none; display: grid; place-items: center; font-size: var(--fs-xl); color: var(--muted); }

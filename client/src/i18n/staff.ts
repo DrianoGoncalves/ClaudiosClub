@@ -549,6 +549,10 @@ export default defineMessages({
     'inbox.notifyLabel': 'avisar no sistema (inclusive quando alguém termina)',
     'inbox.dismiss': 'Dispensar',
     'inbox.resolved': 'Resolvido',
+    // "Continuar" no aviso do teto de minutos do turno (client/src/inbox/capContinue.ts).
+    'inbox.cap.continue': 'Continuar',
+    'inbox.cap.continueTitle': 'Continuar: retoma a tarefa de onde parou, na mesma conversa (restam {left} de {max} continuações por este botão)',
+    'inbox.cap.spent': 'As {max} continuações por este botão já foram usadas nesta tarefa. Use o X para ignorar ou escreva na conversa.',
     // Aviso de commit automático parcial (client/src/inbox/commitAlert.ts e CommitLeftover.tsx).
     'inbox.commit.kindReady': 'sobras',
     'inbox.commit.badgeReady': 'pede ação',
@@ -1154,6 +1158,10 @@ export default defineMessages({
     'inbox.notifyLabel': 'notify on the system (including when someone finishes)',
     'inbox.dismiss': 'Dismiss',
     'inbox.resolved': 'Resolved',
+    // "Continue" on the turn minutes-limit alert (client/src/inbox/capContinue.ts).
+    'inbox.cap.continue': 'Continue',
+    'inbox.cap.continueTitle': 'Continue: resumes the task where it stopped, in the same conversation ({left} of {max} continues left on this button)',
+    'inbox.cap.spent': 'The {max} continues allowed by this button were already used on this task. Use the X to ignore it or write in the conversation.',
     // Partial automatic commit notice (client/src/inbox/commitAlert.ts and CommitLeftover.tsx).
     'inbox.commit.kindReady': 'leftovers',
     'inbox.commit.badgeReady': 'needs action',
@@ -1758,6 +1766,10 @@ export default defineMessages({
     'inbox.notifyLabel': 'avisar en el sistema (incluso cuando alguien termina)',
     'inbox.dismiss': 'Descartar',
     'inbox.resolved': 'Resuelto',
+    // "Continuar" en el aviso del límite de minutos del turno (client/src/inbox/capContinue.ts).
+    'inbox.cap.continue': 'Continuar',
+    'inbox.cap.continueTitle': 'Continuar: retoma la tarea donde se detuvo, en la misma conversación (quedan {left} de {max} continuaciones con este botón)',
+    'inbox.cap.spent': 'Las {max} continuaciones de este botón ya se usaron en esta tarea. Usa la X para ignorar o escribe en la conversación.',
     // Aviso de commit automático parcial (client/src/inbox/commitAlert.ts y CommitLeftover.tsx).
     'inbox.commit.kindReady': 'sobras',
     'inbox.commit.badgeReady': 'pide acción',
