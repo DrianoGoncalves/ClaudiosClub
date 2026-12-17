@@ -157,6 +157,8 @@ interface Job {
   itemId: string;
   /** O plano B (outro modelo) já foi usado nesta mensagem: uma vez só. */
   retried?: boolean;
+  /** Esta mensagem é o pedido original guardado (ver `withOriginal`): o plano B a refaz sem o aviso que a repete. */
+  original?: boolean;
 }
 
 /** O que se sabe de uma execução enquanto ela roda. */
@@ -498,10 +500,11 @@ export class CodexProcess extends ChatProcess {
         return `[MyCo] Esta é uma conversa nova do Codex: o histórico anterior desta conversa não está disponível e o pedido original não foi guardado. Não pergunte qual é a tarefa: veja o que está em andamento (git status e git log da pasta de trabalho, a sua memória e o quadro) e retome dali.\n\n${job.prompt}`;
       }
       this.original = job.prompt.slice(0, ORIGINAL_MAX);
+      job.original = true;
       if (file) void fs.mkdir(path.dirname(file), { recursive: true }).then(() => fs.writeFile(file, JSON.stringify({ prompt: this.original, savedAt: new Date().toISOString() }) + '\n')).catch(() => {});
       return job.prompt;
     }
-    if (job.prompt === this.original) return job.prompt;
+    if (job.original) return job.prompt;
     return `[MyCo] O turno anterior desta conversa caiu antes de o Codex gravá-la: ela recomeçou sem histórico. O pedido original, que vale, segue abaixo; depois dele, a mensagem de agora.\n\nPedido original:\n${this.original}\n\n---\n\nMensagem de agora:\n${job.prompt}`;
   }
 
