@@ -1339,6 +1339,11 @@ export interface Task {
    */
   reviewStage?: ReviewStages;
   /**
+   * Só na listagem (derivado, não gravado): o que acontece com o card AGORA, desde quando, o que vem a seguir e quem age (ver `TaskNow`). Presente em toda tarefa aberta e na pronta;
+   * ausente na cancelada. É a fonte única do "agora": a tela só mostra, nunca deduz de campos soltos.
+   */
+  now?: TaskNow;
+  /**
    * Só na listagem (derivado, não gravado): a dúvida da tarefa está escalada a você (`question.status === 'escalated'`) e isso decide se
    * ela prende o funcionário. Ausente = dúvida com o gestor, respondida ou sem dúvida (a fila não muda).
    */
@@ -1926,6 +1931,65 @@ export interface TaskImpasse {
   reviewer: { staffId: string; name: string };
   /** Os itens em disputa, com o que cada lado disse (texto de funcionário, a tela o mostra como texto puro). */
   items: TaskContestItem[];
+}
+
+/**
+ * Os códigos do estado "agora" de um card (`TaskNow.code`), um por espera ou fase. A ordem de prioridade quando há vários está em `NOW_PRIORITY` (server/taskNow.ts). A tela escolhe o texto de cada um;
+ * o servidor só diz o código e as referências (tarefa, hora, posição). `cap-accepted` e `cancel-pending` são marcas: nunca são o código principal, só entram em `TaskNow.also`.
+ */
+export const TASK_NOW_CODES = [
+  // Aguardar e gerais
+  'waiting', 'impasse', 'engine-stop', 'wait-cut', 'blocked', 'blocked-cancelled', 'blocked-merge', 'paused', 'usage-limit', 'fallback-blocked',
+  // A fazer
+  'queued', 'resource-wait', 'start-retry', 'held', 'merge-bounced', 'idle',
+  // Fazendo e planejando
+  'planning', 'plan-wait', 'working', 'adjusting', 'question-pending', 'question-open', 'question-escalated', 'contest', 'permission-wait', 'retry', 'background-wait', 'awaiting-subtasks', 'no-code',
+  // Revisão
+  'delivering', 'heavy-wait', 'proof-wait', 'reviewing', 'review-retry', 'review-lost', 'cap-wait', 'owner-gate', 'merge-queued', 'merge-wait-card', 'merge-wait-dirty', 'merge-wait-red', 'merge-retry', 'merging', 'merge-stopped',
+  // Finalizado
+  'done-unmerged', 'merged-restart', 'live', 'done',
+  // Marcas (só em `also`)
+  'cancel-pending', 'cap-accepted',
+] as const;
+export type TaskNowCode = (typeof TASK_NOW_CODES)[number];
+
+/** Quem age agora: `system` o Club (nada a fazer por você), `staff` o responsável, `reviewer` quem revisa, `manager` quem pediu o card, `owner` o dono. `TaskNow.actorId` é o staffId, quando há. */
+export type NowActor = 'system' | 'staff' | 'reviewer' | 'manager' | 'owner';
+
+/** O que destrava um card quando não há hora nem tarefa a apontar. */
+export type NowEvent =
+  | 'owner-decision' | 'owner-resume' | 'owner-restart'
+  | 'manager-answer' | 'review-verdict'
+  | 'staff-free' | 'next-tick' | 'resources'
+  | 'merge-turn' | 'main-clean' | 'main-green' | 'card-approved' | 'heavy-queue';
+
+/** O próximo passo: uma hora conhecida, a tarefa que segura o card, ou o evento esperado. Null: nada a esperar (o card anda) ou o estado final. */
+export type NowNext = { at: string } | { task: string } | { event: NowEvent } | null;
+
+/**
+ * O estado "agora" de um card (`Task.now`): derivado do que o quadro já guarda, nada novo é gravado. Só códigos e referências: o texto é da tela. Sinais de vida (atividade da IA, testes N/M) e a escalada de espera
+ * sem teto NÃO fazem parte deste contrato ainda.
+ */
+export interface TaskNow {
+  code: TaskNowCode;
+  actor: NowActor;
+  actorId?: string;
+  /** Desde quando (ISO), de um campo cujo sentido é o começo desta espera. Null: não há hora confiável (nunca `updatedAt`, nem hora inventada). */
+  since: string | null;
+  next: NowNext;
+  /** Na fila do funcionário (`queued`) e na fila da mescla (`merge-queued`): a posição (1 = a próxima) e o tamanho da fila. A mescla em curso (`merging`) não conta nela. */
+  position?: number;
+  of?: number;
+  /** `adjusting`: a rodada de revisão; `retry`, `merge-retry`, `review-retry`: a tentativa e o teto. */
+  round?: { n: number; max: number };
+  /** `cap-wait` e `adjusting`: quantas vezes quem pediu reabriu no limite de revisões (`Task.capReopens`). */
+  reopens?: number;
+  /** `heavy-wait` e `proof-wait`: quem segura a vez da fila de validação pesada (rótulo da trava, texto da máquina). */
+  holder?: string;
+  /** `proof-wait`: quantos cards deste projeto esperam a vez da fila de validação (este incluso). A trava não é FIFO: não há posição. */
+  waiting?: number;
+  /** Outras esperas ao mesmo tempo (as de menor prioridade, no máximo 3) e as marcas `cancel-pending` e `cap-accepted`. */
+  also?: TaskNowCode[];
 }
 
 export interface TaskDelivery {
