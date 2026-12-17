@@ -540,6 +540,7 @@ textarea.q-field { resize: vertical; }
 /* Aviso de negação com botão (dica do servidor): o texto e, embaixo, o botão com alvo de toque de 36px. */
 .chat-notice.has-action { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; }
 .chat-notice.has-action .chat-notice-btn { min-height: var(--btn-h); }
+.chat-notice-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
 /* O balão que o aviso da caixa "precisa de mim" apontou: pisca de leve e volta ao normal (2,5 s, ver useChatFocus.ts). */
 .chat-list .is-flash { outline: 2px solid transparent; outline-offset: 2px; animation: msg-flash 2.5s ease-out; }
 @keyframes msg-flash {
