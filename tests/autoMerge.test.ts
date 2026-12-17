@@ -198,7 +198,7 @@ describe('mescla automática na aprovação', () => {
   it('impasse de revisão decidido por quem pediu ("accept"): o card volta a Revisão aprovado, pede a mescla automática (testes obrigatórios) e vai a Finalizado, sem o dono', async () => {
     const p = await proj('impasse-aceito', { policy: 'auto' });
     const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
-    p.texts.set(a.review, ['REPROVADO', '', '🔴 a.txt:1 falta', '', '[BLOQUEADORES]', 'R1 | a.txt:1 | falta | conferir a.txt', '[/BLOQUEADORES]'].join('\n'));
+    p.texts.set(a.review, ['REPROVADO', '', '🔴 a.txt:1 falta', '', '[BLOQUEADORES]', 'R1 | a.txt:1 | falta | conferir a.txt | bug', '[/BLOQUEADORES]'].join('\n'));
     await p.svc.onTurnDone(a.review);
     const rejected = await p.get(a.id);
     expect(rejected).toMatchObject({ status: 'doing', rejections: [{ round: 1 }] });

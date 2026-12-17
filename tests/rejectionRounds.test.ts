@@ -22,8 +22,8 @@ const later = (min: number) => new Date(Date.now() + min * MIN);
 const API = { claude: 'http://127.0.0.1:4848', codex: 'http://127.0.0.2:4848' } as const;
 
 const block = (...lines: string[]) => ['[BLOQUEADORES]', ...lines, '[/BLOQUEADORES]'].join('\n');
-const R1 = 'R1 | a.ts:1 | quebra com lista vazia | rodar tests/a.test.ts e ficar verde';
-const R2 = 'R2 | b.ts:2 | sem teste | existir tests/b.test.ts verde';
+const R1 = 'R1 | a.ts:1 | quebra com lista vazia | rodar tests/a.test.ts e ficar verde | bug';
+const R2 = 'R2 | b.ts:2 | sem teste | existir tests/b.test.ts verde | bug';
 const REJECT = ['REPROVADO', '', '🔴 a.ts:1 quebra com lista vazia', '', '🔴 b.ts:2 sem teste', '', '🟡 c.ts:3 nome ruim', '', block(R1, R2)].join('\n');
 
 const profile = (id: string, name: string, extra: Partial<StaffProfile> = {}) => ({ id, name, role: 'Back-end', autonomy: 'acceptEdits', worktree: false, ...extra }) as StaffProfile;
@@ -180,8 +180,8 @@ describe.each(['claude', 'codex'] as const)('reprovação com itens, revisor no 
         reviewer: { staffId: 'rev-1', name: 'Rui', sessionId: review },
         block: 'ok',
         blockers: [
-          { id: 'R1', where: 'a.ts:1', problem: 'quebra com lista vazia', proof: 'rodar tests/a.test.ts e ficar verde' },
-          { id: 'R2', where: 'b.ts:2', problem: 'sem teste', proof: 'existir tests/b.test.ts verde' },
+          { id: 'R1', where: 'a.ts:1', problem: 'quebra com lista vazia', proof: 'rodar tests/a.test.ts e ficar verde', base: 'bug' },
+          { id: 'R2', where: 'b.ts:2', problem: 'sem teste', proof: 'existir tests/b.test.ts verde', base: 'bug' },
         ],
       },
     ]);
@@ -362,7 +362,7 @@ describe.each(['claude', 'codex'] as const)('reprovação com itens, revisor no 
     expect(second.request).not.toContain('O responsável não citou');
 
     b.restart(); // e outro, com o pedido da rodada 2 já feito: o veredito vira a 2ª reprovação, com a 1ª e a resposta dela intactas
-    await verdict(b, second.review, ['REPROVADO', '🔴 b.ts:2 o teste não cobre o caso vazio', block('R2 | b.ts:2 | o teste não cobre o caso vazio | tests/b.test.ts com um caso de lista vazia verde')].join('\n'));
+    await verdict(b, second.review, ['REPROVADO', '🔴 b.ts:2 o teste não cobre o caso vazio', block('R2 | b.ts:2 | o teste não cobre o caso vazio | tests/b.test.ts com um caso de lista vazia verde | bug')].join('\n'));
     const t = await b.get(id);
     expect(t.rejections!.map((r) => r.round)).toEqual([1, 2]);
     expect(t.rejections![0]).toMatchObject({ block: 'ok', reply: { text: reply, cited: ['R1', 'R2'] } });
@@ -378,7 +378,7 @@ describe.each(['claude', 'codex'] as const)('reprovação com itens, revisor no 
     await verdict(b, r1.review, REJECT); // R1 e R2
     const r2 = await deliver(b, id, work, 'R1: feito.\nR2: não feito — o pedido manda não mexer em b.ts.');
     // Rodada 2: o R1 foi resolvido (sai), o R2 segue aberto com o MESMO id e há um 🔴 novo, que é o R3.
-    await verdict(b, r2.review, ['REPROVADO', '🔴 b.ts:2 sem teste', '🔴 d.ts:4 regressão no filtro', block('R2 | b.ts:2 | sem teste | existir tests/b.test.ts verde', 'R3 | d.ts:4 | regressão no filtro | tests/d.test.ts verde')].join('\n'));
+    await verdict(b, r2.review, ['REPROVADO', '🔴 b.ts:2 sem teste', '🔴 d.ts:4 regressão no filtro', block('R2 | b.ts:2 | sem teste | existir tests/b.test.ts verde | bug', 'R3 | d.ts:4 | regressão no filtro | tests/d.test.ts verde | regressão')].join('\n'));
     let t = await b.get(id);
     expect(t.rejections![1]).toMatchObject({ round: 2, block: 'ok', blockers: [{ id: 'R2' }, { id: 'R3' }] });
     expect(t.rejections![1]!.warnings).toBeUndefined();
@@ -397,7 +397,7 @@ describe.each(['claude', 'codex'] as const)('reprovação com itens, revisor no 
     expect(r3.request).toContain('o próximo livre é R4');
 
     // O revisor reaproveita o R1 (já resolvido) para um problema novo: o bloco vale, com o aviso ao executor.
-    await verdict(b, r3.review, ['REPROVADO', '🔴 e.ts:5 vaza dado', block('R1 | e.ts:5 | vaza dado | tests/e.test.ts verde')].join('\n'));
+    await verdict(b, r3.review, ['REPROVADO', '🔴 e.ts:5 vaza dado', block('R1 | e.ts:5 | vaza dado | tests/e.test.ts verde | segurança')].join('\n'));
     t = await b.get(id);
     expect(t.rejections![2]).toMatchObject({ round: 3, block: 'ok', blockers: [{ id: 'R1' }], warnings: [expect.stringContaining('R1 já foi usado numa rodada anterior e não estava aberto')] });
     expect(adjustment(b, work)).toContain('Atenção: R1 já foi usado numa rodada anterior e não estava aberto');
@@ -445,7 +445,7 @@ describe.each(['claude', 'codex'] as const)('reprovação com itens, revisor no 
     const sentToAna = b.h.sentTo.filter((m) => m.session === work).length;
 
     // A conversa da rodada 1 ainda fala (REPROVADO antigo, com outro bloco): não decide nada.
-    await verdict(b, first.review, ['REPROVADO', '🔴 x.ts:1 velho', block('R5 | x.ts:1 | velho | prova')].join('\n'));
+    await verdict(b, first.review, ['REPROVADO', '🔴 x.ts:1 velho', block('R5 | x.ts:1 | velho | prova | bug')].join('\n'));
     let t = await b.get(id);
     expect(t).toMatchObject({ status: 'review', reworkRounds: 1, review: { sessionId: second.review } });
     expect(t.rejections).toHaveLength(1);

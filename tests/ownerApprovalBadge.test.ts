@@ -21,7 +21,7 @@ beforeAll(async () => {
 afterAll(() => removeTemp(root));
 
 const person = (id: string, name: string, over: Partial<StaffProfile> = {}) => ({ id, name, role: 'Dev', autonomy: 'acceptEdits', worktree: false, servers: [], reportsTo: [], projectId: 'p', ...over }) as unknown as StaffProfile;
-const BLOCK = '[BLOQUEADORES]\nR1 | a.ts:1 | quebrou o export | rode o teste do export\n[/BLOQUEADORES]';
+const BLOCK = '[BLOQUEADORES]\nR1 | a.ts:1 | quebrou o export | rode o teste do export | bug\n[/BLOQUEADORES]';
 const noop = () => {};
 
 /** Ana faz, Rui revisa e reprova até o limite de revisões: o card fica em "revisão" à espera do dono, com a reprovação gravada. */

@@ -20,7 +20,7 @@ afterAll(() => removeTemp(root));
 const person = (id: string, name: string, over: Partial<StaffProfile> = {}) => ({ id, name, role: 'Dev', autonomy: 'acceptEdits', worktree: false, servers: [], reportsTo: [], projectId: 'p', ...over }) as unknown as StaffProfile;
 const caller = (staffId: string | null, over: Partial<Caller> = {}): Caller => ({ staffId, projectId: 'p', sessionId: `c-${staffId}`, engine: 'claude', sandbox: false, ...over });
 const min = (n: number) => n * 60_000;
-const R1 = 'R1 | a.ts:1 | quebrou o export | rode o teste do export';
+const R1 = 'R1 | a.ts:1 | quebrou o export | rode o teste do export | bug';
 const block = (...lines: string[]) => ['[BLOQUEADORES]', ...lines, '[/BLOQUEADORES]'].join('\n');
 
 /** Gio é o gestor (pede os cards); Ana faz e reporta a ele; Rui revisa; Dev é de fora. `notifyFails`: o aviso ao gestor lança. */

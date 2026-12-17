@@ -1198,6 +1198,11 @@ export interface Task {
    */
   impasse?: TaskImpasse;
   /**
+   * Conferências do dono pendentes (a revisão marcou 🔴 com base `conferência do dono`: prova que nenhum agente tem, como login, deploy, produção ou aparelho físico). Não reprova: a entrega foi aprovada
+   * e o que o dono confere fica aqui, da entrega `deliveryAt`. Só o servidor grava; a tela os mostra em outro card.
+   */
+  ownerChecks?: TaskOwnerChecks;
+  /**
    * O card foi para Aguardar porque a conversa "parou no meio" de uma ação com efeito fora do projeto (`TurnCapHit` `restart`, ou `retry` com `why: 'cut'`): uma parada PRESUMIDA, lida do
    * transcript. Se o turno da conversa terminar normal depois (a parada era falsa, ou ela seguiu por mensagem), o card sai de Aguardar e o fim do turno decide como em "fazendo": a entrega
    * é gravada e ele vai para revisão. Some quando o card sai de Aguardar. Só o servidor grava.
@@ -1844,6 +1849,9 @@ export interface TaskQuestion {
   reviewerId?: string;
 }
 
+/** Em que o 🔴 se apoia (5º campo da linha do bloco): item N do critério de pronto, bug, regressão, segurança ou conferência do dono (prova que só o dono consegue dar; não reprova). */
+export type ReviewBase = 'criterio' | 'bug' | 'regressao' | 'seguranca' | 'dono';
+
 /** Um 🔴 da reprovação, de uma linha do bloco `[BLOQUEADORES]` do revisor (ver server/reviewBlockers.ts). `id` (R1, R2…) é o mesmo de uma rodada à outra enquanto o item segue aberto. */
 export interface ReviewBlocker {
   id: string;
@@ -1852,6 +1860,10 @@ export interface ReviewBlocker {
   problem: string;
   /** Como provar que foi corrigido. */
   proof: string;
+  /** A base do 🔴. Ausente nas reprovações gravadas antes do campo existir, e na linha que o revisor escreveu sem ele. */
+  base?: ReviewBase;
+  /** Só com `base: 'criterio'`: o número do item do critério de pronto. */
+  item?: number;
 }
 
 /**
@@ -1903,6 +1915,8 @@ export interface TaskContestItem {
   decision?: 'keep' | 'withdraw';
   /** Por que ele decidiu assim, em uma linha. */
   reason?: string;
+  /** O executor declarou (`R1: prova inviável — …`) que a prova deste item nenhum agente consegue dar: o revisor que o mantém leva o card ao impasse já na primeira contestação. */
+  inviable?: true;
 }
 
 /** A contestação em andamento (`Task.contest`): a reprovação contestada, os itens e a conversa curta do revisor que os confere. */
@@ -1923,13 +1937,25 @@ export interface TaskContest {
   reasked?: true;
 }
 
+/** As conferências do dono que a revisão deixou pendentes (`Task.ownerChecks`): cada item é um 🔴 de base `dono` (`problem`: o que conferir; `proof`: como). */
+export interface TaskOwnerChecks {
+  at: string;
+  /** `delivery.at` da entrega aprovada com a pendência. */
+  deliveryAt: string | null;
+  reviewer: { staffId: string; name: string };
+  items: ReviewBlocker[];
+}
+
 /** O impasse de revisão que levou o card a Aguardar (`Task.impasse`): de qual reprovação, quem era o revisor e os dois lados de cada item. */
 export interface TaskImpasse {
   at: string;
   /** `Rejection.round` da reprovação contestada. */
   round: number;
-  /** `repeated`: o responsável contestou de novo, sem editar, o item que o revisor já manteve. `undecided`: o revisor não decidiu a contestação (não respondeu, ou a conversa não abriu). */
-  why: 'repeated' | 'undecided';
+  /**
+   * `repeated`: o responsável contestou de novo, sem editar, o item que o revisor já manteve. `undecided`: o revisor não decidiu a contestação (não respondeu, ou a conversa não abriu).
+   * `unprovable`: o responsável declarou a prova inviável para agente e o revisor manteve o item na primeira contestação.
+   */
+  why: 'repeated' | 'undecided' | 'unprovable';
   reviewer: { staffId: string; name: string };
   /** Os itens em disputa, com o que cada lado disse (texto de funcionário, a tela o mostra como texto puro). */
   items: TaskContestItem[];
