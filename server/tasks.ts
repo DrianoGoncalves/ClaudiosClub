@@ -2912,7 +2912,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * mesmo card, no motor em que a tarefa estava (o secundário, se ela estava nele), com o contexto do card (pedido, critério, plano aprovado, última entrega, último motivo de volta, branch e
    * commit da entrega, git) e `text` (o que a retomada mandaria) no fim. A tarefa passa para ela, com a nota "conversa anterior perdida: aberta nova" no histórico. Devolve a conversa nova, ou
    * null se ela não abriu (a tarefa fica como estava, com a nota do motivo, e quem chamou manda à antiga). Dentro da vez do funcionário (`locked`). Lança `TaskConflictError` se a tarefa mudou.
-   * `leaveWait`: a tarefa que estava em Aguardar (por erro do motor da conversa perdida) volta a "fazendo" com a conversa nova, sem o motivo de Aguardar.
+   * `leaveWait`: a tarefa que estava em Aguardar (por erro do motor da conversa perdida) volta a "fazendo" com a conversa nova, sem o motivo de Aguardar; se o funcionário já tem outra
+   * tarefa em fazendo (ou planejando), entra na fila dele (a fazer), com a conversa nova, e a vez dele a começa.
    */
   private async replaceLost(projectId: string, task: Task, profile: StaffProfile, text: string, from: Engine, why = '', leaveWait = false): Promise<{ sessionId: string; task: Task } | null> {
     const old = task.sessionId;
@@ -2941,11 +2942,15 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       return null;
     }
     if (override) this.deps.setOverride?.(sessionId, override);
+    // Um por vez por funcionário (ver `occupant`): com outra tarefa dele em fazendo, o card da conversa nova entra na fila (a fazer), e a vez dele o começa.
+    const queued = leaveWait && !!occupant((await this.list(projectId)) ?? [], profile.id, task.id);
     const note =
-      from === to.engine
+      (from === to.engine
         ? `conversa anterior perdida: aberta nova${why ? ` (${why})` : ''}, com o contexto do card`
-        : `a ficha trocou de motor (${from === 'codex' ? 'Codex' : 'Claude'} → ${to.engine === 'codex' ? 'Codex' : 'Claude'}): a sessão ${old} não foi retomada; aberta ${sessionId}, com o contexto do card`;
-    const out = await this.adoptWork(projectId, task, old, sessionId, profile, to.engine, note, leaveWait ? { status: 'doing', waitReason: null, engineStop: undefined, waitCut: undefined } : {});
+        : `a ficha trocou de motor (${from === 'codex' ? 'Codex' : 'Claude'} → ${to.engine === 'codex' ? 'Codex' : 'Claude'}): a sessão ${old} não foi retomada; aberta ${sessionId}, com o contexto do card`) +
+      (queued ? '; o funcionário já trabalha em outra tarefa: entrou na fila (a fazer)' : '');
+    const back: Partial<Task> = queued ? { status: 'todo', queuedAt: new Date().toISOString(), queuedForce: false } : { status: 'doing' };
+    const out = await this.adoptWork(projectId, task, old, sessionId, profile, to.engine, note, leaveWait ? { ...back, waitReason: null, engineStop: undefined, waitCut: undefined } : {});
     this.lostSwaps.set(task.id, Date.now());
     return out;
   }
