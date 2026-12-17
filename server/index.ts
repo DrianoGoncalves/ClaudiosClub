@@ -84,6 +84,7 @@ import { GitHubError, GitHubRateLimited, githubActions, githubCi } from './adapt
 import { FileError, projectImageUrl, readAccountRules, readProjectImage, saveAccountRules, saveProjectImage } from './files';
 import { createGuide, GuideExistsError, guideStatus, readShowcase } from './projectGuide';
 import { GuidesPatchSchema, guidesStatus, projectGuides } from './docGuides';
+import { LOCAL_EXEC_DEFAULTS, LocalExecPatchSchema, commandsError, localExecWarningOf, projectLocalExec } from './localExecPolicy';
 import { checkProjectHealth } from './health/scan';
 import { GuideActionError, runGuideAction } from './guideActions';
 import { deleteAttachment, listAttachments, MAX_ATTACHMENT_BYTES, readAttachment, saveAttachment } from './projectAttachments';
@@ -2651,6 +2652,28 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       const parsed = GuidesPatchSchema.safeParse(body);
       if (!parsed.success) throw new BadRequest(parsed.error.issues[0]?.message ?? 'config de guias inválida');
       return { guides: await guidesStatus(await projectGuides.update(id!, parsed.data), dir) };
+    },
+  ],
+  // A execução local por projeto (ver server/localExecPolicy.ts): `{ localExec: { enabled, commands, defaults, codexWarning } }`. Ler é livre; gravar
+  // `{ enabled?, commands? }` só pela tela (POST fechado a funcionário: lista em apiPolicy.ts). `codexWarning` é o aviso (não erro) do Codex, para a tela mostrar.
+  ['GET', new RegExp(`^/api/projects/${ID}/local-exec$`), async ({ params: [id] }) => {
+    const dir = await projectPathOf(id!);
+    if (!dir) return null;
+    const s = await projectLocalExec.settings(id!);
+    return { localExec: { enabled: s.on, commands: s.commands, defaults: LOCAL_EXEC_DEFAULTS, codexWarning: localExecWarningOf(s, 'codex') } };
+  }],
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/local-exec$`),
+    async ({ params: [id], body }) => {
+      const dir = await projectPathOf(id!);
+      if (!dir) return null;
+      const parsed = LocalExecPatchSchema.safeParse(body);
+      if (!parsed.success) throw new BadRequest(parsed.error.issues[0]?.message ?? 'config de execução local inválida');
+      const err = parsed.data.commands ? commandsError(parsed.data.commands) : null;
+      if (err) throw new BadRequest(err);
+      const s = await projectLocalExec.update(id!, parsed.data);
+      return { localExec: { enabled: s.on, commands: s.commands, defaults: LOCAL_EXEC_DEFAULTS, codexWarning: localExecWarningOf(s, 'codex') } };
     },
   ],
   // Ações do guia (teste de compreensão, divergência, rascunho): abrem uma conversa nova do funcionário, com o texto da ação.
