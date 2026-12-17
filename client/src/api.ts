@@ -996,7 +996,7 @@ export const api = {
   updateTask: (
     projectId: string,
     taskId: string,
-    patch: Partial<Pick<Task, 'title' | 'description' | 'staffId' | 'status' | 'pr' | 'branch' | 'waitReason' | 'goal' | 'acceptance' | 'blockedBy'>> & { queued?: false },
+    patch: Partial<Pick<Task, 'title' | 'description' | 'staffId' | 'status' | 'pr' | 'branch' | 'waitReason' | 'goal' | 'acceptance' | 'blockedBy'>> & { queued?: false; reason?: string },
   ) =>
     post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}`, patch),
   /** Começos e fins das execuções da tarefa (null = projeto ou tarefa que não existem). */
