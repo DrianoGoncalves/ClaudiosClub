@@ -1047,6 +1047,8 @@ export const api = {
     post<{ ok: boolean; task: Task | null }>(`/api/projects/${projectId}/tasks/${taskId}/answer`, body),
   /** Reenviar o ajuste guardado que não chegou (item `stuck` com `resend`): zera as falhas e tenta já. Só do navegador pareado (403); 409 se encerrada ou sem ajuste guardado. */
   resendHeld: (projectId: string, taskId: string) => post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/resend-held`),
+  /** "Continuar" do aviso do teto de minutos do turno: retoma a tarefa parada (Aguardar) na mesma conversa. Só do navegador pareado (403); 409 com o motivo se não está parada por minutos ou as `TURN_CONTINUE_MAX` continuações acabaram. */
+  continueCapped: (projectId: string, taskId: string) => post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/continue`),
   /** Excluir a mensagem guardada `heldId` (o id do item `h:<heldId>` do chat). Só do navegador pareado (403); 409 se já foi enviada, já foi excluída ou é resposta a uma dúvida. */
   discardHeld: (projectId: string, taskId: string, heldId: string) =>
     post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/held/${heldId}/discard`),
