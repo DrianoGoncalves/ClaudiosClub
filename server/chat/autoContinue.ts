@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import { z } from 'zod';
 import { writeAtomic } from '../staff/store';
+import type { ExitCause } from './exitCause';
 import { resumePlan } from './usageLimit';
 
 // Conversa que bateu no limite de uso da assinatura: espera o limite voltar e manda "continue".
@@ -12,6 +13,24 @@ import { resumePlan } from './usageLimit';
 /** A mensagem que o Claudio’s Club manda sozinho. Sempre esta. */
 export const CONTINUE_TEXT = 'continue';
 
+/** Quanto o `send` pode demorar antes de a fila seguir sem ele. O envio não é cancelado: o resultado sai no log quando vier. */
+export const SEND_WAIT_MS = 60_000;
+/** Conversa ocupada na hora de mandar: tenta de novo daqui a isto. */
+export const BUSY_RETRY_MS = 60_000;
+/** Quanto a conferência de pausa e de linha de parada pode demorar antes de contar como "não deu para conferir". */
+const GATE_WAIT_MS = 15_000;
+
+/** Lançado pelo `send` quando não dá para mandar agora (conversa ocupada): a pendência volta para daqui a `retryInMs`, sem contar como enviada. */
+export class SendDeferred extends Error {
+  constructor(
+    readonly retryInMs: number,
+    reason: string,
+  ) {
+    super(reason);
+    this.name = 'SendDeferred';
+  }
+}
+
 /** O que a retomada de um turno que falhou guarda na pendência (ver turnRetry.ts): a tela mostra a tentativa e o horário. */
 export interface RetryInfo {
   /** O turno original: o "continue" automático segue nele, não abre orçamento novo. */
@@ -22,6 +41,8 @@ export interface RetryInfo {
   kind: 'transient' | 'unknown';
   /** O erro que levou à tentativa (curto, sem segredo). */
   error: string;
+  /** Só em `unknown` com causa conhecida: como o processo saiu (código, sinal, stderr sem segredo, duração do turno). `error` a resume. */
+  cause?: ExitCause;
 }
 
 /** Uma conversa esperando o limite voltar. */
@@ -51,6 +72,8 @@ export type AutoContinueEvent =
   | { type: 'dropped'; pending: Pending }
   /** A linha de parada do usuário ainda barra: nova hora. */
   | { type: 'deferred'; pending: Pending }
+  /** O projeto pausou: a pendência fica e sai quando a pausa acabar. Sem horário (a pausa não diz quando acaba). */
+  | { type: 'held'; pending: Pending; reason: 'paused' }
   | { type: 'sent'; pending: Pending }
   /** Não saiu: o envio falhou, ou (`gaveUp`) o limite estourou vezes demais seguidas e ele desistiu. */
   | { type: 'failed'; pending: Pending; error: string; gaveUp?: true };
@@ -64,7 +87,8 @@ export interface AutoContinueOptions {
    * A linha de parada do usuário (5h/7d da conta, orçamento do projeto) barra agora? Devolve onde ela volta. `engine` é o
    * motor da conversa: o uso conferido é o dele (a conta do Codex não é barrada pelo consumo do Claude, nem o contrário).
    */
-  stopHit: (projectId: string, staffId: string | null, engine: 'claude' | 'codex') => Promise<{ resetsAt: string | null } | null>;
+  /** `kind` diz o motivo no log: `five_hour`/`seven_day` (linha de parada da conta) ou `project_week` (orçamento semanal do projeto). */
+  stopHit: (projectId: string, staffId: string | null, engine: 'claude' | 'codex') => Promise<{ resetsAt: string | null; kind?: string } | null>;
   /** Resets (5h/7d) que o app conhece, para reagendar quando a linha de parada barra. */
   knownResets: () => Promise<ReadonlyArray<{ kind: string; resetsAt: string | null }>>;
   /** Manda o "continue" (ou o `text` da pendência) na conversa, acordando-a se estiver fechada. */
@@ -79,6 +103,8 @@ export interface AutoContinueOptions {
   spacingMs?: number;
   /** De quanto em quanto tempo o temporizador confere. */
   tickMs?: number;
+  /** Quanto a fila espera um envio antes de seguir sem ele (padrão `SEND_WAIT_MS`). */
+  sendWaitMs?: number;
   log?: (line: string) => void;
 }
 
@@ -91,7 +117,15 @@ const PendingEntry = z.object({
   text: z.string().optional(),
   engine: z.enum(['claude', 'codex']).optional().catch(undefined),
   retry: z
-    .object({ turnId: z.string().min(1), attempt: z.number().int().min(1), max: z.number().int().min(1), kind: z.enum(['transient', 'unknown']), error: z.string().max(300) })
+    .object({
+      turnId: z.string().min(1),
+      attempt: z.number().int().min(1),
+      max: z.number().int().min(1),
+      kind: z.enum(['transient', 'unknown']),
+      error: z.string().max(300),
+      // `cause` estragada não derruba a retomada inteira: só some.
+      cause: z.object({ code: z.number().int().nullable(), signal: z.string().max(20).nullable(), stderr: z.string().max(800), durationMs: z.number().int().min(0).nullable() }).optional().catch(undefined),
+    })
     .optional()
     .catch(undefined),
 });
@@ -106,6 +140,10 @@ export class AutoContinue {
   private lastSentAt = -Infinity;
   /** Parado (reinício): nada mais sai até o `start` do boot. */
   private halted = false;
+  /** Pendências com envio em voo: a conferência não manda de novo enquanto o `send` anterior não acabou. */
+  private readonly sending = new Set<string>();
+  /** Pendências paradas agora, e por quê (só na memória: a tela não promete horário para elas). */
+  private readonly held = new Map<string, 'paused'>();
 
   constructor(private readonly opts: AutoContinueOptions) {}
 
@@ -149,6 +187,11 @@ export class AutoContinue {
     return this.opts.enabled();
   }
 
+  /** Por que esta pendência está parada agora (ex.: pausa do projeto), ou null. */
+  heldOf(sessionId: string): 'paused' | null {
+    return this.held.get(sessionId) ?? null;
+  }
+
   /**
    * Esta pendência (o objeto que o `send` recebeu) ainda vale? Falso se foi cancelada, trocada ou solta no meio do envio:
    * quem manda confere de novo logo antes de escrever na conversa.
@@ -168,6 +211,7 @@ export class AutoContinue {
       return false;
     }
     this.items.set(p.sessionId, { ...p });
+    this.held.delete(p.sessionId);
     await this.save();
     return true;
   }
@@ -178,6 +222,7 @@ export class AutoContinue {
     const p = this.items.get(sessionId);
     if (!p) return false;
     this.items.delete(sessionId);
+    this.held.delete(sessionId);
     await this.save();
     this.emit({ type: 'cancelled', by, pending: p });
     return true;
@@ -211,22 +256,28 @@ export class AutoContinue {
       if (!(await this.opts.enabled())) {
         const all = [...this.items.values()].sort((a, b) => a.at - b.at);
         this.items.clear();
+        this.held.clear();
         await this.save();
         for (const p of all) this.emit({ type: 'dropped', pending: p });
         return;
       }
       if (now() - this.lastSentAt < (this.opts.spacingMs ?? 20_000)) return;
-      const due = [...this.items.values()].filter((p) => p.at <= now()).sort((a, b) => a.at - b.at);
+      const due = [...this.items.values()].filter((p) => p.at <= now() && !this.sending.has(p.sessionId)).sort((a, b) => a.at - b.at);
       for (const p of due) {
         // Cancelada enquanto conferia: não manda.
         if (this.items.get(p.sessionId) !== p) continue;
-        // Projeto pausado: nada sai, e nada é solto nem reagendado (as outras pendências, de outros projetos, seguem).
-        if (await this.opts.paused?.(p.projectId).catch(() => true)) continue;
+        // Projeto pausado: nada sai, e nada é solto nem reagendado (as outras pendências, de outros projetos, seguem). Fica parada, sem horário.
+        if (await this.paused(p)) {
+          this.hold(p);
+          continue;
+        }
         if (this.items.get(p.sessionId) !== p) continue;
+        this.unhold(p);
         // Sem conseguir conferir a linha de parada, não arrisca: espera mais um pouco.
-        const stop = await this.opts.stopHit(p.projectId, p.staffId, p.engine ?? 'claude').catch((err) => {
-          this.log(`${p.sessionId}: não consegui conferir a linha de parada: ${err instanceof Error ? err.message : String(err)}`);
-          return { resetsAt: null };
+        // Erro ao conferir conta como barrado (não arrisca): reagenda pelo padrão e o motivo no log diz que não deu para conferir.
+        const stop = await within(this.opts.stopHit(p.projectId, p.staffId, p.engine ?? 'claude'), GATE_WAIT_MS, 'linha de parada').catch((err) => {
+          this.log(`${p.sessionId}: não deu para conferir a linha de parada: ${errorText(err)}`);
+          return { resetsAt: null, kind: 'erro' };
         });
         if (this.items.get(p.sessionId) !== p) continue;
         if (stop) {
@@ -235,34 +286,88 @@ export class AutoContinue {
           const next = { ...p, at: plan.at, resetsAt: plan.resetsAt };
           this.items.set(p.sessionId, next);
           await this.save();
+          this.log(`${p.sessionId}: reagendado: ${stopLabel(stop.kind)} barra até ${stop.resetsAt ?? 'sem hora'}; próxima tentativa ${iso(plan.at)}`);
           this.emit({ type: 'deferred', pending: next });
           continue;
         }
-        // Manda primeiro e só depois tira do disco: se o servidor cair entre os dois passos, o "continue" pode
-        // sair de novo na volta (aceitável); perder a pendência deixaria a tarefa presa em "fazendo".
         if (this.halted) return;
         this.lastSentAt = now();
-        let error: string | null = null;
-        try {
-          await this.opts.send(p);
-        } catch (err) {
-          error = err instanceof Error ? err.message : String(err);
-          this.log(`${p.sessionId}: não consegui mandar a mensagem: ${error}`);
-        }
-        // Durante o envio, mensagem sua (ou outro estouro) já tirou ou trocou a pendência, e quem fez isso já
-        // avisou: não apaga de novo nem repete o aviso.
-        // Reiniciando (`stop`): o envio que falhou porque o servidor está saindo não perde a pendência; ela volta no boot.
-        if (error !== null && this.halted) return;
-        if (this.items.get(p.sessionId) === p) {
-          this.items.delete(p.sessionId);
-          await this.save();
-          this.emit(error === null ? { type: 'sent', pending: p } : { type: 'failed', pending: p, error });
+        // Quem espera o envio é esta conferência, por no máximo `sendWaitMs`: passou disso, a fila segue com as outras e o resultado sai no log.
+        if (!(await waitUpTo(this.dispatch(p), this.opts.sendWaitMs ?? SEND_WAIT_MS))) {
+          this.log(`${p.sessionId}: envio sem resposta; a fila segue com as outras, o resultado sai aqui quando vier`);
         }
         return;
       }
     } finally {
       this.ticking = false;
     }
+  }
+
+  /** Manda uma pendência e registra o resultado (enviado, reagendado ou desistiu). Não lança: quem espera por ele não decide nada. */
+  private async dispatch(p: Pending): Promise<void> {
+    const sid = p.sessionId;
+    this.sending.add(sid);
+    let failure: { err: unknown } | null = null;
+    // Manda primeiro e só depois tira do disco: se o servidor cair entre os dois passos, o "continue" pode
+    // sair de novo na volta (aceitável); perder a pendência deixaria a tarefa presa em "fazendo".
+    try {
+      await this.opts.send(p);
+    } catch (err) {
+      failure = { err };
+    } finally {
+      this.sending.delete(sid);
+    }
+    // Durante o envio, mensagem sua (ou outro estouro) já tirou ou trocou a pendência, e quem fez isso já avisou: não apaga de novo.
+    const current = this.items.get(sid) === p;
+    // Reiniciando (`stop`): o envio que falhou porque o servidor está saindo não perde a pendência; ela volta no boot.
+    if (failure && this.halted) return;
+    if (failure?.err instanceof SendDeferred) {
+      if (!current) return this.log(`${sid}: não enviado: a pendência saiu antes`);
+      const next = { ...p, at: this.now() + failure.err.retryInMs };
+      this.items.set(sid, next);
+      await this.save();
+      this.log(`${sid}: reagendado: ${failure.err.message}; próxima tentativa ${iso(next.at)}`);
+      this.emit({ type: 'deferred', pending: next });
+      return;
+    }
+    if (!failure) {
+      if (!current) return this.log(`${sid}: enviado (a pendência já tinha saído)`);
+      this.log(`${sid}: enviado`);
+      this.items.delete(sid);
+      await this.save();
+      this.emit({ type: 'sent', pending: p });
+      return;
+    }
+    const error = errorText(failure.err);
+    if (!current) return this.log(`${sid}: não enviado: a pendência saiu antes (${error})`);
+    this.log(`${sid}: desistiu: não consegui mandar (${error})`);
+    this.items.delete(sid);
+    await this.save();
+    this.emit({ type: 'failed', pending: p, error });
+  }
+
+  /** O projeto da pendência está pausado? Erro ou demora ao perguntar conta como pausado: espera a próxima conferência. */
+  private async paused(p: Pending): Promise<boolean> {
+    if (!this.opts.paused) return false;
+    return within(this.opts.paused(p.projectId), GATE_WAIT_MS, 'pausa').catch((err) => {
+      this.log(`${p.sessionId}: não deu para conferir a pausa (${errorText(err)}); tenta de novo na próxima conferência`);
+      return true;
+    });
+  }
+
+  private hold(p: Pending) {
+    if (this.held.has(p.sessionId)) return;
+    this.held.set(p.sessionId, 'paused');
+    this.log(`${p.sessionId}: pausado: o projeto está em pausa; não sai até ela acabar (sem horário)`);
+    this.emit({ type: 'held', pending: p, reason: 'paused' });
+  }
+
+  private unhold(p: Pending) {
+    if (this.held.delete(p.sessionId)) this.log(`${p.sessionId}: a pausa acabou; sai na próxima conferência`);
+  }
+
+  private now(): number {
+    return this.opts.now?.() ?? Date.now();
   }
 
   // ---- disco ----
@@ -377,4 +482,38 @@ export class AutoContinue {
   private log(line: string) {
     (this.opts.log ?? ((l: string) => console.log(`[continuar] ${l}`)))(line);
   }
+}
+
+/** Espera `p` por no máximo `ms`; passou disso, rejeita (a conferência não trava a fila). */
+function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what}: sem resposta em ${Math.round(ms / 1000)} s`)), ms);
+  });
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+}
+
+/** Espera `p` por no máximo `ms`: devolve se acabou a tempo. Não rejeita. */
+function waitUpTo(p: Promise<void>, ms: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+  });
+  return Promise.race([p.then(() => true), late]).finally(() => clearTimeout(timer));
+}
+
+/** O motivo da linha de parada no log: a conta, o orçamento do projeto, ou que não deu para conferir. */
+function stopLabel(kind: string | undefined): string {
+  if (kind === 'project_week') return 'orçamento semanal do projeto';
+  if (kind === 'erro') return 'não deu para conferir a linha de parada';
+  if (kind === 'five_hour' || kind === 'seven_day') return 'linha de parada da conta';
+  return 'linha de parada';
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function iso(ms: number): string {
+  return new Date(ms).toISOString();
 }

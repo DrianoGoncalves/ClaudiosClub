@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import os from 'node:os';
 import path from 'node:path';
-import { acquire, currentHolder, isHeavyCommand, release } from '../scripts/hooks/heavy-lock.mjs';
+import { RANK, acquire, currentHolder, isHeavyCommand, release } from '../scripts/hooks/heavy-lock.mjs';
+import { mycoHomeOf } from './mycoHome';
 
 // A fila de validação pesada por máquina, do lado do servidor: a suíte que o Claudio’s Club roda (runTests: testes da entrega, da
 // revisão e da mescla) entra na mesma fila do terminal dos funcionários (hook scripts/hooks/heavy-guard.mjs). A lógica e o formato
@@ -9,27 +9,39 @@ import { acquire, currentHolder, isHeavyCommand, release } from '../scripts/hook
 
 /** A pasta da trava: uma por máquina (`<MYCO_HOME>/run/heavy`). O MYCO_HOME de teste a isola. */
 export function heavyLockDir(): string {
-  return path.join(process.env.MYCO_HOME ?? path.join(os.homedir(), '.myco'), 'run', 'heavy');
+  return path.join(mycoHomeOf(), 'run', 'heavy');
 }
-
-/** Quanto o servidor espera pela vez antes de rodar mesmo assim: 3 suítes inteiras na frente (10 min cada) já é fila demais. */
-export const HEAVY_WAIT_MAX_MS = 30 * 60_000;
 
 /** A variável com a chave da trava no ambiente do que o servidor rodou sob ela: quem nasce ali dentro é parte da mesma validação. */
 export const HEAVY_HELD_ENV = 'MYCO_HEAVY_HELD';
+
+/** A prioridade na fila (menor pega antes): mescla 0, prova 1, terminal 2 (padrão). Mesmos números do hook. */
+export const HEAVY_RANK: Readonly<{ merge: number; proof: number; terminal: number }> = RANK;
 
 /**
  * Quem pediu a validação sabe que ela está esperando a vez: `{ since, holder }` ao começar a esperar (`holder`: o nome de quem segura a fila agora) e `null` quando a espera acaba
  * (a vez chegou, o prazo passou ou a fila falhou). Só informa: erro aqui não derruba a validação (ver `safely`).
  */
-export type HeavyWaitFn = (wait: { since: string; holder: string } | null) => void;
+export type HeavyWaitFn = (wait: { since: string; holder: string; holderSince?: string } | null) => void;
 
-/** `signal` abortado antes de a validação rodar: a vez foi desistida, nada rodou. */
+/** `signal` abortado antes de a validação rodar, ou a espera passou do teto dela: a vez foi desistida, nada rodou. */
 export class HeavyAbortedError extends Error {
   constructor() {
     super('a espera pela fila de validação foi cancelada');
     this.name = 'HeavyAbortedError';
   }
+}
+
+/** As opções de prioridade e de tempo de uma validação na fila (ver `withHeavyLock`). */
+export interface HeavyRunOpts {
+  /** A prioridade (menor pega antes; ver `HEAVY_RANK`). Padrão: o terminal. */
+  rank?: number;
+  /** Quando a espera começou (ms). A volta de uma espera mantém a vez de quando ela chegou primeiro. Padrão: agora. */
+  arrivedAt?: number;
+  /** O teto da espera desta chamada: passou, `HeavyAbortedError` (a vez não é tirada; quem chama decide). Sem ele, a espera não tem teto. */
+  waitMaxMs?: number;
+  /** O tempo de execução: começa quando a vez chega (a espera não entra). Passou, o `runSignal` aborta o comando. */
+  runBudgetMs?: number;
 }
 
 const safely = (fn: () => void): void => {
@@ -42,23 +54,41 @@ const safely = (fn: () => void): void => {
 
 /**
  * Roda `run` na fila quando `command` é validação pesada (suíte completa, tsc do projeto); senão, direto. `run` recebe a chave da trava que
- * este servidor segura (o que ele abrir deve levá-la em `HEAVY_HELD_ENV`) ou null, sem trava. `leaseMs`: o prazo da trava (o tempo que `run`
- * pode levar): passou dele, a trava vale como órfã. Sem a fila (disco, tempo de espera esgotado) roda do mesmo jeito.
+ * este servidor segura (o que ele abrir deve levá-la em `HEAVY_HELD_ENV`) ou null, sem trava, e o `runSignal`: aborta quando `signal` aborta
+ * ou quando passa `runBudgetMs` desde que a vez chegou. `leaseMs`: o prazo da trava (o tempo que `run` pode levar): passou dele, a trava vale como órfã,
+ * mesmo com o dono vivo. A espera não tem teto por padrão (nunca roda "sem trava" por ter esperado muito): o `signal` ou `waitMaxMs` a interrompem
+ * com `HeavyAbortedError`, e `run` não roda. Só o disco da trava falhar roda sem a fila.
  * Quem roda DENTRO de uma validação que já tem a trava não espera por ela (esperaria a si mesmo, até o prazo): a suíte do Club tem testes que
  * chamam o runTests de verdade. Reconhece pela chave em `HEAVY_HELD_ENV` (a suíte que o servidor abriu) ou pela conversa dona da trava, que o
  * hook do terminal registra pelo MYCO_SESSION_ID (a suíte que um funcionário abriu).
- * `signal`: quem pediu desiste da vez (o orçamento das provas da entrega, ver deliveryProofs.ts): a espera acaba e `run` NÃO roda, com `HeavyAbortedError`; sem isso a validação
- * que já estourou o orçamento rodaria depois, ocupando a fila. Abortar com `run` já em andamento é de `run` (ver `spawnTests`).
  */
 export async function withHeavyLock<T>(
   command: string,
-  run: (held: string | null) => Promise<T>,
-  o: { label: string; leaseMs: number; dir?: string; maxWaitMs?: number; onWait?: HeavyWaitFn; signal?: AbortSignal },
+  run: (held: string | null, runSignal: AbortSignal) => Promise<T>,
+  o: { label: string; leaseMs: number; dir?: string; onWait?: HeavyWaitFn; signal?: AbortSignal } & HeavyRunOpts,
 ): Promise<T> {
   if (o.signal?.aborted) throw new HeavyAbortedError();
-  if (!isHeavyCommand(command)) return run(null);
+  // A execução: aborta com quem pediu e com o orçamento dela (que começa quando `run` começa).
+  const execute = async (held: string | null): Promise<T> => {
+    const ctl = new AbortController();
+    const abort = () => ctl.abort();
+    o.signal?.addEventListener('abort', abort, { once: true });
+    const timer = o.runBudgetMs ? setTimeout(abort, o.runBudgetMs) : undefined;
+    try {
+      return await run(held, ctl.signal);
+    } finally {
+      clearTimeout(timer);
+      o.signal?.removeEventListener('abort', abort);
+    }
+  };
+  if (!isHeavyCommand(command)) return execute(null);
   const dir = o.dir ?? heavyLockDir();
   const key = `server:${process.pid}:${randomUUID()}`;
+  // A espera: aborta com quem pediu e com o teto desta chamada (quando há).
+  const wait = new AbortController();
+  const stopWait = () => wait.abort();
+  o.signal?.addEventListener('abort', stopWait, { once: true });
+  const waitTimer = o.waitMaxMs ? setTimeout(stopWait, o.waitMaxMs) : undefined;
   let held = false;
   try {
     const session = process.env.MYCO_SESSION_ID;
@@ -72,11 +102,16 @@ export async function withHeavyLock<T>(
         pid: process.pid,
         label: o.label,
         leaseMs: o.leaseMs,
-        maxWaitMs: o.maxWaitMs ?? HEAVY_WAIT_MAX_MS,
-        signal: o.signal,
+        rank: o.rank ?? HEAVY_RANK.terminal,
+        arrivedAt: o.arrivedAt,
+        // Sem teto: quem espera segue esperando (só o `signal` ou o teto da chamada desistem). A trava órfã (prazo vencido ou dono morto) é tirada pelo `acquire`: é a rede de segurança.
+        maxWaitMs: Infinity,
+        signal: wait.signal,
         onWait: (holder) => {
-          console.log(`[fila] ${o.label}: esperando a vez (outra validação pesada roda: ${holder.label || 'sem nome'})`);
-          safely(() => o.onWait?.({ since: new Date().toISOString(), holder: holder.label || 'sem nome' }));
+          const since = new Date().toISOString();
+          const holderSince = Number.isFinite(holder.since) ? new Date(holder.since).toISOString() : undefined;
+          console.log(`[fila] ${o.label}: esperando a vez (outra validação pesada roda: ${holder.label || 'sem nome'}${holderSince ? `, desde ${holderSince}` : ''})`);
+          safely(() => o.onWait?.({ since, holder: holder.label || 'sem nome', ...(holderSince && { holderSince }) }));
         },
       });
       held = got.acquired;
@@ -84,11 +119,13 @@ export async function withHeavyLock<T>(
         safely(() => o.onWait?.(null));
         throw new HeavyAbortedError();
       }
-      if (!got.acquired) console.warn(`[fila] ${o.label}: esperou ${Math.round(got.waitedMs / 1000)} s e a fila não andou; roda sem trava`);
     }
   } catch (err) {
     if (err instanceof HeavyAbortedError) throw err;
     console.warn(`[fila] ${o.label}: sem a fila (${err instanceof Error ? err.message : String(err)}); roda sem trava`);
+  } finally {
+    clearTimeout(waitTimer);
+    o.signal?.removeEventListener('abort', stopWait);
   }
   // Desistiu entre pegar a vez e rodar: solta e não roda.
   if (o.signal?.aborted) {
@@ -96,10 +133,10 @@ export async function withHeavyLock<T>(
     safely(() => o.onWait?.(null));
     throw new HeavyAbortedError();
   }
-  // Acabou a espera (pegou a vez, esgotou o prazo ou a fila falhou): a suíte vai rodar.
+  // Acabou a espera (pegou a vez ou o disco da fila falhou): a suíte vai rodar.
   safely(() => o.onWait?.(null));
   try {
-    return await run(held ? key : null);
+    return await execute(held ? key : null);
   } finally {
     if (held) await release(dir, key).catch(() => {});
   }

@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import type { StaffProfile, Task } from '../../../shared/model';
+import { ownerOverrulesRejection } from '../../../shared/ownerApproval';
 import { api, withUsageConfirm } from '../api';
 import { t } from '../i18n';
 import { ReviewIcon } from '../icons';
 import { reviewLine } from './codeSummary';
+import { ReviewerSelect } from './ReviewerSelect';
 import { canPickReviewer, reviewerChoice, reviewersOf } from './reviewPick';
 
 // Revisão da entrega pedida a outro funcionário: quem revisa e em que pé está (ReviewStatus) e, em tarefa em
@@ -21,7 +23,7 @@ export function ReviewStatus({ task, staff, onOpenStaff }: StatusProps) {
   if (!review) return null;
   return (
     <span className="small">
-      {reviewLine(review, (id) => staff.find((s) => s.id === id)?.name ?? id)}
+      {reviewLine(review, (id) => staff.find((s) => s.id === id)?.name ?? id, ownerOverrulesRejection(task))}
       {' · '}
       <button className="link" onClick={() => onOpenStaff(review.staffId)}>
         {t('tasks.openConversation')}
@@ -72,13 +74,7 @@ export function ReviewDelegate({ projectId, task, staff, onChanged, onOpenStaff,
         (reviewers.length ? (
           <>
             <div className="task-code-row">
-              <select value={reviewer} onChange={(e) => setPicked(e.target.value)} aria-label={t('tasks.whoReviews')}>
-                {reviewers.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} — {s.role}
-                  </option>
-                ))}
-              </select>
+              <ReviewerSelect reviewers={reviewers} value={reviewer} onChange={setPicked} />
               <button className="btn-secondary btn-with-icon" disabled={busy || !reviewer} onClick={() => void ask()}>
                 <ReviewIcon />
                 {busy ? t('tasks.reviewDelegating') : task.review ? t('tasks.reviewDelegateAgain') : t('tasks.reviewDelegate')}

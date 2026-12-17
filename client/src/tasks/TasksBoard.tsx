@@ -5,7 +5,8 @@ import { pollVisible } from '../usePoll';
 import { Markdown } from '../chat/markdown';
 import { formatAgo, formatShare } from '../format';
 import { t, locale } from '../i18n';
-import { BranchIcon, ClockIcon, UserIcon } from '../icons';
+import { BranchIcon, ClockIcon, SlidersIcon, UserIcon } from '../icons';
+import { boardEscapeAction } from './boardEscape';
 import { PrimaryReturnBadge, PrimaryReturnLine, TaskFallbackBadge } from '../staff/FallbackBadge';
 import { AutoBadge, AutoInfo } from './AutoCard';
 import { BoardReview, useBoardCommit, useBoardReview, useBoardWriter, useFlowCompletion } from './BoardReview';
@@ -18,7 +19,11 @@ import { OwnerBadge, ReviewWho } from './ReviewWho';
 import { ReviewerChip } from './ReviewerChip';
 import { ReviewIcon } from '../icons';
 import { ownerAsks, footerPlan, type AskCard } from './detailActions';
+import { ApproveSummary } from './ApproveSummary';
+import { approveSummary } from './approveLines';
+import { OwnerRejectForm } from './OwnerRejectForm';
 import { NeedsYouStrip, TaskDetailFooter } from './TaskDetailParts';
+import { nextActionOf, type NextGo } from './nextAction';
 import { GrowTextarea } from './GrowTextarea';
 import { useKeyboardInset } from './useKeyboardInset';
 import { TaskCodePanel } from './TaskCodePanel';
@@ -34,7 +39,8 @@ import { queueDots } from './queueState';
 import { RetryBadge, retryText } from './TaskRetry';
 import { SubtaskBadges, SubtaskBlock, SubtaskStack } from './TaskSubtasks';
 import { ResourceWaitBadge, resourceWaitHint, resourceWaitText, slotHolder } from './ResourceWait';
-import { BlockedBadge, BlockedByField, blockerName, openBlockers, sameDeps, shownBlockers } from './TaskDeps';
+import { DepWaitBadge, dependencyRows, depAction, depText, type DepRow } from './DepWait';
+import { BlockedByField, openBlockers, sameDeps } from './TaskDeps';
 import { waitClass, waitWarm } from './waitTone';
 import { dependentRows, type DepMap, type DepMode } from './cancelDeps';
 import { cancelledWho, duplicateWarnings } from './cancelRequest';
@@ -43,9 +49,13 @@ import { planPending, planSessions } from './planPending';
 import { PermissionGo, PermissionWaitBadge, PermissionWaitBlock, permissionTarget, permissionText, type PermissionText } from './PermissionWait';
 import { FollowUpBadge, FollowUpBlock } from './TaskFollowUps';
 import { followUpsOf } from './followUp';
-import { chatFollowUpIds, conversationItemFor, verdictShown } from './followUpNotice';
+import { cardVerdict, chatFollowUpIds, conversationItemFor } from './followUpNotice';
 import { giveBackBody, giveBackHeldNote, noCodeOf } from './noCode';
 import { NoCodeBadge, NoCodeBlock } from './TaskNoCode';
+import { TaskPlanBlock } from './TaskPlanBlock';
+import { planWaitOf } from './planDecision';
+import { ContestBadge, ContestBlock } from './TaskContest';
+import { contestOf } from './contest';
 import { TaskCloseDialog } from './TaskCloseDialog';
 import { TaskCostBlock } from './TaskCostBlock';
 import { SectionSummary } from './SectionSummary';
@@ -206,6 +216,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   /** A versão com escopo (ver ReleaseDialog): a faixa lê de 15 em 15 s; a página abre por cima do quadro. */
   const [release, setRelease] = useRelease(projectId);
   const [releaseOpen, setReleaseOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const queues = useQueues(projectId, initialQueues);
   // O relógio do quadro: sem ele, com a leitura estável, "há 3 min" e as contagens dos selos congelavam enquanto nada mudasse. Só força o
   // redesenho: a hora é lida a cada render (depois de uma ação, "agora" é agora mesmo, não a hora do último tique).
@@ -228,11 +239,15 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   }, [load]);
 
   useEffect(() => {
-    // Com o diálogo de cancelar/apagar (ou a página da versão) aberto, o Esc é dele (fecha só o diálogo).
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && !closing && !releaseOpen && (selected ? setSelected(null) : onClose());
+    // Com o diálogo de cancelar/apagar, a página da versão ou os ajustes abertos, o Esc é dele (fecha só o diálogo).
+    const onKey = (e: KeyboardEvent) => {
+      const action = boardEscapeAction(e.key, { closing: !!closing, releaseOpen, settingsOpen, selected: !!selected });
+      if (action === 'back') setSelected(null);
+      else if (action === 'close') onClose();
+    };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [onClose, selected, closing, releaseOpen]);
+  }, [onClose, selected, closing, releaseOpen, settingsOpen]);
 
   // O erro de uma tarefa não segue para a próxima.
   useEffect(() => setError(null), [selected]);
@@ -341,8 +356,8 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   const movesOf = (t: Task) => orderMoves(t, tasks ?? []);
   /** As dependências que seguram a tarefa (só a que ainda não começou espera por elas). */
   const waitingOn = (t: Task) => (!t.sessionId && (t.status === 'todo' || t.status === 'waiting') ? openBlockers(t, tasks ?? []) : []);
-  /** As que o selo "Esperando" ainda mostra: a bloqueadora já aprovada sai (ver `shownBlockers`); sobra só a posição na fila. */
-  const waitingShown = (t: Task) => shownBlockers(waitingOn(t));
+  /** As que o selo "Depende de" mostra: a bloqueadora já aprovada só entra quando o servidor diz por que a junção não saiu (ver `dependencyRows`); sem isso sobra só a posição na fila. */
+  const waitingShown = (t: Task) => (waitingOn(t).length ? dependencyRows(t, tasks ?? []) : []);
   /** Pronto parado há mais de 7 dias (o servidor marca): fora do quadro, atrás do "Ver arquivadas". */
   const inView = (t: Task) => !staffFilter || t.staffId === staffFilter;
   const archived = (tasks ?? []).filter((t) => t.archived && inView(t));
@@ -470,8 +485,8 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
         {task.fallback && <TaskFallbackBadge fallback={task.fallback} />}
         <PrimaryReturnBadge task={task} />
         <FallbackWaitBadge wait={task.fallbackBlocked} now={now} warm={waitWarm(task.status)} />
-        {/* Esperando dependência: o selo diz por quais tarefas; na fila ou não, ela só começa quando ficarem prontas. O laranja de espera é só da coluna A fazer. */}
-        <BlockedBadge blockers={waitingShown(task)} warm={waitWarm(task.status)} />
+        {/* Esperando dependência: uma linha por tarefa (coluna dela, ou o motivo da junção parada e há quanto tempo), com link; na fila ou não, ela só começa quando ficarem prontas. O laranja de espera é só da coluna A fazer. */}
+        <DepWaitBadge rows={waitingShown(task)} now={now} warm={waitWarm(task.status)} labels={LABEL} onOpen={setSelected} />
         {/* A ordem na fila não é aviso: fica no visual padrão, sem o laranja da espera. */}
         {queuePosOf(task) > 0 && !waitingShown(task).length && (
           <span className="task-queue small" title={t(queueKeys(waitingOn(task).length > 0, false).chip)}>
@@ -488,6 +503,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
         {/* Selos de situação (plano, sem código, veredito, revisor, follow-up, commit): no fim do cartão, depois de quem revisa. */}
         <StatusBadge task={task} hasDeploy={hasDeploy} planWaiting={awaitingPlan(task)} />
         <NoCodeBadge task={task} />
+        <ContestBadge task={task} nameOf={nameOf} />
         <VerdictBadge task={task} nameOf={nameOf} />
         {task.status === 'review' && <OwnerBadge plan={reviewPlan(task, boardReview.config)} />}
         <FollowUpBadge task={task} />
@@ -543,7 +559,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="modal-backdrop is-screen" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal tasks-modal" role="dialog" aria-label={t('tasks.dialogLabel', { name: projectName })}>
         <header className="tasks-head">
           <div className="tasks-head-title">
@@ -559,6 +575,11 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
             {onOpenSchedules && (
               <button className="btn-secondary btn-with-icon" onClick={onOpenSchedules} title={t('schedules.openTitle')}>
                 <ClockIcon /> {t('schedules.open')}
+              </button>
+            )}
+            {boardReview.config && !boardReview.missing && (
+              <button className="btn-secondary btn-icon" onClick={() => setSettingsOpen(true)} title={t('tasks.boardSettings')} aria-label={t('tasks.boardSettings')}>
+                <SlidersIcon />
               </button>
             )}
             <button
@@ -590,7 +611,9 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
             onClose={() => setDup(null)}
           />
         )}
-        <BoardReview review={boardReview} commit={boardCommit} writer={boardWriter} flow={flowCompletion} staff={byHierarchy(staff)} />
+        {settingsOpen && (
+          <BoardReview review={boardReview} commit={boardCommit} writer={boardWriter} flow={flowCompletion} staff={byHierarchy(staff)} onClose={() => setSettingsOpen(false)} />
+        )}
         {adding && (
           <TaskForm
             staff={byHierarchy(staff)}
@@ -806,12 +829,13 @@ function StatusBadge({ task, hasDeploy, planWaiting }: { task: Task; hasDeploy: 
  * pendentes ocupa o lugar dele (ver `verdictShown`); decididos todos, volta.
  */
 function VerdictBadge({ task, nameOf }: { task: Task; nameOf: (id: string | null) => string | null }) {
-  const verdict = task.review?.verdict;
-  if (!verdict || !verdictShown(task)) return null;
+  const shown = cardVerdict(task);
+  if (!shown) return null;
+  const { verdict, byOwner } = shown;
   const name = nameOf(task.review!.staffId) ?? task.review!.staffId;
   return (
     <span className={`task-badge small ${cardTone(verdict === 'approved' ? 'approved' : 'rejected')}`}>
-      {t(verdict === 'approved' ? 'tasks.verdictApproved' : 'tasks.verdictRejected', { name })}
+      {byOwner ? t('tasks.verdictApprovedByOwner') : t(verdict === 'approved' ? 'tasks.verdictApproved' : 'tasks.verdictRejected', { name })}
     </span>
   );
 }
@@ -1042,8 +1066,8 @@ function TaskDetail({
   tasks: Task[];
   /** As dependências que ainda seguram esta tarefa (a cancelada continua segurando). */
   waitingOn: { id: string; title: string; status: TaskStatus }[];
-  /** As de `waitingOn` que o texto "Esperando" ainda mostra (sem a bloqueadora já aprovada). */
-  waitingShown: { id: string; title: string; status: TaskStatus }[];
+  /** As de `waitingOn` que o texto "Depende de" mostra (a já aprovada só com o motivo da junção que o servidor manda). */
+  waitingShown: DepRow[];
   /** A tarefa em que o responsável está agora (aí "Começar" põe na fila). */
   busyWith: Task | null;
   queuePos: number;
@@ -1129,14 +1153,21 @@ function TaskDetail({
     el.scrollIntoView({ block: 'start', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     el.focus({ preventScroll: true });
   };
+  const hasChat = !!(task.sessionId && who);
+  const next = nextActionOf({ task, tasks, asks, canOpenPermission: !!onOpenPermission, canOpenChat: hasChat });
+  const goNext = (target: NextGo) => {
+    if (target.to === 'card') goTo(target.card);
+    else if (target.to === 'permission') onOpenPermission?.();
+    else if (target.to === 'chat') onOpen();
+    else onOpenTask(target.id);
+  };
   const reviewerName = plan.kind === 'staff' ? (nameOf(plan.id) ?? plan.id) : t('tasks.headReviewerYou');
   const showReview = task.status === 'review' && (!!task.review || plan.kind === 'staff' || fellToOwner(plan));
   const pause = pauseText(task.pause, nameOf(task.staffId), now);
   const retry = retryText(task.retry, now);
   const ownerName = who?.name ?? t('tasks.ownerFallback');
   /** Os avisos de espera e fila (um por texto): o corpo da seção recolhida e a linha de resumo dela. */
-  const blockedLine =
-    waitingShown.length > 0 ? `${t('tasks.blockedDetail', { names: waitingShown.map(blockerName).join(', ') })}${waitingShown.some((o) => o.status === 'cancelled') ? ` ${t('tasks.blockedCancelledHint')}` : ''}` : null;
+  const blockedLine = waitingShown.length > 0 ? waitingShown.map((d) => depText(d, now, LABEL)).join('; ') : null;
   const queueLine = queuePos > 0 && waitingShown.length === 0 ? t(queueKeys(waitingOn.length > 0, !!busyWith).detail, { who: ownerName, pos: queuePos, title: busyWith?.title ?? '' }) : null;
   const orderLine = moves ? t('tasks.orderLabel', { who: ownerName, pos: queuePos, total: queueTotal }) : null;
   /** A espera pela vaga de escrita (`resourceWait.holder`) leva o card que ocupa, com link; a de recursos segue com o texto do servidor. */
@@ -1157,7 +1188,7 @@ function TaskDetail({
         ? t('tasks.startBusyHint', { who: who?.name ?? '', title: busyWith.title })
         : t('tasks.startHint', { who: who?.name ?? '' });
   /** O cartão de um pedido: o `data-card` é o alvo do atalho da faixa e do rodapé. */
-  const slot = (card: AskCard | 'cancelreq', body: ReactNode) => (
+  const slot = (card: AskCard | 'cancelreq' | 'contest', body: ReactNode) => (
     <div className="task-card-slot" data-card={card} tabIndex={-1}>
       {body}
     </div>
@@ -1189,7 +1220,7 @@ function TaskDetail({
             {error}
           </p>
         )}
-        <NeedsYouStrip asks={asks} onGo={goTo} />
+        <NeedsYouStrip asks={asks} onGo={goTo} next={next} onNext={goNext} />
         {showReview && (
           <section className="task-review-box" data-card="review" tabIndex={-1} aria-label={t('tasks.reviewLabel')}>
             {plan.kind === 'staff' && (
@@ -1224,7 +1255,9 @@ function TaskDetail({
             'followup',
             <FollowUpBlock task={task} tasks={tasks} team={staff} nameOf={nameOf} now={now} projectId={projectId} chatIds={chatFollowUps} onOpenChat={onOpenChat} onOpenTask={onOpenTask} onChanged={onChanged} />,
           )}
+        {planWaitOf(task) && slot('plan', <TaskPlanBlock projectId={projectId} task={task} nameOf={nameOf} onChanged={onChanged} />)}
         {noCodeOf(task) && slot('nocode', <NoCodeBlock task={task} nameOf={nameOf} note={giveBackNote} />)}
+        {contestOf(task) && slot('contest', <ContestBlock task={task} nameOf={nameOf} />)}
         {task.cancelRequest && slot('cancelreq', <CancelRequestBlock request={task.cancelRequest} staffName={who?.name ?? null} nameOf={nameOf} now={now} open={!isClosed(task)} />)}
         {/* Explica por que o card está parado em Fazendo e leva à subtarefa (ou ao card de origem); no celular o detalhe cobre o quadro. */}
         <SubtaskBlock task={task} tasks={tasks} labels={LABEL} staffName={who?.name ?? null} onOpen={onOpenTask} />
@@ -1343,6 +1376,12 @@ function TaskDetail({
           {/* O CI do PR do cartão: lido só com o detalhe aberto (e de minuto em minuto enquanto roda), nunca no quadro todo. */}
           {task.pr && /^https:\/\/github\.com\/.+\/pull\/\d+/.test(task.pr) && <CiBadge k={`task:${projectId}:${task.id}:${task.pr}`} load={() => api.taskCi(projectId, task.id)} />}
         </section>
+        {task.external && (
+          <p className="small" role="note">
+            <b>{task.external.only ? t('tasks.externalOnly') : t('tasks.externalMixed', { n: task.externalFiles?.length ?? 0 })}</b>
+            {!task.pr && <span className="muted"> {t('tasks.externalNoPr')}</span>}
+          </p>
+        )}
         {task.fallback && (
           <p className="small">
             <TaskFallbackBadge fallback={task.fallback} />
@@ -1383,7 +1422,15 @@ function TaskDetail({
               <PauseNote pause={task.pause} staffName={nameOf(task.staffId)} now={now} />
               <RetryBadge retry={task.retry} now={now} withHint />
               {fbWait && <p className={waitText}>{fbWait.hint}</p>}
-              {blockedLine && <p className={waitText}>{blockedLine}</p>}
+              {waitingShown.map((d) => (
+                <p key={d.id} className={waitText}>
+                  {depText(d, now, LABEL)}. {depAction(d)}{' '}
+                  <button type="button" className="link small" onClick={() => onOpenTask(d.id)}>
+                    {t('tasks.slotWaitOpen', { id: d.id })}
+                  </button>
+                </p>
+              ))}
+              {waitingShown.some((d) => d.status === 'cancelled') && <p className={waitText}>{t('tasks.blockedCancelledHint')}</p>}
               {/* A ordem na fila não é aviso: texto padrão, sem o laranja da espera. */}
               {queueLine && <p className="task-note">{queueLine}</p>}
               {/* Só você muda a ordem da fila de um funcionário pela tela (arrastando o cartão no quadro); ele sugere, e o gestor que pediu o cartão reordena os dele (ver o Histórico). */}
@@ -1438,6 +1485,8 @@ function TaskDetail({
         chatLabel={who ? t('tasks.openChat', { who: who.name }) : null}
         delegate={<ReviewDelegate bare projectId={projectId} task={task} staff={byHierarchy(staff)} onChanged={onChanged} onOpenStaff={onOpenStaff} />}
         delegateLabel={task.review ? t('tasks.reviewDelegateAgain') : t('tasks.reviewDelegate')}
+        reject={<OwnerRejectForm projectId={projectId} task={task} onChanged={onChanged} />}
+        summary={<ApproveSummary lines={approveSummary(task, (id) => nameOf(id) ?? id)} />}
         onStart={onStart}
         onReopen={onReopen}
         onApprove={() => onMove('done')}

@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
-import type { AnyConnection, AppConfig, ConnectionProtocol, FtpConnection } from '../../../shared/model';
+import { useEffect, useId, useState } from 'react';
+import type { GithubCiView } from '../../../shared/ci';
+import type { AnyConnection, AppConfig, ConnectionProtocol, FtpConnection, FtpConnectionSaved } from '../../../shared/model';
 import { api, isPairingError } from '../api';
 import { t } from '../i18n';
 import { askConfirm } from '../lib/dialogStore';
 import { ProtocolBadge } from './ProtocolBadge';
+import { VaultWarning } from './VaultWarning';
 
 // No detalhe do projeto: o workspace dele (a aba onde aparece) e as conexões SSH e FTP, que os
 // funcionários usam conforme a ficha de cada um. O Claudio’s Club só guarda o caminho da chave, nunca o conteúdo;
@@ -40,8 +42,72 @@ export function ProjectOffice({ projectId, config, onConfig }: { projectId: stri
           {error && <p className="error small">{error}</p>}
         </section>
       )}
+      <GithubCi projectId={projectId} />
       <Connections projectId={projectId} />
     </>
+  );
+}
+
+// A marca "Usar o CI do GitHub": o servidor só grava pela tela (a rota confere o navegador do dono) e devolve o estado do push e do CI junto.
+function GithubCi({ projectId }: { projectId: string }) {
+  const [view, setView] = useState<GithubCiView | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const labelId = useId();
+
+  useEffect(() => {
+    let live = true;
+    setView(null);
+    setError(null);
+    api.githubCi(projectId).then(
+      (v) => live && setView(v),
+      (e: Error) => live && setError(e.message),
+    );
+    return () => {
+      live = false;
+    };
+  }, [projectId]);
+
+  const toggle = async () => {
+    if (!view) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setView(await api.setGithubCi(projectId, !view.enabled));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!view && !error) return null;
+  return (
+    <section className="section github-ci">
+      <h3>{t('office.githubCiTitle')}</h3>
+      <p className="muted small">{t('office.githubCiIntro')}</p>
+      {view && (
+        <>
+          <div className="board-review-row">
+            <span id={labelId}>{t('office.githubCiToggle')}</span>
+            <button type="button" className="btn-secondary btn-toggle" aria-pressed={view.enabled} aria-labelledby={labelId} disabled={busy} onClick={() => void toggle()}>
+              {view.enabled ? t('tasks.boardReviewOn') : t('tasks.boardReviewOff')}
+            </button>
+          </div>
+          {view.enabled && !view.github && <p className="muted small">{t('office.githubCiNoGithub')}</p>}
+          {view.enabled && view.github && !view.workflows && <p className="muted small">{t('office.githubCiNoWorkflows')}</p>}
+          {view.enabled && view.pending && <p className="muted small">{t('office.githubCiPending')}</p>}
+          {view.enabled && view.lastPushAt && <p className="muted small">{t('office.githubCiLastPush', { when: new Date(view.lastPushAt).toLocaleString() })}</p>}
+          {view.enabled && view.watching && <p className="muted small">{t('office.githubCiWatching', { branch: view.watching.branch, sha: view.watching.sha.slice(0, 7) })}</p>}
+          {view.enabled && view.cardsSinceGreen > 0 && <p className="muted small">{t('office.githubCiCards', { n: view.cardsSinceGreen })}</p>}
+        </>
+      )}
+      {error && (
+        <p className="error small" role="alert">
+          {t('office.githubCiError', { error })}
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -68,6 +134,7 @@ function Connections({ projectId }: { projectId: string }) {
   const [list, setList] = useState<AnyConnection[] | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
+  const [vaultWarn, setVaultWarn] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tests, setTests] = useState<Record<string, { ok: boolean; message: string } | 'running'>>({});
 
@@ -85,6 +152,7 @@ function Connections({ projectId }: { projectId: string }) {
     setBusy(true);
     setError(null);
     try {
+      let saved: FtpConnectionSaved | undefined;
       if (draft.protocol === 'ssh') {
         await api.saveConnection(projectId, {
           name: draft.name.trim(),
@@ -96,7 +164,7 @@ function Connections({ projectId }: { projectId: string }) {
           ...(draft.originalName && { originalName: draft.originalName }),
         });
       } else {
-        await api.saveFtpConnection(projectId, {
+        saved = await api.saveFtpConnection(projectId, {
           protocol: draft.protocol,
           name: draft.name.trim(),
           host: draft.host.trim(),
@@ -108,6 +176,7 @@ function Connections({ projectId }: { projectId: string }) {
           ...(draft.originalName && { originalName: draft.originalName }),
         });
       }
+      if (saved?.vaultWarning) setVaultWarn(saved.vaultWarning);
       setDraft(null);
       await reload();
     } catch (err) {
@@ -202,7 +271,9 @@ function Connections({ projectId }: { projectId: string }) {
           );
         })}
       </ul>
-      {draft ? (
+      {vaultWarn ? (
+        <VaultWarning text={vaultWarn} onDone={() => setVaultWarn(null)} />
+      ) : draft ? (
         <form className="conn-form" onSubmit={save}>
           {/* Trocar de protocolo só ao criar: editar mantém o arquivo onde a conexão mora (.vps/config.json ou ftp.json). */}
           {!draft.originalName && (

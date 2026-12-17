@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { StaffProfile } from '../shared/model';
+import { SUBAGENT_BASE_RULES } from '../server/deliveryRules';
 import { prepareCodexRun, prepareRun, type LaunchContext } from '../server/staff/launch';
 import { ensurePlaybookAgents } from '../server/staff/playbookAgents';
 import { removeTemp } from './support/tmp';
@@ -42,26 +43,27 @@ const projectAgents = (e: Env) => fs.readdir(path.join(e.project, '.claude', 'ag
 const inlineOf = async (file: string | null) => (file ? Object.keys(JSON.parse(await fs.readFile(file, 'utf8'))).sort() : null);
 
 describe('Claude: agents da ficha em worktree', () => {
-  it('sem roteiro: agents.json traz os da ficha que existem no projeto e faltam na worktree; o da conta e o inexistente ficam de fora, sem criar arquivo', async () => {
+  it('sem roteiro: agents.json traz os da ficha que existem no projeto ou na conta, com as regras-base; o inexistente fica de fora, sem criar arquivo', async () => {
     const e = await env({ project: ['executor', 'pesquisador'], user: ['revisor'] });
     const run = await prepareRun(profile({ agents: ['executor', 'pesquisador', 'revisor', 'fantasma'] }), e.launch, 'sess-sem-roteiro', e.wt);
-    expect(await inlineOf(run.agentsFile)).toEqual(['executor', 'pesquisador']);
+    expect(await inlineOf(run.agentsFile)).toEqual(['executor', 'pesquisador', 'revisor']);
     const agents = JSON.parse(await fs.readFile(run.agentsFile!, 'utf8'));
-    expect(agents.executor).toMatchObject({ description: 'executor de teste', prompt: 'prompt do executor', tools: ['Read', 'Grep'], model: 'haiku' });
+    expect(agents.executor).toMatchObject({ description: 'executor de teste', prompt: `prompt do executor\n\n${SUBAGENT_BASE_RULES}`, tools: ['Read', 'Grep'], model: 'haiku' });
     expect(await projectAgents(e)).toEqual(['executor.md', 'pesquisador.md']); // nada criado (nem o fantasma, nem o da conta)
     await expect(fs.stat(path.join(e.wt, '.claude', 'agents', 'fantasma.md'))).rejects.toThrow();
   });
 
-  it('o que a worktree já tem não vai de novo; sem nenhum faltando, não há agents.json', async () => {
-    const e = await env({ project: ['executor', 'pesquisador'], wt: ['executor', 'pesquisador'] });
+  it('o que a worktree já tem também vai por --agents, com a definição da worktree (a mesma fonte do Codex); sem agents da ficha, não há agents.json', async () => {
+    const e = await env({ project: ['executor', 'pesquisador'], wt: ['executor'] });
     const run = await prepareRun(profile({ agents: ['executor', 'pesquisador'] }), e.launch, 'sess-wt-tem', e.wt);
-    expect(run.agentsFile).toBeNull();
+    expect(await inlineOf(run.agentsFile)).toEqual(['executor', 'pesquisador']);
+    expect(await prepareRun(profile({ agents: [] }), e.launch, 'sess-sem-agents', e.wt).then((r) => r.agentsFile)).toBeNull();
   });
 
-  it('sem worktree (cwd = projeto): nada por --agents, o claude lê a pasta do projeto sozinho', async () => {
+  it('sem worktree (cwd = projeto): o agent do projeto também vai por --agents, com as regras-base (o Codex faz igual)', async () => {
     const e = await env({ project: ['executor'] });
     const run = await prepareRun(profile({ agents: ['executor'] }), e.launch, 'sess-sem-wt', e.project);
-    expect(run.agentsFile).toBeNull();
+    expect(await inlineOf(run.agentsFile)).toEqual(['executor']);
   });
 
   it('com roteiro: os do roteiro seguem criados e inline, e os da ficha somam; o preset só nasce para o roteiro', async () => {

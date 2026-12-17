@@ -1,4 +1,5 @@
-import type { ChatItem, InboxItem, SecretHint, SecretKind, SecretReason, SecretSource, SecretVerdict } from '../shared/model';
+import type { WithAsk } from '../shared/inboxAsk';
+import { isClosed, type ChatItem, type InboxItem, type SecretHint, type SecretKind, type SecretReason, type SecretSource, type SecretVerdict, type Task } from '../shared/model';
 import { leftText } from './autoCommit';
 import { secretFile } from './chat/codeEdits';
 import { ownerGateOf } from './flowPolicy';
@@ -15,7 +16,7 @@ import type { CommitAlert, FollowUpAlert, NotStartedTask, OwnAlert, StuckDepende
 export type Place = Pick<InboxItem, 'projectId' | 'projectName' | 'sessionId' | 'staffId' | 'name'>;
 
 /** Pedido de permissão (ou plano, ou pergunta com opções) sem resposta: o alvo é o cartão dele na lista. */
-export function permissionInboxItem(p: Extract<ChatItem, { kind: 'permission' }>, w: Place): InboxItem {
+export function permissionInboxItem(p: Extract<ChatItem, { kind: 'permission' }>, w: Place): InboxItem & WithAsk {
   const plan = p.plan !== undefined;
   return {
     id: `perm:${p.id}`,
@@ -24,6 +25,7 @@ export function permissionInboxItem(p: Extract<ChatItem, { kind: 'permission' }>
     summary: plan ? 'plano pronto para aprovar' : p.questions ? `pergunta para você: ${p.summary}` : `${p.tool} ${p.summary}`,
     at: p.at,
     itemId: p.id,
+    ...(!plan && (p.questions || p.tool === 'AskUserQuestion') && { ask: true as const }),
   };
 }
 
@@ -62,6 +64,8 @@ export function blockedInboxItem(s: StuckDependency, w: Place): InboxItem {
 
 /** O que a dúvida da caixa leva do agente: o texto, as perguntas e cada opção são cortados (a tela mostra como texto puro, e o servidor não repassa o que o agente quiser). */
 const DOUBT_TEXT_MAX = 2000;
+/** A pergunta vai inteira até o teto de `parseQuestions` (1000): é a chave da resposta, e cortada ela não casaria. */
+const DOUBT_QUESTION_MAX = 1000;
 const DOUBT_PART_MAX = 500;
 const DOUBT_QUESTIONS_MAX = 10;
 const DOUBT_OPTIONS_MAX = 20;
@@ -86,7 +90,7 @@ export function taskQuestionInboxItem({ task, state }: OwnAlert, w: Place): Inbo
     ...(q.text && { text: q.text.slice(0, DOUBT_TEXT_MAX) }),
     ...(q.questions && {
       questions: q.questions.slice(0, DOUBT_QUESTIONS_MAX).map((x) => ({
-        question: String(x.question).slice(0, DOUBT_PART_MAX),
+        question: String(x.question).slice(0, DOUBT_QUESTION_MAX),
         options: (x.options ?? []).slice(0, DOUBT_OPTIONS_MAX).map((o) => String(o).slice(0, DOUBT_PART_MAX)),
         ...(x.multiSelect && { multiSelect: true }),
       })),
@@ -133,6 +137,54 @@ export function stuckInboxItem({ task, state }: OwnAlert, w: Place): InboxItem {
       ...(planWait && { planWait: true as const, summary: task.planWait!.text.slice(0, PLAN_SUMMARY_MAX) }),
       ...(ownerGate && state.humanAction === 'decide' && { ownerGate }),
     },
+  };
+}
+
+/** A junção de um card aprovado que espera o principal ficar limpo por mais que isso vira aviso na caixa (ver mergeWaitAlerts). */
+export const MERGE_WAIT_ALERT_MS = 3_600_000;
+
+/** Um card em "revisão" cuja junção espera o principal (`autoMerge.wait`, `main-dirty`) há `hours` horas inteiras, e os cards abertos que esperam por ele (`dependents`). */
+export interface MergeWaitAlert {
+  task: Task;
+  hours: number;
+  dependents: number;
+}
+
+/**
+ * As junções paradas por arquivo sujo no principal há mais de MERGE_WAIT_ALERT_MS (ver `Task.autoMerge.wait`, `why` 'main-dirty'). Calculado na leitura, nada gravado:
+ * some quando a espera acaba (a junção entra, o principal fica limpo ou a espera vira outra). Um por card, com o mesmo id a cada leitura: as voltas do servidor não repetem.
+ * Card com `autoMerge.stopped` fica de fora (a mescla parou: o aviso é o do próprio `stopped`). Card com `autoMerge.merging` também: a tentativa está rodando, e a
+ * espera antiga (`main-dirty`) continua marcada até ela acabar (ver `TaskService.autoMergeOne`); se ela acabar com o principal sujo de novo, a espera volta e o aviso também.
+ */
+export function mergeWaitAlerts(tasks: Task[], now = Date.now()): MergeWaitAlert[] {
+  const out: MergeWaitAlert[] = [];
+  for (const task of tasks) {
+    const wait = task.autoMerge?.wait;
+    if (task.status !== 'review' || wait?.why !== 'main-dirty' || task.autoMerge?.stopped || task.autoMerge?.merging) continue;
+    const ms = now - Date.parse(wait.since);
+    if (!(ms > MERGE_WAIT_ALERT_MS)) continue;
+    const dependents = tasks.filter((d) => !isClosed(d) && d.blockedBy?.includes(task.id)).length;
+    out.push({ task, hours: Math.floor(ms / 3_600_000), dependents });
+  }
+  return out;
+}
+
+/**
+ * O aviso da junção parada (ver mergeWaitAlerts): kind 'stuck' sem `humanAction`, como a espera do limite do motor. A caixa mostra o `summary` e o link leva ao card, sem botão:
+ * a ação é do dono no principal (commitar ou guardar a mudança), e o id não termina em `:fallback`, então a caixa o conta como pendência. Não prende o card (`inboxWait`: sem ação no card).
+ * O `summary` é pt-BR, como os dos outros avisos do servidor. O alvo é o card no quadro, com o responsável dele em `staffId`.
+ */
+export function mergeWaitInboxItem({ task, hours, dependents }: MergeWaitAlert, w: Place): InboxItem {
+  const wait = task.autoMerge!.wait!;
+  const deps = dependents ? `, e ${dependents === 1 ? '1 card espera' : `${dependents} cards esperam`} por ela` : '';
+  const reason = `aprovada, mas a junção espera o principal há ${hours} h${deps}: ${wait.detail}`;
+  return {
+    id: `stuck:${task.id}:merge`,
+    kind: 'stuck',
+    ...w,
+    summary: `“${task.title}” está parada: ${reason}`,
+    at: wait.since,
+    stuck: { taskId: task.id, taskTitle: task.title, reason, selfHeals: false, humanAction: null, since: wait.since },
   };
 }
 

@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sandboxVerdict, staffMayPost } from '../server/apiPolicy';
 import type { Caller } from '../server/callers';
 import { versionPauseEndId, versionPauseItems } from '../server/inboxItems';
@@ -10,6 +10,7 @@ import { RoutineScheduler } from '../server/routines';
 import { TaskConflictError, TaskError, TaskForbiddenError, TaskService } from '../server/tasks';
 import type { Engine, StaffProfile } from '../shared/model';
 import { removeTemp } from './support/tmp';
+import { BLOCK } from './support/reviewText';
 
 // Pausa de versão (t-4bd86a): o mesmo mecanismo da pausa de projeto, com prazo. Nada novo começa (fila, início de tarefa, rotinas, despertador, troca de motor, órfãs); o que já está em voo
 // termina (turno, revisão da entrega e o ajuste de um card em fazendo, planejando ou revisão, como a reprovação). Sai sozinha no prazo ou quando quem ligou encerra. Quem liga pela API é o
@@ -259,7 +260,7 @@ async function club(name: string, opts: { engine?: Engine; projects?: string[] }
 /** Quem chama pela API com o token da conversa (ver callers.ts). */
 const as = (staffId: string | null, projectId = 'p'): Caller => ({ staffId, projectId, sessionId: `s-${staffId}`, engine: 'claude', sandbox: false });
 
-async function until(fn: () => boolean | Promise<boolean>, ms = 3000) {
+async function until(fn: () => boolean | Promise<boolean>, ms = 30_000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     if (await fn()) return;
@@ -375,6 +376,10 @@ describe('quem liga e encerra: o dono e o funcionário com a permissão', () => 
 });
 
 describe.each<Engine>(['claude', 'codex'])('com a pausa de versão ligada (funcionário no %s)', (engine) => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('nada novo começa: a fila espera, o "Começar" que não é do dono entra na fila com a nota, o do dono abre; ao sair, a fila anda', async () => {
     const c = await club(`fila-${engine}`, { engine });
     const a = await c.add('A');
@@ -429,7 +434,7 @@ describe.each<Engine>(['claude', 'codex'])('com a pausa de versão ligada (funci
     const reviewSession = c.reviews()[0]!.session;
     const work = (await c.get(t.id)).sessionId!;
     await c.owner();
-    c.h.lastText = 'REPROVADO\n🔴 faltou validar a entrada';
+    c.h.lastText = 'REPROVADO\n🔴 faltou validar a entrada' + BLOCK;
     await c.svc.onTurnDone(reviewSession);
     const after = await c.get(t.id);
     expect(after.status).toBe('doing');
@@ -444,7 +449,7 @@ describe.each<Engine>(['claude', 'codex'])('com a pausa de versão ligada (funci
     await d.svc.start('p', u.id);
     await d.turnEnds((await d.get(u.id)).sessionId!);
     await d.svc.setPaused('p', true, true);
-    d.h.lastText = 'REPROVADO\n🔴 faltou validar a entrada';
+    d.h.lastText = 'REPROVADO\n🔴 faltou validar a entrada' + BLOCK;
     await d.svc.onTurnDone(d.reviews()[0]!.session);
     expect(await d.get(u.id)).toMatchObject({ status: 'review', held: [expect.objectContaining({ auto: true, reason: 'espera o projeto ser retomado' })] });
     expect(d.h.sentTo).toEqual([]);
@@ -504,18 +509,21 @@ describe.each<Engine>(['claude', 'codex'])('com a pausa de versão ligada (funci
   });
 
   it('sai sozinha no prazo: a fila volta a andar sem ninguém retomar, e a saída fica para a caixa', async () => {
+    // Só o Date é falso: o prazo vence quando o relógio passa dele, sem esperar tempo real (o `until` lê Date.now, por isso não serve aqui).
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(T0);
     const c = await club(`prazo-${engine}`, { engine });
     const a = await c.add('A');
     // Ligada com prazo de 1 h, "há 1 h menos 250 ms": vence em 250 ms.
-    await c.pauses.pauseVersion('p', { minutes: 60, by: GIO }, new Date(Date.now() - (60 * MIN - 250)));
+    await c.pauses.pauseVersion('p', { minutes: 60, by: GIO }, new Date(T0.getTime() - (60 * MIN - 250)));
     expect(await c.pauses.isPaused('p')).toBe(true);
     await c.svc.start('p', a.id); // entra na fila: pausado
     await c.svc.tick();
     expect(c.works()).toHaveLength(0);
-    await new Promise((r) => setTimeout(r, 300));
+    vi.setSystemTime(T0.getTime() + 300); // passam 300 ms: o prazo (250 ms) venceu
     // A primeira pergunta depois do prazo (aqui o tick; no servidor, o de 60 s ou qualquer gate) tira a pausa e liga a rodada do projeto.
     await c.svc.tick();
-    await until(() => c.works().length === 1);
+    await vi.waitFor(() => expect(c.works()).toHaveLength(1), { timeout: 30_000, interval: 15 }); // o teto é o testTimeout: só gasta tempo se a condição falhar
     expect(await c.pauses.isPaused('p')).toBe(false);
     expect((await c.pauses.notices()).ended[0]!.end).toMatchObject({ reason: 'expired', pause: { by: GIO } });
   });

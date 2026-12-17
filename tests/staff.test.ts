@@ -25,7 +25,7 @@ import { ROOT } from '../server/root';
 import { buildMcpConfig, listMcpServers } from '../server/staff/mcp';
 import { StaffError, StaffService } from '../server/staff/service';
 import { StateBusyError } from '../server/atomicWrite';
-import { readProfile, saveChatChoice, StaffInputSchema, writeAtomic } from '../server/staff/store';
+import { readProfile, saveChatChoice, saveProfile, StaffInputSchema, writeAtomic } from '../server/staff/store';
 import { AGENT_PRESETS } from '../shared/agentPresets';
 import { BUILTIN_ROLES } from '../shared/roles';
 import { listRoles, saveRole } from '../server/roles';
@@ -139,10 +139,10 @@ describe('ficha', () => {
 
   it('com SPEC.md na raiz, a ficha manda consultar o guia antes do Conhecimento; sem ele, nada disso', () => {
     const md = renderFicha(profile(), { ...ctx, guide: true });
-    expect(md).toContain('## Guia do projeto');
+    expect(md).toContain('## Guias do projeto');
     expect(md).toContain('Leia `SPEC.md` (raiz do projeto) antes de começar algo novo');
     expect(md).toContain('Se o pedido conflitar com o guia, aponte o conflito em vez de seguir.');
-    expect(md.indexOf('## Guia do projeto')).toBeLessThan(md.indexOf('## Conhecimento'));
+    expect(md.indexOf('## Guias do projeto')).toBeLessThan(md.indexOf('## Conhecimento'));
     const none = renderFicha(profile(), ctx);
     expect(none).not.toContain('Guia do projeto');
     expect(none).not.toContain('SPEC.md');
@@ -477,7 +477,7 @@ describe('estilo de comunicação', () => {
   it('prompt de sistema: memória pessoal antes da ficha; o estilo, última seção da ficha, fica por último', () => {
     const p = profile({ personality: 'yoda' });
     const ficha = renderFicha(p, ctx);
-    const sys = systemPrompt(p, ctx, ficha, 'Ana prefere respostas curtas.');
+    const sys = systemPrompt(p, ctx, ficha, { text: 'Ana prefere respostas curtas.', access: 'read' });
     expect(sys.indexOf('## Memória pessoal')).toBeGreaterThan(-1);
     expect(sys.indexOf('## Memória pessoal')).toBeLessThan(sys.indexOf(ficha.trim()));
     expect(sys.trimEnd().endsWith(personalitySection('yoda'))).toBe(true);
@@ -649,7 +649,9 @@ describe('infra: servidores por SSH', () => {
     const args = buildClaudeArgs(p, { sessionId: 's', resume: false, systemPromptFile: 'S', mcpConfigPath: null, firstPrompt: null, keyFiles: ['C:\\chaves\\ia', 'C:/com espaço/k'] });
     const deny = args[args.indexOf('--disallowedTools') + 1]!.split(',');
     expect(deny).toEqual(expect.arrayContaining(['Read(~/.ssh/**)', 'Read(**/.env)', 'Read(**/.vps/**)', 'Read(//c/chaves/ia)']));
-    expect(deny.join(',')).not.toContain('espaço');
+    // Chave com espaço no caminho entra com `?` no lugar do espaço (antes saía da lista); nenhuma regra de caminho tem espaço.
+    expect(deny).toContain('Read(//c/com?espaço/k)');
+    expect(deny.filter((r) => /^(Read|Edit|Write|NotebookEdit)\(/.test(r) && /\s/.test(r))).toEqual([]);
     // Com servidor, o ssh continua bloqueado no terminal: o acesso é só pelo MCP myco-ssh.
     expect(deny).toContain('Bash(ssh:*)');
     expect(deny).toContain('PowerShell(scp:*)');
@@ -671,6 +673,14 @@ describe('infra: servidores por SSH', () => {
     expect(none).not.toContain('Read(**/.env.*)');
     expect(none.some((r) => /example|sample|template/.test(r))).toBe(false);
     expect(prod).toEqual(expect.arrayContaining(['Read(**/.env.*)', 'Edit(**/.env.*)']));
+  });
+
+  it('"Sem travas" com servidor: o .env.example fica livre; .env de verdade e backups seguem negados', () => {
+    const free = secretDenyRules(profile({ servers: ['prod'], autonomy: 'bypassPermissions' }));
+    expect(free).not.toContain('Read(**/.env.*)');
+    expect(free).not.toContain('Edit(**/.env.*)');
+    expect(free.some((r) => /example|sample|template|dist/.test(r))).toBe(false);
+    expect(free).toEqual(expect.arrayContaining(['Read(**/.env)', 'Read(**/.env.production)', 'Read(**/.env.bak*)', 'Edit(**/.env.*.bak*)', 'Read(**/.env.*.backup*)']));
   });
 });
 
@@ -742,6 +752,22 @@ describe('StaffService', () => {
     });
 
   const input = { name: 'Bia', role: 'Dev', mission: 'Implementar', autonomy: 'acceptEdits', mcps: ['docs'], launch: true };
+
+  it('ficha antiga sem personId ganha um só para ela: outra ficha de mesmo nome não é ligada por nome', async () => {
+    const svc = service();
+    const old = (await svc.hire('proj-id', { ...input, name: 'Ana Velha', launch: false }, true))!.profile;
+    const other = (await svc.hire('proj-id', { ...input, name: 'Ana Velha', launch: false }, true))!.profile;
+    // A ficha "antiga": o JSON sem o campo personId (como era antes da memória pessoal).
+    const { personId: _old, ...rest } = (await readProfile(projectPath, old.id))!;
+    await saveProfile(projectPath, rest as typeof old);
+    const a = await svc.personOf('proj-id', old.id);
+    const b = await svc.personOf('proj-id', other.id);
+    expect(a?.personId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(b?.personId).toBeTruthy();
+    expect(a?.personId).not.toBe(b?.personId);
+    // Estável: a segunda chamada devolve o mesmo id gravado.
+    expect((await svc.personOf('proj-id', old.id))?.personId).toBe(a?.personId);
+  });
 
   it('contrata pelo navegador com "começar a conversa": abre no Claudio’s Club', async () => {
     const chats: Array<{ staffId: string; text: string }> = [];
@@ -912,9 +938,9 @@ describe('StaffService', () => {
         hiredBy: boss.id,
         temporary: true,
       });
-      // O id do cargo não vai para o perfil.
-      expect(r.profile).not.toHaveProperty('roleId');
-      expect(await readProfile(projectPath, r.profile.id)).not.toHaveProperty('roleId');
+      // O id do cargo fica no perfil (ver roleId em shared/model.ts): é o que diz se o guia de design vale para a ficha.
+      expect(r.profile.roleId).toBe(dev.id);
+      expect((await readProfile(projectPath, r.profile.id))?.roleId).toBe(dev.id);
     });
 
     it('cargo que implementa já contrata com o roteiro e os 4 agents na ficha; o que só audita, sem roteiro', async () => {
@@ -947,11 +973,11 @@ describe('StaffService', () => {
 
     it('a autonomia do cargo também é limitada à do gestor', async () => {
       const svc = service();
-      // O cargo é acceptEdits; o gestor só plan: o temporário fica em plan.
+      // O cargo é acceptEdits; o gestor está em "plan", que agora vale "manual" (só planeja saiu da ficha): o temporário fica em manual.
       const { profile: boss } = (await svc.hire('proj-id', { ...input, name: 'Gestor Plan', autonomy: 'plan', canHire: true, launch: false }, true))!;
       expect(dev.autonomy).toBe('acceptEdits');
       const r = (await apiHire(svc, boss.id, { name: 'Limitado', roleId: dev.id }))!;
-      expect(r.profile.autonomy).toBe('plan');
+      expect(r.profile.autonomy).toBe('manual');
     });
 
     it('MCP: sem a chave mcps no pedido, o contratado nasce sem nenhum (não todos)', async () => {
@@ -1175,7 +1201,7 @@ describe('StaffService', () => {
     const ficha = await fs.readFile(path.join(projectPath, '.myco', 'staff', `${hired.id}.md`), 'utf8');
     expect(ficha).toContain('## Worktree própria');
     expect(ficha).toContain(`myco/${hired.id}`);
-    expect(ficha).toContain('## Roteiro: Portão de revisão');
+    expect(ficha).toContain('## Roteiro: Quality Review');
 
     const spawn = await svc.chatSpawn('proj-id', first.sessionId, hired.id);
     expect(spawn?.cwd).toBe(wt.path);

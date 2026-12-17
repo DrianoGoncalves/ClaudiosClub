@@ -522,6 +522,23 @@ describe('conversa de revisão: Session.reviewTask (a tela compõe "<coluna Revi
     expect(m.spawn).not.toHaveBeenCalled();
   });
 
+  it('Claude, com o prefixo "[MyCo] " do pedido do quadro: o payload da lista traz o assunto (revisão, tarefa, dúvida), sem IA', async () => {
+    const cases: Array<[string, Record<string, unknown>]> = [
+      [`[MyCo] ${REVIEW_MSG}`, { topic: 'Exportar CSV', reviewTask: 'Exportar CSV' }],
+      ['[MyCo] [Tarefa "Exportar CSV"] faça a exportação', { topic: 'Exportar CSV', reviewTask: null }],
+      ['[MyCo] [Dúvida da tarefa "Exportar CSV" (id t-ab12cd)]\n\nAda tem uma dúvida.', { topic: 'Exportar CSV', reviewTask: null }],
+    ];
+    const ids = cases.map((_, i) => `sess-${i + 1}`);
+    const m = makeService({ club: ids });
+    for (const [i, [msg, want]] of cases.entries()) {
+      await fs.writeFile(transcript(ids[i]!), userLine('u1', msg) + asstLine('a1', VERDICT));
+      const [s] = await m.svc.annotate('proj-1', 'claude', [await claudeSession(ids[i]!)]);
+      expect(s).toMatchObject({ ...want, aiTitle: null });
+    }
+    await m.svc.drain();
+    expect(m.spawn).not.toHaveBeenCalled();
+  });
+
   it('Codex: o mesmo, sem chamar o modelo', async () => {
     const rollout = await codexRollout(
       'rollout-review.jsonl',

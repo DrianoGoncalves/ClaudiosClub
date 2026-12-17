@@ -3,6 +3,7 @@ import { isClosed } from '../../../shared/model';
 import type { MsgKey } from '../i18n';
 import { openFollowUps } from './followUp';
 import { noCodeOf } from './noCode';
+import { planOfOwner } from './planDecision';
 import { canPickReviewer } from './reviewPick';
 import type { ReviewPlan } from './reviewRule';
 
@@ -10,7 +11,7 @@ import type { ReviewPlan } from './reviewRule';
 // quando ela existe é a regra de sempre (a mesma dos botões que estavam espalhados pelo painel).
 
 /** Os cartões do painel a que a faixa leva (o `data-card` do wrapper). */
-export type AskCard = 'permission' | 'nocode' | 'doubt' | 'followup' | 'review';
+export type AskCard = 'permission' | 'plan' | 'nocode' | 'doubt' | 'followup' | 'review';
 
 export interface OwnerAsk {
   card: AskCard;
@@ -35,6 +36,7 @@ interface AskInput {
 export function ownerAsks({ task, hasPermission, plan }: AskInput): OwnerAsk[] {
   const asks: OwnerAsk[] = [];
   if (hasPermission) asks.push({ card: 'permission', reason: 'tasks.askPermission' });
+  if (planOfOwner(task)) asks.push({ card: 'plan', reason: 'tasks.askPlan' });
   const nc = noCodeOf(task);
   if (nc?.to === 'owner') asks.push({ card: 'nocode', reason: 'tasks.askNoCode' });
   if (task.question?.status === 'escalated') asks.push({ card: 'doubt', reason: 'tasks.askDoubt' });
@@ -48,6 +50,7 @@ export type FooterAction =
   | 'start'
   | 'reopen'
   | 'approve'
+  | 'reject'
   | 'goPermission'
   | 'goCard'
   | 'giveBack'
@@ -83,7 +86,7 @@ interface FooterInput {
 
 /**
  * As ações do rodapé por estado. Uma principal, pela ordem do que mais trava a tarefa: sem código (Devolver), permissão (levar ao chat), dúvida e follow-up
- * (levar ao cartão), revisão (Aprovar), cancelada (Reabrir), tarefa que nunca começou (Começar/Enfileirar). Se outra ação principal tem a vez, a Aprovar
+ * (levar ao cartão), revisão (Aprovar, com Reprovar ao lado), cancelada (Reabrir), tarefa que nunca começou (Começar/Enfileirar). Se outra ação principal tem a vez, a Aprovar
  * desce para as secundárias. "Mais" guarda o que muda a tarefa de lugar ou a encerra.
  */
 export function footerPlan({ task, asks, queuePos, canOpenPermission, hasChat, planWaiting = false }: FooterInput): FooterPlan {
@@ -105,10 +108,12 @@ export function footerPlan({ task, asks, queuePos, canOpenPermission, hasChat, p
   else if (hasChat && !isClosed(task)) primary = 'openChat';
 
   const secondary: FooterAction[] = [];
-  if (canApprove && primary !== 'approve') secondary.push('approve');
+  // "Reprovar" fica sempre ao lado do "Aprovar": logo antes dele quando é a primária, logo depois quando desceu para as secundárias. Vale também com o limite de revisões atingido.
+  if (canApprove && primary !== 'approve') secondary.push('approve', 'reject');
   if (canStart && primary !== 'start') secondary.push('start');
   if (canPickReviewer(task)) secondary.push('delegate');
   if (hasChat && primary !== 'openChat') secondary.push('openChat');
+  if (canApprove && primary === 'approve') secondary.push('reject');
 
   const more: FooterAction[] = [];
   if (!cancelled) more.push('move');

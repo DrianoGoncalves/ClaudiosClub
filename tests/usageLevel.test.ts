@@ -23,60 +23,60 @@ describe('usageLevel', () => {
   });
 });
 
-// Listra da barra de 7d: o que ainda resta da cota por dia que falta para o reset (nas últimas 24h, o total até reiniciar).
+// Listra da barra de 7d: o que ainda resta da cota por hora que falta para o reset (na última hora, o total até reiniciar).
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
+const MIN = 60_000;
 
 describe('weekPace', () => {
-  it('divide o que resta pelos dias que faltam, com uma casa decimal', () => {
-    expect(weekPace(10, 6 * DAY)).toEqual({ value: 15, perDay: true, level: 'slack' });
-    expect(weekPace(50, 4 * DAY)).toEqual({ value: 12.5, perDay: true, level: 'even' });
-    expect(weekPace(0, 7 * DAY)).toEqual({ value: 14.3, perDay: true, level: 'slack' });
+  it('divide o que resta pelas horas que faltam, com duas casas decimais', () => {
+    expect(weekPace(10, 6 * DAY)).toEqual({ value: 0.63, perHour: true, level: 'slack' });
+    expect(weekPace(50, 4 * DAY)).toEqual({ value: 0.52, perHour: true, level: 'even' });
+    expect(weekPace(0, 7 * DAY)).toEqual({ value: 0.6, perHour: true, level: 'slack' });
   });
 
-  it('a cor sai do mesmo número da tela: 13,99 vira 14 e fica verde, 13,8 fica amarelo', () => {
-    // 3% usado com 6d19h: 14,25 → 14,3 (verde)
-    expect(weekPace(3, 6 * DAY + 19 * HOUR)).toMatchObject({ value: 14.3, level: 'slack' });
-    // 5% usado: 13,99 → 14,0 (verde: a tela mostra 14)
-    expect(weekPace(5, 6 * DAY + 19 * HOUR)).toMatchObject({ value: 14, level: 'slack' });
-    // 6% usado: 13,84 → 13,8 (amarela)
-    expect(weekPace(6, 6 * DAY + 19 * HOUR)).toMatchObject({ value: 13.8, level: 'even' });
+  it('a cor sai do mesmo número da tela: 0,5801 vira 0,58 e fica verde, 0,5749 vira 0,57 e fica amarelo', () => {
+    expect(weekPace(41.99, 100 * HOUR)).toMatchObject({ value: 0.58, level: 'slack' });
+    expect(weekPace(42.51, 100 * HOUR)).toMatchObject({ value: 0.57, level: 'even' });
+    // 0,2949 → 0,29 (amarela, não vermelha); 0,2849 → 0,28 (vermelha)
+    expect(weekPace(70.51, 100 * HOUR)).toMatchObject({ value: 0.29, level: 'even' });
+    expect(weekPace(71.51, 100 * HOUR)).toMatchObject({ value: 0.28, level: 'tight' });
   });
 
-  it('nas últimas 24h mostra o total até reiniciar, e a cor vem do ritmo real', () => {
-    // 76% usado e 3h: restam 24% até reiniciar (192%/dia: verde)
-    expect(weekPace(76, 3 * HOUR)).toEqual({ value: 24, perDay: false, level: 'slack' });
-    // 94% usado e 12h: restam 6%, ritmo real 12%/dia (amarela, não vermelha)
-    expect(weekPace(94, 12 * HOUR)).toEqual({ value: 6, perDay: false, level: 'even' });
-    // 99% usado e 12h: 2%/dia (vermelha)
-    expect(weekPace(99, 12 * HOUR)).toEqual({ value: 1, perDay: false, level: 'tight' });
+  it('na última hora mostra o total até reiniciar, e a cor vem do ritmo real', () => {
+    // 76% usado e 30 min: restam 24% até reiniciar (48%/h: verde)
+    expect(weekPace(76, 30 * MIN)).toEqual({ value: 24, perHour: false, level: 'slack' });
+    // 99,8% usado e 30 min: restam 0,2%, ritmo real 0,4%/h (amarela, não vermelha)
+    expect(weekPace(99.8, 30 * MIN)).toEqual({ value: 0.2, perHour: false, level: 'even' });
+    // 99,9% usado e 30 min: restam 0,1%, ritmo real 0,2%/h (vermelha)
+    expect(weekPace(99.9, 30 * MIN)).toEqual({ value: 0.1, perHour: false, level: 'tight' });
   });
 
-  it('com exatamente 1 dia ainda é por dia', () => {
-    expect(weekPace(76, DAY)).toEqual({ value: 24, perDay: true, level: 'slack' });
+  it('com exatamente 1 hora ainda é por hora', () => {
+    expect(weekPace(76, HOUR)).toEqual({ value: 24, perHour: true, level: 'slack' });
   });
 
   it('cota estourada não dá ritmo negativo', () => {
-    expect(weekPace(100, 2 * DAY)).toEqual({ value: 0, perDay: true, level: 'tight' });
+    expect(weekPace(100, 2 * DAY)).toEqual({ value: 0, perHour: true, level: 'tight' });
   });
 });
 
 describe('paceLevel', () => {
-  it('verde de 14%/dia para cima', () => {
-    expect(paceLevel(14)).toBe('slack');
-    expect(paceLevel(14.3)).toBe('slack');
-    expect(paceLevel(40)).toBe('slack');
+  it('verde de 0,58%/h para cima', () => {
+    expect(paceLevel(0.58)).toBe('slack');
+    expect(paceLevel(0.6)).toBe('slack');
+    expect(paceLevel(5)).toBe('slack');
   });
 
-  it('amarela de 7 até abaixo de 14', () => {
-    expect(paceLevel(13.9)).toBe('even');
-    expect(paceLevel(10)).toBe('even');
-    expect(paceLevel(7)).toBe('even');
+  it('amarela de 0,29 até abaixo de 0,58', () => {
+    expect(paceLevel(0.57)).toBe('even');
+    expect(paceLevel(0.4)).toBe('even');
+    expect(paceLevel(0.29)).toBe('even');
   });
 
-  it('vermelha abaixo de 7%/dia', () => {
-    expect(paceLevel(6.9)).toBe('tight');
+  it('vermelha abaixo de 0,29%/h', () => {
+    expect(paceLevel(0.28)).toBe('tight');
     expect(paceLevel(0)).toBe('tight');
   });
 
