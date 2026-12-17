@@ -57,6 +57,8 @@ import { planWaitOf } from './planDecision';
 import { ContestBadge, ContestBlock } from './TaskContest';
 import { contestOf } from './contest';
 import { TaskCloseDialog } from './TaskCloseDialog';
+import { TaskReturnDialog } from './TaskReturnDialog';
+import { asksReturnReason, returnPatch } from './returnToTodo';
 import { TaskCostBlock } from './TaskCostBlock';
 import { SectionSummary } from './SectionSummary';
 import { codeSummary } from './codeSummary';
@@ -202,6 +204,8 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   const [limits, setLimits] = useState<Record<string, number>>({});
   /** Diálogo de cancelar ou apagar aberto, para a tarefa `id`. */
   const [closing, setClosing] = useState<{ mode: DepMode; id: string } | null>(null);
+  /** Diálogo do motivo aberto para o card de Revisão que você está levando para A fazer (id da tarefa). */
+  const [returning, setReturning] = useState<string | null>(null);
   /** O card sem código que está sendo devolvido ao responsável (o botão espera o envio). */
   const [givingBack, setGivingBack] = useState<string | null>(null);
   /** O que o último "Devolver" deixou quando não falhou: a mensagem ficou guardada (aviso neutro, não erro). Vale só para o card dele. */
@@ -241,13 +245,13 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   useEffect(() => {
     // Com o diálogo de cancelar/apagar, a página da versão ou os ajustes abertos, o Esc é dele (fecha só o diálogo).
     const onKey = (e: KeyboardEvent) => {
-      const action = boardEscapeAction(e.key, { closing: !!closing, releaseOpen, settingsOpen, selected: !!selected });
+      const action = boardEscapeAction(e.key, { closing: !!closing || !!returning, releaseOpen, settingsOpen, selected: !!selected });
       if (action === 'back') setSelected(null);
       else if (action === 'close') onClose();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [onClose, selected, closing, releaseOpen, settingsOpen]);
+  }, [onClose, selected, closing, returning, releaseOpen, settingsOpen]);
 
   // O erro de uma tarefa não segue para a próxima.
   useEffect(() => setError(null), [selected]);
@@ -256,6 +260,11 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   useEffect(() => {
     if (closing && tasks && !tasks.some((x) => x.id === closing.id)) setClosing(null);
   }, [closing, tasks]);
+
+  // O card do diálogo do motivo sumiu ou já saiu de Revisão (outra aba, o revisor, a mescla): o diálogo fecha em vez de mandar um pedido que o servidor recusaria.
+  useEffect(() => {
+    if (returning && tasks && !tasks.some((x) => x.id === returning && x.status === 'review')) setReturning(null);
+  }, [returning, tasks]);
 
   useEffect(() => {
     if (!saved) return;
@@ -292,9 +301,11 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   };
 
   // Mudar de coluna atualiza o `updatedAt`, e o arquivamento é derivado dele (pronta há mais de 7 dias): o cartão otimista já sai do arquivo.
-  const move = (t: Task, status: TaskStatus) =>
-    t.status !== status &&
-    act(() => api.updateTask(projectId, t.id, { status }), { before: t, after: { ...t, status, updatedAt: new Date().toISOString(), archived: false, archivedAt: undefined } });
+  const send = (t: Task, patch: { status: TaskStatus; reason?: string }) =>
+    t.status !== patch.status &&
+    act(() => api.updateTask(projectId, t.id, patch), { before: t, after: { ...t, status: patch.status, updatedAt: new Date().toISOString(), archived: false, archivedAt: undefined } });
+  /** De Revisão para A fazer o card só se move depois do diálogo do motivo (`returning`); as outras mudanças de coluna seguem direto. */
+  const move = (t: Task, status: TaskStatus) => (asksReturnReason(t, status) ? setReturning(t.id) : send(t, { status }));
   /** Muda o lugar do cartão na fila do responsável (o servidor confere quem pode e recusa o que não muda nada). */
   const reorder = (t: Task, body: OrderBody) => act(() => api.reorderTask(projectId, t.id, body));
   const start = (t: Task) => act(() => withUsageConfirm((force) => api.startTask(projectId, t.id, force)));
@@ -380,6 +391,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
     return s ? <Portrait id={s.id} label={s.name} src={s.portrait ? portraitUrl(projectId, s) : null} size={22} variant="portrait" /> : null;
   };
   const closingTask = closing ? (tasks?.find((t) => t.id === closing.id) ?? null) : null;
+  const returningTask = returning ? (tasks?.find((t) => t.id === returning && t.status === 'review') ?? null) : null;
 
   /**
    * Arrastar outro cartão da mesma fila sobre este: ele entra antes (metade de cima) ou depois (metade de baixo) daqui, e o traço azul mostra onde.
@@ -776,6 +788,17 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
               setRelease(v);
               load();
             }}
+          />
+        )}
+        {returningTask && (
+          <TaskReturnDialog
+            key={returningTask.id}
+            task={returningTask}
+            onConfirm={(reason) => {
+              setReturning(null);
+              void send(returningTask, returnPatch(reason));
+            }}
+            onClose={() => setReturning(null)}
           />
         )}
         {closing && closingTask && (
