@@ -2286,6 +2286,11 @@ a.usage:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40
 .inbox-list li { position: relative; }
 span.inbox-dismiss { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 12px; padding: 0 10px 6px calc(var(--inbox-kind-w) + 20px); }
 .toolbar span.inbox-dismiss button { padding: 0; }
+/* "Continuar" do aviso do teto de minutos (inbox/capContinue.ts): botão de ícone com o tamanho do design system; o motivo do desligado vai numa linha antes, para quem não tem mouse. */
+.toolbar span.inbox-cap .btn-icon { flex: none; width: var(--btn-h); height: var(--btn-h); display: inline-grid; place-items: center; }
+.inbox-cap .inbox-cap-spent { flex: 1 1 100%; text-align: right; }
+/* O × do item fica centrado à direita (e o item cresce com esta linha): a linha deixa a coluna dele livre. */
+span.inbox-cap { padding-right: 36px; }
 /* Itens que só se dispensam: X do padrão .drawer-close, centrado à direita; o item reserva o espaço dele. */
 .toolbar .inbox-has-x .inbox-item { padding-right: 36px; }
 .toolbar .inbox-x { top: 50%; right: 6px; transform: translateY(-50%); width: 26px; height: 26px; padding: 0; border: none; display: grid; place-items: center; font-size: var(--fs-xl); color: var(--muted); }
