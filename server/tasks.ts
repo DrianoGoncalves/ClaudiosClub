@@ -4,6 +4,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { ACK_CANCELLED_DAYS, AUTO_REVIEW_ROUNDS, CHANGED_FILES_MAX, CHECKPOINTS_MAX, COMMIT_LIST_MAX, COMMIT_REDOS_MAX, FILE_OVERLAPS_MAX, TASK_STATUSES, TURN_CONTINUE_MAX, awaitsMerge, isClosed, satisfiesDependency, type Autonomy, type BackgroundTask, type BoardCommitConfig, type BoardConfig, type BoardCardWorktreeConfig, type BoardWriterConfig, type CancelRequest,type ChatItem, type ChatSnapshot, type Engine, type EngineOverride, type FileOverlap, type FollowUp, type FollowUpCardResult, type FollowUpResult, type HeldMessage, type HumanAction, type PermissionWait, type ProjectPause, type StaffProfile, type Task,type TaskCode, type TaskCommit, type TaskCreateResult, type TaskCreateWarning, type TaskDelivery, type TaskEngineStop, type TaskCapAccepted, type TaskCapItem, type TaskCapWait, type TaskReturned, type TaskFallback, type TaskHandoff, type TaskPause, type TaskPlanWait, TaskRetry, type TaskQuestion, type TaskSession, type TaskStatus, type TaskDependencyRef, type TaskSubtaskRef, type TaskSummary,type TestRun, type TurnCapHit, type UsageStopHit } from '../shared/model';
 import { kanbanProgress } from '../shared/kanbanProgress';
+import { OWNER_APPROVED_NOTE } from '../shared/ownerApproval';
 import { commitMessage, commitPaths, commitTaskFiles, leftText, ownerWrote, summarize, type SharedHold, type SlotFound } from './autoCommit';
 import { autoLeft, deferredReady } from './commitAuto';
 import { keyOfLeft, leftKey, leftoversPreview, planLeftovers, redoOpen, withCommitLeft } from './commitLeft';
@@ -4401,7 +4402,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         : { verdict: { sessionId: t.review?.sessionId ?? '', deliveryAt: t.delivery?.at ?? null }, sha: deliveredAt(t), by: 'o dono', since: now.toISOString(), byOwner: true };
       // O limite de revisões que esperava a decisão (`Task.capWait`) acaba aqui: o clique do dono decide.
       // A devolução da mescla guardada de antes do clique não vale mais: entregue depois, anularia a aprovação (o card voltaria a "fazendo").
-      const approved = noted({ ...t, autoMerge: mark, capWait: undefined }, 'aprovada pelo dono; a junção do código vem a seguir');
+      const approved = noted({ ...t, autoMerge: mark, capWait: undefined }, OWNER_APPROVED_NOTE);
       return withoutStaleMergeBounce(approved, now.toISOString(), 'devolução da mescla anterior descartada: o dono aprovou de novo');
     });
     if (!asked || asked.status !== 'review') return asked;
