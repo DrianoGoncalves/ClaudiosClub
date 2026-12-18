@@ -2407,6 +2407,12 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     new RegExp(`^/api/projects/${ID}/tasks/${ID}/owner-reject$`),
     ({ params: [id, taskId], body, fromBrowser }) => tasks.rejectByOwner(id!, taskId!, fromBrowser, body),
   ],
+  // O dono marca (ou desmarca) um item da conferência dele no card aprovado (`Task.ownerChecks`). SÓ pela tela, como a reprovação. Corpo: `{ item, done }`. 400 corpo inválido, 403 fora da tela, 404 sem a tarefa, 409 sem o item.
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/tasks/${ID}/owner-check$`),
+    ({ params: [id, taskId], body, fromBrowser }) => tasks.checkOwnerItem(id!, taskId!, fromBrowser, body),
+  ],
   // Impasse de revisão (`Task.impasse`, card em Aguardar): quem pediu o card (o usuário pelo Claudio’s Club, o gestor com o token da conversa dele) decide: `{ decision: 'accept', reason }` (o responsável tem razão:
   // volta a Revisão aprovado) ou `{ decision: 'return', reason }` (o revisor tem razão: os itens voltam ao responsável). 403 para o responsável e os outros, 409 sem o card em impasse.
   [

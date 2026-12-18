@@ -2003,6 +2003,8 @@ export interface TaskOwnerChecks {
   deliveryAt: string | null;
   reviewer: { staffId: string; name: string };
   items: ReviewBlocker[];
+  /** Os itens que o dono já conferiu: id do item → quando (ISO). Só `POST .../owner-check` grava; uma revisão nova só mantém a marca do item que ficou igual. */
+  checked?: Record<string, string>;
 }
 
 /** O impasse de revisão que levou o card a Aguardar (`Task.impasse`): de qual reprovação, quem era o revisor e os dois lados de cada item. */

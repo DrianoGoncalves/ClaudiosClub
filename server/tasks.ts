@@ -8776,6 +8776,30 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   }
 
   /**
+   * O dono marca (`done: true`) ou desmarca um item da conferência dele (`Task.ownerChecks.checked`, `POST .../tasks/:id/owner-check`, ver `OwnerCheckBody`). Só pela tela. Não move o card: a conferência não
+   * trava a revisão nem a conclusão. Repetir o mesmo pedido não muda nada. 400 corpo inválido, 403 fora da tela, 404 sem a tarefa, 409 com item que a conferência não tem.
+   */
+  async checkOwnerItem(projectId: string, taskId: string, fromBrowser: boolean, body: unknown): Promise<Task | null> {
+    if (!fromBrowser) throw new TaskForbiddenError('só você, pelo Claudio’s Club, marca a conferência do dono');
+    const input = parseOr(OwnerCheckBody, body ?? {});
+    const first = await this.fresh(projectId, taskId);
+    if (!first) return null;
+    const missing = (t: Task) => (!t.ownerChecks?.items.some((i) => i.id === input.item) ? new TaskConflictError(`a tarefa não tem o item ${input.item} para conferir: leia de novo`) : null);
+    const gone = missing(first);
+    if (gone) throw gone;
+    const out = await this.change(projectId, taskId, (t) => {
+      const oc = t.ownerChecks;
+      if (!oc || missing(t)) return t;
+      if (!!oc.checked?.[input.item] === input.done) return t;
+      const { [input.item]: _dropped, ...rest } = oc.checked ?? {};
+      const checked = input.done ? { ...rest, [input.item]: new Date().toISOString() } : rest;
+      const { checked: _old, ...base } = oc;
+      return noted({ ...t, ownerChecks: { ...base, ...(Object.keys(checked).length && { checked }) } }, `você ${input.done ? 'conferiu' : 'reabriu a conferência de'} ${input.item}`);
+    });
+    return out ?? null;
+  }
+
+  /**
    * Quem decide o plano pela IA (portão 'ai' da política de fluxo), na ordem: o gestor que pediu o card (`requestedBy`, ainda na equipe e que não é o responsável); senão o revisor do quadro (revisão
    * automática ligada, ainda na equipe, que não é o responsável). Ninguém, ou a IA já reprovou o plano `AUTO_REVIEW_ROUNDS` vezes (`Task.aiPlanRounds`): null, e o plano vai ao dono (item na caixa).
    * A IA nunca aprova sozinha, sem decisor.
@@ -10630,6 +10654,14 @@ export const OwnerRejectBody = z
   .strict();
 type OwnerReject = z.infer<typeof OwnerRejectBody>;
 
+/** O corpo de `POST .../tasks/:id/owner-check`: `{ item, done }`. `item`: o id do item de `Task.ownerChecks.items` (R3…); `done`: true marca como conferido, false desmarca. Campo desconhecido é recusado (400). */
+export const OwnerCheckBody = z
+  .object({
+    item: z.string({ message: 'item: mande o id do item a conferir (R1…)' }).trim().min(1, 'item: mande o id do item a conferir (R1…)').max(20, 'item: inválido'),
+    done: z.boolean({ message: 'done: mande true (conferido) ou false (reabrir a conferência)' }),
+  })
+  .strict();
+
 /** Como a reprovação do dono se chama nos avisos e no card (`Rejection.reviewer.name`). */
 const OWNER_REVIEWER = 'o dono';
 
@@ -12080,7 +12112,11 @@ const withOwnerChecks = (t: Task, reviewer: string, items: ReviewBlocker[], at: 
   // Acumula entre as rodadas: a conferência que um REPROVADO misto deixou (`reject`) não se perde se a revisão seguinte aprovar sem repeti-la. O mesmo id (ou o mesmo arquivo e problema) é o mesmo item: vale o mais novo.
   const all = [...(t.ownerChecks?.items ?? []).filter((p) => !items.some((i) => i.id === p.id)), ...items];
   const merged = [...new Map(all.map((i) => [`${i.where}|${i.problem}`, i] as const)).values()];
-  return { ...t, ownerChecks: { at, deliveryAt: t.delivery?.at ?? null, reviewer: { staffId: t.review.staffId, name: reviewer }, items: merged.slice(-BLOCKERS_MAX) } };
+  const kept = merged.slice(-BLOCKERS_MAX);
+  // A marca "conferido" do dono segue o item que ficou igual (mesmo id e mesmo problema); o que a revisão reescreveu volta a pendente.
+  const was = t.ownerChecks;
+  const checked = Object.fromEntries(Object.entries(was?.checked ?? {}).filter(([id]) => kept.some((i) => i.id === id && was?.items.some((p) => p.id === id && p.problem === i.problem))));
+  return { ...t, ownerChecks: { at, deliveryAt: t.delivery?.at ?? null, reviewer: { staffId: t.review.staffId, name: reviewer }, items: kept, ...(Object.keys(checked).length && { checked }) } };
 };
 
 /** O nome de cada base de 🔴 como o executor e o revisor o leem. */

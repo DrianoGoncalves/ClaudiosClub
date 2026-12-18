@@ -348,4 +348,37 @@ describe.each(['claude', 'codex'] as const)('decisão pela base, revisor no %s',
     expect(t.status).toBe('done');
     expect(t.ownerChecks).toBeUndefined();
   });
+
+  it('o dono marca e desmarca o item pela rota owner-check: grava, persiste e não move o card', async () => {
+    const b = await club(engine);
+    const { id, review } = await delivered(b);
+    await answer(b, review, reject(L.owner));
+    const before = await b.get(id);
+    expect(before.ownerChecks!.checked).toBeUndefined();
+
+    const marked = (await b.svc.checkOwnerItem('p', id, true, { item: 'R3', done: true }))!;
+    expect(marked.status).toBe('done');
+    expect(Object.keys(marked.ownerChecks!.checked!)).toEqual(['R3']);
+    expect((await b.get(id)).ownerChecks!.checked!.R3).toBeTruthy(); // lido de novo do disco
+
+    const again = (await b.svc.checkOwnerItem('p', id, true, { item: 'R3', done: true }))!; // repetido: nada muda
+    expect(again.ownerChecks!.checked).toEqual(marked.ownerChecks!.checked);
+    expect(again.history).toHaveLength(marked.history.length);
+
+    const reopened = (await b.svc.checkOwnerItem('p', id, true, { item: 'R3', done: false }))!;
+    expect(reopened.ownerChecks!.checked).toBeUndefined();
+    expect(reopened.ownerChecks!.items.map((x) => x.id)).toEqual(['R3']);
+  });
+
+  it('owner-check: só pela tela, só item que a conferência tem, corpo estrito', async () => {
+    const b = await club(engine);
+    const { id, review } = await delivered(b);
+    await answer(b, review, reject(L.owner));
+    await expect(b.svc.checkOwnerItem('p', id, false, { item: 'R3', done: true })).rejects.toThrow(/Claudio/);
+    await expect(b.svc.checkOwnerItem('p', id, true, { item: 'R9', done: true })).rejects.toThrow(/R9/);
+    await expect(b.svc.checkOwnerItem('p', id, true, { item: 'R3' })).rejects.toThrow(/done/);
+    await expect(b.svc.checkOwnerItem('p', id, true, { item: 'R3', done: true, extra: 1 })).rejects.toThrow();
+    expect(await b.svc.checkOwnerItem('p', 't-nada00', true, { item: 'R3', done: true })).toBeNull();
+    expect((await b.get(id)).ownerChecks!.checked).toBeUndefined();
+  });
 });
