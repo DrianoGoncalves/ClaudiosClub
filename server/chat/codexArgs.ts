@@ -686,6 +686,8 @@ export interface CodexRunOptions {
   env?: NodeJS.ProcessEnv;
   /** A conta tem `hooks.json` e a fila ficou de fora desta execução (sem a flag de confiança e sem o hook): quem chama avisa. Ver `accountHooksFile`. */
   onHeavyGuardOff?: (hooksFile: string) => void;
+  /** Imagens anexadas à mensagem (arquivos já gravados): cada uma em `--image=`. Caminho com vírgula não vai (o Codex parte o valor na vírgula). */
+  images?: string[];
 }
 
 /**
@@ -763,6 +765,8 @@ export function buildCodexArgs(o: CodexRunOptions): string[] {
     args.push(...codexHeavyArgs(o.heavyGuard, { accountHooks, platform: o.platform }));
   }
   if (o.instructions && instructionsInArgv(o.instructions, o.platform)) args.push('-c', `developer_instructions=${tomlString(o.instructions)}`);
+  // Com `=`, o valor acaba ali: o `-` (e o thread_id) não viram imagem.
+  for (const img of o.images ?? []) if (!img.includes(',')) args.push(`--image=${img}`);
   if (resume) args.push(o.threadId!);
   args.push('-');
   return args;
