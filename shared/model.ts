@@ -2215,6 +2215,8 @@ export interface TaskHandoff {
   reaskAt?: string;
   /** O re-pedido (revisão aberta de novo, em conversa nova) já foi feito, uma vez só por entrega. */
   reasked?: boolean;
+  /** Por que foi re-pedido: `protocol` (REPROVADO sem o bloco de bloqueadores válido, ou sem o campo de base) ou `no-verdict` (sem veredito). Só a recuperação grava; ausente em re-pedido antigo. */
+  reaskKind?: 'protocol' | 'no-verdict';
   /** A revisão não conseguiu revisar (REPROVADO sem o bloco de bloqueadores válido, de novo, ou a recuperação não abriu): o motivo. Não é reprovação: o card fica em revisão, parado para o dono. */
   protocolFail?: string;
   /** A tarefa foi entregue de novo depois deste pedido: é de uma rodada anterior e não decide mais nada (fica só no histórico). */

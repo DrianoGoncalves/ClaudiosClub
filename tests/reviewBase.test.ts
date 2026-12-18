@@ -266,13 +266,56 @@ describe.each(['claude', 'codex'] as const)('decisão pela base, revisor no %s',
     const t = await b.get(id);
     expect(t.status).toBe('doing');
     expect(t.rejections![0]!.blockers.map((x) => x.id)).toEqual(['R1']);
-    expect(t.ownerChecks).toBeUndefined();
+    // A conferência do dono já fica na tarefa, na mesma escrita da reprovação.
+    expect(t.ownerChecks!.items.map((x) => x.id)).toEqual(['R3']);
     const msg = b.toWork(work).at(-1)!.text;
     expect(msg).toContain('- [ ] R1');
     expect(msg).not.toContain('- [ ] R2');
     expect(msg).not.toContain('- [ ] R3');
     expect(msg).toContain('Rebaixados a 🟡');
     expect(msg).toContain('Conferência do dono (não é sua e não reprova');
+  });
+
+  it('misto e a revisão seguinte aprova sem repetir a linha do dono: a pendência da 1ª rodada segue na tarefa e o revisor a vê', async () => {
+    const b = await club(engine);
+    const { id, work, review } = await delivered(b);
+    await answer(b, review, reject(L.bug, L.owner));
+    expect((await b.get(id)).ownerChecks!.items.map((x) => x.id)).toEqual(['R3']);
+
+    await b.svc.onTurnDone(work); // o executor corrige e reentrega
+    const second = (await b.get(id)).review!.sessionId;
+    expect(second).not.toBe(review);
+    expect(b.reviews().at(-1)!.text).toContain('Conferência do dono já registrada na tarefa');
+    expect(b.reviews().at(-1)!.text).toContain('R3 — staging logado');
+    await answer(b, second, 'APROVADO\n🟢 tudo certo');
+    const t = await b.get(id);
+    expect(t.status).toBe('done');
+    expect(t.ownerChecks!.items).toEqual([expect.objectContaining({ id: 'R3', base: 'dono', problem: 'staging logado' })]);
+  });
+
+  it('o mesmo item repetido na rodada seguinte (outro id) não duplica a pendência', async () => {
+    const b = await club(engine);
+    const { id, work, review } = await delivered(b);
+    await answer(b, review, reject(L.bug, L.owner));
+    await b.svc.onTurnDone(work);
+    const second = (await b.get(id)).review!.sessionId;
+    await answer(b, second, `APROVADO\n\n${block(L.owner.replace('R3', 'R5'))}`);
+    expect((await b.get(id)).ownerChecks!.items.map((x) => x.id)).toEqual(['R5']);
+  });
+
+  it('sem base na resposta do re-pedido por falta de veredito: não aprova nem rebaixa; vai a "não conseguiu revisar"', async () => {
+    const b = await club(engine);
+    const { id, work, review } = await delivered(b);
+    await answer(b, review, 'Estou conferindo o diff.'); // sem veredito
+    await b.svc.tick(new Date(Date.now() + 60 * 60_000), 'p'); // a cobrança re-pede em conversa nova
+    const again = (await b.get(id)).review!;
+    expect(again).toMatchObject({ reasked: true, reaskKind: 'no-verdict' });
+    await answer(b, again.sessionId, reject(L.noBase));
+    const t = await b.get(id);
+    expect(t.status).toBe('review');
+    expect(t.review!.protocolFail).toBeTruthy();
+    expect(t.rejections).toBeUndefined();
+    expect(b.toWork(work)).toEqual([]);
   });
 
   it('só conferência do dono no REPROVADO: não reprova, a entrega é aprovada e a pendência fica na tarefa', async () => {
