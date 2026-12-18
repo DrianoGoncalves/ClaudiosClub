@@ -290,6 +290,8 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
   const mycoConfig = ruleDirOf(path.join(MYCO_HOME, 'config.json'));
   // A política de fluxo dos projetos (server/flowPolicy.ts): quem leva a tarefa a "pronto" e quem aprova o plano. Só a tela muda; um agente que a ampliasse tiraria o dono do portão. Com o `.bad` e o temporário da gravação.
   const flowPolicies = ruleDirOf(path.join(MYCO_HOME, 'flow-policies.json'));
+  // Os comandos das rotinas de comando (server/routineCommandStore.ts): só a tela grava. Um agente que mudasse o comando rodaria o que quisesse, sem conversa e sem os hooks (o Bash é barrado pelo remote-guard.mjs).
+  const routineCommands = ruleDirOf(path.join(MYCO_HOME, 'routine-commands.json'));
   // Os guias do projeto (ADR, Arquitetura, Design system), ligados e caminhos por projeto (server/docGuides.ts): só a tela muda; o funcionário não liga um guia por fora.
   const docGuides = ruleDirOf(GUIDES_FILE);
   const taskBudgets = ruleDirOf(path.join(MYCO_HOME, 'task-budgets'));
@@ -344,6 +346,8 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
     `Write(${mycoConfig})`,
     `Edit(${flowPolicies}*)`,
     `Write(${flowPolicies}*)`,
+    `Edit(${routineCommands}*)`,
+    `Write(${routineCommands}*)`,
     `Edit(${docGuides})`,
     `Write(${docGuides})`,
     `Edit(${localExecFile})`,

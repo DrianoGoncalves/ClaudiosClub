@@ -141,6 +141,9 @@ import { ConsultError, ConsultService } from './consult/service';
 import { ConsultStore } from './consult/store';
 import { NotOwnerError, ProjectOwnership, assertOwner, assertProjectRoute, claimKnownProjects, installOwnership, ownedByOther, ownsProject } from './projectOwner';
 import { RoutineScheduler, ownedRoutineStaff, routineKey, type RoutineOutcome } from './routines';
+import { COMMAND_TIMEOUT_DEFAULT_S, CommandSpecSchema, RoutineCommandError, RoutineCommandStore } from './routineCommandStore';
+import { commandEnv, executeCommandRoutine, runCommand } from './routineCommand';
+import { HEAVY_HELD_ENV, withHeavyLock } from './heavyQueue';
 import { buildSchedules, routineSchedule, ScheduleWindowError, scheduleWindow } from './scheduleView';
 import type { AppServerInfo, EngineOverride, Routine, SchedulesResponse, StaffProfile, SystemStats } from '../shared/model';
 import { systemStats } from './systemStats';
@@ -161,7 +164,7 @@ import { StageTimer } from './stageTimer';
 import { boardFilter } from './board';
 import { mycoWorktreeParents, sessionPlaces } from './sessionPlaces';
 import { importableList, importProjects } from './importProjects';
-import { AUTONOMY, dropStaffSessions, hasStaffFiles, listProjectStaff, listProjectStaffStrict, readProfile, saveProfile } from './staff/store';
+import { AUTONOMY, RoutineSchema, dropStaffSessions, hasStaffFiles, listProjectStaff, listProjectStaffStrict, readProfile, saveProfile } from './staff/store';
 import type { Worktree } from './staff/worktree';
 import { StateBusyError } from './atomicWrite';
 import { BoardCorruptError, boardIncidents, boardIncidentSummary, dismissBoardIncident } from './boardGuard';
@@ -1105,6 +1108,8 @@ const routines = new RoutineScheduler({
   run: runRoutine,
   paused: projectPaused,
 });
+/** Os comandos das rotinas de comando (`kind: 'command'`), fora da ficha: só a tela grava (ver server/routineCommandStore.ts). */
+const routineCommands = new RoutineCommandStore(path.join(MYCO_HOME, 'routine-commands.json'));
 
 /** As fichas cujas rotinas o agendador vê (as arquivadas ficam de fora): as de todos os projetos, ou só as de `projectId`. */
 async function scheduledStaff(projectId?: string): Promise<StaffProfile[]> {
@@ -1117,6 +1122,29 @@ async function scheduledStaff(projectId?: string): Promise<StaffProfile[]> {
 /** Depois de gravar rotinas na ficha: o agendador arma as novas e esquece as apagadas já, sem esperar o tick. Falha dele não desfaz a gravação. */
 async function routinesSaved(profile: StaffProfile): Promise<void> {
   await routines.sync(profile).catch((err) => console.warn(`[rotina] não consegui armar as rotinas de ${profile.name}: ${err instanceof Error ? err.message : String(err)}`));
+  // Comando de rotina apagada (ou trocada) sai do arquivo de comandos: uma entrada sem rotina não roda, mas não fica à toa.
+  await routineCommands.keepFor(profile).catch(() => false);
+}
+
+/**
+ * Rotina de comando: roda o comando fixo na pasta do projeto, com a vez na fila pesada se for suíte ou tsc (ver server/heavyQueue.ts). Código 0 é
+ * `ok`; falha acorda o funcionário no modo da rotina (ver server/routineCommand.ts).
+ */
+async function runCommandRoutine(profile: StaffProfile, r: Routine, minute: string): Promise<RoutineOutcome> {
+  const spec = await routineCommands.get(routineKey(profile.projectId, profile.id, r.id));
+  const cwd = spec ? await projectPathOf(profile.projectId) : null;
+  return executeCommandRoutine({
+    spec,
+    cwd,
+    routine: r,
+    exec: (s, dir) =>
+      withHeavyLock(
+        s.argv.join(' '),
+        (held) => runCommand(s, { cwd: dir, env: { ...commandEnv(), ...(held && { [HEAVY_HELD_ENV]: held }) } }),
+        { label: `rotina ${r.name}`, leaseMs: (s.timeoutSec + 60) * 1000 },
+      ),
+    wake: (rr) => runRoutine(profile, rr, minute),
+  });
 }
 
 /** Uma rotina como a tela central a vê, já com o estado do agendador. */
@@ -1133,6 +1161,7 @@ async function routineView(profile: StaffProfile, routineId: string) {
  * Modo `task`: sem checagem aqui; a tarefa é criada antes, e o `start` põe na fila se o consumo barrar.
  */
 async function runRoutine(profile: StaffProfile, r: Routine, minute: string): Promise<RoutineOutcome> {
+  if (r.kind === 'command') return runCommandRoutine(profile, r, minute);
   if (r.mode === 'task') return runRoutineAsTask(profile, r, minute);
   try {
     await staff.checkUsage(profile.projectId, { engine: profile.engine ?? 'claude' });
@@ -1531,7 +1560,12 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   [
     'POST',
     new RegExp(`^/api/projects/${ID}/staff/${ID}/delete$`),
-    ({ params: [id, staffId], body, fromBrowser }) => staff.deleteStaff(id!, staffId!, fromBrowser, body),
+    async ({ params: [id, staffId], body, fromBrowser }) => {
+      const deleted = await staff.deleteStaff(id!, staffId!, fromBrowser, body);
+      // A ficha apagada leva os comandos das rotinas dela (sem rotina, nada roda; aqui não fica nada à toa).
+      if (deleted) await routineCommands.removeStaff(id!, staffId!).catch(() => false);
+      return deleted;
+    },
   ],
   [
     'POST',
@@ -2452,6 +2486,28 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       if (!saved) return null;
       await routinesSaved(saved.profile);
       return { routine: await routineView(saved.profile, saved.routineId) };
+    },
+  ],
+  // Rotina de comando: o comando (argv) vai para ~/.myco/routine-commands.json e a rotina entra na ficha com `kind: 'command'`. Só pela tela.
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/staff/${ID}/routines/command/save$`),
+    async ({ params: [id, staffId], body, fromBrowser }) => {
+      if (!fromBrowser) throw new BadRequest('rotinas de comando só pelo Claudio’s Club');
+      const b = parse(z.object({ routine: z.record(z.string(), z.unknown()), argv: z.unknown(), timeoutSec: z.unknown().optional() }), body);
+      const spec = parse(CommandSpecSchema, { argv: b.argv, timeoutSec: b.timeoutSec ?? COMMAND_TIMEOUT_DEFAULT_S });
+      const routine = parse(RoutineSchema, { ...b.routine, kind: 'command' });
+      // O comando primeiro: se a ficha não gravar, sobra uma entrada sem rotina, que não roda.
+      try {
+        await routineCommands.put(routineKey(id!, staffId!, routine.id), spec);
+      } catch (err) {
+        if (err instanceof RoutineCommandError) throw new BadRequest(err.message);
+        throw err;
+      }
+      const profile = await staff.saveCommandRoutine(id!, staffId!, routine);
+      if (!profile) return null;
+      await routinesSaved(profile);
+      return { routine: await routineView(profile, routine.id) };
     },
   ],
   [

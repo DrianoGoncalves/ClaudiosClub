@@ -646,6 +646,11 @@ export interface Routine {
   message: string;
   mode: 'continue' | 'new' | 'task';
   enabled: boolean;
+  /**
+   * `command`: roda um comando fixo do projeto (sem IA) e só acorda o funcionário, no `mode`, se ele falhar (ver server/routineCommand.ts).
+   * Ausente = `agent`. O comando (argv) fica fora da ficha, em ~/.myco/routine-commands.json: só a tela grava.
+   */
+  kind?: 'agent' | 'command';
 }
 
 /**
