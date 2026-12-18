@@ -2881,6 +2881,11 @@ export interface InboxItem {
   summary: string;
   at: string | null;
   /**
+   * O motivo do erro de turno não entregue (`cap:<sessão>`, só quando o teto veio do motor, `TurnCapHit` `engine`): `auth` = login recusado ou expirado. Quem reconhece o aviso
+   * de login usa este campo, não a frase de `summary` (que é texto para o dono e pode mudar).
+   */
+  why?: 'auth' | 'error';
+  /**
    * Para onde a conversa rola ao clicar no aviso: o id do `ChatItem` que causou o aviso (o cartão de
    * permissão ou de plano; o balão da resposta onde a pergunta foi achada). Sem ele a conversa abre no fim.
    */
