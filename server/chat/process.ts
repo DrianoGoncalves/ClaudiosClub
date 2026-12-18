@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { z } from 'zod';
 import type { AskedQuestion, BackgroundTask, ChatAttachment, ChatCommand, ChatEvent, ChatItem, ChatState, SendPriority, TaskQuestion, TurnCapHit, TurnRetryNotice, UsageLimit } from '../../shared/model';
 import { cleanEnv, withoutMycoToken } from '../auth';
@@ -201,6 +202,14 @@ export interface ChatProcessOptions {
 }
 
 type Listener = (e: ChatEvent) => void;
+
+/**
+ * A pasta da conversa sumiu (ex.: a worktree de um card já removida): o claude e o codex não abrem nela, e no Windows o erro sai como
+ * "spawn claude ENOENT", que parece "não instalado". Devolve a mensagem para o dono, ou null se a pasta existe.
+ */
+export function missingCwdMessage(cwd: string): string | null {
+  return existsSync(cwd) ? null : `a pasta desta conversa não existe mais (pode ser a worktree de um card já removida): ${cwd}`;
+}
 
 export class ChatProcess {
   readonly sessionId: string;
