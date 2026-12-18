@@ -2668,6 +2668,8 @@ button.link { background: none; border: none; padding: 0; color: var(--ink-blue)
 .update-commits { margin: 0; padding-left: 18px; display: grid; gap: 3px; font-size: var(--fs-md); line-height: 1.4; }
 .update-commits code { color: var(--muted); }
 .update-notes { white-space: pre-wrap; line-height: 1.45; }
+.update-conflicts { display: grid; gap: 4px; }
+.update-conflicts .update-commits { overflow-wrap: anywhere; }
 /* Quadro com 5 colunas (Aguardar entrou na frente): mesmas medidas das 4 de antes, no celular também. */
 .tasks-columns { grid-template-columns: repeat(5, minmax(200px, 1fr)); }
 @media (max-width: 760px) {

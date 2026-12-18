@@ -3111,10 +3111,41 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <thead><tr><th>Motivo na tela</th><th>O que fazer</th></tr></thead>
       <tbody>
         <tr><td data-label="Motivo na tela">“há arquivos do Clube dos Claudios mudados à mão: guarde ou desfaça (git stash) para atualizar por aqui”</td><td data-label="O que fazer">Guarde (<code>git stash</code>) ou desfaça as mudanças nos arquivos do Club, e tente de novo. Arquivo novo que o git ainda não conhece não impede.</td></tr>
-        <tr><td data-label="Motivo na tela">“este código tem commits que a {versão} não tem: atualize pelo terminal (git merge {versão})”</td><td data-label="O que fazer">Faça a atualização pelo terminal, com o comando indicado.</td></tr>
+        <tr><td data-label="Motivo na tela">“este código tem commits que a {versão} não tem: atualize pelo terminal (git merge {versão})”</td><td data-label="O que fazer">O Club simulou a mescla e ela sai limpa (ou o Git é anterior ao 2.38 e não deu para simular). Faça a atualização pelo terminal, com o comando indicado.</td></tr>
+        <tr><td data-label="Motivo na tela">“Este código tem commits que a {versão} não tem, e mesclá-la aqui vai dar conflito em {N} arquivos. Com conflito sem resolver, o Clube dos Claudios nem sobe. …”</td><td data-label="O que fazer"><b>Não</b> rode o <code>git merge</code> na pasta do Club. O aviso lista os primeiros arquivos que dariam conflito. Mescle numa pasta separada (veja abaixo).</td></tr>
         <tr><td data-label="Motivo na tela">“Esta cópia não veio de um git clone do GitHub: para atualizar, baixe de novo”</td><td data-label="O que fazer">Baixe o Club de novo, pelo <code>git clone</code> do GitHub.</td></tr>
       </tbody>
     </table></div>
+
+    <h4 id="mesclar-separado">Mesclar a versão numa pasta separada</h4>
+    <p>Quando a sua branch tem commits que a versão não tem, o Club simula o <code>git merge</code> antes de avisar (Git 2.38 ou mais novo). A simulação não mexe na pasta. Se ela acusa conflito, a mescla na pasta do Club deixa os arquivos com as marcas <code>&lt;&lt;&lt;&lt;&lt;&lt;&lt;</code> e o servidor não sobe até resolver.</p>
+    <ol class="steps">
+      <li>
+        <p class="st"><b>Abra uma worktree</b> (outra pasta do mesmo repositório) e mescle lá. O Club segue no ar. Troque <code>v1.6.3</code> pela versão do aviso.</p>
+        <figure class="term" role="img" aria-label="Terminal: git worktree add e git merge da versão na pasta separada">
+          <div class="tbar"><i></i><i></i><i></i><span>Terminal</span></div>
+          <pre><span class="pr">$</span> git worktree add -b mescla-v1.6.3 ../claudios-mescla
+<span class="pr">$</span> cd ../claudios-mescla
+<span class="pr">$</span> git merge v1.6.3</pre>
+        </figure>
+      </li>
+      <li>
+        <p class="st"><b>Resolva os conflitos lá</b>, rode <code>git add</code> nos arquivos e <code>git commit</code>.</p>
+      </li>
+      <li>
+        <p class="st"><b>Traga o resultado</b> para a pasta do Club e apague a worktree.</p>
+        <figure class="term" role="img" aria-label="Terminal: git merge --ff-only da branch da mescla e remoção da worktree">
+          <div class="tbar"><i></i><i></i><i></i><span>Terminal</span></div>
+          <pre><span class="pr">$</span> git merge --ff-only mescla-v1.6.3
+<span class="pr">$</span> git worktree remove ../claudios-mescla
+<span class="pr">$</span> git branch -d mescla-v1.6.3</pre>
+        </figure>
+      </li>
+      <li>
+        <p class="st"><b>Reinicie</b> pelo <b class="ui">Reiniciar</b> das configurações. Se o <code>package-lock.json</code> mudou, pare o Club (<code>npm run daily:stop</code>), rode <code>npm install</code> e suba de novo (<code>npm run daily:start</code>). Nunca rode <code>npm install</code> com o Club no ar.</p>
+      </li>
+    </ol>
+    <div class="note"><svg class="i ico"><use href="#i-info"/></svg><div><p>Já rodou o <code>git merge</code> na pasta do Club e deu conflito? <code>git merge --abort</code> desfaz e volta ao commit de antes.</p></div></div>
   </article>
 
   <article class="blk" id="problemas-config">
