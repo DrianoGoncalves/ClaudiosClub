@@ -6,6 +6,7 @@ import { FTP_MCP_NAME, GIT_MCP_NAME, GIT_READ_TOOLS, GIT_WRITE_TOOLS, GPT_MCP_NA
 import { GUIDE_PATH } from '../projectGuide';
 import { GUIDES_FILE, type GuideRef } from '../docGuides';
 import { LOCAL_EXEC_FILE, localExecPromptLines } from '../localExecPolicy';
+import { STAGING_FILE } from '../stagingPolicy';
 import { PROPORTIONAL_CRITERIA_LINE, REQUIRED_PROOFS_LINE, REVIEW_RUBRIC } from '../deliveryRules';
 import { MYCO_HOME } from '../config';
 import { ROOT } from '../root';
@@ -13,7 +14,7 @@ import { MEMORY_DETAIL_MAX_BYTES, MEMORY_INDEX_MAX_BYTES, MEMORY_INDEX_MAX_LINES
 import { defaultLocations, pathKey } from '../adapters/claude/paths';
 import { mcpOffDenyRules } from './mcpAccess';
 import { CLEAN_BROWSER_DENIED, CLEAN_BROWSER_MCP_NAME, CONSULT_CREDENTIAL_DIRS, CONSULT_CREDENTIAL_FILES } from '../chat/codexArgs';
-import { SSH_MCP_NAME, SSH_READ_TOOLS } from './sshMcp';
+import { SSH_MCP_NAME, SSH_READ_TOOLS, STAGING_TOOL } from './sshMcp';
 import { tarefaToolName } from './tarefaText';
 import type { TarefaTool } from './tarefaMcp';
 import type { CodexMcpMotivo } from './mcp';
@@ -304,6 +305,8 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
   const githubCi = ruleDirOf(path.join(MYCO_HOME, 'github-ci.json'));
   // A execução local por projeto (server/localExecPolicy.ts): ligada e a lista, só a tela muda; um funcionário que desligasse a regra liberaria o docker na máquina.
   const localExecFile = ruleDirOf(LOCAL_EXEC_FILE);
+  // O staging remoto por projeto (server/stagingPolicy.ts): o script de deploy e o comando de saúde rodam no VPS, então quem grava o arquivo ganha shell lá. Só a tela grava.
+  const stagingFile = ruleDirOf(STAGING_FILE);
   const ciPush = ruleDirOf(path.join(MYCO_HOME, 'ci-push'));
   // Um ~/.claude.json fora da home (MYCO_CLAUDE_CONFIG) entra com o caminho dele.
   const claudeConfig = defaultLocations().configFile;
@@ -348,6 +351,8 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
     `Write(${docGuides})`,
     `Edit(${localExecFile})`,
     `Write(${localExecFile})`,
+    `Edit(${stagingFile})`,
+    `Write(${stagingFile})`,
     `Edit(${taskBudgets}/**)`,
     `Write(${taskBudgets}/**)`,
     `Edit(${consult}/**)`,
@@ -408,6 +413,10 @@ function sshSemMcp(ssh: SshInfo | undefined): string {
   return 'As conexões SSH da sua ficha não estão ao seu alcance nesta conversa: avise o usuário.';
 }
 
+/** O deploy no staging remoto, igual nos dois motores. A ferramenta só aparece se o projeto tem staging e a conexão dele está na ficha. */
+const STAGING_LINE =
+  '- Staging remoto: se o projeto tiver um e a conexão dele estiver na sua ficha, a ferramenta `staging_subir` (branch) sobe uma branch já publicada no origin, sem pedir confirmação: é staging, um deploy por vez (se estiver ocupado, ela diz quem usa e desde quando), e devolve a URL, o SHA e a checagem de saúde. Dê push antes; precisa de autonomia que escreve. Não exige a escrita acima.';
+
 /** Os servidores liberados para escrita, ou "nenhum, só leitura" (a seção Servidores, nos dois motores). */
 const escritaDe = (writable: string[]) => (writable.length ? writable.map((n) => `\`${n}\``).join(', ') : 'nenhum, só leitura');
 
@@ -423,6 +432,7 @@ function serversSection(p: StaffProfile, ctx: FichaContext): string {
         '- Leia e diagnostique com as ferramentas `ssh_*` do MCP `myco-ssh` (status, processos, logs do Docker, serviços, journal, listar e ler arquivos). Elas rodam fora da sandbox, pelo Claudio’s Club; o terminal continua sem rede.',
         '- No terminal não há ssh, scp, sftp nem rsync, e não há transferência de arquivos.',
         `- Escrita (\`ssh_executar\`, comando livre) só nos servidores liberados: ${writable.length ? writable.map((n) => `\`${n}\``).join(', ') : 'nenhum, só leitura'}.`,
+        STAGING_LINE,
         '- Antes de algo irreversível ou que afete produção (reiniciar, apagar, mudar configuração), avise e confirme com o usuário. Um servidor pode ter mais de um projeto: confirme a pasta e o serviço antes de agir.',
         '- Nunca exiba no chat chaves, senhas ou `.env`, nem os grave na memória.',
       ].join('\n'),
@@ -467,6 +477,7 @@ function serversSection(p: StaffProfile, ctx: FichaContext): string {
       ? [
           '- Leia e diagnostique com as ferramentas `ssh_*` do MCP `myco-ssh` (status, processos, logs do Docker, serviços, journal, listar e ler arquivos). Não use outro cliente ssh.',
           `- Escrita: \`ssh_executar\` (comando livre) e \`ssh_enviar\` (um arquivo do projeto para a pasta remota da conexão; trocar um que já existe exige \`sobrescrever\`) só nos servidores liberados: ${escritaDe(ssh.writable)}.`,
+          STAGING_LINE,
           '- Antes de sobrescrever algo no servidor, faça backup pelo `ssh_executar` (um `cp` com a data no nome).',
           '- No terminal, ssh, scp, sftp e rsync ficam bloqueados (Bash e PowerShell): o acesso aos servidores é só pelo MCP.',
         ]
@@ -1431,7 +1442,8 @@ export function buildClaudeArgs(p: StaffProfile, o: ClaudeArgsOptions): string[]
   // Edita sozinho em diante: o navegador não pede permissão a cada clique; as regras de segredo seguem negadas pelo --disallowedTools.
   const editing = AUTONOMY_ORDER.indexOf(p.autonomy) >= AUTONOMY_ORDER.indexOf('acceptEdits');
   // As de leitura do SSH; as de escrita (ssh_executar, ssh_enviar) seguem a permissão normal e o hook de escrita (mcp-write.json).
-  const sshRead = o.sshMcp && editing ? SSH_READ_TOOLS.map((t) => `mcp__${SSH_MCP_NAME}__${t}`) : [];
+  // O staging_subir (deploy no staging remoto, script fixo + SHA, um por vez) também entra, sem pedir ao dono: marcar a conexão de staging na ficha é o consentimento. Sem staging a ferramenta nem aparece.
+  const sshRead = o.sshMcp && editing ? [...SSH_READ_TOOLS, STAGING_TOOL].map((t) => `mcp__${SSH_MCP_NAME}__${t}`) : [];
   // A memória própria em plan e na revisão: o MCP só grava a memória da ficha dona (memoriaMcp.ts), então é liberado inteiro.
   const memoria = o.memoriaMcp && (p.autonomy === 'plan' || o.readOnly) ? [`mcp__${MEMORIA_MCP_NAME}`] : [];
   // As de leitura do git; commit, push e PR seguem a permissão normal (pede em aceitar edições) e o hook de escrita, e saem de vez na revisão.
