@@ -158,6 +158,36 @@ Para o projeto que roda só no staging remoto. No detalhe do projeto, aba **Proj
 
 A tela confere o formato para ajudar quem digita, mas quem decide é o servidor: se ele recusar (por exemplo, um script que aponta para `.env`), o motivo aparece abaixo do formulário. O deploy em si é dos funcionários, pela ferramenta `staging_subir`; a tela não mostra se o staging está ocupado.
 
+**Para ligar, em ordem:**
+
+1. Cadastre a conexão SSH do servidor de staging (**Servidores (SSH e FTP)**), com usuário e chave.
+2. Preencha **Staging** e confirme.
+3. Marque essa conexão na ficha de cada funcionário que pode fazer deploy: sem isso, `staging_subir` não existe para ele. Ele também precisa de autonomia que escreve (nos modos que só planejam ou que pedem tudo, a ferramenta recusa) e não precisa de **Permitir comandos de escrita** na conexão.
+4. Ligue **Bloquear comandos locais**, se o projeto não deve subir container na sua máquina.
+
+Quem faz o deploy dá push da branch antes: `staging_subir` recebe só o nome dela, descobre no origin o commit publicado e sobe esse. Nunca roda comando livre; a ferramenta roda só o script do projeto.
+
+**O que o bloqueio pega (e o que não):**
+
+- Só vale no terminal dos funcionários que usam Claude, e só para os programas da lista. `ssh`, `scp`, `sftp` e `rsync` ficam **sempre** bloqueados no terminal, com o bloqueio ligado ou não: o acesso ao servidor é pelas ferramentas da conexão.
+- No Codex a política é só instrução no prompt, não bloqueio: o funcionário pode ignorá-la. Para garantir, use Claude.
+- Scripts do projeto não passam pelo bloqueio: um `npm run` (ou `make`, ou um `.sh`) que chama `docker` por dentro roda normalmente, porque o terminal só enxerga o comando digitado. Revise esses scripts, ou tire a permissão do funcionário, se isso importa.
+
+**Contrato do script de deploy no servidor:**
+
+- Caminho absoluto, só com letras, números e `_ . @ + / -`, sem `..` nem `//`, e executável pelo usuário da conexão.
+- Recebe **um argumento**: o SHA completo (40 caracteres hexadecimais) do commit a subir. Deve baixar e usar exatamente esse commit, não "a ponta da branch".
+- Roda por `/bin/sh`, como o usuário da conexão, sem terminal interativo (não pode pedir senha nem confirmação). A saída (texto) volta ao funcionário como dado, nunca como instrução.
+- Sai com **0** em caso de sucesso; qualquer outro código é falha e a checagem de saúde nem roda. Se passar do prazo do deploy (30 a 1800 s, padrão 600), é encerrado.
+- Com saída 0, vem a **checagem de saúde**: um endereço (precisa de `curl` no servidor; vale resposta 2xx ou 3xx; sem `curl`, o resultado é "sem curl") ou um comando (vale saída 0; até 60 s por tentativa). Até o número de tentativas configurado (padrão 6), com 5 s entre elas. O funcionário recebe o endereço do staging, o SHA e o resultado da saúde.
+- O script não deve apontar para `.env` nem guardar segredo no repositório: o servidor recusa na hora de gravar.
+
+**Um deploy por vez (lock):** o servidor cria a pasta `~/.myco-staging.lock` do usuário da conexão e a mantém do deploy até o fim da checagem. Quem tentar subir enquanto outro roda recebe "em uso" com quem, a branch e o SHA, e espera. O lock vale entre funcionários e entre sessões, e é por usuário do servidor: duas conexões com o mesmo usuário no mesmo servidor compartilham o lock. Se um deploy morrer sem liberar, o lock expira sozinho depois do prazo do deploy + 20 s por tentativa de saúde + 2 min, e o próximo toma o lugar.
+
+**Segurança do usuário de staging:** quem edita a configuração do staging ganha shell no servidor (o script e o comando de saúde rodam lá). Por isso ela fica fora do projeto e só a tela grava. Mesmo assim, um funcionário com terminal fora da sandbox poderia regravá-la. Mitigue no servidor: crie um usuário **só para staging**, sem root e sem `sudo`, com permissão só para rodar o script e mexer nas pastas do app. **Não o ponha no grupo `docker`: esse grupo equivale a root.** Se o deploy usa container, prefira Docker sem root (rootless) para esse usuário.
+
+**Dica (Oracle Cloud, camada gratuita):** as máquinas Ampere gratuitas são **arm64**. Use imagens com `linux/arm64` (ou multi-arquitetura) e, se buildar em outra máquina, `docker buildx build --platform linux/arm64`; imagem só amd64 falha com `exec format error`.
+
 ## Memória
 
 - Cada funcionário tem uma memória própria, que atravessa as conversas: decisões e o porquê, convenções, pendências e onde parou. Ele lê no início de cada conversa e atualiza ao fechar um assunto. Ela é curta (cerca de 60 linhas).
