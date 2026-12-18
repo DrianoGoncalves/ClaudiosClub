@@ -139,6 +139,7 @@ describe('volta ao motor principal: ajuste guardado (fila do funcionário)', () 
       expect(c.sent).toHaveLength(1);
       const args = c.sent[0]!;
       expect(args).toHaveLength(9); // o contrato de deps.send: 4 a 7 vazios, 8 a decisão de provas do card
+      expect(args[4]).toBeUndefined(); // sem override
       expect(args[8]).toBe(true);
       expect(args[3]).toBe(false);
       const text = String(args[2]);
@@ -374,6 +375,7 @@ describe('volta ao motor principal: reprovação do revisor', () => {
     expect(c.sent).toHaveLength(1);
     const args = c.sent[0]!;
     expect(args).toHaveLength(9); // o contrato de deps.send: 4 a 7 vazios, 8 a decisão de provas do card
+    expect(args[4]).toBeUndefined(); // sem override
     expect(args[8]).toBe(true);
     expect(args[1]).toBe('ana-1');
     expect(args[3]).toBe(false);
@@ -499,6 +501,7 @@ describe('volta ao motor principal: sem laço de trocas', () => {
     await c.svc.kickStaff('p', 'ana-1');
     expect(c.sent).toHaveLength(1);
     expect(c.sent[0]).toHaveLength(9);
+    expect(c.sent[0]![4]).toBeUndefined(); // "conversa nova, sem override"
     expect(await c.task()).toMatchObject({ status: 'doing', sessionId: 'sess-novo-1' });
     // 2) o principal estoura o limite no meio do turno: a regra de sempre troca para o secundário (conversa nova, com override).
     limits.claude = hit(120);
@@ -521,6 +524,7 @@ describe('volta ao motor principal: sem laço de trocas', () => {
     await c.svc.kickStaff('p', 'ana-1');
     expect(c.sent).toHaveLength(3);
     expect(c.sent[2]).toHaveLength(9);
+    expect(c.sent[2]![4]).toBeUndefined(); // volta ao principal: sem override
     expect(await c.task()).toMatchObject({ sessionId: 'sess-novo-3' });
     expect((await c.task()).fallback).toBeUndefined();
   });

@@ -205,6 +205,7 @@ describe('conversa de trabalho perdida: o ajuste guardado vai numa conversa nova
       const args = c.sent[0]!;
       // Contrato de deps.send: 0 a 3 (projeto, funcionário, texto, força), 4 a 7 vazios, 8 a decisão de provas do card (ver sendTaskConversation).
       expect(args).toHaveLength(9);
+      expect(args[4]).toBeUndefined(); // sem override: a conversa nova é o motor da ficha
       expect(args[8]).toBe(true);
       expect(args[1]).toBe('ana-1');
       expect(args[3]).toBe(false);
