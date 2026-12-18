@@ -103,6 +103,7 @@ import {
   readProjectImageFile,
 } from './projectFiles';
 import { openEditorRoute } from './openInEditor';
+import { listEnvRoute, revealEnvRoute, writeEnvRoute } from './envFile';
 import { openProjectTerminalRoute } from './openProjectTerminal';
 import { actingStaff, personalAccessError, requesterSessionOf, SANDBOX_HOST, SessionTokens, type Caller } from './callers';
 import { isUnverifiedOrigin, staffOrigin, type OriginDeps } from './chat/origin';
@@ -2392,6 +2393,13 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     new RegExp(`^/api/projects/${ID}/tasks/${ID}/review-limit$`),
     ({ params: [id, taskId], body, fromBrowser, caller }) => tasks.decideCap(id!, taskId!, caller, fromBrowser, body),
   ],
+  // Revisor sem resposta no prazo (`Task.reviewerWait`: dúvida ao revisor ou revisão sem veredito): quem pediu o card (o usuário pelo Claudio’s Club, o gestor com o token da conversa dele) só ENCAMINHA:
+  // devolve ao mesmo revisor, pede a outro ou passa ao usuário. Corpo: `{ action: 'again' }`, `{ action: 'other', reviewerId }` ou `{ action: 'escalate', reason? }`. 403 para o responsável e os outros, 409 sem a espera.
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/tasks/${ID}/reviewer-forward$`),
+    ({ params: [id, taskId], body, fromBrowser, caller }) => tasks.forwardReviewer(id!, taskId!, caller, fromBrowser, body),
+  ],
   // O dono reprova a entrega atual do card em Revisão (também com o limite de revisões automáticas atingido). SÓ pela tela (fora de `staffMayPost`: o gate recusa funcionário e agent, e o serviço confere `fromBrowser`).
   // Corpo: `{ deliveryAt, key, reason, items?: [{ problem, where? }] }`. 400 corpo inválido, 403 fora da tela, 404 sem a tarefa, 409 fora de Revisão, entrega velha, revisão automática em curso ou chave repetida com outro conteúdo.
   [
@@ -2906,6 +2914,22 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       const dir = await projectPathOf(id!);
       return dir ? deleteProjectEntry(dir, input.path) : null;
     },
+  ],
+  // ---- cofre do .env (aba de arquivos → Variáveis): só o navegador pareado. A listagem traz nomes, nunca valor; revelar devolve UMA variável por clique; gravar troca UMA ----
+  [
+    'GET',
+    new RegExp(`^/api/projects/${ID}/files/env$`),
+    async ({ params: [id], url, fromBrowser }) => listEnvRoute({ fromBrowser, path: url.searchParams.get('path') ?? '', projectDir: await projectPathOf(id!) }),
+  ],
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/files/env/reveal$`),
+    async ({ params: [id], body, fromBrowser }) => revealEnvRoute({ fromBrowser, body, projectDir: await projectPathOf(id!) }, { log: (line) => console.log(line) }),
+  ],
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/files/env/write$`),
+    async ({ params: [id], body, fromBrowser }) => writeEnvRoute({ fromBrowser, body, projectDir: await projectPathOf(id!) }, { log: (line) => console.log(line) }),
   ],
   // ---- anexos do projeto (<projeto>/.myco/attachments): listar e baixar; enviar e apagar só pelo Claudio’s Club ----
   [
