@@ -52,7 +52,8 @@ async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean; ci?
     // Projeto com vitest: o `vitest` do projeto (versionado, para a worktree do card tê-lo) passa sem fazer nada; o teste lê o comando que a junção rodou em `Task.tests`.
     await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'vitest run' }, devDependencies: { vitest: '^5.1.0' } }));
     await fs.mkdir(path.join(dir, 'node_modules', '.bin'), { recursive: true });
-    await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'vitest'), '#!/usr/bin/env node\n');
+    // `mode`: no Linux o binário falso precisa do bit de execução (o git o guarda no commit), senão o `npx` não o roda.
+    await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'vitest'), '#!/usr/bin/env node\n', { mode: 0o755 });
     await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'vitest.cmd'), '@node "%~dp0vitest" %*\r\n');
     await fs.writeFile(path.join(dir, 'src.ts'), 'export const x = 1;\n');
   }
@@ -61,7 +62,7 @@ async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean; ci?
     await fs.mkdir(path.join(dir, 'tests'), { recursive: true });
     for (let i = 0; i < opts.citing; i++) await fs.writeFile(path.join(dir, 'tests', `t${String(i).padStart(2, '0')}.test.ts`), "import '../src';\n");
     await fs.writeFile(path.join(dir, 'tsconfig.json'), '{}\n');
-    await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'tsc'), "#!/usr/bin/env node\nprocess.exit(require('fs').existsSync('tsc-fail.txt') ? 1 : 0);\n");
+    await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'tsc'), "#!/usr/bin/env node\nprocess.exit(require('fs').existsSync('tsc-fail.txt') ? 1 : 0);\n", { mode: 0o755 });
     await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'tsc.cmd'), '@node "%~dp0tsc" %*\r\n');
   }
   if (opts.ci) {
