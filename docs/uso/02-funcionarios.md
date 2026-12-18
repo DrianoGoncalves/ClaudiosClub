@@ -149,6 +149,15 @@ Cuidados:
 - **Uma chave por projeto.** A chave é um arquivo seu, não do projeto: a mesma chave cadastrada em mais de um projeto dá o mesmo acesso nos dois (mesma conta, mesmas permissões), e trocar ou revogar essa chave afeta os dois.
 - Para só diagnosticar, deixe **Permitir comandos de escrita** desmarcado.
 
+### Execução remota (staging)
+
+Para o projeto que roda só no staging remoto. No detalhe do projeto, aba **Projeto**, logo abaixo de **Servidores (SSH e FTP)**, a seção **Execução remota** tem duas partes. Passe o mouse sobre um ícone para ler o que ele faz.
+
+- **Bloquear comandos locais** (**Ligado**/**Desligado**): com o bloqueio ligado, o terminal dos funcionários (Claude) nega os programas da lista, por padrão `docker`, `docker-compose`, `podman` e `nerdctl`. Tire um da lista pelo **×** dele; inclua digitando o nome do programa (sem espaço nem caminho) e clicando em **+**. A lista leva até 20 nomes e não fica vazia (para liberar tudo, desligue). O ícone de desfazer volta à lista padrão. No Codex a regra é só instrução, não bloqueio, e a tela avisa.
+- **Staging**: a **Conexão SSH** (só as completas, com usuário e chave), o **Script de deploy no servidor** (caminho completo, como `/srv/app/deploy.sh`), o **Endereço do staging** e a **Checagem de saúde** (um endereço ou um comando que roda no servidor), com o prazo do deploy (30 a 1800 s) e as tentativas da checagem (1 a 20). O ícone de confirmar grava; a lixeira apaga.
+
+A tela confere o formato para ajudar quem digita, mas quem decide é o servidor: se ele recusar (por exemplo, um script que aponta para `.env`), o motivo aparece abaixo do formulário. O deploy em si é dos funcionários, pela ferramenta `staging_subir`; a tela não mostra se o staging está ocupado.
+
 ## Memória
 
 - Cada funcionário tem uma memória própria, que atravessa as conversas: decisões e o porquê, convenções, pendências e onde parou. Ele lê no início de cada conversa e atualiza ao fechar um assunto. Ela é curta (cerca de 60 linhas).
