@@ -40,8 +40,9 @@ const STAFF_POSTS: RegExp[] = [
   // Decidir o limite de revisões automáticas do card que ele pediu (`capWait`: aceitar com trade-off, reabrir com instrução ou cancelar; quem pediu o card, com o token; `decideCap` confere que é ele e que o card espera
   // a decisão; o responsável, o revisor e o resto levam 403).
   new RegExp(`^/api/projects/${ID}/tasks/${ID}/review-limit$`),
-  // Pedir nova rodada de revisão do card que ele pediu e que ficou sem veredito mesmo depois do re-pedido (`reviewStall`; quem pediu o card, com o token; `reReview` confere que é ele e que a revisão está parada; o responsável, o revisor e o resto levam 403).
-  new RegExp(`^/api/projects/${ID}/tasks/${ID}/re-review$`),
+  // Encaminhar o revisor sem resposta (`reviewerWait`: devolver ao revisor, pedir a outro ou passar ao usuário; quem pediu o card, com o token; `forwardReviewer` confere que é ele e que o card espera o encaminhamento;
+  // o responsável, o revisor e o resto levam 403).
+  new RegExp(`^/api/projects/${ID}/tasks/${ID}/reviewer-forward$`),
   // Decidir o impasse de revisão do card que ele pediu (`Task.impasse`, em Aguardar: o responsável tem razão e o card volta aprovado, ou o revisor tem razão e os itens voltam ao responsável; quem pediu o card, com o
   // token; `decideImpasse` confere que é ele e que o card está em impasse; o responsável, o revisor e o resto levam 403).
   new RegExp(`^/api/projects/${ID}/tasks/${ID}/impasse$`),
@@ -93,7 +94,7 @@ export function projectOfPath(pathname: string): string | null {
  */
 export function sandboxVerdict(method: string, pathname: string, projectId: string): { status: 403; error: string } | null {
   const allowed = method === 'GET' ? SANDBOX_GETS.some((r) => r.test(pathname)) : method === 'POST' && staffMayPost(pathname);
-  if (!allowed) return { status: 403, error: 'a sandbox do Codex não pode usar esta rota (só tarefas, editar tarefa que ainda não começou, ordem da fila, cancelar a própria tarefa ou pedir o cancelamento de uma que você pediu, revisar mesmo assim o card sem código que você pediu, decidir o plano do card que você pediu, pedir nova rodada da revisão parada do card que você pediu, follow-up de revisão, consulta a outro projeto vinculado e o diretório dela, contratar, mensagem, despertador, ligar e encerrar a pausa de versão, ler, publicar e pedir a tag da versão e encerrar quem você contratou)' };
+  if (!allowed) return { status: 403, error: 'a sandbox do Codex não pode usar esta rota (só tarefas, editar tarefa que ainda não começou, ordem da fila, cancelar a própria tarefa ou pedir o cancelamento de uma que você pediu, revisar mesmo assim o card sem código que você pediu, decidir o plano do card que você pediu, follow-up de revisão, consulta a outro projeto vinculado e o diretório dela, contratar, mensagem, despertador, ligar e encerrar a pausa de versão, ler, publicar e pedir a tag da versão e encerrar quem você contratou)' };
   const target = PROJECT_OF.exec(pathname)?.[1];
   if (target && target !== projectId) return { status: 403, error: 'a sandbox do Codex só fala com o projeto da própria conversa' };
   return null;

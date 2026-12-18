@@ -21,8 +21,6 @@ describe('POST de funcionário pela API (lista fechada)', () => {
       '/api/projects/p1/tasks/t-1a2b3c',
       // Decidir o plano do card que pediu (t-5a9ef6): a rota exige o token e `decidePlan` confere quem pediu.
       '/api/projects/p1/tasks/t-1a2b3c/plan',
-      // Nova rodada da revisão que ficou sem veredito (t-cde62f): a rota exige o token e `reReview` confere quem pediu.
-      '/api/projects/p1/tasks/t-1a2b3c/re-review',
     ]) {
       expect(staffMayPost(p), p).toBe(true);
     }
@@ -95,15 +93,6 @@ describe('sandbox do Codex: cancelar a própria tarefa', () => {
       expect(sandboxVerdict('POST', `/api/projects/p2/tasks/t-1/${route}`, 'p1'), route).toMatchObject({ status: 403 });
       expect(sandboxVerdict('GET', `/api/projects/p1/tasks/t-1/${route}`, 'p1'), route).toMatchObject({ status: 403 });
     }
-  });
-});
-
-describe('sandbox do Codex: nova rodada da revisão parada', () => {
-  it('a rota passa no projeto da própria conversa; em outro projeto, por GET ou com sufixo, 403', () => {
-    expect(sandboxVerdict('POST', '/api/projects/p1/tasks/t-1/re-review', 'p1')).toBeNull();
-    expect(sandboxVerdict('POST', '/api/projects/p2/tasks/t-1/re-review', 'p1')).toMatchObject({ status: 403 });
-    expect(sandboxVerdict('GET', '/api/projects/p1/tasks/t-1/re-review', 'p1')).toMatchObject({ status: 403 });
-    expect(sandboxVerdict('POST', '/api/projects/p1/tasks/t-1/re-review/extra', 'p1')).toMatchObject({ status: 403 });
   });
 });
 

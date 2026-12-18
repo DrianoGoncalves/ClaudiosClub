@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
+import { keepCommandRoutines, RoutineCommandError } from '../routineCommandStore';
 import type {
   AccountUsage,
   AnyConnection,
@@ -23,7 +24,8 @@ import type {
 import { PERSON_FIELDS } from '../../shared/person';
 import type { VaultOptions } from '../secretVault';
 import { isFtpConnection, listFtpServers, readFtpConnections, removeFtpConnection, saveFtpConnection, testFtpConnection, type FtpConnector } from './ftp';
-import { keyFilesOf, listServers, readConnections, removeConnection, saveConnection, testConnection, writeStaffSshConfig } from './servers';
+import { projectStaging } from '../stagingPolicy';
+import { keyFilesOf,listServers, readConnections, removeConnection, saveConnection, testConnection, writeStaffSshConfig } from './servers';
 
 /** SSH completas e FTP com senha: o que dá para pôr numa ficha. */
 async function allServers(projectPath: string, vault?: VaultOptions): Promise<ServerInfo[]> {
@@ -338,7 +340,10 @@ export class StaffService {
       throw new StaffError(`já existe uma conexão FTP ${wanted.trim()}`);
     }
     const saved = await saveConnection(project.path, body, originalName);
-    if (originalName && originalName !== saved.name) await this.renameInFichas(project, originalName, saved.name);
+    if (originalName && originalName !== saved.name) {
+      await this.renameInFichas(project, originalName, saved.name);
+      await projectStaging.renameConnection(projectId, originalName, saved.name);
+    }
     return saved;
   }
 
@@ -925,6 +930,20 @@ export class StaffService {
     return profile && { profile, routineId };
   }
 
+  /** Cria ou troca a rotina de comando (`kind: 'command'`), só pela rota dela (o comando já foi gravado em ~/.myco). Devolve a ficha. */
+  async saveCommandRoutine(projectId: string, staffId: string, routine: Routine): Promise<StaffProfile | null> {
+    return this.editRoutines(
+      projectId,
+      staffId,
+      (list) => {
+        const taken = list.find((r) => r.id === routine.id);
+        if (taken && taken.kind !== 'command') throw new StaffError(`já existe a rotina "${taken.name}" com esse id`);
+        return taken ? list.map((r) => (r.id === routine.id ? routine : r)) : [...list, routine];
+      },
+      { command: true },
+    );
+  }
+
   /** Liga ou desliga uma rotina; null se o projeto, a ficha ou a rotina não existe. */
   async setRoutineEnabled(projectId: string, staffId: string, routineId: string, enabled: boolean): Promise<StaffProfile | null> {
     return this.editRoutines(projectId, staffId, (list) => (list.some((r) => r.id === routineId) ? list.map((r) => (r.id === routineId ? { ...r, enabled } : r)) : null));
@@ -939,7 +958,7 @@ export class StaffService {
    * Lê a ficha fresca, aplica `edit` à lista de rotinas (null = nada a fazer) e grava, na vez da ficha (duas edições seguidas não perdem uma à
    * outra). A lista nova passa pelo schema (cron ou recorrência, limite de 10, ids sem repetir); a ficha anterior vai para o histórico.
    */
-  private async editRoutines(projectId: string, staffId: string, edit: (current: Routine[]) => unknown): Promise<StaffProfile | null> {
+  private async editRoutines(projectId: string, staffId: string, edit: (current: Routine[]) => unknown, opts: { command?: boolean } = {}): Promise<StaffProfile | null> {
     const project = await this.project(projectId);
     if (!project) return null;
     return withProfileLock(project.path, staffId, async () => {
@@ -950,8 +969,17 @@ export class StaffService {
       const parsed = RoutinesSchema.safeParse(body);
       if (!parsed.success) throw new StaffError(parsed.error.issues[0]?.message ?? 'rotina inválida');
       if (new Set(parsed.data.map((r) => r.id)).size !== parsed.data.length) throw new StaffError('rotinas com o mesmo id');
+      let routines = parsed.data;
+      if (!opts.command) {
+        try {
+          routines = keepCommandRoutines(current.routines ?? [], parsed.data);
+        } catch (err) {
+          if (err instanceof RoutineCommandError) throw new StaffError(err.message);
+          throw err;
+        }
+      }
       await archiveVersion(project.path, current);
-      const next: StaffProfile = { ...current, projectId, routines: parsed.data, updatedAt: new Date().toISOString() };
+      const next: StaffProfile = { ...current, projectId, routines, updatedAt: new Date().toISOString() };
       await saveProfile(project.path, next);
       return next;
     });

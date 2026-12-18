@@ -39,7 +39,7 @@ import { CodexProcess } from './codexProcess';
 import type { CodeEdit } from './codeEdits';
 import { locateSecretFile } from './secretOrigin';
 import { denialWeight, type DeniedInfo } from './denied';
-import { ChatProcess, type ChatProcessOptions, type Remember } from './process';
+import { ChatProcess, missingCwdMessage, type ChatProcessOptions, type Remember } from './process';
 import { cleanAnswers } from './questions';
 import { finalQuestion } from './question';
 import { CEILING_AT, contextNotice, kTokens, NOTICE_AT, rereadUsd, switchDecision, usd, type TurnInfo } from './contextPolicy';
@@ -1834,6 +1834,9 @@ export class ChatManager {
     const override = sessionId ? this.overrides.get(sessionId) : engineOverride;
     const spawn = await this.opts.resolve(projectId, sessionId, staffId, forkFrom, override, reviewOnly, consult, place);
     if (!spawn) throw new ChatError('funcionário ou projeto não encontrado');
+    // Pasta da conversa sumida: não abre processo e não tenta de novo (o erro de abrir sairia como "spawn claude ENOENT").
+    const gone = missingCwdMessage(spawn.cwd);
+    if (gone) throw new ChatError(gone);
     // O resto (sua mensagem, tarefa, retomadas), num processo do Claude a mais (o Codex abre um por mensagem e parado não segura memória): com a RAM abaixo do
     // mínimo, fecha até 2 conversas paradas do Claude e abre do mesmo jeito.
     if (this.opts.memory && spawn.engine !== 'codex' && !(reviewOnly && !sessionId)) {

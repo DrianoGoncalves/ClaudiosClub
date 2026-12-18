@@ -379,6 +379,28 @@ export function TrashIcon({ size = 14 }: { size?: number }) {
   );
 }
 
+/** Olho: mostrar o valor (revelar, ou ver o que foi digitado). */
+export function EyeIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} aria-hidden="true" {...base}>
+      <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
+
+/** Olho riscado: esconder o valor. */
+export function EyeOffIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} aria-hidden="true" {...base}>
+      <path d="M10.7 5.1A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-2.2 3.2" />
+      <path d="M6.6 6.6A17.4 17.4 0 0 0 2 12s3.6 7 10 7a10.3 10.3 0 0 0 5.4-1.6" />
+      <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+      <path d="M2 2l20 20" />
+    </svg>
+  );
+}
+
 /** Cadeado: arquivo de segredo, listado mas fechado. */
 export function LockIcon({ size = 14 }: { size?: number }) {
   return (
@@ -474,6 +496,17 @@ export function CheckIcon({ size = 16 }: { size?: number }) {
   return (
     <svg width={size} height={size} aria-hidden="true" {...base}>
       <path d="M20 6 9 17l-5-5" />
+    </svg>
+  );
+}
+
+/** Triângulo com exclamação: aviso que não bloqueia. */
+export function WarnIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} aria-hidden="true" {...base}>
+      <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" />
+      <path d="M12 9v4" />
+      <path d="M12 17h.01" />
     </svg>
   );
 }
