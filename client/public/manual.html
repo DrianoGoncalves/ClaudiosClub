@@ -1225,6 +1225,22 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       </div>
     </div>
     <div class="note warn"><svg class="i ico"><use href="#i-alert"/></svg><div><p>Salve com <b class="ui">Salvar ficha</b> (ou <b class="ui">Contratar</b>, ao criar). <b class="ui">Cancelar</b> fecha; no painel, o botão é <b class="ui">Desfazer</b>. Mudanças na ficha e nos MCPs <b>valem a partir da próxima sessão</b>.</p></div></div>
+    <h4>Pessoa em mais de um projeto</h4>
+    <p>Quando a mesma pessoa tem ficha em outros projetos (cópia da empresa ou <b class="ui">Ligar a outra ficha</b>), a ficha ganha um <b>alerta no topo</b>, fora das abas: aparece em <b class="ui">Ficha</b> e em <b class="ui">Projeto</b>, no computador e no celular. Ele diz “Esta pessoa está em N projetos”, lista os projetos (este em destaque) e o que vale em todos.</p>
+    <figure class="mock panel" role="img" aria-label="Ficha de pessoa em dois projetos: alerta no topo com os projetos e, em cada campo, a marca Pessoa · todos os projetos ou Só este projeto">
+      <div class="mock-b m-col">
+        <div class="note warn" style="margin:0"><svg class="i ico"><use href="#i-alert"/></svg><div><p><b>Esta pessoa está em 2 projetos</b> · Loja · Painel. Os campos marcados “Pessoa · todos os projetos” valem em todas as fichas ao salvar.</p></div></div>
+        <div class="mtabs" style="margin:0"><span class="on">Ficha</span><span>Projeto</span></div>
+        <div><span class="ml">Missão* <span class="tag">Pessoa · todos os projetos</span></span><span class="mf tall"></span></div>
+        <div><span class="ml">Autonomia <span class="tag">Só este projeto</span></span><span class="mf sel"></span></div>
+      </div>
+    </figure>
+    <ul>
+      <li><b>Uma marca em cada campo.</b> <b class="ui">Pessoa · todos os projetos</b>: Nome, Cargo, Retrato, Missão, Definição de pronto, Regras, Modelo, Esforço, Roteiro e Estilo de comunicação. Ao salvar, vão para as fichas dela em todos os projetos, e o rodapé lista o que será trocado nas outras. <b class="ui">Só este projeto</b>: Reporta a, Conhecimento, agents e skills, MCPs, Servidores, navegador, Autonomia, worktree, <b class="ui">Pode contratar</b>, <b class="ui">Pode liberar</b>, Motor e Motor secundário; salvar não muda as fichas dos outros. Passe o mouse na marca para ver a explicação.</li>
+      <li><b>Dica nos textos da pessoa.</b> Em <b class="ui">Missão</b>, <b class="ui">Definição de pronto</b> e <b class="ui">Regras</b>: dado específico de um projeto não entra; vai em <b class="ui">Conhecimento</b> (aba <b class="ui">Projeto</b>), que é só deste projeto.</li>
+      <li><b>Aviso ao salvar.</b> Se Cargo, Missão, Definição de pronto ou Regras citarem o <b>nome</b> ou a <b>pasta</b> de algum projeto da pessoa, o rodapé avisa que o texto vai para todos os projetos. Não bloqueia (<b class="ui">Salvar ficha</b> continua valendo) e não altera o texto. Nomes com menos de 3 letras não entram na checagem.</li>
+      <li>Ficha de quem está em um projeto só fica como sempre foi: sem alerta, sem marcas e sem aviso.</li>
+    </ul>
   </article>
 
   <article class="blk" id="pensador-executor">

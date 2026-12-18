@@ -145,6 +145,19 @@ Cuidados:
 - **Uma chave por projeto.** A chave é um arquivo seu, não do projeto: a mesma chave cadastrada em mais de um projeto dá o mesmo acesso nos dois (mesma conta, mesmas permissões), e trocar ou revogar essa chave afeta os dois.
 - Para só diagnosticar, deixe **Permitir comandos de escrita** desmarcado.
 
+### Pessoa em mais de um projeto
+
+Quando a mesma pessoa tem ficha em outros projetos (cópia da empresa ou **Ligar a outra ficha**), a ficha ganha:
+
+- **Alerta no topo**, fora das abas (aparece em **Ficha** e em **Projeto**, no computador e no celular): "Esta pessoa está em N projetos", com a lista deles (este em destaque) e o que vale em todos.
+- **Uma marca em cada campo**: **Pessoa · todos os projetos** ou **Só este projeto**. Passe o mouse na marca para ver a explicação.
+  - **Pessoa · todos os projetos**: Nome, Cargo, Retrato, Missão, Definição de pronto, Regras, Modelo, Esforço, Roteiro e Estilo de comunicação. Ao salvar, vão para as fichas dela em todos os projetos; o que estiver diferente nas outras é trocado (o rodapé lista o que será trocado).
+  - **Só este projeto**: Reporta a, Conhecimento, agents e skills, MCPs, Servidores, navegador, Autonomia, worktree, **Pode contratar**, **Pode liberar**, Motor e Motor secundário. Salvar aqui não muda as fichas dos outros.
+- **Dica nos textos da pessoa** (Missão, Definição de pronto e Regras): dado específico de um projeto não entra neles; vai em **Conhecimento** (aba **Projeto**), que é só deste projeto.
+- **Aviso ao salvar**: se Cargo, Missão, Definição de pronto ou Regras citarem o **nome** ou a **pasta** de algum projeto da pessoa, o rodapé avisa que aquele texto vai para todos os projetos. O aviso não bloqueia: **Salvar ficha** continua valendo, e o texto não é alterado. Nomes com menos de 3 letras não entram na checagem.
+
+Ficha de quem está em um projeto só fica como sempre foi: sem alerta, sem marcas e sem aviso.
+
 ## Memória
 
 - Cada funcionário tem uma memória própria, que atravessa as conversas: decisões e o porquê, convenções, pendências e onde parou. Ele lê no início de cada conversa e atualiza ao fechar um assunto. Ela é curta (cerca de 60 linhas).
