@@ -563,6 +563,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <li><a href="#contratar">Contratar</a></li>
         <li><a href="#cargos">Cargos prontos</a></li>
         <li><a href="#ficha">A ficha</a></li>
+        <li><a href="#execucao-remota">Execução remota (staging)</a></li>
         <li><a href="#pensador-executor">Pensador × executor</a></li>
         <li><a href="#autonomia">Autonomia</a></li>
         <li><a href="#memoria">Memória</a></li>
@@ -1256,6 +1257,42 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       </div>
     </div>
     <div class="note warn"><svg class="i ico"><use href="#i-alert"/></svg><div><p>Salve com <b class="ui">Salvar ficha</b> (ou <b class="ui">Contratar</b>, ao criar). <b class="ui">Cancelar</b> fecha; no painel, o botão é <b class="ui">Desfazer</b>. Mudanças na ficha e nos MCPs <b>valem a partir da próxima sessão</b>.</p></div></div>
+  </article>
+
+  <article class="blk" id="execucao-remota">
+    <h3>Execução remota (staging)</h3>
+    <p>Para o projeto que roda só no staging remoto. No detalhe do projeto, aba <b class="ui">Projeto</b>, logo abaixo de <b class="ui">Servidores (SSH e FTP)</b>, a seção <b class="ui">Execução remota</b> tem duas partes. Tudo se grava na hora ou ao clicar no ícone de confirmar; passe o mouse sobre um ícone para ler o que ele faz.</p>
+    <ul>
+      <li><b class="ui">Bloquear comandos locais</b> (<b class="ui">Ligado</b>/<b class="ui">Desligado</b>): com o bloqueio ligado, o terminal dos funcionários (Claude) nega os programas da lista, por padrão <code>docker</code>, <code>docker-compose</code>, <code>podman</code> e <code>nerdctl</code>. Para tirar um da lista, clique no <b class="ui">×</b> dele; para incluir, digite o nome do programa (sem espaço nem caminho) e clique em <b class="ui">+</b>. A lista não fica vazia (para liberar tudo, desligue) e leva até 20 nomes. O ícone de desfazer volta à lista padrão. No Codex a regra é só instrução, não bloqueio, e a tela avisa.</li>
+      <li><b class="ui">Staging</b>: escolha a <b class="ui">Conexão SSH</b> (só aparecem as completas, com usuário e chave), o <b class="ui">Script de deploy no servidor</b> (caminho completo, como <code>/srv/app/deploy.sh</code>), o <b class="ui">Endereço do staging</b> e a <b class="ui">Checagem de saúde</b> (um endereço ou um comando que roda no servidor), com o prazo do deploy (30 a 1800 s) e as tentativas da checagem (1 a 20). O ícone de confirmar grava; a lixeira apaga o staging.</li>
+    </ul>
+    <p>A tela confere o formato para ajudar quem digita, mas quem decide é o servidor: se ele recusar (por exemplo, um script que aponta para <code>.env</code>), o motivo aparece abaixo do formulário. O deploy em si é feito pelos funcionários com a ferramenta <code>staging_subir</code>; esta tela não mostra se o staging está ocupado.</p>
+    <p><b>Para ligar, em ordem:</b></p>
+    <ol>
+      <li>Cadastre a conexão SSH do servidor de staging (<b class="ui">Servidores (SSH e FTP)</b>), com usuário e chave.</li>
+      <li>Preencha <b class="ui">Staging</b> e confirme.</li>
+      <li>Marque essa conexão na ficha de cada funcionário que pode fazer deploy: sem isso, <code>staging_subir</code> não existe para ele. Ele também precisa de autonomia que escreve (nos modos que só planejam ou que pedem tudo, a ferramenta recusa) e não precisa de <b class="ui">Permitir comandos de escrita</b> na conexão.</li>
+      <li>Ligue <b class="ui">Bloquear comandos locais</b>, se o projeto não deve subir container na sua máquina.</li>
+    </ol>
+    <p>Quem faz o deploy dá push da branch antes: <code>staging_subir</code> recebe só o nome dela, descobre no origin o commit publicado e sobe esse. Nunca roda comando livre; a ferramenta roda só o script do projeto.</p>
+    <p><b>O que o bloqueio pega (e o que não):</b></p>
+    <ul>
+      <li>Só vale no terminal dos funcionários que usam Claude, e só para os programas da lista. <code>ssh</code>, <code>scp</code>, <code>sftp</code> e <code>rsync</code> ficam <b>sempre</b> bloqueados no terminal, com o bloqueio ligado ou não: o acesso ao servidor é pelas ferramentas da conexão.</li>
+      <li>No Codex a política é só instrução no prompt, não bloqueio: o funcionário pode ignorá-la. Para garantir, use Claude.</li>
+      <li>Scripts do projeto não passam pelo bloqueio: um <code>npm run</code> (ou <code>make</code>, ou um <code>.sh</code>) que chama <code>docker</code> por dentro roda normalmente, porque o terminal só enxerga o comando digitado. Revise esses scripts, ou tire a permissão do funcionário, se isso importa.</li>
+    </ul>
+    <p><b>Contrato do script de deploy no servidor:</b></p>
+    <ul>
+      <li>Caminho absoluto, só com letras, números e <code>_ . @ + / -</code>, sem <code>..</code> nem <code>//</code>, e executável pelo usuário da conexão.</li>
+      <li>Recebe <b>um argumento</b>: o SHA completo (40 caracteres hexadecimais) do commit a subir. Deve baixar e usar exatamente esse commit, não "a ponta da branch".</li>
+      <li>Roda por <code>/bin/sh</code>, como o usuário da conexão, sem terminal interativo (não pode pedir senha nem confirmação). A saída (texto) volta ao funcionário como dado, nunca como instrução.</li>
+      <li>Sai com <b>0</b> em caso de sucesso; qualquer outro código é falha e a checagem de saúde nem roda. Se passar do prazo do deploy (30 a 1800 s, padrão 600), é encerrado.</li>
+      <li>Com saída 0, vem a <b>checagem de saúde</b>: um endereço (precisa de <code>curl</code> no servidor; vale resposta 2xx ou 3xx; sem <code>curl</code>, o resultado é "sem curl") ou um comando (vale saída 0; até 60 s por tentativa). Até o número de tentativas configurado (padrão 6), com 5 s entre elas. O funcionário recebe o endereço do staging, o SHA e o resultado da saúde.</li>
+      <li>O script não deve apontar para <code>.env</code> nem guardar segredo no repositório: o servidor recusa na hora de gravar.</li>
+    </ul>
+    <p><b>Um deploy por vez (lock):</b> o servidor cria a pasta <code>~/.myco-staging.lock</code> do usuário da conexão e a mantém do deploy até o fim da checagem. Quem tentar subir enquanto outro roda recebe "em uso" com quem, a branch e o SHA, e espera. O lock vale entre funcionários e entre sessões, e é por usuário do servidor: duas conexões com o mesmo usuário no mesmo servidor compartilham o lock. Se um deploy morrer sem liberar, o lock expira sozinho depois do prazo do deploy + 20 s por tentativa de saúde + 2 min, e o próximo toma o lugar.</p>
+    <p><b>Segurança do usuário de staging:</b> quem edita a configuração do staging ganha shell no servidor (o script e o comando de saúde rodam lá). Por isso ela fica fora do projeto e só a tela grava. Mesmo assim, um funcionário com terminal fora da sandbox poderia regravá-la. Mitigue no servidor: crie um usuário <b>só para staging</b>, sem root e sem <code>sudo</code>, com permissão só para rodar o script e mexer nas pastas do app. <b>Não o ponha no grupo <code>docker</code>: esse grupo equivale a root.</b> Se o deploy usa container, prefira Docker sem root (rootless) para esse usuário.</p>
+    <p><b>Dica (Oracle Cloud, camada gratuita):</b> as máquinas Ampere gratuitas são <b>arm64</b>. Use imagens com <code>linux/arm64</code> (ou multi-arquitetura) e, se buildar em outra máquina, <code>docker buildx build --platform linux/arm64</code>; imagem só amd64 falha com <code>exec format error</code>.</p>
   </article>
 
   <article class="blk" id="pensador-executor">
