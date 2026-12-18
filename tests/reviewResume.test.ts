@@ -27,7 +27,11 @@ const people: Record<string, StaffProfile> = {
 async function board(dirName: string, opts: { runTests?: (cwd: string, command: string) => Promise<TestRun>; withTests?: boolean } = {}) {
   const dir = path.join(root, dirName);
   await fs.mkdir(dir, { recursive: true });
-  if (opts.withTests) await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'vitest' } }));
+  if (opts.withTests) {
+    // Com vitest nas dependências e um arquivo de código editado (`changedFiles`, ver o teste), a prova da entrega monta o comando e chama o `runTests`; sem eles ela é "indisponível" na hora, e o teste não esperaria nada.
+    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'vitest' }, devDependencies: { vitest: '^5.1.0' } }));
+    await fs.writeFile(path.join(dir, 'src.ts'), 'export const x = 1;\n');
+  }
   const file = path.join(dir, '.myco', 'tasks.json');
   const h = { sent: [] as Array<{ staffId: string; text: string; session: string }>, failSend: null as null | (() => Error), n: 0 };
   const svc = new TaskService({
@@ -254,14 +258,18 @@ describe('revisão automática perdida em reinício', () => {
   it('entrega com os testes ainda rodando não é entrega perdida: o tick espera e o pedido sai uma vez', async () => {
     let release!: (run: TestRun) => void;
     const running = new Promise<TestRun>((resolve) => (release = resolve));
-    const b = await board('r-testes', { withTests: true, runTests: () => running });
+    let started = 0; // os testes da entrega mesmo (a prova chamou o `runTests`), não uma prova "indisponível" que já liberou o pedido
+    const b = await board('r-testes', { withTests: true, runTests: () => (started++, running) });
     const t = (await b.svc.create('p', { title: 'Tela', staffId: 'ana-1' }, 'gio-1', 'gio-s'))!; // pedida pela Giovana: ela é a revisora
     await b.svc.start('p', t.id);
+    await b.edit((x) => (x.changedFiles = ['src.ts']));
     const delivered = b.svc.onTurnDone((await b.get(t.id)).sessionId!);
     // Já em revisão, dentro dos testes. Espera a condição (até 10 s), não um tempo fixo: com a suíte cheia 100 ms não bastavam e o card ainda estava em "doing".
     for (let i = 0; i < 1000 && (await b.get(t.id)).status !== 'review'; i++) await new Promise((r) => setTimeout(r, 10));
     expect(await b.get(t.id)).toMatchObject({ status: 'review' });
     expect((await b.get(t.id)).review).toBeUndefined();
+    for (let i = 0; i < 1000 && !started; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(started).toBeGreaterThan(0);
 
     await b.svc.tick(new Date());
     // O texto no erro: se alguém for avisado com os testes rodando, a falha diz o que saiu e por onde.
