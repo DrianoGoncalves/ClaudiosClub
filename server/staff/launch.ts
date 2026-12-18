@@ -10,7 +10,7 @@ import { heavyLockDir } from '../heavyQueue';
 import { lazyNavegadorCommand } from '../navegadorMcp';
 import { ROOT } from '../root';
 import { memoryMeasure, memoryOver } from '../../scripts/hooks/memory-cap.mjs';
-import { consultDenyRules, consultSystemPrompt, isClaudeRoot, renderFicha, systemPrompt, type CleanBrowserInfo, type CodexChromeInfo, type FichaContext, type GitInfo, type MemoriaInfo, type PersonalSection, type SshInfo, type TarefaInfo, type TeamMember } from './ficha';
+import { consultDenyRules, consultSystemPrompt, isClaudeRoot, renderFicha, systemPrompt, type CleanBrowserInfo, type CodexChromeInfo, type FichaContext, type GitInfo, type MemoriaInfo, type PersonalAccess, type PersonalSection, type SshInfo, type TarefaInfo, type TeamMember } from './ficha';
 import { FTP_MCP_NAME, GIT_MCP_NAME, GIT_READ_TOOLS, GPT_MCP_NAME, MEMORIA_MCP_NAME, TAREFA_MCP_NAME } from '../../shared/model';
 import { GIT_MCP_BUNDLE, gitBundleExists, gitGrant, gitMcpServer, writeGitPolicy } from './gitMcp';
 import { DEFAULT_SECRETS_DIR } from '../secretVault';
@@ -30,10 +30,12 @@ import { PLAYBOOK_AGENTS } from '../../shared/agentPresets';
 import { buildSkillPlugin } from '../skillLibrary';
 import { listSkillDirs, skillPlanOf, type SkillSource } from '../skillAccess';
 import { hasGuide } from '../projectGuide';
+import { guideRoleOf, guidesFor, projectGuides } from '../docGuides';
+import { LOCAL_EXEC_FILE, localExecOf } from '../localExecPolicy';
 import { readConsultGuide } from './consultGuide';
 import { ensureMemory, fichaFile, historyDir, memoryFile, profileFile, staffDir, writeAtomic } from './store';
 import { readPersonMemory } from './personalMemory';
-import type { PersonalAccess } from './ficha';
+import type { Worktree } from './worktree';
 
 /**
  * A memória pessoal para o prompt: o texto da pessoa (sem personId, ainda não tem: vazia) e se a conversa pode gravar. Só a conversa
@@ -50,7 +52,6 @@ function personalAccessOf(readOnly: boolean, mcp: boolean, mycoUrl: string | und
   if (mcp) return 'mcp';
   return mycoUrl ? 'api' : 'read';
 }
-import type { Worktree } from './worktree';
 
 export interface LaunchContext {
   company: string;
@@ -154,6 +155,8 @@ export interface PreparedRun {
   agentsFile: string | null;
   keyFiles: string[];
   ftpServers: string[];
+  /** Comandos de execução local proibidos (política ligada), para o --disallowedTools (ver ClaudeArgsOptions.localExec). */
+  localExec?: string[];
   pluginDir: string | null;
   /** "Permitir acesso à internet" (ver ClaudeArgsOptions.internetAccess): o que o buildClaudeArgs nega. */
   internetAccess?: boolean;
@@ -249,6 +252,7 @@ export async function prepareRun(profile: StaffProfile, ctx: LaunchContext, sess
     mcpWriteFile: hasPolicy ? mcpWriteFilePath : null,
     skillOverrides: skillOverridesOf(fichaCtx.skillPlan?.off ?? []),
     projectPath: ctx.projectPath,
+    localExec: fichaCtx.localExec ? { file: LOCAL_EXEC_FILE, projectId: profile.projectId } : undefined,
   });
   await writeAtomic(settingsFile, JSON.stringify(settings, null, 2));
   const agents = await ensurePlaybookAgents(profile, {
@@ -279,6 +283,8 @@ export async function prepareRun(profile: StaffProfile, ctx: LaunchContext, sess
     agentsFile,
     keyFiles: ctx.serverKeys ?? [],
     ftpServers,
+    // Execução local proibida no projeto (política ligada): os comandos viram Bash/PowerShell negados no --disallowedTools (ver secretDenyRules).
+    localExec: fichaCtx.localExec?.commands,
     pluginDir: plugin?.dir ?? null,
     internetAccess: ctx.internetAccess,
     // Só o projeto ROOT sem worktree: a worktree (away) tem o próprio docs/uso, que não é o do ROOT, e continua negada.
@@ -776,7 +782,7 @@ const STYLE_HOOK = path.join(HOOKS_DIR, 'style-reminder.mjs');
  * Os hooks de guarda que a conversa leva na própria pasta (cópia, ver prepareRun): o agente não edita o que os aplica. São as entradas:
  * os arquivos que cada um importa entram junto na cópia (copyGuardHooks), então a lista não precisa listar o fechamento inteiro.
  */
-export const GUARD_HOOK_FILES = ['club-guard.mjs', 'mcp-write-guard.mjs', 'remote-guard.mjs', 'memory-guard.mjs', 'heavy-guard.mjs', 'git-guard.mjs'] as const;
+export const GUARD_HOOK_FILES = ['club-guard.mjs', 'mcp-write-guard.mjs', 'remote-guard.mjs', 'local-exec-guard.mjs', 'memory-guard.mjs', 'heavy-guard.mjs', 'git-guard.mjs'] as const;
 /** O hook da fila de validação pesada e a lib dele (o heavy-guard importa o heavy-lock da mesma pasta). Vão para a pasta do Claude e a do Codex. */
 const HEAVY_HOOK_FILES = ['heavy-guard.mjs', 'heavy-lock.mjs'] as const;
 /** O hook do git destrutivo e a regra dele (o git-guard importa o git-guard-lib da mesma pasta). Também vão para os dois motores. */
@@ -787,6 +793,8 @@ export const BROWSER_TOOLS_MATCHER = 'mcp__claude-in-chrome__.*|mcp__.*__browser
 export const MCP_TOOLS_MATCHER = 'mcp__.*';
 /** Terminal (Bash e PowerShell): o hook de acesso remoto barra ssh, scp e afins, com ou sem servidor na ficha. */
 export const REMOTE_GUARD_MATCHER = 'Bash|PowerShell';
+/** Terminal para a execução local proibida no projeto (política ligada; ver scripts/hooks/local-exec-guard.mjs). */
+export const LOCAL_EXEC_MATCHER = 'Bash|PowerShell';
 /** Escrita de arquivo: o hook do teto da memória (scripts/hooks/memory-guard.mjs) confere o que vai para `.myco/staff/<id>.memory*`. */
 export const MEMORY_GUARD_MATCHER = 'Write|Edit|MultiEdit';
 /** Terminal também para a fila de validação pesada (suíte completa, tsc do projeto): uma por vez na máquina (scripts/hooks/heavy-guard.mjs). */
@@ -811,7 +819,16 @@ const HEAVY_GUARD_TIMEOUT_S = 15 * 60;
 export function staffSettings(
   p?: Pick<StaffProfile, 'personality' | 'engine'>,
   styleFile?: string,
-  o: { clubGuard?: boolean; hooksDir?: string; mcpWriteFile?: string | null; skillOverrides?: Record<string, 'off'>; heavyLockDir?: string; projectPath?: string } = {},
+  o: {
+    clubGuard?: boolean;
+    hooksDir?: string;
+    mcpWriteFile?: string | null;
+    skillOverrides?: Record<string, 'off'>;
+    heavyLockDir?: string;
+    projectPath?: string;
+    /** Execução local proibida (política ligada): o arquivo da política e o id do projeto, lidos a cada chamada (ver local-exec-guard.mjs). Ausente = sem o hook. */
+    localExec?: { file: string; projectId: string };
+  } = {},
 ) {
   const guards = o.hooksDir ?? HOOKS_DIR;
   const lockDir = o.heavyLockDir ?? heavyLockDir();
@@ -831,6 +848,8 @@ export function staffSettings(
     ...(stage === 'pre' && o.mcpWriteFile ? [{ matcher: MCP_TOOLS_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'mcp-write-guard.mjs'), o.mcpWriteFile], timeout: 10, onFailure: 'block' }] }] : []),
     // Acesso remoto no terminal: sempre, com ou sem servidor na ficha (ver scripts/hooks/remote-guard.mjs).
     ...(stage === 'pre' ? [{ matcher: REMOTE_GUARD_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'remote-guard.mjs')], timeout: 10, onFailure: 'block' }] }] : []),
+    // Execução local proibida no projeto: só com a política ligada na hora de abrir a conversa; desligar depois vale no próprio hook (lê o arquivo a cada chamada).
+    ...(stage === 'pre' && o.localExec ? [{ matcher: LOCAL_EXEC_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'local-exec-guard.mjs'), o.localExec.file, o.localExec.projectId], timeout: 10, onFailure: 'block' }] }] : []),
     // Git que descarta mudança não commitada no checkout principal: sempre, com `onFailure: 'block'` (hook que falha não deixa o reset passar; ver o topo do script).
     ...(stage === 'pre' && o.projectPath ? [{ matcher: GIT_GUARD_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'git-guard.mjs'), o.projectPath], timeout: 10, onFailure: 'block' }] }] : []),
     // Teto da memória no Write/Edit (fora do plan, onde o MCP myco-memoria tem o dele): sempre, sem `onFailure`, porque um erro do hook não deve travar a edição (ver o topo do script).
@@ -912,6 +931,8 @@ export async function writeFicha(
     skillPlan: await skillPlanOf(profile.skills, { globalSkills: ctx.globalSkills ?? [], projectSkills: ctx.projectSkills ?? [] }),
     // Lido a cada sessão (writeFicha roda em prepareRun): criar ou apagar o SPEC.md vale na próxima conversa.
     guide: await hasGuide(ctx.projectPath),
+    // Lido a cada sessão, como o SPEC: a config dos guias (ligado e caminho) e o cargo da ficha (ver server/docGuides.ts).
+    guides: await guidesFor(await projectGuides.settings(profile.projectId), ctx.projectPath, guideRoleOf(profile)),
     codex: ctx.codex,
     internetAccess: ctx.internetAccess,
     clubGuard: ctx.clubGuard,
@@ -929,6 +950,8 @@ export async function writeFicha(
     manualEditable: !absolute && isClaudeRoot(ctx.projectPath),
     // Numa worktree do projeto do Claudio’s Club, a documentação se edita na cópia (o ROOT segue negado: ver secretDenyRules).
     manualInCopy: absolute && isClaudeRoot(ctx.projectPath),
+    // Lida a cada sessão (como os guias): a política ligada vai ao prompt (systemPrompt) e ao --disallowedTools; o .md da ficha não leva.
+    localExec: await localExecOf(profile.projectId),
   };
   await writeAtomic(fichaFile(ctx.projectPath, profile.id), renderFicha(profile, fichaCtx));
   await ensureMemory(ctx.projectPath, profile);

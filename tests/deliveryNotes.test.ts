@@ -68,6 +68,16 @@ describe('entrega no formato: looksLikeDelivery', () => {
     expect(looksLikeDelivery('Aviso visto, sigo na fila.')).toBe(false);
     expect(looksLikeDelivery('Confiro o critério de pronto amanhã.')).toBe(false);
   });
+
+  it('texto com milhares de linhas em branco ou de marcadores responde em poucos ms (sem backtracking)', () => {
+    const texts = ['\n'.repeat(2000), ' \n'.repeat(2000), '\r\n'.repeat(2000), `${'\n'.repeat(2000)}x`, '* _ # '.repeat(2000), `${'#'.repeat(5000)}1.${'*'.repeat(5000)}`];
+    for (const t of texts) {
+      const start = performance.now();
+      expect(looksLikeDelivery(t)).toBe(false);
+      expect(performance.now() - start, JSON.stringify(t.slice(0, 12))).toBeLessThan(100);
+    }
+    expect(looksLikeDelivery(`${'\n'.repeat(2000)}**1. Critério de pronto**`)).toBe(true);
+  });
 });
 
 describe('resumo da entrega: o corte', () => {
