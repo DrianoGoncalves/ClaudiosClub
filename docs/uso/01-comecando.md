@@ -94,6 +94,29 @@ Para trazer um projeto que você já usou com o Claude Code: **+ projeto** → *
 
 Depois do projeto, contrate o primeiro funcionário (ver `02-funcionarios.md`).
 
+## Guias do projeto
+
+No detalhe do projeto, o bloco **Guias do projeto** diz à equipe onde estão os documentos do projeto. São 4 guias, cada um opcional e independente dos outros:
+
+| Guia | Caminho padrão | A equipe consulta |
+|---|---|---|
+| **SPEC** | `SPEC.md` (raiz) | Antes de começar algo novo e em caso de dúvida sobre o que o projeto precisa. |
+| **ADR** | `docs/adr` (pasta) | Ao decidir algo de arquitetura, para não contradizer uma decisão já tomada. Decisão nova de arquitetura vira um ADR novo nessa pasta. |
+| **Arquitetura** | `docs/arquitetura.md` | Para achar onde mexer, antes de varrer o código. |
+| **Design system** | `docs/design-system.md` | Ao montar telas, para usar os componentes e os tokens dele. **Só** os cargos Front-end, Design system e Web designer recebem este guia. |
+
+Cada guia mostra o estado (**Encontrado** ou **Não encontrado**) e o caminho.
+
+- **SPEC**: sem arquivo, o bloco oferece **Criar guia** (a partir de um modelo) e **Gerar rascunho a partir do código**. Com arquivo, oferece **Abrir**, **Testar o guia** e **Verificar com o código**. Ele não tem interruptor nem caminho editável: é sempre o `SPEC.md` da raiz.
+- **ADR, Arquitetura e Design system**: cada um tem um interruptor **Ligado/Desligado** e um campo de caminho.
+  - **Deixar de fora**: clique em **Ligado** para virar **Desligado**. A equipe deixa de ver aquele guia; o arquivo não é apagado.
+  - **Trocar o caminho**: edite o campo e clique no ✓ (**Salvar caminho**). O caminho é relativo à pasta do projeto (sem `..`, sem caminho absoluto); se o servidor recusar, o motivo aparece na linha do guia.
+  - **Voltar ao padrão**: o botão de desfazer (**Voltar ao caminho padrão**) aparece quando o caminho foi trocado.
+  - Guia **Não encontrado**: nada acontece de ruim, mas a equipe só recebe o guia quando o caminho existir. Os outros guias não são afetados.
+- A escolha vale por projeto e fica no computador do Club, fora da pasta do projeto: ela não vai para o git e a equipe não consegue alterá-la.
+
+Recomendação para não duplicar: com o guia **ADR** ligado, a seção **Decisões** do `SPEC.md` só aponta para a pasta dos ADRs (por exemplo: "Decisões: ver `docs/adr`"), em vez de repetir cada decisão nos dois lugares.
+
 ## Workspaces
 
 Workspace é um grupo de projetos (por cliente, área, pessoal etc.). Cada workspace vira uma aba no quadro, com cor e fundo próprios.

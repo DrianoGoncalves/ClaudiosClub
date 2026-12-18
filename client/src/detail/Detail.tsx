@@ -49,6 +49,7 @@ import { isLoss, RANKING_PERIODS, type RankingGroup, type RankingRow, rankingRow
 import { t, locale } from '../i18n';
 import { ServerLog } from '../office/ServerLog';
 import { ArchiveIcon, ArchiveRestoreIcon, CopyIcon, GhostIcon, MessageIcon, PencilIcon, PlusIcon, PowerIcon } from '../icons';
+import { forProject } from '../tasks/openTaskCard';
 import { PausedTag } from '../tasks/ProjectPauseBar';
 import { OpenTerminalButton } from './OpenTerminalButton';
 import { employeeBarPlan, PlanBar, projectBarPlan, useArchiveAction } from './PanelBars';
@@ -59,6 +60,7 @@ import { CopyToLibrary, SkillLibrary } from '../office/SkillLibrary';
 import { GithubInstall } from '../skills/GithubInstall';
 import { GithubBadges, GithubOrigin } from '../skills/GithubOrigin';
 import { SkillManage } from './SkillManage';
+import { ProjectMetricsTab } from './ProjectMetrics';
 import { skillRef } from './skillAccess';
 
 // A conversa (com o markdown e o remark) carrega ao abrir o painel do funcionário, não no pacote inicial.
@@ -134,6 +136,8 @@ export function EmployeePanel(props: {
   onInboxChanged?: () => void | Promise<void>;
   /** A equipe do projeto: quem pode receber o card criado pelo balão de follow-up. */
   team?: ReadonlyArray<Pick<StaffProfile, 'id' | 'name'>>;
+  /** O id do balão "Aberta pela tarefa" da conversa abre o card dela no quadro (projeto, tarefa). */
+  onOpenTask?: (projectId: string, taskId: string) => void;
   /**
    * Editando pelo RH: as mesmas abas do "Mais", mas no lugar da conversa, com o seletor de projeto (a mesma pessoa em
    * outros projetos) e o "Conversar", que abre o painel dela no chat do projeto escolhido.
@@ -733,6 +737,7 @@ export function EmployeePanel(props: {
         onDismissAlert={props.onDismissAlert}
         onInboxChanged={props.onInboxChanged}
         team={props.team}
+        onOpenTask={forProject(project.id, props.onOpenTask)}
       />
     </Suspense>
   );
@@ -1062,6 +1067,7 @@ export function ProjectPanel({
             {project.exists && <TeamFile projectId={project.id} projectName={project.name} staff={team.map((r) => r.staff)} onImported={() => onTeamImported?.()} />}
           </>
         )}
+        {tab === 'metrics' && <ProjectMetricsTab projectId={project.id} team={team} />}
         {tab === 'tools' && (
           <>
             <AgentList
@@ -1098,10 +1104,11 @@ export function ProjectPanel({
   );
 }
 
-type ProjectTab = 'project' | 'team' | 'tools' | 'look';
+type ProjectTab = 'project' | 'team' | 'metrics' | 'tools' | 'look';
 const PROJECT_TABS: Array<[ProjectTab, string]> = [
   ['project', t('detail.tabProject')],
   ['team', t('detail.tabTeam')],
+  ['metrics', t('detail.tabMetrics')],
   ['tools', t('detail.tabTools')],
   ['look', t('detail.tabLook')],
 ];

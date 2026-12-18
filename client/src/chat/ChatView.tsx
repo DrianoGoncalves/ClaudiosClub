@@ -30,9 +30,11 @@ import { draftKey, loadDraft, saveDraft } from './draftStore';
 import { createHeldDiscarder } from './heldDiscard';
 import { HeldDiscardButton } from './HeldDiscardButton';
 import { FollowUpNotice } from './FollowUpNotice';
+import { TaskOpenedNotice, taskOfSession } from './TaskOpenedNotice';
 import { errorLineShown, errorNoticesFor, errorSeenAsNotice, sandboxNoticesFor, secretNoticesFor } from './secretAlerts';
 import { SecretNotice } from './SecretNotice';
-import { actionableDenials, denialHintOf } from './denialHint';
+import { actionableDenials, denialHintOf, denialIgnoreTarget } from './denialHint';
+import { inboxText } from '../inbox/inboxText';
 import { MoreTabs } from './MoreTabs';
 import { MsgTime } from './MsgTime';
 import { QuestionCard } from './QuestionCard';
@@ -92,6 +94,8 @@ interface Props {
   onInboxChanged?: () => void | Promise<void>;
   /** A equipe do projeto: quem pode receber o card criado pelo balão de follow-up. */
   team?: readonly TeamMember[];
+  /** O id do balão "Aberta pela tarefa" abre o card dela no quadro; sem ele, o balão mostra o id como texto. */
+  onOpenTask?: (taskId: string) => void;
 }
 
 /**
@@ -105,12 +109,15 @@ export interface MoreTab {
 }
 
 /** Conversa com o funcionário dentro do Claudio’s Club, sem terminal. */
-export function ChatView({ projectId, sessionId, staffId, name, autonomy, disabled, onSessionStarted, level = 'advanced', fichaModel = null, fichaEffort = null, engine = 'claude', top, moreTabs = [], focus = null, onFocusDone, awaiting = false, projectRoot, onOpenFile, inbox, onDismissAlert, onInboxChanged, team = [] }: Props) {
+export function ChatView({ projectId, sessionId, staffId, name, autonomy, disabled, onSessionStarted, level = 'advanced', fichaModel = null, fichaEffort = null, engine = 'claude', top, moreTabs = [], focus = null, onFocusDone, awaiting = false, projectRoot, onOpenFile, inbox, onDismissAlert, onInboxChanged, team = [], onOpenTask }: Props) {
   const chat = useChat(projectId, sessionId, staffId, name);
   // Follow-ups que esperam a sua decisão nesta conversa (a conversa de trabalho da tarefa): viram balão, o "vale fazer" primeiro. O status da tarefa de origem (Finalizado) e o texto
   // inteiro vêm da tarefa; o aviso de "já decidido" e a frase do que se fez ficam aqui, porque o balão decidido some da lista.
   const followUps = useMemo(() => (onInboxChanged ? followUpNoticesFor(inbox, chat.sessionId ?? sessionId) : []), [inbox, onInboxChanged, chat.sessionId, sessionId]);
-  const fuTasks = useProjectTasks(followUps.map((i) => i.projectId), followUps.length > 0);
+  // As mesmas tarefas dão o balão "Aberta pela tarefa" no topo (a tarefa da conversa vem de `Task.sessions`); uma leitura só para os dois usos.
+  const openedSession = chat.sessionId ?? sessionId;
+  const fuTasks = useProjectTasks([projectId, ...followUps.map((i) => i.projectId)], followUps.length > 0 || !!openedSession);
+  const openedBy = useMemo(() => taskOfSession(fuTasks.byProject.get(projectId), openedSession), [fuTasks.byProject, projectId, openedSession]);
   const [fuGone, setFuGone] = useState<string | null>(null);
   const [fuDone, setFuDone] = useState<string | null>(null);
   // A frase do que a decisão fez é um recibo, não um aviso: some depois de uns segundos (o erro de "já decidido" fica até a próxima tentativa).
@@ -362,6 +369,9 @@ export function ChatView({ projectId, sessionId, staffId, name, autonomy, disabl
   // Aviso de ferramenta negada: o botão da dica. Só os avisos sem mensagem sua depois; o de "Sem travas" some se já está assim.
   const [hinting, setHinting] = useState(false);
   const denials = useMemo(() => actionableDenials(chat.items), [chat.items]);
+  // "Ignorar" da ação barrada: o mesmo × do item na caixa (`onDismissAlert`), no último aviso de negação ou, sem aviso na conversa, num balão com a frase da caixa.
+  const denialIgnore = useMemo(() => (onDismissAlert ? denialIgnoreTarget(chat.items, inbox, chat.sessionId ?? sessionId) : null), [chat.items, inbox, onDismissAlert, chat.sessionId, sessionId]);
+  const ignoreDenial = denialIgnore && onDismissAlert ? () => onDismissAlert(denialIgnore.item) : undefined;
   const bypassed = (chat.state?.permissionMode ?? (autonomy === 'bypassPermissions' ? 'bypassPermissions' : null)) === 'bypassPermissions';
   const hintRun = async (job: () => Promise<unknown> | void) => {
     setHinting(true);
@@ -496,6 +506,7 @@ export function ChatView({ projectId, sessionId, staffId, name, autonomy, disabl
           {!chat.loading && visible.length === 0 && (
             <p className="muted small chat-empty">{sessionId ? t('chat.noMessages') : t('chat.startChat', { name })}</p>
           )}
+          {openedBy && <TaskOpenedNotice task={openedBy} onOpen={onOpenTask} />}
           {view.hidden > 0 && (
             <div className="chat-notice">
               <button type="button" className="link small" onClick={showEarlier}>
@@ -512,6 +523,7 @@ export function ChatView({ projectId, sessionId, staffId, name, autonomy, disabl
               executeAs={executeAs}
               onChangesRequested={() => input.current?.focus()}
               denialAction={denialAction(item)}
+              onIgnoreDenial={denialIgnore?.noticeId === item.id ? ignoreDenial : undefined}
               onRewind={staffId && chat.sessionId && !blocked ? (uuid) => void rewind(uuid) : undefined}
               onDiscardHeld={(held) => void discardHeld(held)}
               discarding={discarding === item.id}
@@ -539,6 +551,9 @@ export function ChatView({ projectId, sessionId, staffId, name, autonomy, disabl
           {onDismissAlert && secrets.map((item) => <SecretNotice key={item.id} item={item} onIgnore={onDismissAlert} onOpenFile={onOpenFile} />)}
           {errors.map((item) => <SecretNotice key={item.id} item={item} onIgnore={onDismissAlert} onRetry={blocked ? undefined : retryAfterLogin} />)}
           {sandboxNotices.map((item) => <SecretNotice key={item.id} item={item} onIgnore={onDismissAlert} />)}
+          {denialIgnore && denialIgnore.noticeId === null && (
+            <DenialNotice item={{ kind: 'notice', id: denialIgnore.item.id, text: inboxText(denialIgnore.item), tone: 'warn', at: denialIgnore.item.at }} action={null} onIgnore={ignoreDenial} />
+          )}
           {followUps.map((item) => (
             <FollowUpNotice
               key={item.id}
@@ -885,13 +900,14 @@ function AssistantMessage({ id, text, at, fallback }: { id: string; text: string
 
 type Answer = (id: string, allow: boolean, opts?: PermissionOpts) => Promise<void>;
 
-function Item({
+export function Item({
   item,
   fallback,
   onAnswer,
   executeAs,
   onChangesRequested,
   denialAction,
+  onIgnoreDenial,
   onRewind,
   onDiscardHeld,
   discarding,
@@ -906,6 +922,8 @@ function Item({
   onChangesRequested: () => void;
   /** Botão do aviso de ferramenta negada (conforme a dica do servidor); sem ele, só o texto. */
   denialAction: DenialAction | null;
+  /** "Ignorar" do aviso de ferramenta negada: dispensa o item da caixa (só no último aviso da conversa). */
+  onIgnoreDenial?: () => Promise<void>;
   /** "Voltar até aqui" nas suas mensagens (as que têm o id do transcript). */
   onRewind?: (uuid: string) => void;
   /** "Excluir" na mensagem guardada pelo Clube (só nas que o servidor diz que dá para excluir). */
@@ -957,7 +975,7 @@ function Item({
           {item.queued && <span className="msg-queued">{QUEUED_TEXT[item.queued]}</span>}
           {item.held && <span className="msg-queued">{t('chat.heldByMyco', { why: item.held })}</span>}
           <HeldDiscardButton item={item} busy={!!discarding} onDiscard={onDiscardHeld} />
-          <MsgTime at={item.at} />
+          <MsgTime at={item.at} sender={kind === 'msg-staff' ? item.fromStaffName : undefined} />
         </div>
       );
     }
@@ -984,7 +1002,7 @@ function Item({
       );
     case 'notice':
       if (item.wake) return <WakeNotice item={item} cancelled={!!autoCancelled} onCancel={onCancelWake} />;
-      if (item.denial) return <DenialNotice item={item} action={denialAction} />;
+      if (item.denial) return <DenialNotice item={item} action={denialAction} onIgnore={onIgnoreDenial} />;
       if (parseRetryNotice(item)) return <RetryNoticeBox item={item} />;
       return (
         <div className={`chat-notice chat-notice-${item.tone}`} data-item-id={item.id}>
