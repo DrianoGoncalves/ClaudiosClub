@@ -189,6 +189,8 @@ export interface ChatProcessOptions {
   onPermissionTimeout?: (turn: string, denied: DeniedInfo) => Promise<boolean>;
   /** `MYCO_TOKEN` da conversa (ver server/callers.ts): vai no ambiente, ao lado do `MYCO_SESSION_ID`, para as chamadas à API do Claudio’s Club. */
   mycoToken?: string;
+  /** Conversa de card com provas automáticas (ver `cardProofs` no manager): o hook da fila (heavy-guard.mjs) nega na hora com a vaga ocupada. */
+  cardProofs?: boolean;
   /**
    * Conversa de consulta de outro projeto (server/consult/): TODO pedido de permissão (`can_use_tool`) é negado na hora, com esta mensagem, sem virar cartão de aprovação nem aviso para o dono
    * (um clique distraído liberaria a leitura fora do projeto). Também não aceita troca do modo de permissão. Ausente = conversa comum.
@@ -381,6 +383,7 @@ export class ChatProcess {
       CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1',
       MYCO_SESSION_ID: this.opts.sessionId,
       ...(this.opts.mycoToken && { MYCO_TOKEN: this.opts.mycoToken }),
+      ...(this.opts.cardProofs && { MYCO_CARD_PROOFS: '1' }),
     };
     const args = [...STREAM_FLAGS, ...this.opts.args];
     const wrapped = scoped ? conversationCommand('claude', args, this.opts.sessionId) : null;

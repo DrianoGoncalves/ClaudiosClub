@@ -291,6 +291,25 @@ describe('hook do terminal (heavy-guard.mjs)', () => {
     expect((await currentHolder(dir))?.key).toBe('toolu_x'); // a trava de quem estava na frente não foi mexida e a dele não foi pega
   }, 30_000);
 
+  it('card com provas automáticas (MYCO_CARD_PROOFS=1) e vaga ocupada: NEGA na hora, sem esperar a vez, dizendo que a entrega segue', async () => {
+    const dir = lockDir();
+    await hold(dir, { key: 'toolu_x', label: 'npx vitest run', owner: 'conv-x' });
+    // Sem `MYCO_HEAVY_WAIT_MAX_MS`: se esperasse, o teste estouraria o prazo (13 min). A negativa tem de sair logo.
+    const out = await runGuard(dir, 'pre', call('conv-card', 'toolu_c', 'npm test -- tests/novo.test.ts'), { MYCO_CARD_PROOFS: '1' }).done;
+    expect(out.ms).toBeLessThan(5000);
+    const body = JSON.parse(out.stdout);
+    expect(body.hookSpecificOutput).toMatchObject({ hookEventName: 'PreToolUse', permissionDecision: 'deny' });
+    expect(body.hookSpecificOutput.permissionDecisionReason).toMatch(/ocupada \(npx vitest run\)\. O comando NÃO rodou.*entrega pode seguir.*testes diretos do tema.*teste novo que você criou.*Siga para a entrega/);
+    expect((await currentHolder(dir))?.key).toBe('toolu_x'); // a trava de quem está na frente não foi mexida
+  }, 30_000);
+
+  it('card com provas e vaga livre: o comando passa e pega a vez (a exceção só nega com a vaga ocupada)', async () => {
+    const dir = lockDir();
+    const out = await runGuard(dir, 'pre', call('conv-card', 'toolu_c', 'npm test -- tests/novo.test.ts'), { MYCO_CARD_PROOFS: '1' }).done;
+    expect(out.stdout).toBe(''); // livre: nada a dizer, o comando segue
+    expect((await currentHolder(dir))?.key).toBe('toolu_c');
+  });
+
   it('a chamada negada ou interrompida (sem hook de saída) não prende a conversa: a próxima do mesmo dono reaproveita a trava', async () => {
     const dir = lockDir();
     await runGuard(dir, 'pre', call('conv-a', 'toolu_1', 'npm test')).done;

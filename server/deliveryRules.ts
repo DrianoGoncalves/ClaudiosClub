@@ -19,8 +19,15 @@ export const DELIVERY_FORMAT = [
   '4. O que ficou de fora e por quê.',
 ].join('\n');
 
+/**
+ * Em card com provas automáticas, o executor roda dentro do turno só os testes que criou ou alterou; tsc e testes relacionados são do Claudio’s Club (Revisão).
+ * Vaga da fila ocupada não segura a entrega: a negativa do hook (heavy-guard.mjs, MYCO_CARD_PROOFS) cai nos testes diretos do tema, e o teste novo dele entra nessa lista.
+ */
+export const PROOFS_RUN_LINE =
+  'Em card com provas automáticas (tarefa do quadro que vai para Revisão com o tsc e os testes relacionados do Claudio’s Club), dentro do turno você roda só os testes que criou ou alterou (inclusive a checagem de mutação); o tsc e os testes relacionados ficam para as provas do Claudio’s Club. Se a fila de validação negar o seu teste (vaga ocupada), não espere nem repita: entregue, porque as provas do Club rodam os testes diretos do tema, e o teste novo que você criou entra nessa lista.';
+
 /** As linhas que fecham o texto da tarefa (início, retomada na fila e handoff de troca de motor), na ordem em que entram. */
-export const BRIEF_RULES: string[] = [SCOPE_LINE, PREMISE_LINE, DELIVERY_FORMAT];
+export const BRIEF_RULES: string[] = [SCOPE_LINE, PREMISE_LINE, PROOFS_RUN_LINE, DELIVERY_FORMAT];
 
 /** Ficha do gestor: as provas exigidas vão no critério de pronto, só elas. */
 export const REQUIRED_PROOFS_LINE =

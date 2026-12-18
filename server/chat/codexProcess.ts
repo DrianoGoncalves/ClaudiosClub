@@ -404,6 +404,7 @@ export class CodexProcess extends ChatProcess {
       ...withoutMycoToken(cleanEnv()),
       MYCO_SESSION_ID: o.sessionId,
       ...(o.mycoToken && { MYCO_TOKEN: o.mycoToken }),
+      ...(o.cardProofs && { MYCO_CARD_PROOFS: '1' }),
       ...(o.mycoUrl && { MYCO_URL: o.mycoUrl }),
     };
     let args: string[];

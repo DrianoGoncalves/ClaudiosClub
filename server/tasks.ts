@@ -24,7 +24,7 @@ import { isSessionMissingError } from './chat/sessionLost';
 import { BRIEF_RULES, REVIEW_RUBRIC } from './deliveryRules';
 import { checkDeliveryPrints, citedPrints, printBlock, touchesScreen } from './printCheck';
 import { failureBlock } from './testFailures';
-import { PROOF_INLINE_WAIT_MS, failureWeight, generateProofs, proofBaseSha, proofsBlock, unavailableProofs } from './deliveryProofs';
+import { PROOF_INLINE_WAIT_MS, failureWeight, generateProofs, proofBaseSha, proofsBlock, readProofConfig, unavailableProofs } from './deliveryProofs';
 import { reviewerApproves, reviewStageOf } from './reviewStage';
 import { maskSecretQuery } from './chat/secrets';
 import { capReason, presumedStop } from './chat/turnCap';
@@ -9282,6 +9282,18 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (!where || (where.role !== 'work' && where.role !== 'deploy') || where.auto) return null;
     const task = ((await this.list(where.projectId)) ?? []).find((t) => t.id === where.taskId);
     return task ? { taskId: task.id, title: task.title } : null;
+  }
+
+  /**
+   * A conversa executa um card com provas automáticas (`MYCO_CARD_PROOFS`, ver heavy-guard.mjs): de tarefa de trabalho (a automática do quadro conta), com as provas
+   * do projeto ligadas (`.myco/proofs.json` não desliga tsc e testes ao mesmo tempo). Configuração ilegível = não vale (a conversa espera a vez, como antes).
+   */
+  async cardProofs(sessionId: string): Promise<boolean> {
+    const where = await this.where(sessionId);
+    if (!where || where.role !== 'work') return false;
+    const dir = await this.deps.projectPath(where.projectId);
+    const proofs = dir ? await readProofConfig(dir) : null;
+    return !!proofs?.ok && !(proofs.config.typecheck === false && proofs.config.tests === false);
   }
 
   /** Conta no card, mesmo se a conversa reabrir entre as negações. O teto reinicia depois da parada. Null: não é conversa de trabalho de tarefa (o chat conta na sessão). */

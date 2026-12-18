@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Engine, StaffProfile } from '../shared/model';
-import { BRIEF_RULES, DELIVERY_FORMAT, PREMISE_LINE, PROPORTIONAL_CRITERIA_LINE, REQUIRED_PROOFS_LINE, REVIEW_RUBRIC, SCOPE_LINE } from '../server/deliveryRules';
+import { BRIEF_RULES, DELIVERY_FORMAT, PREMISE_LINE, PROOFS_RUN_LINE, PROPORTIONAL_CRITERIA_LINE, REQUIRED_PROOFS_LINE, REVIEW_RUBRIC, SCOPE_LINE } from '../server/deliveryRules';
 import { BUILTIN_ROLES } from '../shared/roles';
 import { renderFicha, type FichaContext } from '../server/staff/ficha';
 import { TaskService } from '../server/tasks';
@@ -55,7 +55,16 @@ describe('os textos fixos', () => {
     expect(PREMISE_LINE).toContain('Se a premissa do pedido não bate com o código');
     expect(PREMISE_LINE).toContain('o comportamento descrito já é outro no HEAD, o arquivo citado não existe');
     expect(PREMISE_LINE).toContain('mande a DÚVIDA antes de implementar');
-    expect(BRIEF_RULES).toEqual([SCOPE_LINE, PREMISE_LINE, DELIVERY_FORMAT]);
+    expect(BRIEF_RULES).toEqual([SCOPE_LINE, PREMISE_LINE, PROOFS_RUN_LINE, DELIVERY_FORMAT]);
+  });
+
+  it('o brief do executor (os dois motores recebem o mesmo texto): em card com provas, só os testes que criou ou alterou; tsc e relacionados são das provas do Club; negativa da fila não segura a entrega', () => {
+    expect(BRIEF_RULES).toContain(PROOFS_RUN_LINE);
+    expect(PROOFS_RUN_LINE).toContain('Em card com provas automáticas');
+    expect(PROOFS_RUN_LINE).toContain('dentro do turno você roda só os testes que criou ou alterou (inclusive a checagem de mutação)');
+    expect(PROOFS_RUN_LINE).toContain('o tsc e os testes relacionados ficam para as provas do Claudio’s Club');
+    expect(PROOFS_RUN_LINE).toContain('Se a fila de validação negar o seu teste (vaga ocupada), não espere nem repita: entregue');
+    expect(PROOFS_RUN_LINE).toContain('o teste novo que você criou entra nessa lista');
   });
 
   it('a rubrica: o que reprova, o que não reprova e a dúvida sobre a premissa', () => {

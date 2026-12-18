@@ -197,6 +197,8 @@ export interface ChatManagerOptions {
    * ou de dúvida (não gera alerta). Sem ele, nenhuma conversa gera.
    */
   denialTask?: (sessionId: string) => Promise<{ taskId: string; title: string } | null>;
+  /** A conversa executa um card com provas automáticas (MYCO_CARD_PROOFS, ver heavy-guard.mjs): decidido a cada abertura. Sem ele, nenhuma conversa leva a variável. */
+  cardProofs?: (sessionId: string) => Promise<boolean>;
   /**
    * A conversa de tarefa (a mesma de `denialTask`) roda sem a fila de validação pesada porque a conta do Codex tem `hooks.json` (ver `noteGuardOff`): grava a nota na tarefa, uma vez por
    * conversa, e devolve a tarefa para o item da caixa; null = não é conversa de tarefa (fica só o aviso do chat). Sem ele, nenhuma conversa gera.
@@ -1898,6 +1900,7 @@ export class ChatManager {
       // Quem ela é para a API: o mesmo token em toda execução da conversa (o Codex abre uma por mensagem), regerado se o servidor reiniciou.
       // Consulta de outro projeto não recebe token: sem ele a conversa não alcança nenhuma rota (chat/send, tarefa, contratação, nova consulta). Um salto só.
       mycoToken: spawn.consult ? undefined : this.opts.tokens?.issue({ staffId, projectId, sessionId: spawn.sessionId, engine: codex ? 'codex' : 'claude', ...(reviewOnly && { reviewOnly: true }) }),
+      cardProofs: !spawn.consult && !!(await this.opts.cardProofs?.(spawn.sessionId)),
       ...(spawn.consult && { denyPermissions: 'Conversa de consulta de outro projeto: só leitura da pasta do projeto, e nenhum pedido de permissão é aprovado.' }),
       onExit: (pid, error) => {
         this.log(`${spawn.sessionId} saiu (pid ${pid})${error ? `: ${error.slice(0, 200)}` : ''}`);
