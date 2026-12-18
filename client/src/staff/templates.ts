@@ -28,10 +28,21 @@ export const PLAYBOOK_OPTIONS: { value: Playbook; label: string; help: string; a
     help: t('staff.playbookReviewHelp'),
     agents: PLAYBOOK_AGENTS['review-gate'],
   },
+  {
+    value: 'ponytail',
+    label: t('staff.playbookPonytailLabel'),
+    help: t('staff.playbookPonytailHelp'),
+    agents: PLAYBOOK_AGENTS.ponytail,
+  },
+  {
+    value: 'shift-left-testing',
+    label: t('staff.playbookShiftLeftLabel'),
+    help: t('staff.playbookShiftLeftHelp'),
+    agents: PLAYBOOK_AGENTS['shift-left-testing'],
+  },
 ];
 
 export const AUTONOMY_OPTIONS: { value: Autonomy; label: string; help: string }[] = [
-  { value: 'plan', label: t('staff.autonomyPlanLabel'), help: t('staff.autonomyPlanHelp') },
   { value: 'manual', label: t('staff.autonomyManualLabel'), help: t('staff.autonomyManualHelp') },
   { value: 'acceptEdits', label: t('staff.autonomyEditsLabel'), help: t('staff.autonomyEditsHelp') },
   {

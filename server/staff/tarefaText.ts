@@ -26,6 +26,25 @@ export function limitWith(use: boolean, taskId: string, decisao: 'aceitar' | 're
 }
 
 /**
+ * A mesma frase para o encaminhamento do revisor sem resposta (`tarefa_encaminhar_revisor`: `tarefa`, `acao` e, em "outro", `revisor`; em "escalar", `motivo` opcional): `devolver` ao mesmo revisor,
+ * pedir a `outro` ou `escalar` ao usuário. `extra` é o texto que o argumento extra pede (vazio em "devolver"). Sem a ferramenta, só o curl.
+ */
+export function forwardWith(use: boolean, taskId: string, acao: 'devolver' | 'outro' | 'escalar', extra: string, curl: string): string {
+  if (!use) return `com \`${curl}\``;
+  const more = acao === 'outro' ? `, \`revisor\`: ${extra}` : acao === 'escalar' ? `, \`motivo\`: ${extra}` : '';
+  return `com a ferramenta \`${tarefaToolName('tarefa_encaminhar_revisor')}\` (\`tarefa\`: \`${taskId}\`, \`acao\`: \`${acao}\`${more}); se ela faltar ou falhar, use o curl \`${curl}\``;
+}
+
+/**
+ * A mesma frase para a decisão do impasse de revisão (`tarefa_decidir_impasse`: `tarefa`, `decisao` e `texto`): `decisao` é aceitar (o responsável tem razão) ou devolver (o revisor tem razão), e `texto`, o motivo.
+ * Sem a ferramenta, só o curl.
+ */
+export function impasseWith(use: boolean, taskId: string, decisao: 'aceitar' | 'devolver', texto: string, curl: string): string {
+  if (!use) return `com \`${curl}\``;
+  return `com a ferramenta \`${tarefaToolName('tarefa_decidir_impasse')}\` (\`tarefa\`: \`${taskId}\`, \`decisao\`: \`${decisao}\`, \`texto\`: ${texto}); se ela faltar ou falhar, use o curl \`${curl}\``;
+}
+
+/**
  * "com a ferramenta `mcp__myco-tarefa__…` (tarefa, motivo)" seguido do curl como alternativa (`curlNote`: a frase que acompanha o curl, ex.: o token e as aspas), ou
  * só "com `curl`" quando a ferramenta não vale (Codex, acesso desligado, conversa sem o MCP). `use`: o MCP chega a quem vai ler (ver `tarefaMcpOn`).
  */

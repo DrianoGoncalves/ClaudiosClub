@@ -1,8 +1,8 @@
 import { promises as fs } from 'node:fs';
 import type http from 'node:http';
 import path from 'node:path';
-import { mycoHomeOf } from './mycoHome';
 import { readLastExit, type ExitReport } from './exitReason';
+import { mycoHomeOf } from './mycoHome';
 import { ROOT } from './root';
 
 // A página de início (scripts/start.html) também é a tela de "parado": o service worker (client/public/sw.js)

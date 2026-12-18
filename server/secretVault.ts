@@ -4,8 +4,8 @@ import { existsSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { renameWithRetry } from './atomicWrite';
-import { mycoHomeOf } from './mycoHome';
 import { KeyringError, systemKeyring, type Keyring, type KeyringReason } from './secretKeyring';
+import { mycoHomeOf } from './mycoHome';
 
 // Cofre de segredos do Claudio’s Club (senhas de FTP), fora de qualquer projeto: ~/.myco/secrets/.
 // Windows: cada segredo é cifrado com o DPAPI do usuário (CurrentUser) pelo powershell.exe, e o valor

@@ -85,7 +85,7 @@ describe('papel dos agents prontos (pensador × executor)', () => {
     });
 
     it('roteiro menor lista só os agents dele', () => {
-      expect(rosterRows('review-gate', known([]), false).map((r) => r.name)).toEqual(['executor', 'revisor']);
+      expect(rosterRows('review-gate', known([]), false).map((r) => r.name)).toEqual(['executor', 'executor-rapido', 'revisor']);
     });
 
     it('no Codex o modelo do agent não vale: modelo da conversa, só o esforço vem do agent', () => {
