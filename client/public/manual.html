@@ -2659,9 +2659,23 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     </div></div>
     <p><b>Não apaga:</b> segredos (<code>.env</code> e parecidos), <code>.git</code>, <code>node_modules</code> e <code>.myco</code>, nem pasta que contenha algum deles.</p>
 
+    <h4>Variáveis do .env (cofre)</h4>
+    <p>Clicar num <code>.env</code> (ou <code>.env.local</code>, <code>.env.production</code> etc.) abre o <b>cofre</b>, no lugar do editor de texto. Ele lista as variáveis só pelo <b>nome</b>, com o estado <b>definida</b> ou <b>vazia</b>; os valores não vêm para a tela. O funcionário (agente) não vê nada disso: o cofre só abre pela tela do Claudio’s Club, num navegador pareado.</p>
+    <ul>
+      <li><b>Revelar</b>: o <b>olho</b> ao lado do nome mostra o valor daquela variável, num campo logo abaixo. Só um valor fica visível por vez. Ele se esconde quando você revela outra variável, clica fora do cofre ou tira o foco da janela, fecha o arquivo ou deixa passar <b>30 segundos</b>.</li>
+      <li><b>Aviso</b>: um valor revelado fica visível às extensões do navegador. O aviso fica sempre no alto do cofre; se isso importa, desative extensões em que você não confia antes de revelar.</li>
+      <li><b>Editar</b> (lápis): digite o novo valor num campo de senha. O valor atual não aparece nele; o olho do campo mostra o que você digitou. <b class="ui">Salvar</b> troca só aquela variável: comentários, ordem e as outras linhas do arquivo ficam como estavam. Valor vazio deixa a variável <b>vazia</b>.</li>
+      <li><b>Criar</b> (<b class="ui">+ Variável</b>): nome (letras, números, <code>_</code> e ponto, começando por letra ou <code>_</code>) e valor. Nome que já existe é recusado: use o lápis dela.</li>
+      <li><b>Apagar</b> (lixeira): a pergunta “Apagar {nome} do arquivo?” aparece na própria linha, com <b class="ui">Cancelar</b> e <b class="ui">Apagar</b>.</li>
+      <li><b>×2</b> ao lado do nome: a variável aparece mais de uma vez no arquivo; vale a última.</li>
+      <li><b>Conflito</b>: se o arquivo mudou no disco desde que a lista foi lida, nada é gravado; a lista é recarregada, com o aviso “O arquivo mudou no disco; a lista foi recarregada”, e você tenta de novo.</li>
+      <li><b class="ui">Abrir no editor do computador</b> continua no alto: abre o arquivo inteiro fora do Club, como antes.</li>
+      <li><code>.env.example</code> e outros modelos sem segredo abrem no editor de texto comum. Chaves e certificados (<code>.pem</code>, <code>.key</code>, <code>.p12</code>…), mesmo com nome começando por <code>.env</code>, seguem só com o <b>clique aqui</b> abaixo.</li>
+    </ul>
+
     <h4>Limites e casos especiais</h4>
     <div class="cards c3">
-      <div class="card"><h4><svg class="i ico"><use href="#i-lock"/></svg> Segredo</h4><p>Aparece com cadeado, e o Club nunca mostra o conteúdo: “Arquivo de segredo: o Club não mostra o conteúdo. Para abrir no editor de texto do seu computador, clique aqui.” O clique abre o arquivo fora do Club, no editor de texto do computador onde o Claudio’s Club roda (o mesmo que o botão <b>Corrigir</b> do aviso de segredo faz com <code>.env</code> e chaves). Se não abrir, a tela diz por quê (o Club não está neste computador, roda sem tela, sem editor configurado) e manda abrir no seu editor. <code>.git</code> e <code>node_modules</code> nunca abrem.</p></div>
+      <div class="card"><h4><svg class="i ico"><use href="#i-lock"/></svg> Segredo</h4><p>Chaves e certificados (o <code>.env</code> abre no cofre, acima) aparecem com cadeado, e o Club nunca mostra o conteúdo: “Arquivo de segredo: o Club não mostra o conteúdo. Para abrir no editor de texto do seu computador, clique aqui.” O clique abre o arquivo fora do Club, no editor de texto do computador onde o Claudio’s Club roda (o mesmo que o botão <b>Corrigir</b> do aviso de segredo faz com <code>.env</code> e chaves). Se não abrir, a tela diz por quê (o Club não está neste computador, roda sem tela, sem editor configurado) e manda abrir no seu editor. <code>.git</code> e <code>node_modules</code> nunca abrem.</p></div>
       <div class="card"><h4>Grande demais</h4><p>Para editar, o limite é <b>1 MB</b>: “Arquivo grande demais para editar aqui (mais de 1 MB).”</p></div>
       <div class="card"><h4><svg class="i ico"><use href="#i-image"/></svg> Binário e imagem</h4><p>Binário não edita como texto. Imagem só aparece para ver, até <b>10 MB</b>.</p></div>
     </div>
@@ -2720,6 +2734,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <div class="tw"><table class="tbl stack plain">
       <thead><tr><th>Sintoma</th><th>O que fazer</th></tr></thead>
       <tbody>
+        <tr><td data-label="Sintoma">O valor do <code>.env</code> sumiu da tela</td><td data-label="O que fazer">É de propósito: o valor se esconde ao revelar outra variável, ao clicar fora, ao fechar o arquivo e após 30 s. Clique no olho de novo.</td></tr>
         <tr><td data-label="Sintoma">Arquivo não abre</td><td data-label="O que fazer">Segredo nunca aparece no Club: <b>clique aqui</b> o abre no editor de texto do seu computador. Passou de 1 MB ou é binário: veja os limites acima.</td></tr>
         <tr><td data-label="Sintoma">“Erro ao salvar”</td><td data-label="O que fazer">Clique em <b class="ui">Tentar de novo</b>.</td></tr>
         <tr><td data-label="Sintoma">Aparece o aviso de conflito</td><td data-label="O que fazer">Escolha <b class="ui">Recarregar do disco</b> para ver a versão do disco, ou <b class="ui">Manter o meu e salvar por cima</b>.</td></tr>
