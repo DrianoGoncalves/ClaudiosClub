@@ -100,6 +100,7 @@ import {
   readProjectImageFile,
 } from './projectFiles';
 import { openEditorRoute } from './openInEditor';
+import { listEnvRoute, revealEnvRoute, writeEnvRoute } from './envFile';
 import { openProjectTerminalRoute } from './openProjectTerminal';
 import { actingStaff, personalAccessError, requesterSessionOf, SANDBOX_HOST, SessionTokens, type Caller } from './callers';
 import { isUnverifiedOrigin, staffOrigin, type OriginDeps } from './chat/origin';
@@ -2808,6 +2809,22 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       const dir = await projectPathOf(id!);
       return dir ? deleteProjectEntry(dir, input.path) : null;
     },
+  ],
+  // ---- cofre do .env (aba de arquivos → Variáveis): só o navegador pareado. A listagem traz nomes, nunca valor; revelar devolve UMA variável por clique; gravar troca UMA ----
+  [
+    'GET',
+    new RegExp(`^/api/projects/${ID}/files/env$`),
+    async ({ params: [id], url, fromBrowser }) => listEnvRoute({ fromBrowser, path: url.searchParams.get('path') ?? '', projectDir: await projectPathOf(id!) }),
+  ],
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/files/env/reveal$`),
+    async ({ params: [id], body, fromBrowser }) => revealEnvRoute({ fromBrowser, body, projectDir: await projectPathOf(id!) }, { log: (line) => console.log(line) }),
+  ],
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/files/env/write$`),
+    async ({ params: [id], body, fromBrowser }) => writeEnvRoute({ fromBrowser, body, projectDir: await projectPathOf(id!) }, { log: (line) => console.log(line) }),
   ],
   // ---- anexos do projeto (<projeto>/.myco/attachments): listar e baixar; enviar e apagar só pelo Claudio’s Club ----
   [
