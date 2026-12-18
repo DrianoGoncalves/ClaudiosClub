@@ -50,7 +50,7 @@ import { BLOCKERS_FORMAT, CONTEST_FORMAT, REJECTIONS_MAX, REPLY_MAX, citedIds, c
 import type { CommitLeftovers, CommitLeftoversDone, DeliveryPhase, DeliveryProofs, FlowGates, FlowPolicy, QueueColumn, QueueDelivery, QueueReview, QueueWait, Rejection, ReviewBlocker, StaffQueue, TaskAutoMerge, TaskCommitLeft, TaskContest, TaskContestItem, TaskImpasse, TaskOwnerGate, TaskPlanAi, TaskPlanApproval, TaskProofWait } from '../shared/model';
 import { FlowPolicyInput, applyFlowInput, legacyPolicy, ownerGateOf, type FlowPolicies } from './flowPolicy';
 import { DEFAULT_TASK_LIMITS, isTaskBudgetReason, taskBudgetReason, type TaskBudgets, type TaskBudgetUsage } from './taskBudgets';
-import type { HeavyRunOpts, HeavyWaitFn } from './heavyQueue';
+import { cachedCheck, type HeavyRunOpts, type HeavyWaitFn } from './heavyQueue';
 import { appendRun, newRunId, readRuns, type RunOutcome, type RunTrigger, type TaskRunEvent } from './taskRuns';
 import { hashSkillFolders } from './skillLibrary';
 import { convertSkills, knownNamesOf, planSkills, type SkillSource } from './skillAccess';
@@ -181,6 +181,8 @@ const REVIEW_REF_SWEEP_MS = 10 * 60_000;
 const REVIEWS_PER_TICK = 3;
 /** Quantas rodadas de provas repetidas o tick deixa em andamento ao mesmo tempo (a fila da máquina já serializa o tsc; mais que isso só espera). */
 const PROOF_RETRIES_MAX = 2;
+/** Quanto vale a resposta "a prova ainda quer a vez" na fila da máquina (o quadro é lido no máximo a esse prazo; ver `deliveryProofs`). */
+const PROOF_WANTED_TTL_MS = 30_000;
 /** Arquivos que o pedido de revisão põe na linha de comando do diff (o resto vai só como contagem; ver `requestReview`). */
 const REVIEW_FILES_MAX = 60;
 /** Nome de arquivo que cabe entre aspas na linha de comando do revisor: nada que feche a aspa, expanda ou quebre a linha. */
@@ -9065,9 +9067,16 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const base = this.deps.runTests ?? runTests;
       const run = (c: string, cmd: string, timeoutMs: number, queueAs: string, wait?: HeavyWaitFn, o?: HeavyRunOpts) => base(c, cmd, timeoutMs, queueAs, wait, undefined, undefined, o);
       const scope = scopeConfigOf(await this.flowOf(projectId));
+      // Quem espera a vez pergunta se a prova ainda vale: o card saiu desta entrega (cancelado, devolvido, entregue de novo) ou o servidor fecha. Lê o quadro no máximo a cada 30 s.
+      const at = task.delivery?.at ?? null;
+      const onThisDelivery = cachedCheck(async () => {
+        const cur = ((await this.list(projectId)) ?? []).find((x) => x.id === task.id);
+        return !!cur && onDelivery(cur, at);
+      }, PROOF_WANTED_TTL_MS);
+      const stillWanted = async () => !this.deps.closing?.() && (await onThisDelivery());
       // A repetição (com `prior`) mantém a vez de quando a prova chegou e espera a vez sem teto (em segundo plano); a primeira, numa chamada que não pode ficar presa, tem teto.
       const { proofs, testRun } = await generateProofs(
-        { projectDir: dir, cwd, changed: task.changedFiles ?? [], baseSha: await proofBaseSha(dir, place, task.codeAt?.base), onWait, ci: await this.deps.githubCi?.(projectId), scope, arrivedAt: prior ? Date.parse(prior.since) : undefined, waitMaxMs: prior ? undefined : PROOF_INLINE_WAIT_MS },
+        { projectDir: dir, cwd, changed: task.changedFiles ?? [], baseSha: await proofBaseSha(dir, place, task.codeAt?.base), onWait, ci: await this.deps.githubCi?.(projectId), scope, arrivedAt: prior ? Date.parse(prior.since) : undefined, waitMaxMs: prior ? undefined : PROOF_INLINE_WAIT_MS, stillWanted },
         { run },
       );
       return { proofs, tests: testRun };

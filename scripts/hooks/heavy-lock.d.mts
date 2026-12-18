@@ -33,6 +33,8 @@ export interface AcquireOptions {
   onWait?: (holder: HeavyHolder) => void;
   /** Quem pediu desistiu da vez: a espera acaba na hora com `acquired: false, aborted: true`, sem pegar a trava. */
   signal?: AbortSignal;
+  /** Checado a cada volta da espera: `false` desiste como o `signal` (sem pegar a trava). Não deve lançar. */
+  stillWanted?: () => boolean | Promise<boolean>;
   /** Prioridade na fila (menor pega antes; ver `RANK`). Padrão: o terminal (2). */
   rank?: number;
   /** Quando a espera começou (ms): empate de prioridade pela chegada; a volta de uma prova mantém a vez. Padrão: agora. */
