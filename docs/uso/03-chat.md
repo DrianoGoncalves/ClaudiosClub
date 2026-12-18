@@ -29,6 +29,7 @@ Você pode mandar mensagem no meio do trabalho. O que acontece depende de **Conf
 - **Anexar arquivo**, ou cole com Ctrl+V. Aceita imagem, texto e PDF.
 - Até 4 imagens por mensagem e até 5 arquivos. PDF até 2,9 MB; texto até 200 KB.
 - Imagens são reduzidas no navegador antes de ir.
+- No motor Codex, a imagem vai ao modelo como no Claude. O PDF vai como arquivo, que ele lê pelo terminal só durante aquela mensagem.
 - Arquivo de outro tipo não entra: "Não dá para anexar [nomes]: só imagem, texto ou PDF."
 
 ## Ajustes desta conversa

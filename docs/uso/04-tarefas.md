@@ -10,6 +10,14 @@ Tarefa é um pedido de trabalho para um funcionário. Cada tarefa tem uma conver
 - Fecha pelo **×** ou com Esc. Com um cartão aberto, Esc fecha só o cartão.
 - No cabeçalho: **Pausar projeto** (ao lado do título; veja **Pausar o projeto**), **Agendamentos** (ver 05) e **Nova tarefa**.
 
+## Métricas do projeto
+
+- No painel do projeto, aba **Métricas** (entre Equipe e Ferramentas).
+- Filtro de período: **Hoje**, **7 dias** (padrão), **1 mês** ou **Tudo**.
+- Números: **Feitas**, **Assertividade** (% das entregas aprovadas na primeira revisão, sem reprovação), **Reprovações**, **Canceladas**, **Abertas agora** (não depende do período) e **Economia da equipe** (US$, quando há conversa com preço).
+- Três tabelas: **Quem mais executou** (feitas, de primeira, assertividade), **Quem mais revisou** (revisões) e **Quem mais economizou** (US$ e %).
+- Não há atualização automática: troque o período ou reabra a aba para reler.
+
 ## Card = código
 
 O quadro mostra só **trabalho de código**: um card é uma entrega em arquivos do projeto, e é isso que vai para revisão.
@@ -214,7 +222,7 @@ Quando a revisão automática para (o item **parada** em **Inbox**), o mesmo ped
 
 - Com **Revisão automática** marcada na tarefa, ao entregar, o revisor escolhido revisa sozinho, com o mesmo veredito. Para todas as tarefas do projeto de uma vez, use o revisor padrão do quadro (abaixo).
 - O Club faz no máximo **3** revisões automáticas por tarefa (o cartão mostra `n/3`). Depois disso, o que sobrar fica com você, anotado no histórico.
-- Levar o cartão de **Revisão** para **A fazer** reabre o trabalho: o responsável recebe na retomada o motivo (se você der um), os 🔴 ainda abertos da última reprovação, o que segurava o cartão e o aviso de que o código da entrega já está na branch do cartão (continuar, não refazer). Se o cartão estava no limite de **3**, as rodadas voltam a **2**: a próxima entrega tem uma revisão automática, e a volta conta como reabertura do limite.
+- Levar o cartão de **Revisão** para **A fazer** (arrastando ou pelo seletor **mover: A fazer** do detalhe) abre o pedido **Voltar para A fazer**, com o campo **O que ajustar (opcional)** (até 1000 caracteres). **Voltar para A fazer** move o cartão com o motivo; **Voltar**, o **Esc** ou um clique fora fecham o pedido e o cartão fica em **Revisão**. A volta reabre o trabalho: o responsável retoma **a mesma conversa** e recebe o motivo (se você der um), os 🔴 ainda abertos da última reprovação, o que segurava o cartão e o aviso de que o código da entrega já está na branch do cartão (continuar, não refazer). Se o cartão estava no limite de **3**, o pedido avisa que a volta **reabre o cartão com mais uma revisão automática**: as rodadas voltam a **2**, a próxima entrega tem uma revisão automática, e a volta conta como reabertura do limite.
 - Precisa de outro funcionário no projeto. Se quem pediu a tarefa é o revisor, ele recebe só o resultado.
 - Quando um funcionário passa várias tarefas a outros, ele só é avisado das aprovadas quando todas as tarefas que ele pediu fecharem: aí recebe uma única mensagem com a lista. O quadro mostra cada aprovação normalmente.
 - Reprovação, limite de revisões, bloqueio e falha avisam na hora.
@@ -430,14 +438,20 @@ A suíte completa de testes e o `tsc` do projeto inteiro gastam memória e proce
 
 ### Usar o CI do GitHub (push depois da mescla)
 
-No **detalhe do projeto**, a seção **Usar o CI do GitHub** tem um botão **Ligada/Desligada**, por projeto, **desligado por padrão e só pela tela** (um funcionário não consegue ligar). Fica no computador (`~/.myco/github-ci.json`), fora do repositório. Para um projeto que usa o GitHub Actions e tem a suíte pesada demais para esta máquina.
+No **detalhe do projeto**, a seção **Usar o CI do GitHub** tem um botão **Ligada/Desligada**, por projeto, que só muda pela tela (um funcionário não consegue mudar). **Ligado por padrão**: o projeto com `origin` no GitHub e workflow em `.github/workflows` deixa os testes pesados para o GitHub Actions. Desligar grava no computador (`~/.myco/github-ci.json`), fora do repositório, e o projeto volta a testar tudo aqui.
 
-- **Desligada**: nada vai para o CI. Os testes da entrega e da mescla rodam aqui, como sempre, e o Club nunca faz push sozinho.
-- **Ligada, com `.github/workflows`**: os testes grandes demais para a máquina (mais de 15 testes diretos, ou mudança de configuração que pede a suíte inteira) **não rodam aqui**: a mescla segue e a nota do cartão diz "ficam para o CI do GitHub". Sem workflows, tudo roda aqui mesmo com a marca ligada.
-- **Push depois da mescla** (só com a marca ligada): depois que uma tarefa (ou a pasta de trabalho de um funcionário) é mesclada no branch atual do projeto, o Club empurra esse branch com `git push origin <branch>`, em segundo plano, sem atrasar a fila.
+- **Modo CI** (botão ligado, `origin` no GitHub, `.github/workflows` e um branch onde o Club pode empurrar):
+  - **Entrega**: roda aqui só os testes do tema do card (os que o card criou ou alterou e os de `tests/` que citam o nome de um arquivo mudado), **até 15 testes diretos**. Acima de 15, com mudança de configuração (dependências, `tsconfig`, configuração do vitest/vite, `.env`) ou sem nenhum teste direto do tema, a prova de testes sai **indisponível** com o motivo, terminando em "fica(m) para o CI do GitHub". O `tsc` do projeto inteiro também não roda aqui.
+  - **Mescla**: nenhum teste roda na máquina; o cartão registra que os testes ficaram para o CI do GitHub do lote (suíte inteira e `tsc`).
+  - **Não existe "zero teste aqui"**: mesmo no modo CI, a entrega roda os testes do tema (até 15), que são rápidos e pegam o erro antes da revisão.
+- **Testa aqui, como antes**, quando: o botão está desligado; o `origin` não é do GitHub; não há workflow; o HEAD está destacado; o branch atual é protegido (`main`, `master` ou o padrão do GitHub, onde o Club nunca empurra, então o CI não rodaria); ou o Club não sabe o branch padrão do `origin` (resolva com `git remote set-head origin --auto` no projeto).
+- **Mescla aqui num projeto com workflows**: se a mescla roda na máquina (fora do modo CI) e o card tem mais de 15 testes diretos, ela roda o `tsc` e os 15 testes mais ligados aos arquivos mudados; a nota do cartão diz quantos ficaram para o CI do PR. Sem workflows, roda tudo.
+- **Testes aqui temporários**: se o CI não pôde rodar (push recusado ou sem rede por um tempo, nenhuma checagem, checagem que não termina, run cancelado ou com tempo esgotado, cobrança do GitHub Actions), o projeto volta a testar aqui, a caixa avisa o motivo e os cards do lote que ficaram sem CI recebem a prova feita aqui. O push continua (um por janela) e o primeiro resultado de verdade (verde ou falha de teste) devolve o projeto ao modo CI. A cobrança vale para a conta do GitHub: os repositórios privados dela também testam aqui até um deles ter resultado.
+- **Push depois da mescla** (só no modo CI): depois que uma tarefa (ou a pasta de trabalho de um funcionário) é mesclada no branch atual do projeto, o Club empurra esse branch com `git push origin <branch>`, em segundo plano, sem atrasar a fila.
   - **Nunca com force. Nunca em `main`, `master` nem no branch padrão do GitHub** (nesse caso o aviso diz para publicar por PR).
   - **Agrupado**: no máximo um push a cada 10 minutos por projeto; as mesclas desse intervalo saem juntas no push seguinte. Falha de rede: tenta três vezes com espera crescente e, se não der, tenta de novo na próxima janela.
   - **Recusado** (o remoto tem commits que você não tem, falta de credencial, projeto sem `origin` no GitHub): o Club **não insiste** e deixa um **aviso na caixa**. O mesmo motivo só avisa de novo depois de 6 horas.
+  - **Lote que muda `.github/workflows` não sai**: workflow escrito por um funcionário rodaria no GitHub com os segredos do repositório; você confere e empurra à mão.
 - **CI do commit empurrado**: o Club acompanha as checagens daquele commit pelo login do `gh` desta máquina. **Vermelho**: aviso na caixa com o link da checagem que falhou e os **cards mesclados desde o último CI verde**. Verde: nada a avisar (e a lista de cards zera). Sem nenhuma checagem em 15 minutos: aviso de que o branch parece não ter CI. Checagem que não termina em 90 minutos: aviso. Sem login do `gh`, sem acesso ou sem rede: aviso de que não dá para acompanhar o CI daqui.
 - **A tela** mostra, junto do botão, se o `origin` é do GitHub, se há workflows, o último push, se há mescla esperando o próximo push, o commit em acompanhamento e quantos cards entraram desde o último CI verde.
 - Nenhum token aparece em tela, aviso ou log.

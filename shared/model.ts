@@ -646,6 +646,11 @@ export interface Routine {
   message: string;
   mode: 'continue' | 'new' | 'task';
   enabled: boolean;
+  /**
+   * `command`: roda um comando fixo do projeto (sem IA) e só acorda o funcionário, no `mode`, se ele falhar (ver server/routineCommand.ts).
+   * Ausente = `agent`. O comando (argv) fica fora da ficha, em ~/.myco/routine-commands.json: só a tela grava.
+   */
+  kind?: 'agent' | 'command';
 }
 
 /**
@@ -3551,6 +3556,12 @@ export interface UpdateCommit {
   subject: string;
 }
 
+/** A mescla com a versão nova, simulada: `conflicts` 0 = limpa; senão, quantos arquivos dariam conflito e os primeiros deles (até 30). */
+export interface MergePreview {
+  conflicts: number;
+  files: string[];
+}
+
 /** O próprio Claudio’s Club contra a versão mais nova publicada no GitHub (server/selfUpdate.ts). */
 export interface UpdateStatus {
   /** É um clone git com remoto? Sem isso, não há o que buscar. */
@@ -3563,6 +3574,11 @@ export interface UpdateStatus {
   behind: number;
   /** Este código tem commits que a versão não tem (impede o fast-forward). */
   diverged: boolean;
+  /**
+   * Com `diverged`: o `git merge` da versão aqui, simulado sem tocar na pasta (git merge-tree). null: não deu para simular (git antes do 2.38,
+   * prazo estourado), ou não há divergência.
+   */
+  merge: MergePreview | null;
   /** Arquivos do Claudio’s Club mudados à mão (impedem atualizar). */
   dirty: boolean;
   /** As notas da versão (texto da tag anotada). */
