@@ -18,6 +18,7 @@ import { allExternal, classifyExternal, deliveryPrUrl, hasOwnCode, nestedRoots, 
 import { findSecret } from './chat/secrets';
 import type { SecondOpinionInput } from './adapters/codex';
 import { buildHandoff, collectGit, oldConversationExtract } from './fallbackHandoff';
+import { roundCardOf, roundMessages } from './reworkPackage';
 import { fitDeliverySummary, looksLikeDelivery, parseDeliveryNotes } from './deliveryNotes';
 import { hasGuide } from './projectGuide';
 import type { LimitHit } from './chat/usageLimit';
@@ -2873,17 +2874,20 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     back?: { message: string },
     /** A conversa antiga se perdeu (ver `replaceLost`): o texto leva também o estado do card, e o git é lido na pasta onde o card escreve. */
     lost?: boolean,
+    /** A rodada de ajuste de uma reprovação (ver `freshRound`): o texto leva o pacote do card (`roundCardOf`) e as mensagens da conversa antiga que não são do Club; o git, idem `lost`. */
+    round?: boolean,
   ): Promise<string> {
     const old = oldConversationExtract(snap ?? { history: [], live: null });
-    const place = lost ? await locateTaskCode(dir, task, !!profile.worktree).catch(() => null) : await locateCode(dir, profile.id, !!profile.worktree).catch(() => null);
+    const place = lost || round ? await locateTaskCode(dir, task, !!profile.worktree).catch(() => null) : await locateCode(dir, profile.id, !!profile.worktree).catch(() => null);
     const git = await collectGit(place?.path ?? dir).catch(() => null);
     return buildHandoff({
       task: { id: task.id, title: task.title, description: task.description, goal: task.goal, acceptance: task.acceptance },
-      from: { engine: from, reason: lost ? 'lost' : back ? 'back' : 'limit', resetsAt: hit?.resetsAt ?? null },
+      from: { engine: from, reason: round ? 'round' : lost ? 'lost' : back ? 'back' : 'limit', resetsAt: hit?.resetsAt ?? null },
       to,
       ...(lost && { card: cardStateOf(task, place) }),
+      ...(round && { card: roundCardOf(task, place) }),
       ...(back && { message: back.message }),
-      userMessages: old.userMessages,
+      userMessages: round ? roundMessages(old.userMessages) : old.userMessages,
       lastAssistantText: old.lastAssistantText,
       git,
       // Com `/` também no Windows: a instrução vai para o modelo, que lê o caminho como texto.
@@ -2983,6 +2987,11 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     return (await this.deps.sessionLost(sid, engine).catch(() => false)) ? engine : null;
   }
 
+  /** Abre a conversa de trabalho nova com `text` (a 1ª mensagem), no motor da ficha ou no `override`, na pasta do card (`place`) se ele tem uma. O consumo do motor é conferido no envio (sem `force`). */
+  private openWork(projectId: string, staffId: string, text: string, override: EngineOverride | undefined, place: Worktree | undefined): Promise<string> {
+    return place ? this.deps.send(projectId, staffId, text, false, override, undefined, place) : override ? this.deps.send(projectId, staffId, text, false, override) : this.deps.send(projectId, staffId, text, false);
+  }
+
   /**
    * Conversa de trabalho perdida (o motor não acha mais o histórico: `--resume` aponta para sessão inexistente e cada retomada acaba em "erro sem detalhe"): abre uma conversa NOVA para o
    * mesmo card, no motor em que a tarefa estava (o secundário, se ela estava nele), com o contexto do card (pedido, critério, plano aprovado, última entrega, último motivo de volta, branch e
@@ -3007,8 +3016,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const place: Worktree | undefined = spot?.card ? { path: spot.path, branch: spot.branch ?? '' } : undefined;
     let sessionId: string;
     try {
-      // O consumo do motor é conferido no envio (sem `force`).
-      sessionId = place ? await this.deps.send(projectId, profile.id, handoff, false, override, undefined, place) : override ? await this.deps.send(projectId, profile.id, handoff, false, override) : await this.deps.send(projectId, profile.id, handoff, false);
+      sessionId = await this.openWork(projectId, profile.id, handoff, override, place);
     } catch (err) {
       // Reiniciando não é falha da conversa nova: quem chamou tenta a antiga e recebe o mesmo erro. Os outros ficam no histórico (uma vez).
       if (!(err instanceof ChatClosingError)) {
@@ -3052,6 +3060,72 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     who ??= await this.deps.readProfile(projectId, task.staffId);
     if (!who || !(await this.primaryReady(projectId, task, who))) return null;
     return this.moveToPrimary(projectId, task, who, text);
+  }
+
+  // ---- Rodada de ajuste em conversa nova ------------------------------------------------------------------------------
+  // O ajuste de uma reprovação não retoma a conversa que entregou (contexto grande, e o viés da abordagem que falhou): abre uma conversa NOVA com o pacote do card (o pedido, as reprovações e as
+  // respostas, o relatório da entrega, a branch e a pasta) e a reprovação desta rodada no fim. A antiga só é retirada (parada, sem apagar a sessão nem o jsonl). Medição e decisão: t-2799f1.
+
+  /**
+   * Por que a conversa de trabalho NÃO pode ser trocada na rodada de ajuste (há estado vivo nela, ou a conversa nova não serviria), ou null se pode. Estado vivo: turno em andamento, agente ou comando
+   * em segundo plano (os dois motores, ver `liveWork`), dúvida sem resposta, contestação aberta, resposta guardada a um cartão pendente. Alteração sem commit NÃO conta: a pasta do card segue a mesma, e o
+   * pacote leva o `git status`. Ficha em modo plano também fica na antiga: a conversa nova abre no modo da ficha (sem poder editar), como em `primaryReady`.
+   */
+  private roundHold(task: Task, profile: StaffProfile): { why: string; live: boolean } | null {
+    const sid = task.sessionId;
+    const no = (why: string, live = false) => ({ why, live });
+    if (!sid) return no('sem conversa de trabalho');
+    if (task.autoCreated || isClosed(task)) return no('card automático ou encerrado');
+    if (profile.autonomy === 'plan') return no('a ficha está em modo plano: a conversa nova abriria sem poder editar');
+    // Sem como ler o estado vivo (o servidor de antes), não se troca: na dúvida, a conversa de sempre. Conversa fechada (`liveWork` null) não tem processo nem segundo plano.
+    if (!this.deps.liveWork) return no('sem leitura do estado vivo da conversa');
+    if (this.deps.isSessionWorking?.(sid)) return no('a conversa está em turno', true);
+    const live = this.deps.liveWork(sid);
+    if (live?.busy || live?.background.length) return no('há agente ou comando em segundo plano', true);
+    if (task.question && task.question.status !== 'answered') return no('há dúvida sem resposta', true);
+    if (task.contest) return no('há contestação aberta', true);
+    if (task.held?.some((h) => h.ask || h.plan)) return no('há resposta guardada a um cartão pendente da conversa', true);
+    return null;
+  }
+
+  /**
+   * A rodada de ajuste (`msg`, a reprovação como o fluxo a monta) numa conversa NOVA, no motor da conversa de trabalho (o secundário, se a tarefa está nele), na pasta do card, com o pacote do card
+   * (`roundCardOf`) e `msg` inteira no fim. A tarefa passa para ela (`adoptWork`). `task` é o card ANTES de gravar esta reprovação. Null: segue na conversa de sempre (estado vivo, ver `roundHold`, ou a
+   * conversa nova não abriu: a nota vai para o histórico, uma vez). Dentro da vez do funcionário (`locked`). Lança `TaskConflictError` se a tarefa mudou durante a abertura.
+   */
+  private async freshRound(projectId: string, task: Task, msg: string): Promise<{ sessionId: string; task: Task } | null> {
+    const old = task.sessionId;
+    if (!task.staffId || !old) return null;
+    const dir = await this.deps.projectPath(projectId);
+    const profile = dir ? await this.deps.readProfile(projectId, task.staffId) : null;
+    if (!dir || !profile) return null;
+    const noteOnce = (note: string) => this.change(projectId, task.id, (t) => (t.history.at(-1)?.note === note ? t : noted(t, note))).catch(() => {});
+    const hold = this.roundHold(task, profile);
+    if (hold) {
+      // Só o estado vivo vai para o histórico: explica por que o ajuste não abriu conversa nova. Os outros são o caso de sempre.
+      if (hold.live) await noteOnce(`ajuste da reprovação na conversa anterior (${hold.why})`);
+      return null;
+    }
+    const from = workEngineOf(task, old, profile);
+    const fb = task.fallback;
+    // No secundário por limite, a nova abre no mesmo motor: o principal está barrado (ver `replaceLost`).
+    const override: EngineOverride | undefined = fb ? { engine: fb.engine, model: fb.model, ...(fb.effort && { effort: fb.effort }) } : undefined;
+    const to = override ? { engine: override.engine, model: override.model } : { engine: primaryEngine(profile), model: profile.model ?? profile.lastModel ?? 'o da ficha' };
+    const wakeAt = await (this.deps.cancelContinue?.(old) ?? Promise.resolve(null)).catch(() => null);
+    const snap = await (this.deps.snapshot?.(projectId, old) ?? Promise.resolve(null)).catch(() => null);
+    const handoff = await this.handoffText(projectId, dir, task, profile, from, to, null, snap, wakeAt ?? null, { message: msg }, false, true);
+    const spot = await locateTaskCode(dir, task, !!profile.worktree).catch(() => null);
+    const place: Worktree | undefined = spot?.card ? { path: spot.path, branch: spot.branch ?? '' } : undefined;
+    let sessionId: string;
+    try {
+      sessionId = await this.openWork(projectId, profile.id, handoff, override, place);
+    } catch (err) {
+      // Reiniciando não é falha da conversa nova: quem chamou manda à antiga e recebe o mesmo erro.
+      if (!(err instanceof ChatClosingError)) await noteOnce(`ajuste da reprovação em conversa nova não abriu (${(err as Error).message}); segue na anterior`);
+      return null;
+    }
+    if (override) this.deps.setOverride?.(sessionId, override);
+    return this.adoptWork(projectId, task, old, sessionId, profile, to.engine, `reprovação ${(task.reworkRounds ?? 0) + 1}: o ajuste abriu em conversa nova, com o pedido, as reprovações e o relatório da entrega; a anterior (${old}) foi retirada`, {});
   }
 
   /**
@@ -6687,7 +6761,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   private async sendAdjust(projectId: string, now: Task, target: string, msg: string, from: string): Promise<void> {
     try {
       if (!this.deps.sendTo) throw new TaskError('sem envio para a conversa de trabalho');
-      if (!(await this.backToPrimary(projectId, now, msg))) await this.deps.sendTo(projectId, target, now.staffId!, msg, []);
+      // Conversa nova no motor certo (perdida, ou a volta ao principal); senão a rodada de ajuste em conversa nova (`freshRound`); só com estado vivo na conversa de trabalho o ajuste a retoma.
+      if (!(await this.backToPrimary(projectId, now, msg)) && !(await this.freshRound(projectId, now, msg))) await this.deps.sendTo(projectId, target, now.staffId!, msg, []);
     } catch (err) {
       const error = (err as Error).message;
       const held: HeldMessage = { id: randomBytes(4).toString('hex'), at: new Date().toISOString(), text: msg, reason: `não foi enviado: ${error}` };

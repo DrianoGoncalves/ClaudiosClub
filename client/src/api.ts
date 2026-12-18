@@ -1,5 +1,6 @@
 import { showAlert } from './lib/dialogStore';
 import { noteOffline, noteOnline, offlineMessageKey } from './serverStatus';
+import type { StagingView } from './office/remoteRules';
 import type {
   AccountUsage,
   AnyConnection,
@@ -79,7 +80,7 @@ import type {
   UsageStopHit,
   UserScope,
 } from '../../shared/model';
-import type { FlowGates, FlowPolicy } from '../../shared/model';
+import type { FlowGates, FlowPolicy, TaskLimits } from '../../shared/model';
 import type { StaffUsage } from '../../shared/staffUsage';
 import type { RoleEntry, RoleTemplate } from '../../shared/roles';
 import type { ReleaseHistory, ReleaseMode, ReleaseView } from '../../shared/release';
@@ -979,6 +980,8 @@ export const api = {
   /** Política de fluxo do projeto (portões e preset). Ler é livre; gravar a conclusão só pela tela (403 fora dela). */
   flowPolicy: (projectId: string) => get<FlowPolicy>(`/api/projects/${projectId}/flow-policy`),
   setFlowCompletion: (projectId: string, completion: FlowGates['completion']) => post<FlowPolicy | null>(`/api/projects/${projectId}/flow-policy`, { completion }),
+  /** Permissões liberadas e prazo (`permissions`; null volta à espera sem prazo) e tetos acumulados por tarefa (`taskLimits`, 0 desliga). Só pela tela (403 fora dela). */
+  setFlowLimits: (projectId: string, body: { permissions?: FlowGates['permissions'] | null; taskLimits?: Partial<TaskLimits> }) => post<FlowPolicy | null>(`/api/projects/${projectId}/flow-policy`, body),
   /** Commit automático do projeto (a chave `autoCommit` do mesmo `.myco/board.json`): um commit local por tarefa pronta, nunca push. Servidor sem a rota = 404. */
   boardCommit: (projectId: string) => get<BoardCommitConfig>(`/api/projects/${projectId}/board-commit`),
   saveBoardCommit: (projectId: string, config: BoardCommitConfig) => post<BoardCommitConfig>(`/api/projects/${projectId}/board-commit`, config),
@@ -1120,6 +1123,14 @@ export const api = {
   docGuides: (projectId: string) => get<{ guides: DocGuide[] }>(`/api/projects/${projectId}/guides`),
   /** Grava só o que veio (`path: null` volta ao padrão); devolve todos. 400 com o motivo em português se o caminho não vale. */
   saveDocGuides: (projectId: string, patch: DocGuidesPatch) => post<{ guides: DocGuide[] }>(`/api/projects/${projectId}/guides`, patch),
+  /** Execução local por projeto: ligada, a lista de comandos proibidos, a padrão e o aviso do Codex. Grava só o que veio (`commands` = a lista inteira). */
+  localExec: (projectId: string) => get<{ localExec: LocalExecView }>(`/api/projects/${projectId}/local-exec`),
+  saveLocalExec: (projectId: string, patch: { enabled?: boolean; commands?: string[] }) =>
+    post<{ localExec: LocalExecView }>(`/api/projects/${projectId}/local-exec`, patch),
+  /** Staging remoto do projeto (a leitura também é POST: só a página do Claudio’s Club). `null` = sem staging. */
+  staging: (projectId: string) => post<{ staging: StagingView | null }>(`/api/projects/${projectId}/staging/list`),
+  saveStaging: (projectId: string, body: StagingView) => post<{ staging: StagingView }>(`/api/projects/${projectId}/staging`, body),
+  removeStaging: (projectId: string) => post<{ ok: boolean }>(`/api/projects/${projectId}/staging/delete`),
   accountRules: () => get<{ path: string; text: string | null }>('/api/account/rules'),
   saveAccountRules: (text: string) => post<{ path: string; text: string | null }>('/api/account/rules', { text }),
 };
@@ -1142,6 +1153,16 @@ export interface DocGuide {
 }
 
 export type DocGuidesPatch = Partial<Record<DocGuideId, { on?: boolean; path?: string | null }>>;
+
+/** `GET /api/projects/:id/local-exec`: a política de execução local (ver server/localExecPolicy.ts). */
+export interface LocalExecView {
+  enabled: boolean;
+  commands: string[];
+  defaults: string[];
+  /** Aviso (não erro) de que no Codex a regra é só instrução; null quando não vale. */
+  codexWarning: string | null;
+}
+export type { StagingView } from './office/remoteRules';
 
 export interface ProjectGuide {
   path: string;

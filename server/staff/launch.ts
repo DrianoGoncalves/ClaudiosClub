@@ -619,7 +619,7 @@ export interface SshLaunch {
  * `myco-ssh` ligado na ficha. A escrita (`ssh_executar` e `ssh_enviar`) só nas conexões de `sshWrite`, e só com autonomia que altera algo.
  */
 export function sshLaunchOf(
-  profile: Pick<StaffProfile, 'id' | 'servers' | 'sshWrite' | 'autonomy' | 'mcpAccess'>,
+  profile: Pick<StaffProfile, 'id' | 'servers' | 'sshWrite' | 'autonomy' | 'mcpAccess'> & { projectId?: string },
   ctx: Pick<LaunchContext, 'projectPath' | 'servers' | 'sshMcpBundle'>,
   cwd: string,
 ): SshLaunch {
@@ -645,7 +645,7 @@ export function sshLaunchOf(
     : undefined;
   let server: SshLaunch['server'] = null;
   if (attached) {
-    const cfg = sshMcpServerConfig({ projectPath: ctx.projectPath, root: cwd, staffId: profile.id, connections: names, write, autonomy: profile.autonomy, bundle });
+    const cfg = sshMcpServerConfig({ projectPath: ctx.projectPath, root: cwd, staffId: profile.id, connections: names, write, autonomy: profile.autonomy, bundle, projectId: profile.projectId });
     server = { command: cfg.command, args: cfg.args };
   }
   return { info, server, enabledTools: access.enabledTools, askAsReadonly: names.length > 0 && !root && access.askAsReadonly };

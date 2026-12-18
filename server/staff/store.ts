@@ -224,6 +224,7 @@ export const RoutineSchema = z
     message: line(4000).min(1, 'escreva a mensagem da rotina'),
     mode: z.enum(['continue', 'new', 'task']).default('continue'),
     enabled: z.boolean().default(true),
+    kind: z.enum(['agent', 'command']).optional(),
   })
   .superRefine((r, ctx) => {
     const err = routineWhenError(r);
