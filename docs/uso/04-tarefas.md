@@ -417,7 +417,7 @@ A suíte completa de testes e o `tsc` do projeto inteiro gastam memória e proce
 
 - **Vale para**: o **Rodar testes**, os testes da revisão e da mescla (do Club) e o terminal dos funcionários, no Claude e no Codex. Se dois pedem a suíte juntos, o segundo espera o primeiro acabar.
 - **Quem pega a vez primeiro**: a **mescla de card aprovado** vem antes da **prova da entrega** (a que pede a revisão), e as duas antes do **terminal** do funcionário. Dentro de cada grupo, vale a ordem de chegada. Até duas repetições de prova por vez; as outras entram quando uma delas acaba.
-- **Passa direto**: teste de um arquivo ou com filtro, e qualquer outro comando.
+- **Passa direto**: o que não roda teste (listar, versão, ajuda) e qualquer outro comando. Teste de um arquivo ou com filtro espera a vez, como a suíte inteira.
 - **A espera não conta nos 10 minutos** dos testes do Club, nem no orçamento de 12 minutos das provas da entrega (que conta só o que roda), nem no tempo mostrado no cartão.
 - **Limite da espera**: a mescla e as provas do Club esperam a vez sem limite; a prova que não consegue a vez em 5 minutos volta como "aguardando provas" e entra na fila de novo, sem contar como falha. No terminal do funcionário, 13 minutos: passou disso, o comando é negado (nunca roda sem a vez) e pode ser repetido. Em card com provas automáticas, a fila ocupada nega o comando na hora, sem esperar: a entrega segue, e as provas do Club rodam os testes. Trava de um processo que morreu ou que passou do prazo vale como esquecida e é ignorada.
 - **Em segundo plano não**: no terminal do funcionário, a suíte completa tem de rodar em primeiro plano; em segundo plano o comando é negado.

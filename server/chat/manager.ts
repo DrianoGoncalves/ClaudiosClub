@@ -358,6 +358,8 @@ type DeliverRest = [
   consult?: ConsultStamp,
   place?: Worktree,
   beforeFirstMessage?: (sessionId: string) => Promise<void>,
+  /** Card com provas (ver `ChatProcessOptions.cardProofs`): quem abre a conversa de trabalho do card já sabe, e o vínculo sessão → tarefa só existe depois do `start`. */
+  cardProofs?: boolean,
 ];
 
 /** Conversas abertas pelo Claudio’s Club, uma por sessão (= funcionário). */
@@ -707,8 +709,9 @@ export class ChatManager {
     consult?: ConsultStamp,
     place?: Worktree,
     beforeFirstMessage?: (sessionId: string) => Promise<void>,
+    cardProofs?: boolean,
   ): Promise<string> {
-    return this.deliver(projectId, sessionId, staffId, text, priority, images, files, delegated, false, origin, engineOverride, undefined, reviewOnly, consult, place, beforeFirstMessage);
+    return this.deliver(projectId, sessionId, staffId, text, priority, images, files, delegated, false, origin, engineOverride, undefined, reviewOnly, consult, place, beforeFirstMessage, cardProofs);
   }
 
   /**
@@ -871,6 +874,7 @@ export class ChatManager {
     consult?: ConsultStamp,
     place?: Worktree,
     beforeFirstMessage?: (sessionId: string) => Promise<void>,
+    cardProofs?: boolean,
   ): Promise<string> {
     this.assertOpen();
     // Antes de qualquer mudança de estado (a retomada abaixo, o que `ensure` abre): a conversa aberta de outro projeto não é desta chamada.
@@ -884,7 +888,7 @@ export class ChatManager {
       this.retryLedger.clear(sessionId);
     }
     if (guard && !guard()) throw new ChatError('a retomada foi cancelada');
-    let chat = await this.ensure(projectId, sessionId, staffId, undefined, engineOverride, reviewOnly, consult, place);
+    let chat = await this.ensure(projectId, sessionId, staffId, undefined, engineOverride, reviewOnly, consult, place, cardProofs);
     // Vai receber uma mensagem agora: não é mais "parada" para os fechamentos por prazo e por memória (o que vem abaixo ainda espera antes de escrever).
     chat.lastActivity = Date.now();
     // Qualquer mensagem sua (ou de outro funcionário) na conversa vale mais que o "continue" agendado.
@@ -922,7 +926,7 @@ export class ChatManager {
     // O processo que `ensure` entregou saiu, está fechando ou foi trocado durante as esperas acima (prazo, memória, reabertura): escrever nele perderia a mensagem.
     // `ensure` devolve o do mapa (ou abre um); nada espera depois dele, então vale para o `send`.
     if (this.chats.get(chat.sessionId) !== chat || !chat.running || chat.isClosing) {
-      chat = await this.ensure(projectId, chat.sessionId, staffId, undefined, engineOverride, reviewOnly, consult, place);
+      chat = await this.ensure(projectId, chat.sessionId, staffId, undefined, engineOverride, reviewOnly, consult, place, cardProofs);
       chat.lastActivity = Date.now();
       if (guard && !guard()) throw new ChatError('a retomada foi cancelada');
     }
@@ -1780,24 +1784,24 @@ export class ChatManager {
   /** Aberturas em voo, por sessão: duas chamadas ao mesmo tempo para a mesma conversa fechada (sua mensagem e um despertador) dividem o mesmo processo. */
   private readonly opening = new Map<string, Promise<ChatProcess>>();
 
-  private ensure(projectId: string, sessionId: string | null, staffId: string | null, forkFrom?: string, engineOverride?: EngineOverride, reviewOnly = false, consult?: ConsultStamp, place?: Worktree): Promise<ChatProcess> {
+  private ensure(projectId: string, sessionId: string | null, staffId: string | null, forkFrom?: string, engineOverride?: EngineOverride, reviewOnly = false, consult?: ConsultStamp, place?: Worktree, cardProofs?: boolean): Promise<ChatProcess> {
     // A conversa aberta de outro projeto não é desta chamada: conferido antes de dividir uma abertura em voo.
     try {
       this.assertSameProject(projectId, sessionId);
     } catch (err) {
       return Promise.reject(err);
     }
-    if (!sessionId) return this.ensureNow(projectId, sessionId, staffId, forkFrom, engineOverride, reviewOnly, consult, place);
+    if (!sessionId) return this.ensureNow(projectId, sessionId, staffId, forkFrom, engineOverride, reviewOnly, consult, place, cardProofs);
     const inFlight = this.opening.get(sessionId);
     if (inFlight) return inFlight;
-    const run = this.ensureNow(projectId, sessionId, staffId, forkFrom, engineOverride, reviewOnly, consult, place).finally(() => {
+    const run = this.ensureNow(projectId, sessionId, staffId, forkFrom, engineOverride, reviewOnly, consult, place, cardProofs).finally(() => {
       if (this.opening.get(sessionId) === run) this.opening.delete(sessionId);
     });
     this.opening.set(sessionId, run);
     return run;
   }
 
-  private async ensureNow(projectId: string, sessionId: string | null, staffId: string | null, forkFrom?: string, engineOverride?: EngineOverride, reviewOnly = false, consult?: ConsultStamp, place?: Worktree): Promise<ChatProcess> {
+  private async ensureNow(projectId: string, sessionId: string | null, staffId: string | null, forkFrom?: string, engineOverride?: EngineOverride, reviewOnly = false, consult?: ConsultStamp, place?: Worktree, cardProofs?: boolean): Promise<ChatProcess> {
     this.assertSameProject(projectId, sessionId);
     const existing = sessionId ? this.chats.get(sessionId) : undefined;
     // Fechando (pela memória ou pelo prazo): o processo ainda não saiu, mas nada pode ser escrito nele. Espera sair e reabre.
@@ -1900,7 +1904,8 @@ export class ChatManager {
       // Quem ela é para a API: o mesmo token em toda execução da conversa (o Codex abre uma por mensagem), regerado se o servidor reiniciou.
       // Consulta de outro projeto não recebe token: sem ele a conversa não alcança nenhuma rota (chat/send, tarefa, contratação, nova consulta). Um salto só.
       mycoToken: spawn.consult ? undefined : this.opts.tokens?.issue({ staffId, projectId, sessionId: spawn.sessionId, engine: codex ? 'codex' : 'claude', ...(reviewOnly && { reviewOnly: true }) }),
-      cardProofs: !spawn.consult && !!(await this.opts.cardProofs?.(spawn.sessionId)),
+      // Quem abriu a conversa do card já decidiu (`cardProofs` de `send`); senão (conversa existente, ex.: retomada) vale o vínculo da tarefa.
+      cardProofs: !spawn.consult && (!!cardProofs || !!(await this.opts.cardProofs?.(spawn.sessionId))),
       ...(spawn.consult && { denyPermissions: 'Conversa de consulta de outro projeto: só leitura da pasta do projeto, e nenhum pedido de permissão é aprovado.' }),
       onExit: (pid, error) => {
         this.log(`${spawn.sessionId} saiu (pid ${pid})${error ? `: ${error.slice(0, 200)}` : ''}`);
