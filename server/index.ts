@@ -85,6 +85,8 @@ import { FileError, projectImageUrl, readAccountRules, readProjectImage, saveAcc
 import { createGuide, GuideExistsError, guideStatus, readShowcase } from './projectGuide';
 import { GuidesPatchSchema, guidesStatus, projectGuides } from './docGuides';
 import { LOCAL_EXEC_DEFAULTS, LocalExecPatchSchema, commandsError, localExecWarningOf, projectLocalExec } from './localExecPolicy';
+import { isSecretPath } from './staff/sshMcp';
+import { StagingInput, projectStaging } from './stagingPolicy';
 import { checkProjectHealth } from './health/scan';
 import { GuideActionError, runGuideAction } from './guideActions';
 import { deleteAttachment, listAttachments, MAX_ATTACHMENT_BYTES, readAttachment, saveAttachment } from './projectAttachments';
@@ -2739,6 +2741,40 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       if (err) throw new BadRequest(err);
       const s = await projectLocalExec.update(id!, parsed.data);
       return { localExec: { enabled: s.on, commands: s.commands, defaults: LOCAL_EXEC_DEFAULTS, codexWarning: localExecWarningOf(s, 'codex') } };
+    },
+  ],
+  // O staging remoto do projeto (ver server/stagingPolicy.ts): `{ staging: <config> | null }`. Tudo só pela tela (até a leitura é POST: o script e o comando de
+  // saúde rodam no VPS, e a rota fica de fora de apiPolicy.ts). A conexão tem de ser SSH, completa, do projeto; o script não pode ser caminho de segredo.
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/staging/list$`),
+    async ({ params: [id], fromBrowser }) => {
+      if (!fromBrowser) throw new BadRequest('só pelo Claudio’s Club');
+      if (!(await projectPathOf(id!))) return null;
+      return { staging: await projectStaging.get(id!) };
+    },
+  ],
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/staging$`),
+    async ({ params: [id], body, fromBrowser }) => {
+      if (!fromBrowser) throw new BadRequest('só pelo Claudio’s Club');
+      if (!(await projectPathOf(id!))) return null;
+      const parsed = StagingInput.safeParse(body);
+      if (!parsed.success) throw new BadRequest(parsed.error.issues[0]?.message ?? 'staging inválido');
+      if (isSecretPath(parsed.data.deployScript)) throw new BadRequest('deployScript: caminho de segredo (.env, chave, credencial ou docker-compose)');
+      const conn = ((await staff.listConnections(id!)) ?? []).find((c) => c.protocol === 'ssh' && c.name === parsed.data.connection);
+      if (!conn || !('complete' in conn) || !conn.complete) throw new BadRequest('connection: use uma conexão SSH completa (usuário e chave) deste projeto');
+      return { staging: await projectStaging.set(id!, parsed.data) };
+    },
+  ],
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/staging/delete$`),
+    async ({ params: [id], fromBrowser }) => {
+      if (!fromBrowser) throw new BadRequest('só pelo Claudio’s Club');
+      if (!(await projectPathOf(id!))) return null;
+      return { ok: await projectStaging.remove(id!) };
     },
   ],
   // Ações do guia (teste de compreensão, divergência, rascunho): abrem uma conversa nova do funcionário, com o texto da ação.

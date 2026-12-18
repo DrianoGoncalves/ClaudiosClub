@@ -24,7 +24,8 @@ import type {
 import { PERSON_FIELDS } from '../../shared/person';
 import type { VaultOptions } from '../secretVault';
 import { isFtpConnection, listFtpServers, readFtpConnections, removeFtpConnection, saveFtpConnection, testFtpConnection, type FtpConnector } from './ftp';
-import { keyFilesOf, listServers, readConnections, removeConnection, saveConnection, testConnection, writeStaffSshConfig } from './servers';
+import { projectStaging } from '../stagingPolicy';
+import { keyFilesOf,listServers, readConnections, removeConnection, saveConnection, testConnection, writeStaffSshConfig } from './servers';
 
 /** SSH completas e FTP com senha: o que dá para pôr numa ficha. */
 async function allServers(projectPath: string, vault?: VaultOptions): Promise<ServerInfo[]> {
@@ -339,7 +340,10 @@ export class StaffService {
       throw new StaffError(`já existe uma conexão FTP ${wanted.trim()}`);
     }
     const saved = await saveConnection(project.path, body, originalName);
-    if (originalName && originalName !== saved.name) await this.renameInFichas(project, originalName, saved.name);
+    if (originalName && originalName !== saved.name) {
+      await this.renameInFichas(project, originalName, saved.name);
+      await projectStaging.renameConnection(projectId, originalName, saved.name);
+    }
     return saved;
   }
 

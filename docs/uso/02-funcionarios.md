@@ -16,7 +16,8 @@ Fontes: `client/src/staff/HireForm.tsx`, `AgentForm.tsx`, `agentRoles.ts`, `Play
 
 - No formulário, escolha **Do zero** (ficha nova) ou **Da empresa** (copia a ficha de outro projeto).
 - Em **Da empresa**, busque por nome, cargo ou projeto e clique em **Copiar para este projeto**. A cópia entra como funcionário novo; a ficha original não muda.
-- Marque **Levar a memória também** se quiser levar a memória. Ela pode ter detalhes do outro projeto.
+- Marque **Levar a memória também** se quiser levar a memória do projeto. Ela pode ter detalhes do outro projeto.
+- A **memória pessoal** vai junto sempre, mesmo sem marcar essa opção: é uma só por pessoa, a mesma em todos os projetos dela, e o que a pessoa aprender em um projeto pode aparecer nos outros. Se o projeto for sigiloso, **contrate um funcionário exclusivo** (**Do zero**) em vez de trazer um que já existe.
 
 ### No nível simples
 
@@ -151,7 +152,8 @@ Cuidados:
 ## Memória
 
 - Cada funcionário tem uma memória própria, que atravessa as conversas: decisões e o porquê, convenções, pendências e onde parou. Ele lê no início de cada conversa e atualiza ao fechar um assunto. Ela é curta (cerca de 60 linhas).
-- **Memória pessoal**: na ficha de quem já existe, a seção **Memória pessoal** tem o botão **Editar a memória pessoal**. Ela vale em todos os projetos da pessoa, só para o que serve de um projeto para o outro. Tem limite de linhas e de bytes; se passar, resuma antes de **Salvar memória**.
+- **Memória pessoal**: serve para levar informação de um projeto para outro. Vale em todos os projetos da pessoa e vai com ela mesmo sem marcar **Levar a memória também**. Cabe nela o que se reaproveita (como resolver algo que volta, preferências do dono, o jeito de trabalhar). O que só importa a um projeto fica na memória do projeto. **Nunca segredos**: senha, chave e token ficam no cofre; o funcionário não grava texto que pareça credencial.
+- Quem edita: o próprio funcionário, pela conversa (soma ao fim ou troca o texto todo; se a memória mudou desde que ele leu, a troca é recusada e ele lê de novo), e você, pela ficha: seção **Memória pessoal**, botão **Editar a memória pessoal**. Limite de 40 linhas e 4 KB; se passar, resuma antes de **Salvar memória**. Se o arquivo for mexido por fora do Claudio’s Club, ele não vai para a conversa e só você conserta, pela ficha.
 - Logo abaixo, a seção **Sugestões para a memória** mostra o que vale limpar. Ela só carrega quando você a abre, olha o índice e os detalhes da memória do projeto e a memória pessoal, e mostra o total no título. Cada sugestão traz a gravidade (alta, média ou baixa), a frase do motivo e a linha (ou "arquivo inteiro"). Vem agrupada por arquivo, com a gravidade mais alta primeiro. Sem nada a limpar, aparece "A memória está em ordem". Os tipos:
 
   | Tipo | O que significa | Gravidade |
