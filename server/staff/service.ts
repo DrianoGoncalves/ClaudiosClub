@@ -97,7 +97,9 @@ import {
   writeAtomic,
 } from './store';
 import { buildTeamExport, planTeamImport, type TeamFile } from './teamExport';
+import { applyProject, exportProject, planProject, ProjectConfigConflict, type ProjectDeps } from './projectConfig';
 import { parseTemplateBody } from './teamTemplate';
+import type { ProjectImportPreview, ProjectImportResult } from '../../shared/projectConfig';
 
 /** Uma ficha na lista de todas as empresas (para copiar). Só estes campos: nada de memória, regras ou servidores. */
 export interface StaffDirectoryPerson {
@@ -691,6 +693,74 @@ export class StaffService {
       throw err;
     }
     return { created, warnings: plan.warnings };
+  }
+
+  // ---- configuração do projeto em arquivo (server/staff/projectConfig.ts): sem tarefas, anexos, cofre nem skills Globais ----
+
+  private async projectDeps(project: Project): Promise<ProjectDeps> {
+    const localMcps = ((await this.listMcp(project.id)) ?? []).map((m) => m.ref);
+    return {
+      projectId: project.id,
+      root: project.path,
+      homeDir: MYCO_HOME,
+      globalDir: this.opts.globalSkillsDir ?? path.join(defaultLocations().home, 'skills'),
+      localMcps,
+      vault: this.opts.vault,
+      isWorking: (staffId) => !!this.opts.isWorking?.(project.id, staffId),
+      countProjectsWith: async (personId) => {
+        let n = 0;
+        for (const p of await this.adapter.listProjects()) {
+          if (p.exists && (await listProjectStaff(p.path, p.id)).some((s) => s.personId === personId)) n++;
+        }
+        return n;
+      },
+    };
+  }
+
+  /**
+   * O arquivo do projeto (só leitura; sem segredo: quem acha um recusa). Só pela tela: traz as memórias pessoais globais, que valem
+   * para todos os projetos, e um funcionário com o token da conversa não pode lê-las.
+   */
+  async exportProject(projectId: string, fromBrowser: boolean): Promise<Awaited<ReturnType<typeof exportProject>> | null> {
+    if (!fromBrowser) throw new StaffError('só pelo Claudio’s Club');
+    const project = await this.project(projectId);
+    if (!project) return null;
+    return exportProject(await this.projectDeps(project));
+  }
+
+  /** A prévia: o que entra, o que sobrescreve e o que é recusado (com motivo). Não grava nada. Só pela tela. */
+  async previewProjectImport(projectId: string, body: unknown, fromBrowser: boolean): Promise<ProjectImportPreview | null> {
+    if (!fromBrowser) throw new StaffError('só pelo Claudio’s Club');
+    const project = await this.project(projectId);
+    if (!project) return null;
+    return (await planProject(body, await this.projectDeps(project))).preview;
+  }
+
+  /**
+   * Aplica o arquivo. Pede o `planHash` da prévia: se o projeto mudou desde então, 409 e nada é gravado. Recusado em algum item:
+   * 400 com o primeiro motivo. Ficha que está trabalhando: 409. Só pela tela.
+   */
+  async importProject(projectId: string, body: unknown, fromBrowser: boolean): Promise<ProjectImportResult | null> {
+    if (!fromBrowser) throw new StaffError('só pelo Claudio’s Club');
+    const parsed = z.object({ file: z.unknown(), planHash: z.string().regex(/^[0-9a-f]{64}$/, 'planHash inválido') }).safeParse(body);
+    if (!parsed.success) throw new StaffError('pedido de importação inválido: envie { file, planHash } (o planHash da prévia)');
+    const project = await this.project(projectId);
+    if (!project) return null;
+    const deps = await this.projectDeps(project);
+    const plan = await planProject(parsed.data.file, deps);
+    if (plan.preview.planHash !== parsed.data.planHash) {
+      throw new ProjectConfigConflict('o projeto mudou desde a prévia: rode a prévia de novo (nada foi gravado)');
+    }
+    if (plan.busy) throw new StaffBusyError('uma ficha que seria sobrescrita está trabalhando numa conversa: espere e refaça a prévia (nada foi gravado)');
+    const refused = plan.preview.items.find((i) => i.action === 'recusado');
+    if (refused) throw new StaffError(`importação recusada: ${refused.key}: ${refused.motivo} (nada foi gravado)`);
+    return applyProject(plan, deps, {
+      checkModel: (engine, model) => this.checkCodexModel(engine, model),
+      seal: (profile) => this.seal(project, profile),
+      writeFicha: async (profile) => {
+        await writeFicha(profile, await this.context(project, profile));
+      },
+    });
   }
 
   /**
