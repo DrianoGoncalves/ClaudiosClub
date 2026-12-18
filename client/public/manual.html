@@ -563,6 +563,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <li><a href="#contratar">Contratar</a></li>
         <li><a href="#cargos">Cargos prontos</a></li>
         <li><a href="#ficha">A ficha</a></li>
+        <li><a href="#execucao-remota">Execução remota (staging)</a></li>
         <li><a href="#pensador-executor">Pensador × executor</a></li>
         <li><a href="#autonomia">Autonomia</a></li>
         <li><a href="#memoria">Memória</a></li>
@@ -1256,6 +1257,16 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       </div>
     </div>
     <div class="note warn"><svg class="i ico"><use href="#i-alert"/></svg><div><p>Salve com <b class="ui">Salvar ficha</b> (ou <b class="ui">Contratar</b>, ao criar). <b class="ui">Cancelar</b> fecha; no painel, o botão é <b class="ui">Desfazer</b>. Mudanças na ficha e nos MCPs <b>valem a partir da próxima sessão</b>.</p></div></div>
+  </article>
+
+  <article class="blk" id="execucao-remota">
+    <h3>Execução remota (staging)</h3>
+    <p>Para o projeto que roda só no staging remoto. No detalhe do projeto, aba <b class="ui">Projeto</b>, logo abaixo de <b class="ui">Servidores (SSH e FTP)</b>, a seção <b class="ui">Execução remota</b> tem duas partes. Tudo se grava na hora ou ao clicar no ícone de confirmar; passe o mouse sobre um ícone para ler o que ele faz.</p>
+    <ul>
+      <li><b class="ui">Bloquear comandos locais</b> (<b class="ui">Ligado</b>/<b class="ui">Desligado</b>): com o bloqueio ligado, o terminal dos funcionários (Claude) nega os programas da lista, por padrão <code>docker</code>, <code>docker-compose</code>, <code>podman</code> e <code>nerdctl</code>. Para tirar um da lista, clique no <b class="ui">×</b> dele; para incluir, digite o nome do programa (sem espaço nem caminho) e clique em <b class="ui">+</b>. A lista não fica vazia (para liberar tudo, desligue) e leva até 20 nomes. O ícone de desfazer volta à lista padrão. No Codex a regra é só instrução, não bloqueio, e a tela avisa.</li>
+      <li><b class="ui">Staging</b>: escolha a <b class="ui">Conexão SSH</b> (só aparecem as completas, com usuário e chave), o <b class="ui">Script de deploy no servidor</b> (caminho completo, como <code>/srv/app/deploy.sh</code>), o <b class="ui">Endereço do staging</b> e a <b class="ui">Checagem de saúde</b> (um endereço ou um comando que roda no servidor), com o prazo do deploy (30 a 1800 s) e as tentativas da checagem (1 a 20). O ícone de confirmar grava; a lixeira apaga o staging.</li>
+    </ul>
+    <p>A tela confere o formato para ajudar quem digita, mas quem decide é o servidor: se ele recusar (por exemplo, um script que aponta para <code>.env</code>), o motivo aparece abaixo do formulário. O deploy em si é feito pelos funcionários com a ferramenta <code>staging_subir</code>; esta tela não mostra se o staging está ocupado.</p>
   </article>
 
   <article class="blk" id="pensador-executor">
