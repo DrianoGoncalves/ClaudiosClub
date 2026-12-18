@@ -1,5 +1,6 @@
 import { showAlert } from './lib/dialogStore';
 import { noteOffline, noteOnline, offlineMessageKey } from './serverStatus';
+import type { StagingView } from './office/remoteRules';
 import type {
   AccountUsage,
   AnyConnection,
@@ -79,7 +80,8 @@ import type {
   UsageStopHit,
   UserScope,
 } from '../../shared/model';
-import type { FlowGates, FlowPolicy } from '../../shared/model';
+import type { FlowGates, FlowPolicy, TaskLimits } from '../../shared/model';
+import type { ProjectImportPreview, ProjectImportResult } from '../../shared/projectConfig';
 import type { StaffUsage } from '../../shared/staffUsage';
 import type { RoleEntry, RoleTemplate } from '../../shared/roles';
 import type { ReleaseHistory, ReleaseMode, ReleaseView } from '../../shared/release';
@@ -979,6 +981,8 @@ export const api = {
   /** Política de fluxo do projeto (portões e preset). Ler é livre; gravar a conclusão só pela tela (403 fora dela). */
   flowPolicy: (projectId: string) => get<FlowPolicy>(`/api/projects/${projectId}/flow-policy`),
   setFlowCompletion: (projectId: string, completion: FlowGates['completion']) => post<FlowPolicy | null>(`/api/projects/${projectId}/flow-policy`, { completion }),
+  /** Permissões liberadas e prazo (`permissions`; null volta à espera sem prazo) e tetos acumulados por tarefa (`taskLimits`, 0 desliga). Só pela tela (403 fora dela). */
+  setFlowLimits: (projectId: string, body: { permissions?: FlowGates['permissions'] | null; taskLimits?: Partial<TaskLimits> }) => post<FlowPolicy | null>(`/api/projects/${projectId}/flow-policy`, body),
   /** Commit automático do projeto (a chave `autoCommit` do mesmo `.myco/board.json`): um commit local por tarefa pronta, nunca push. Servidor sem a rota = 404. */
   boardCommit: (projectId: string) => get<BoardCommitConfig>(`/api/projects/${projectId}/board-commit`),
   saveBoardCommit: (projectId: string, config: BoardCommitConfig) => post<BoardCommitConfig>(`/api/projects/${projectId}/board-commit`, config),
@@ -996,7 +1000,7 @@ export const api = {
   updateTask: (
     projectId: string,
     taskId: string,
-    patch: Partial<Pick<Task, 'title' | 'description' | 'staffId' | 'status' | 'pr' | 'branch' | 'waitReason' | 'goal' | 'acceptance' | 'blockedBy'>> & { queued?: false },
+    patch: Partial<Pick<Task, 'title' | 'description' | 'staffId' | 'status' | 'pr' | 'branch' | 'waitReason' | 'goal' | 'acceptance' | 'blockedBy'>> & { queued?: false; reason?: string },
   ) =>
     post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}`, patch),
   /** Começos e fins das execuções da tarefa (null = projeto ou tarefa que não existem). */
@@ -1013,6 +1017,14 @@ export const api = {
   /** Importar o arquivo de equipe: tudo ou nada. `created` = ids das fichas novas; `warnings` = o que o servidor mudou ou descartou. */
   importTeam: (projectId: string, file: unknown) =>
     post<{ created: string[]; warnings: string[] } | null>(`/api/projects/${projectId}/staff/import`, file),
+  /** Configuração do projeto em arquivo (sem tarefas). O servidor recusa, com motivo, se achar segredo no texto. */
+  exportProject: (projectId: string) => getExplained<unknown>(`/api/projects/${projectId}/config/export`),
+  /** Prévia da importação: o que entra, o que sobrescreve e o que é recusado. Não grava nada. */
+  previewProjectImport: (projectId: string, file: unknown) =>
+    post<ProjectImportPreview | null>(`/api/projects/${projectId}/config/import/preview`, file),
+  /** Aplica o arquivo da prévia; o `planHash` dela garante que o projeto não mudou no meio (409 `config-changed`). */
+  importProject: (projectId: string, file: unknown, planHash: string) =>
+    post<ProjectImportResult | null>(`/api/projects/${projectId}/config/import`, { file, planHash }),
   /** Efetivar um temporário (contratado por outro funcionário). */
   keepStaff: (projectId: string, staffId: string) => post<StaffProfile>(`/api/projects/${projectId}/staff/${staffId}/keep`),
   /**
@@ -1047,6 +1059,8 @@ export const api = {
     post<{ ok: boolean; task: Task | null }>(`/api/projects/${projectId}/tasks/${taskId}/answer`, body),
   /** Reenviar o ajuste guardado que não chegou (item `stuck` com `resend`): zera as falhas e tenta já. Só do navegador pareado (403); 409 se encerrada ou sem ajuste guardado. */
   resendHeld: (projectId: string, taskId: string) => post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/resend-held`),
+  /** "Continuar" do aviso do teto de minutos do turno: retoma a tarefa parada (Aguardar) na mesma conversa. Só do navegador pareado (403); 409 com o motivo se não está parada por minutos ou as `TURN_CONTINUE_MAX` continuações acabaram. */
+  continueCapped: (projectId: string, taskId: string) => post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/continue`),
   /** Excluir a mensagem guardada `heldId` (o id do item `h:<heldId>` do chat). Só do navegador pareado (403); 409 se já foi enviada, já foi excluída ou é resposta a uma dúvida. */
   discardHeld: (projectId: string, taskId: string, heldId: string) =>
     post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/held/${heldId}/discard`),
@@ -1114,6 +1128,18 @@ export const api = {
   showcaseStatus: (projectId: string) => get<ShowcaseStatus>(`/api/projects/${projectId}/showcase/status`),
   /** A vitrine em HTML (abre em outra aba; o servidor serve com CSP sandbox). 404 se ainda não existe. */
   showcaseUrl: (projectId: string) => `/api/projects/${projectId}/showcase`,
+  /** Guias além do SPEC (ADR, Arquitetura, Design system): ligado/desligado, caminho e se existe no projeto. */
+  docGuides: (projectId: string) => get<{ guides: DocGuide[] }>(`/api/projects/${projectId}/guides`),
+  /** Grava só o que veio (`path: null` volta ao padrão); devolve todos. 400 com o motivo em português se o caminho não vale. */
+  saveDocGuides: (projectId: string, patch: DocGuidesPatch) => post<{ guides: DocGuide[] }>(`/api/projects/${projectId}/guides`, patch),
+  /** Execução local por projeto: ligada, a lista de comandos proibidos, a padrão e o aviso do Codex. Grava só o que veio (`commands` = a lista inteira). */
+  localExec: (projectId: string) => get<{ localExec: LocalExecView }>(`/api/projects/${projectId}/local-exec`),
+  saveLocalExec: (projectId: string, patch: { enabled?: boolean; commands?: string[] }) =>
+    post<{ localExec: LocalExecView }>(`/api/projects/${projectId}/local-exec`, patch),
+  /** Staging remoto do projeto (a leitura também é POST: só a página do Claudio’s Club). `null` = sem staging. */
+  staging: (projectId: string) => post<{ staging: StagingView | null }>(`/api/projects/${projectId}/staging/list`),
+  saveStaging: (projectId: string, body: StagingView) => post<{ staging: StagingView }>(`/api/projects/${projectId}/staging`, body),
+  removeStaging: (projectId: string) => post<{ ok: boolean }>(`/api/projects/${projectId}/staging/delete`),
   accountRules: () => get<{ path: string; text: string | null }>('/api/account/rules'),
   saveAccountRules: (text: string) => post<{ path: string; text: string | null }>('/api/account/rules', { text }),
 };
@@ -1122,6 +1148,31 @@ export const api = {
  * Guia do projeto. `ignored` = está no .gitignore (só conta com `isGit`).
  * `lastCheck`/`changedSince`: última conferência com o código e quantos arquivos mudaram desde ela (ausentes sem base).
  */
+export type DocGuideId = 'adr' | 'arquitetura' | 'design';
+
+export interface DocGuide {
+  id: DocGuideId;
+  label: string;
+  on: boolean;
+  path: string;
+  defaultPath: string;
+  exists: boolean;
+  /** Cargos que recebem o guia; null = todos. */
+  roles: string[] | null;
+}
+
+export type DocGuidesPatch = Partial<Record<DocGuideId, { on?: boolean; path?: string | null }>>;
+
+/** `GET /api/projects/:id/local-exec`: a política de execução local (ver server/localExecPolicy.ts). */
+export interface LocalExecView {
+  enabled: boolean;
+  commands: string[];
+  defaults: string[];
+  /** Aviso (não erro) de que no Codex a regra é só instrução; null quando não vale. */
+  codexWarning: string | null;
+}
+export type { StagingView } from './office/remoteRules';
+
 export interface ProjectGuide {
   path: string;
   exists: boolean;
@@ -1225,6 +1276,30 @@ export const filesApi = {
   /** Apaga de vez (sem lixeira) arquivo ou pasta com tudo dentro; `removed` = quantos itens saíram. */
   remove: (projectId: string, path: string) =>
     filesFetch<{ path: string; removed: number }>(`/api/projects/${projectId}/files/delete`, { path }),
+};
+
+/** Uma variável do .env como a lista a mostra: só o nome e o estado, nunca o valor. `line` e `state` são os da última ocorrência (a que vale). */
+export interface EnvVarInfo {
+  name: string;
+  line: number;
+  state: 'definida' | 'vazia';
+  ocorrencias: number;
+}
+
+/**
+ * Cofre do .env: listar (só nomes), revelar UMA variável por chamada e gravar UMA por chamada. O arquivo inteiro nunca vem para a tela, e o valor revelado
+ * só vive no estado do componente que o mostra. Só o navegador pareado. Erros com o status (403, 404, 409 = o arquivo mudou, 413, 415, 422).
+ */
+export const envApi = {
+  list: (projectId: string, path: string) =>
+    filesFetch<{ path: string; mtimeMs: number; vars: EnvVarInfo[] }>(`/api/projects/${projectId}/files/env?path=${encodeURIComponent(path)}`),
+  reveal: (projectId: string, path: string, name: string) =>
+    filesFetch<{ name: string; value: string }>(`/api/projects/${projectId}/files/env/reveal`, { path, name }),
+  /** `baseMtimeMs` = a versão da lista; se o disco mudou, o servidor responde 409 e não grava. */
+  set: (projectId: string, path: string, name: string, value: string, baseMtimeMs: number) =>
+    filesFetch<{ mtimeMs: number }>(`/api/projects/${projectId}/files/env/write`, { path, name, op: 'set', value, baseMtimeMs }),
+  remove: (projectId: string, path: string, name: string, baseMtimeMs: number) =>
+    filesFetch<{ mtimeMs: number }>(`/api/projects/${projectId}/files/env/write`, { path, name, op: 'delete', baseMtimeMs }),
 };
 
 /** Anexos do projeto (`.myco/attachments/`): prints, docs e afins. Erros com o status (400, 403, 404, 413). */

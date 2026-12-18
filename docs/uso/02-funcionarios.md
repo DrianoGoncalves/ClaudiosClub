@@ -16,7 +16,8 @@ Fontes: `client/src/staff/HireForm.tsx`, `AgentForm.tsx`, `agentRoles.ts`, `Play
 
 - No formulário, escolha **Do zero** (ficha nova) ou **Da empresa** (copia a ficha de outro projeto).
 - Em **Da empresa**, busque por nome, cargo ou projeto e clique em **Copiar para este projeto**. A cópia entra como funcionário novo; a ficha original não muda.
-- Marque **Levar a memória também** se quiser levar a memória. Ela pode ter detalhes do outro projeto.
+- Marque **Levar a memória também** se quiser levar a memória do projeto. Ela pode ter detalhes do outro projeto.
+- A **memória pessoal** vai junto sempre, mesmo sem marcar essa opção: é uma só por pessoa, a mesma em todos os projetos dela, e o que a pessoa aprender em um projeto pode aparecer nos outros. Se o projeto for sigiloso, **contrate um funcionário exclusivo** (**Do zero**) em vez de trazer um que já existe.
 
 ### No nível simples
 
@@ -34,18 +35,18 @@ Um cargo é um modelo de ficha: preenche o formulário, e cada campo continua ed
 | Orquestrador(a) | Opus | High | Edita sozinho |
 | Produto (PO) | Sonnet | High | Edita sozinho |
 | Arquiteto(a) | Opus | High | Pede tudo |
-| Back-end | Sonnet | Medium | Edita sozinho |
-| Dados (DBA) | Sonnet | High | Edita sozinho |
-| Front-end | Sonnet | Medium | Edita sozinho |
-| Design system | Sonnet | Medium | Edita sozinho |
-| Web designer (sites e LP) | Opus | High | Edita sozinho |
-| Tráfego (SEO e mídia paga) | Sonnet | High | Edita sozinho |
+| Back-end | Sonnet | High | Edita sozinho |
+| Dados (DBA) | Sonnet | Medium | Edita sozinho |
+| Front-end | Opus | Medium | Edita sozinho |
+| Design system | Sonnet | High | Edita sozinho |
+| Web designer (sites e LP) | Sonnet | High | Edita sozinho |
+| Tráfego (SEO e mídia paga) | Sonnet | Medium | Edita sozinho |
 | Engenharia de IA | Sonnet | High | Edita sozinho |
 | QA (testes) | Sonnet | Medium | Edita sozinho |
-| Revisor(a) de código | Sonnet | High | Autônomo |
-| Segurança (AppSec) | Opus | Xhigh | Autônomo |
+| Revisor(a) de código | Opus | High | Autônomo |
+| Segurança (AppSec) | Opus | High | Autônomo |
 | DevOps / SRE | Sonnet | High | Edita sozinho |
-| Documentação | Sonnet | Medium | Edita sozinho |
+| Documentação | Haiku | High | Edita sozinho |
 
 O Orquestrador(a) pode contratar subfuncionários. Ao dividir o trabalho, ele segue a ordem que você pedir; sem ela, só passa na frente o bug que perde dados, abre falha de segurança ou trava um fluxo essencial (bug cosmético e melhoria viram pendência para você decidir), e só liga uma tarefa a outra quando ela realmente precisa da outra pronta. Ele e os cargos que editam código (Dados (DBA), Design system, Web designer, Tráfego (SEO e mídia paga), Engenharia de IA, QA, DevOps / SRE e Documentação) já vêm com o roteiro **Planeja grande, executa pequeno** (ver **Pensador × executor** abaixo). Back-end e Front-end vêm com **Delega o barato** (ver abaixo). Produto (PO) e Arquiteto(a) decidem e planejam, sem roteiro. O Tráfego cuida de SEO (palavras-chave, auditoria técnica, conteúdo, Search Console) e de mídia paga (Google Ads, Meta Ads) com medição de conversão. A ficha manda não criar, ativar nem pausar campanha, não mudar orçamento, lance nem público e não publicar anúncio sem o seu ok com valor e período, mas isso é instrução escrita, não uma trava: nada no sistema impede o funcionário de agir se ele descumprir. Se ele usa um MCP de anúncios (Google Ads, Meta Ads), marque o acesso desse MCP como **Pede antes de escrever** (ou **Só leitura**): aí quem segura é o sistema (ver **MCPs** abaixo). O navegador nasce ligado e usa o seu Chrome com os seus logins, que chega ao Google Ads e ao Meta Ads sem passar pelo MCP e, nele, só a instrução da ficha segura. Se ele usa o navegador para anúncio, ponha também o **Acesso do navegador** em **Pede antes de escrever** (ou **Só leitura**, que bloqueia o navegador inteiro). Construir as páginas é do Web designer. Revisor(a) e Segurança entregam parecer, não corrigem. DevOps / SRE trabalha em servidores e já nasce com autonomia que permite escrever; a escrita só vale nas conexões com **Permitir comandos de escrita** marcado (ver **Servidores (SSH e FTP)** abaixo).
 
@@ -83,6 +84,10 @@ Roteiro em que o funcionário **faz ele mesmo** o que pede julgamento (editar, d
 - **Fichas que já existem não mudam sozinhas.** Só Back-end e Front-end contratados daqui para frente nascem com ele. Nos que já estão na equipe, e em cargo que você editou em **Configurações** → **Cargos**, abra a ficha, escolha **Delega o barato** em **Roteiro** e salve (vale a partir da próxima sessão).
 - Os agents faltantes no projeto são criados ao abrir a conversa, como no outro roteiro.
 
+### Shift-Left Testing
+
+Roteiro para áreas em que regressão custa caro: o critério de pronto vira teste antes de a mudança existir. O funcionário escreve esses testes (em bug, primeiro um que falha reproduzindo o erro), manda a implementação ao **Executor** (ou ao **Executor rápido**, no trabalho mecânico) junto com os testes que precisam passar, e roda só os testes do assunto. Mudança trivial, ou só de texto ou tela, dispensa o teste prévio. Usa dois agents, **Executor** e **Executor rápido**. Não é o padrão de nenhum cargo: escolha-o na ficha, em **Roteiro**.
+
 ## A ficha
 
 Abra o funcionário e, no painel dele, clique em **⋯** (**Mais opções**). As abas são **Ficha** (quem é) e **Projeto** (o que usa e como trabalha no projeto). A aba **Desempenho** traz o bloco **Delegação**: quantas vezes as conversas dele chamaram subagents (por tipo), fizeram buscas, leituras e edições, tiraram screenshots e quantos tokens de saída gastaram, com o total, a média por conversa e a lista por tarefa. Passe o mouse num ícone para ver o nome da medida. Enquanto o Club ainda lê as conversas, os números podem crescer; no Codex os screenshots aparecem como **—** (não contados).
@@ -92,7 +97,7 @@ Na aba **Ficha**:
 - **Nome\*** e **Cargo\***: nome e cargo na ficha. **Retrato**: foto pequena, mostrada no quadro.
 - **Missão\***: o que ele faz. A primeira frase é o que o gestor vê dele. **Definição de pronto** e **Regras (uma por linha)**.
 - **Modelo** e **Esforço**: começam do cargo. Se o motor recusar o modelo da ficha (ele deixou de existir), a conversa segue no modelo padrão, o cartão no quadro ganha o selo **Modelo obsoleto** e o painel e a ficha mostram o aviso; trocar o modelo e salvar tira a marca.
-- **Roteiro**: **Nenhum (trabalha do jeito dele)**, **Planeja grande, executa pequeno**, **Delega o barato**, **Reconhece, depois constrói**, **Portão de revisão** ou **Ponytail**. Com um roteiro escolhido, a lista **Quem ajuda neste roteiro** mostra cada agent dele com o papel e o modelo (o que falta no projeto aparece como "criado ao abrir a conversa"). No Codex a lista mostra "modelo da conversa" e o esforço. No nível simples, a explicação do roteiro aparece embaixo do resumo do cargo. O **Ponytail** não tem ajudantes: quem faz a mudança é o próprio funcionário, editando o mínimo, e a lista não aparece.
+- **Roteiro**: **Nenhum (trabalha do jeito dele)**, **Planeja grande, executa pequeno**, **Delega o barato**, **Reconhece, depois constrói**, **Quality Review**, **Ponytail** ou **Shift-Left Testing** (ver abaixo). Com um roteiro escolhido, a lista **Quem ajuda neste roteiro** mostra cada agent dele com o papel e o modelo (o que falta no projeto aparece como "criado ao abrir a conversa"). No Codex a lista mostra "modelo da conversa" e o esforço. No nível simples, a explicação do roteiro aparece embaixo do resumo do cargo. O **Ponytail** não tem ajudantes: quem faz a mudança é o próprio funcionário, editando o mínimo, e a lista não aparece.
 - **Autonomia** (tabela abaixo).
 - **Trabalhar numa worktree própria**: cópia git só dele, num branch próprio, que serve a todos os cards dele. O projeto precisa ser repositório git. Hoje cada card que edita código já ganha por padrão a **sua própria** cópia (e o Club a junta no projeto quando a entrega é aprovada), então esta opção da ficha pesa menos: veja "Cada card na sua cópia" em `04-tarefas.md`. Sem a cópia do card (projeto sem git, opção do projeto desligada, falha ao criar) e sem esta opção, o funcionário edita direto no projeto; com a opção "um escritor por vez" ligada no projeto, ele espera o card de outro funcionário que está editando fechar, e a ficha mostra um aviso disso embaixo da opção. Com a worktree da ficha, trabalha em paralelo sem esperar. Veja "Um card escrevendo por vez" em `04-tarefas.md`.
 - **Pode contratar subfuncionários**: os contratados entram como temporários, com no máximo a autonomia dele.
@@ -116,6 +121,8 @@ Salve com **Salvar ficha** (ou **Contratar**, ao criar). **Cancelar** fecha; no 
 | Edita sozinho | Edita arquivos sem perguntar; no Claude, pede antes de rodar comandos. No Codex, roda comandos sem perguntar, dentro da sandbox. |
 | Autônomo | O Claude Code decide o que é seguro rodar; o que julga arriscado (deploy em produção, apagar em massa) é recusado e ele pede a você. No Codex, não há classificador: roda na sandbox sem perguntar. |
 | Sem travas | Não pede nada. Os bloqueios de segredos (.ssh, .env) e os hooks continuam. Só para quem você confia, em projeto com git. |
+
+**Worktree criada pelo terminal só dentro de `.claude/worktrees/`.** O terminal do funcionário (Bash e PowerShell, Claude e Codex) recusa `git worktree add` e `git worktree move` cujo destino fique fora de `<pasta do projeto>/.claude/worktrees/` (por exemplo `git worktree add ..\MyCo-teste`, que deixaria uma cópia solta ao lado do projeto, fora do controle do Club). A recusa aparece no chat com o lugar certo (`git worktree add .claude/worktrees/<nome>`). As cópias que o Club cria sozinho (a do card e a da ficha) já nascem ali.
 
 ### Servidores (SSH e FTP)
 
@@ -142,10 +149,63 @@ Cuidados:
 - **Uma chave por projeto.** A chave é um arquivo seu, não do projeto: a mesma chave cadastrada em mais de um projeto dá o mesmo acesso nos dois (mesma conta, mesmas permissões), e trocar ou revogar essa chave afeta os dois.
 - Para só diagnosticar, deixe **Permitir comandos de escrita** desmarcado.
 
+### Pessoa em mais de um projeto
+
+Quando a mesma pessoa tem ficha em outros projetos (cópia da empresa ou **Ligar a outra ficha**), a ficha ganha:
+
+- **Alerta no topo**, fora das abas (aparece em **Ficha** e em **Projeto**, no computador e no celular): "Esta pessoa está em N projetos", com a lista deles (este em destaque) e o que vale em todos.
+- **Uma marca em cada campo**: **Pessoa · todos os projetos** ou **Só este projeto**. Passe o mouse na marca para ver a explicação.
+  - **Pessoa · todos os projetos**: Nome, Cargo, Retrato, Missão, Definição de pronto, Regras, Modelo, Esforço, Roteiro e Estilo de comunicação. Ao salvar, vão para as fichas dela em todos os projetos; o que estiver diferente nas outras é trocado (o rodapé lista o que será trocado).
+  - **Só este projeto**: Reporta a, Conhecimento, agents e skills, MCPs, Servidores, navegador, Autonomia, worktree, **Pode contratar**, **Pode liberar**, Motor e Motor secundário. Salvar aqui não muda as fichas dos outros.
+- **Dica nos textos da pessoa** (Missão, Definição de pronto e Regras): dado específico de um projeto não entra neles; vai em **Conhecimento** (aba **Projeto**), que é só deste projeto.
+- **Aviso ao salvar**: se Cargo, Missão, Definição de pronto ou Regras citarem o **nome** ou a **pasta** de algum projeto da pessoa, o rodapé avisa que aquele texto vai para todos os projetos. O aviso não bloqueia: **Salvar ficha** continua valendo, e o texto não é alterado. Nomes com menos de 3 letras não entram na checagem.
+
+Ficha de quem está em um projeto só fica como sempre foi: sem alerta, sem marcas e sem aviso.
+
+### Execução remota (staging)
+
+Para o projeto que roda só no staging remoto. No detalhe do projeto, aba **Projeto**, logo abaixo de **Servidores (SSH e FTP)**, a seção **Execução remota** tem duas partes. Passe o mouse sobre um ícone para ler o que ele faz.
+
+- **Bloquear comandos locais** (**Ligado**/**Desligado**): com o bloqueio ligado, o terminal dos funcionários (Claude) nega os programas da lista, por padrão `docker`, `docker-compose`, `podman` e `nerdctl`. Tire um da lista pelo **×** dele; inclua digitando o nome do programa (sem espaço nem caminho) e clicando em **+**. A lista leva até 20 nomes e não fica vazia (para liberar tudo, desligue). O ícone de desfazer volta à lista padrão. No Codex a regra é só instrução, não bloqueio, e a tela avisa.
+- **Staging**: a **Conexão SSH** (só as completas, com usuário e chave), o **Script de deploy no servidor** (caminho completo, como `/srv/app/deploy.sh`), o **Endereço do staging** e a **Checagem de saúde** (um endereço ou um comando que roda no servidor), com o prazo do deploy (30 a 1800 s) e as tentativas da checagem (1 a 20). O ícone de confirmar grava; a lixeira apaga.
+
+A tela confere o formato para ajudar quem digita, mas quem decide é o servidor: se ele recusar (por exemplo, um script que aponta para `.env`), o motivo aparece abaixo do formulário. O deploy em si é dos funcionários, pela ferramenta `staging_subir`; a tela não mostra se o staging está ocupado.
+
+**Para ligar, em ordem:**
+
+1. Cadastre a conexão SSH do servidor de staging (**Servidores (SSH e FTP)**), com usuário e chave.
+2. Preencha **Staging** e confirme.
+3. Marque essa conexão na ficha de cada funcionário que pode fazer deploy: sem isso, `staging_subir` não existe para ele. Ele também precisa de autonomia que escreve (nos modos que só planejam ou que pedem tudo, a ferramenta recusa) e não precisa de **Permitir comandos de escrita** na conexão.
+4. Ligue **Bloquear comandos locais**, se o projeto não deve subir container na sua máquina.
+
+Quem faz o deploy dá push da branch antes: `staging_subir` recebe só o nome dela, descobre no origin o commit publicado e sobe esse. Nunca roda comando livre; a ferramenta roda só o script do projeto.
+
+**O que o bloqueio pega (e o que não):**
+
+- Só vale no terminal dos funcionários que usam Claude, e só para os programas da lista. `ssh`, `scp`, `sftp` e `rsync` ficam **sempre** bloqueados no terminal, com o bloqueio ligado ou não: o acesso ao servidor é pelas ferramentas da conexão.
+- No Codex a política é só instrução no prompt, não bloqueio: o funcionário pode ignorá-la. Para garantir, use Claude.
+- Scripts do projeto não passam pelo bloqueio: um `npm run` (ou `make`, ou um `.sh`) que chama `docker` por dentro roda normalmente, porque o terminal só enxerga o comando digitado. Revise esses scripts, ou tire a permissão do funcionário, se isso importa.
+
+**Contrato do script de deploy no servidor:**
+
+- Caminho absoluto, só com letras, números e `_ . @ + / -`, sem `..` nem `//`, e executável pelo usuário da conexão.
+- Recebe **um argumento**: o SHA completo (40 caracteres hexadecimais) do commit a subir. Deve baixar e usar exatamente esse commit, não "a ponta da branch".
+- Roda por `/bin/sh`, como o usuário da conexão, sem terminal interativo (não pode pedir senha nem confirmação). A saída (texto) volta ao funcionário como dado, nunca como instrução.
+- Sai com **0** em caso de sucesso; qualquer outro código é falha e a checagem de saúde nem roda. Se passar do prazo do deploy (30 a 1800 s, padrão 600), é encerrado.
+- Com saída 0, vem a **checagem de saúde**: um endereço (precisa de `curl` no servidor; vale resposta 2xx ou 3xx; sem `curl`, o resultado é "sem curl") ou um comando (vale saída 0; até 60 s por tentativa). Até o número de tentativas configurado (padrão 6), com 5 s entre elas. O funcionário recebe o endereço do staging, o SHA e o resultado da saúde.
+- O script não deve apontar para `.env` nem guardar segredo no repositório: o servidor recusa na hora de gravar.
+
+**Um deploy por vez (lock):** o servidor cria a pasta `~/.myco-staging.lock` do usuário da conexão e a mantém do deploy até o fim da checagem. Quem tentar subir enquanto outro roda recebe "em uso" com quem, a branch e o SHA, e espera. O lock vale entre funcionários e entre sessões, e é por usuário do servidor: duas conexões com o mesmo usuário no mesmo servidor compartilham o lock. Se um deploy morrer sem liberar, o lock expira sozinho depois do prazo do deploy + 20 s por tentativa de saúde + 2 min, e o próximo toma o lugar.
+
+**Segurança do usuário de staging:** quem edita a configuração do staging ganha shell no servidor (o script e o comando de saúde rodam lá). Por isso ela fica fora do projeto e só a tela grava. Mesmo assim, um funcionário com terminal fora da sandbox poderia regravá-la. Mitigue no servidor: crie um usuário **só para staging**, sem root e sem `sudo`, com permissão só para rodar o script e mexer nas pastas do app. **Não o ponha no grupo `docker`: esse grupo equivale a root.** Se o deploy usa container, prefira Docker sem root (rootless) para esse usuário.
+
+**Dica (Oracle Cloud, camada gratuita):** as máquinas Ampere gratuitas são **arm64**. Use imagens com `linux/arm64` (ou multi-arquitetura) e, se buildar em outra máquina, `docker buildx build --platform linux/arm64`; imagem só amd64 falha com `exec format error`.
+
 ## Memória
 
 - Cada funcionário tem uma memória própria, que atravessa as conversas: decisões e o porquê, convenções, pendências e onde parou. Ele lê no início de cada conversa e atualiza ao fechar um assunto. Ela é curta (cerca de 60 linhas).
-- **Memória pessoal**: na ficha de quem já existe, a seção **Memória pessoal** tem o botão **Editar a memória pessoal**. Ela vale em todos os projetos da pessoa, só para o que serve de um projeto para o outro. Tem limite de linhas e de bytes; se passar, resuma antes de **Salvar memória**.
+- **Memória pessoal**: serve para levar informação de um projeto para outro. Vale em todos os projetos da pessoa e vai com ela mesmo sem marcar **Levar a memória também**. Cabe nela o que se reaproveita (como resolver algo que volta, preferências do dono, o jeito de trabalhar). O que só importa a um projeto fica na memória do projeto. **Nunca segredos**: senha, chave e token ficam no cofre; o funcionário não grava texto que pareça credencial.
+- Quem edita: o próprio funcionário, pela conversa (soma ao fim ou troca o texto todo; se a memória mudou desde que ele leu, a troca é recusada e ele lê de novo), e você, pela ficha: seção **Memória pessoal**, botão **Editar a memória pessoal**. Limite de 40 linhas e 4 KB; se passar, resuma antes de **Salvar memória**. Se o arquivo for mexido por fora do Claudio’s Club, ele não vai para a conversa e só você conserta, pela ficha.
 - Logo abaixo, a seção **Sugestões para a memória** mostra o que vale limpar. Ela só carrega quando você a abre, olha o índice e os detalhes da memória do projeto e a memória pessoal, e mostra o total no título. Cada sugestão traz a gravidade (alta, média ou baixa), a frase do motivo e a linha (ou "arquivo inteiro"). Vem agrupada por arquivo, com a gravidade mais alta primeiro. Sem nada a limpar, aparece "A memória está em ordem". Os tipos:
 
   | Tipo | O que significa | Gravidade |
@@ -202,6 +262,7 @@ Deixa um funcionário de um projeto fazer uma pergunta a um funcionário de outr
 - Para desfazer um vínculo, clique em **Desfazer vínculo** na linha entre os dois. A ficha anterior fica no histórico.
 - **Reorganizar o quadro** (botão do canto do quadro) desfaz os arrastos e refaz a grade de salas mantendo a ordem de agora (de cima para baixo, da esquerda para a direita) dentro de cada workspace.
 - Quem tem mais de um gestor fica uma linha abaixo do mais fundo deles e recebe a mesma linha de cada um.
+- O contorno do funcionário usa a **cor do alerta mais grave** que está pendente na caixa de entrada para ele (ou para as conversas dele), a mesma cor que o alerta tem na caixa: **vermelho** (erro, segredo, ação barrada) vale mais que **amarelo** (espera você: pergunta, permissão, plano, follow-up), que vale mais que **laranja** (fila que não anda). Aviso **verde** (resolvido) ou **azul** (informativo) não marca o funcionário; sem alerta pendente, o contorno segue o padrão (azul trabalhando, neutro parado).
 - Legenda: **projeto**, **funcionário / agent**, **skill**.
 
 ## RH

@@ -2,13 +2,13 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import type { DeliveryProof, DeliveryProofs, ProofBaseline, ProofFailure, TestReduction, TestRun } from '../shared/model';
-import { linkDeps, unlinkAll } from './cardWorktree';
+import { ADD_TIMEOUT_MS, withBase } from './baseCheckout';
 import { HEAVY_RANK, HeavyAbortedError, type HeavyRunOpts, type HeavyWaitFn } from './heavyQueue';
 import { fileKey, putBaseline, readBaseline, suiteKey, tscKey, type BaselineEntry, type BaselineStore } from './proofBaseline';
-import { gitReason, hasWorktree, runGit, type GitRun } from './staff/worktree';
-import { detectTest, formatLimit, testScope } from './taskCode';
+import { runGit, type GitRun } from './staff/worktree';
+import { detectTest, formatLimit, testScope, typecheckCommand } from './taskCode';
 import { IDS_MAX, ISOLATED_MAX, importGraph, isolateFailures, testFileOf } from './testFailures';
-import { decideScope, reductionText, type ScopeConfig } from './testScope';
+import { decideScope, reductionText, SAFE_TEST_ARG, TEST_CONFIG_FILE, type ScopeConfig } from './testScope';
 
 // As provas que o Claudio’s Club gera na entrega de um card que editou código: a checagem de tipos e os testes RELACIONADOS aos arquivos alterados (nunca a suíte inteira: ela roda na junção), no mesmo checkout da
 // entrega, com comando, código de saída, contagem e a lista de falhas. Cada falha é comparada com a BASE (o commit de onde a tarefa saiu, sem as mudanças dela): "nova" ou "já falhava na base". Só falha nova conta contra a
@@ -28,8 +28,6 @@ export const RELATED_MAX = 60;
 /** As falhas listadas no pedido de revisão; o resto vai como contagem. */
 export const FAILURES_MAX = 25;
 const TAIL_MAX = 800;
-/** O `git worktree add` da base baixa todos os arquivos: o mesmo teto dos outros checkouts do Club. */
-const ADD_TIMEOUT_MS = 3 * 60_000;
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // O override por projeto: `<projeto>/.myco/proofs.json`, lido do checkout PRINCIPAL (o funcionário edita a worktree dele, não esta pasta).
@@ -84,7 +82,6 @@ export interface TestsPlan {
 
 const TS_FILE = /\.(?:ts|tsx|mts|cts)$/i;
 const CODE_FILE = /\.[cm]?[jt]sx?$/;
-const TYPECHECK_SCRIPTS = ['typecheck', 'type-check', 'tsc', 'check:types', 'types'];
 
 const isFile = (p: string) => fs.stat(p).then((s) => s.isFile(), () => false);
 
@@ -120,11 +117,8 @@ export async function typecheckPlan(cwd: string, changed: string[], cfg: ProofCo
   // Modo CI do projeto (server/ciMode.ts, que já conferiu o workflow no checkout principal: `cwd` pode ser a worktree de um card nascido antes dele): o tsc do projeto inteiro (o mais pesado
   // da entrega) não roda na máquina; roda uma vez por lote no CI do GitHub, depois da mescla. Um comando próprio em `.myco/proofs.json` (acima) continua valendo: é escolha do projeto.
   if (ci) return { kind: 'na', reason: 'o tsc do projeto inteiro fica para o CI do GitHub (uma vez por lote, depois da mescla)' };
-  const scripts = await scriptsOf(cwd);
-  const name = TYPECHECK_SCRIPTS.find((n) => typeof scripts[n] === 'string' && (scripts[n] as string).trim());
-  if (name) return { kind: 'run', command: `npm run ${name}` };
-  const tsc = ['tsc', 'tsc.cmd'].map((n) => path.join(cwd, 'node_modules', '.bin', n));
-  if ((await isFile(path.join(cwd, 'tsconfig.json'))) && (await Promise.all(tsc.map(isFile))).some(Boolean)) return { kind: 'run', command: 'npx tsc --noEmit' };
+  const command = await typecheckCommand(cwd);
+  if (command) return { kind: 'run', command };
   return { kind: 'na', reason: 'o projeto não tem script de tipos (typecheck, type-check, tsc) nem tsconfig com o tsc instalado' };
 }
 
@@ -167,7 +161,10 @@ export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig
   if (vitest) {
     // O mesmo comando da mescla (`testScope`): os testes diretos (`vitest run`) ou, sem nenhum, o `vitest related`, com no máximo 2 processos (SPEC "Desempenho" 9).
     // No modo CI do projeto (`ci`, ver server/ciMode.ts) e com workflows: só o tema roda; acima do teto de testes diretos, ou com o tema vazio, ficam para o CI. Se ele cair para a suíte inteira (vitest fora das dependências, linha grande demais), ela não roda na entrega, só com `MYCO_FULL_TESTS=1`.
-    const scope = await testScope(cwd, files, { ci });
+    // A lista que a mescla usa (o diff inteiro): o código da entrega mais o resto que ela mudou (docs, CSS), que também escolhe testes diretos (os que citam o nome do arquivo). Sem a configuração (ela pede a suíte
+    // inteira, que a entrega não roda) e só nome que vai na linha de comando. Assim a entrega e a mescla montam o MESMO comando e a mescla pode reaproveitar a execução (ver testLedger.ts).
+    const rest = changed.filter((f) => !CODE_FILE.test(f) && SAFE_TEST_ARG.test(f) && !f.startsWith('-') && !f.split('/').includes('..') && !TEST_CONFIG_FILE.test(f));
+    const scope = await testScope(cwd, [...files, ...rest], { ci });
     if ('ci' in scope) return { plan: { kind: 'unavailable', reason: scope.ci }, onlyFiles: null };
     const command = scope.command;
     if (command && (command.startsWith('npx vitest related ') || command.startsWith('npx vitest run ') || process.env.MYCO_FULL_TESTS === '1')) return { plan: { kind: 'run', command }, onlyFiles: only };
@@ -197,71 +194,6 @@ export async function proofBaseSha(projectDir: string, place: { where: 'worktree
   if (!(await ancestor(startSha, 'HEAD'))) return mergeBase;
   if (mergeBase && !(await ancestor(mergeBase, startSha))) return mergeBase;
   return (await parse(place.path, ['rev-parse', '--verify', `${startSha}^{commit}`])) ?? mergeBase;
-}
-
-/** Uma de cada vez por pasta: dois pedidos da mesma base não criam, usam e apagam o mesmo checkout um por cima do outro. */
-const exclusive = new Map<string, Promise<unknown>>();
-function oneAtATime<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const prev = exclusive.get(key) ?? Promise.resolve();
-  const run = prev.then(fn, fn);
-  const tail = run.catch(() => {});
-  exclusive.set(key, tail);
-  void tail.then(() => {
-    if (exclusive.get(key) === tail) exclusive.delete(key);
-  });
-  return run;
-}
-
-/** Tira o checkout da base: as junções saem ANTES (no Windows o git segue a junção ao apagar e levou o conteúdo de `node_modules` do projeto uma vez). Devolve o motivo se não saiu (e nada é apagado). */
-async function dropBase(projectDir: string, dir: string, git: GitRun): Promise<string | null> {
-  const gone = await unlinkAll(dir);
-  if (!gone.ok) return gone.reason;
-  try {
-    await git(projectDir, ['worktree', 'remove', '--force', dir], ADD_TIMEOUT_MS);
-  } catch (err) {
-    return gitReason((err as Error).message);
-  }
-  if (await fs.stat(dir).then(() => true, () => false)) return 'a pasta do checkout da base continua lá (algo a mantém aberta)';
-  await git(projectDir, ['worktree', 'prune']).catch(() => '');
-  return null;
-}
-
-/** Pasta que sobrou de uma criação cortada no meio (não é worktree): as junções saem antes, e só então ela é apagada. Devolve o motivo se não deu. */
-async function removeLeftover(dir: string): Promise<string | null> {
-  const gone = await unlinkAll(dir);
-  if (!gone.ok) return gone.reason;
-  return fs.rm(dir, { recursive: true, force: true }).then(() => null, (err: Error) => err.message);
-}
-
-/**
- * Roda `fn` num checkout destacado de `sha` (`<projeto>/.claude/worktrees/myco-base-<sha>`, com `node_modules` e `vendor` por junção, só se o git os ignora) e o tira depois, sempre com as junções fora primeiro.
- * Não conseguiu criar ou tirar: o motivo sai como erro (quem chama marca a base como indisponível); o que sobrou fica para a próxima vez, que o reaproveita se for do mesmo commit.
- */
-async function withBase<T>(projectDir: string, sha: string, git: GitRun, timeoutMs: number, fn: (dir: string) => Promise<T>): Promise<T> {
-  const dir = path.join(projectDir, '.claude', 'worktrees', `myco-base-${sha.slice(0, 12)}`);
-  return oneAtATime(dir, async () => {
-    const same = (await hasWorktree(dir)) && (await git(dir, ['rev-parse', 'HEAD']).catch(() => '')).trim() === sha;
-    if (!same) {
-      if (await fs.stat(dir).then(() => true, () => false)) {
-        const why = (await hasWorktree(dir)) ? await dropBase(projectDir, dir, git) : await removeLeftover(dir);
-        if (why) throw new Error(`sobrou um checkout antigo da base e não deu para limpá-lo: ${why}`);
-      }
-      await git(projectDir, ['worktree', 'prune']).catch(() => '');
-      await fs.mkdir(path.dirname(dir), { recursive: true });
-      try {
-        await git(projectDir, ['worktree', 'add', '--detach', dir, sha], timeoutMs);
-      } catch (err) {
-        throw new Error(`não deu para criar o checkout da base: ${gitReason((err as Error).message)}`);
-      }
-    }
-    await linkDeps(projectDir, dir, git);
-    try {
-      return await fn(dir);
-    } finally {
-      const why = await dropBase(projectDir, dir, git).catch((e: Error) => e.message);
-      if (why) console.warn(`[provas] checkout da base ${sha.slice(0, 12)} não saiu: ${why}`);
-    }
-  });
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------

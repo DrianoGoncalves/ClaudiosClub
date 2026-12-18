@@ -56,6 +56,19 @@ export function whyText(l: TaskCommitLeft): string {
   }
 }
 
+/**
+ * A nota do commit adiado: por que a tarefa inteira espera (os arquivos que ficariam de fora e o motivo de cada um) e o que a libera. `ready`: quantos arquivos poderiam entrar agora (0 = nenhum pode).
+ * O que libera depende do motivo: `shared` sai quando os cards que também alteraram o arquivo terminarem; os outros dependem de você (commitar, desfazer ou resolver o arquivo), e o Club confere de tempos em tempos.
+ */
+export function deferNote(left: TaskCommitLeft[], ready: number): string {
+  const shared = left.some((l) => l.why === 'shared');
+  const mine = left.some((l) => l.why !== 'shared');
+  const frees = [shared && 'os cards que também alteraram esses arquivos terminarem', mine && 'o motivo sair (você commita, desfaz ou resolve o arquivo)'].filter(Boolean).join(' e ');
+  // Segredo e dependência nunca entram sozinhos, e o card cancelado que segurava o arquivo não libera: nesses casos só o dono sai do adiamento, commitando à mão.
+  const manual = left.some((l) => l.why === 'blocked') ? ' Arquivo barrado (segredo, dependência) nunca entra sozinho: commite à mão. Card cancelado que também alterou o arquivo não libera o commit: confira e commite à mão.' : ' Se o card que segurava o arquivo foi cancelado, ele não libera o commit: confira e commite à mão.';
+  return `commit adiado: ${left.length === 1 ? '1 arquivo' : `${left.length} arquivos`} da tarefa ficaria${left.length === 1 ? '' : 'm'} de fora${ready ? ` e os outros ${ready} não vão sozinhos (um commit parcial levaria, por exemplo, o teste sem o código de que ele depende)` : ''}: ${leftText(left, 5)}. A tarefa inteira é commitada quando ${frees}.${manual}`;
+}
+
 /** Os arquivos de fora em uma linha: "a.ts (motivo), b.ts (motivo) e mais N". */
 export function leftText(left: TaskCommitLeft[], shown = 3): string {
   const more = left.length > shown ? ` e mais ${left.length - shown}` : '';
@@ -90,6 +103,8 @@ export interface CommitRequest {
   ownerWrites: Record<string, OwnerWrite>;
   /** Só quando a tarefa ocupou a vaga de escrita e tem foto (ver `SlotFound`); ausente = o comportamento de sempre, só `files`. */
   slot?: SlotFound;
+  /** Só nos testes da máquina das sobras (ver `TaskServiceDeps.partialCommits`): commita o que pode e deixa o resto em `left`, em vez de adiar a tarefa inteira. */
+  partial?: boolean;
 }
 
 /** A nota de uma foto da vaga que não valeu, e se ela precisa de você: o que ficou por fora não dá para contar, e acima do limite ao menos se sabe que há. */
@@ -178,9 +193,9 @@ export async function commitTaskFiles(req: CommitRequest): Promise<CommitResult>
       if (why) left.push({ path: entry.path, ...why });
       else take.push(entry.path);
     }
-    if (!take.length) {
-      return none(left.length ? 'nenhum arquivo da tarefa podia entrar no commit: nada foi commitado' : 'os arquivos da tarefa não têm mudança no git (já commitados ou desfeitos)', left.length > 0, left);
-    }
+    // Nunca commit parcial: um commit sem os arquivos de fora levaria, por exemplo, o teste sem o código de que ele depende. A tarefa inteira espera (`TaskCommit.deferred`) e é tentada de novo quando o motivo sai.
+    if (left.length && !req.partial) return { ...none(deferNote(left, take.length), true, left), deferred: true };
+    if (!take.length) return none(left.length ? 'nenhum arquivo da tarefa podia entrar no commit: nada foi commitado' : 'os arquivos da tarefa não têm mudança no git (já commitados ou desfeitos)', left.length > 0, left);
     const made = await commitPaths(req.dir, repo.head, take, commitMessage(req.title, req.taskId));
     if (!made) return none('os arquivos da tarefa já estão no HEAD: nada a commitar', left.length > 0, left);
     const outside = take.filter((p) => fromPhoto.has(pathKey(p))).length;

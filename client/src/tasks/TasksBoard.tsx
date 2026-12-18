@@ -5,7 +5,8 @@ import { pollVisible } from '../usePoll';
 import { Markdown } from '../chat/markdown';
 import { formatAgo, formatShare } from '../format';
 import { t, locale } from '../i18n';
-import { BranchIcon, ClockIcon, SlidersIcon, UserIcon } from '../icons';
+import { BranchIcon, ClockIcon, SlidersIcon, UserIcon, WarnIcon } from '../icons';
+import { budgetWhat } from './budgetWait';
 import { boardEscapeAction } from './boardEscape';
 import { PrimaryReturnBadge, PrimaryReturnLine, TaskFallbackBadge } from '../staff/FallbackBadge';
 import { AutoBadge, AutoInfo } from './AutoCard';
@@ -49,7 +50,7 @@ import { planPending, planSessions } from './planPending';
 import { PermissionGo, PermissionWaitBadge, PermissionWaitBlock, permissionTarget, permissionText, type PermissionText } from './PermissionWait';
 import { FollowUpBadge, FollowUpBlock } from './TaskFollowUps';
 import { followUpsOf } from './followUp';
-import { chatFollowUpIds, conversationItemFor, verdictShown } from './followUpNotice';
+import { cardVerdict, chatFollowUpIds, conversationItemFor } from './followUpNotice';
 import { giveBackBody, giveBackHeldNote, noCodeOf } from './noCode';
 import { NoCodeBadge, NoCodeBlock } from './TaskNoCode';
 import { TaskPlanBlock } from './TaskPlanBlock';
@@ -57,6 +58,8 @@ import { planWaitOf } from './planDecision';
 import { ContestBadge, ContestBlock } from './TaskContest';
 import { contestOf } from './contest';
 import { TaskCloseDialog } from './TaskCloseDialog';
+import { TaskReturnDialog } from './TaskReturnDialog';
+import { asksReturnReason, returnPatch } from './returnToTodo';
 import { TaskCostBlock } from './TaskCostBlock';
 import { SectionSummary } from './SectionSummary';
 import { codeSummary } from './codeSummary';
@@ -202,6 +205,8 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   const [limits, setLimits] = useState<Record<string, number>>({});
   /** Diálogo de cancelar ou apagar aberto, para a tarefa `id`. */
   const [closing, setClosing] = useState<{ mode: DepMode; id: string } | null>(null);
+  /** Diálogo do motivo aberto para o card de Revisão que você está levando para A fazer (id da tarefa). */
+  const [returning, setReturning] = useState<string | null>(null);
   /** O card sem código que está sendo devolvido ao responsável (o botão espera o envio). */
   const [givingBack, setGivingBack] = useState<string | null>(null);
   /** O que o último "Devolver" deixou quando não falhou: a mensagem ficou guardada (aviso neutro, não erro). Vale só para o card dele. */
@@ -241,13 +246,13 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   useEffect(() => {
     // Com o diálogo de cancelar/apagar, a página da versão ou os ajustes abertos, o Esc é dele (fecha só o diálogo).
     const onKey = (e: KeyboardEvent) => {
-      const action = boardEscapeAction(e.key, { closing: !!closing, releaseOpen, settingsOpen, selected: !!selected });
+      const action = boardEscapeAction(e.key, { closing: !!closing || !!returning, releaseOpen, settingsOpen, selected: !!selected });
       if (action === 'back') setSelected(null);
       else if (action === 'close') onClose();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [onClose, selected, closing, releaseOpen, settingsOpen]);
+  }, [onClose, selected, closing, returning, releaseOpen, settingsOpen]);
 
   // O erro de uma tarefa não segue para a próxima.
   useEffect(() => setError(null), [selected]);
@@ -256,6 +261,11 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   useEffect(() => {
     if (closing && tasks && !tasks.some((x) => x.id === closing.id)) setClosing(null);
   }, [closing, tasks]);
+
+  // O card do diálogo do motivo sumiu ou já saiu de Revisão (outra aba, o revisor, a mescla): o diálogo fecha em vez de mandar um pedido que o servidor recusaria.
+  useEffect(() => {
+    if (returning && tasks && !tasks.some((x) => x.id === returning && x.status === 'review')) setReturning(null);
+  }, [returning, tasks]);
 
   useEffect(() => {
     if (!saved) return;
@@ -292,9 +302,11 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   };
 
   // Mudar de coluna atualiza o `updatedAt`, e o arquivamento é derivado dele (pronta há mais de 7 dias): o cartão otimista já sai do arquivo.
-  const move = (t: Task, status: TaskStatus) =>
-    t.status !== status &&
-    act(() => api.updateTask(projectId, t.id, { status }), { before: t, after: { ...t, status, updatedAt: new Date().toISOString(), archived: false, archivedAt: undefined } });
+  const send = (t: Task, patch: { status: TaskStatus; reason?: string }) =>
+    t.status !== patch.status &&
+    act(() => api.updateTask(projectId, t.id, patch), { before: t, after: { ...t, status: patch.status, updatedAt: new Date().toISOString(), archived: false, archivedAt: undefined } });
+  /** De Revisão para A fazer o card só se move depois do diálogo do motivo (`returning`); as outras mudanças de coluna seguem direto. */
+  const move = (t: Task, status: TaskStatus) => (asksReturnReason(t, status) ? setReturning(t.id) : send(t, { status }));
   /** Muda o lugar do cartão na fila do responsável (o servidor confere quem pode e recusa o que não muda nada). */
   const reorder = (t: Task, body: OrderBody) => act(() => api.reorderTask(projectId, t.id, body));
   const start = (t: Task) => act(() => withUsageConfirm((force) => api.startTask(projectId, t.id, force)));
@@ -380,6 +392,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
     return s ? <Portrait id={s.id} label={s.name} src={s.portrait ? portraitUrl(projectId, s) : null} size={22} variant="portrait" /> : null;
   };
   const closingTask = closing ? (tasks?.find((t) => t.id === closing.id) ?? null) : null;
+  const returningTask = returning ? (tasks?.find((t) => t.id === returning && t.status === 'review') ?? null) : null;
 
   /**
    * Arrastar outro cartão da mesma fila sobre este: ele entra antes (metade de cima) ou depois (metade de baixo) daqui, e o traço azul mostra onde.
@@ -513,7 +526,13 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
       {/* Atalho do pedido de permissão: fora do botão do cartão (botão não cabe dentro de botão). */}
       <PermissionGo onOpen={openPermission(task)} />
       {/* Motivo de Aguardar: fica fora do botão (o cartão é um botão, e campo não cabe dentro). Salva ao sair do campo. */}
-      {task.status === 'waiting' && (
+      {/* Parada pelo limite acumulado: o motivo é do servidor (e editá-lo soltaria a trava), então vira aviso fixo no idioma da tela, não campo. */}
+      {task.status === 'waiting' && budgetWhat(task.waitReason) && (
+        <p className="task-budget small" role="status" title={t('tasks.budgetStoppedHint', { what: budgetWhat(task.waitReason)! })}>
+          <WarnIcon size={12} /> {t('tasks.budgetStopped', { what: budgetWhat(task.waitReason)! })}
+        </p>
+      )}
+      {task.status === 'waiting' && !budgetWhat(task.waitReason) && (
         <input
           key={task.waitReason ?? ''}
           className="task-wait-reason small"
@@ -530,7 +549,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
           }}
         />
       )}
-      {task.status === 'waiting' && saved === `wait:${task.id}` && (
+      {task.status === 'waiting' && !budgetWhat(task.waitReason) && saved === `wait:${task.id}` && (
         <span className="save-ok" role="status">
           ✓ {t('tasks.saved')}
         </span>
@@ -778,6 +797,17 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
             }}
           />
         )}
+        {returningTask && (
+          <TaskReturnDialog
+            key={returningTask.id}
+            task={returningTask}
+            onConfirm={(reason) => {
+              setReturning(null);
+              void send(returningTask, returnPatch(reason));
+            }}
+            onClose={() => setReturning(null)}
+          />
+        )}
         {closing && closingTask && (
           <TaskCloseDialog
             key={`${closing.mode}:${closing.id}`}
@@ -829,12 +859,13 @@ function StatusBadge({ task, hasDeploy, planWaiting }: { task: Task; hasDeploy: 
  * pendentes ocupa o lugar dele (ver `verdictShown`); decididos todos, volta.
  */
 function VerdictBadge({ task, nameOf }: { task: Task; nameOf: (id: string | null) => string | null }) {
-  const verdict = task.review?.verdict;
-  if (!verdict || !verdictShown(task)) return null;
+  const shown = cardVerdict(task);
+  if (!shown) return null;
+  const { verdict, byOwner } = shown;
   const name = nameOf(task.review!.staffId) ?? task.review!.staffId;
   return (
     <span className={`task-badge small ${cardTone(verdict === 'approved' ? 'approved' : 'rejected')}`}>
-      {t(verdict === 'approved' ? 'tasks.verdictApproved' : 'tasks.verdictRejected', { name })}
+      {byOwner ? t('tasks.verdictApprovedByOwner') : t(verdict === 'approved' ? 'tasks.verdictApproved' : 'tasks.verdictRejected', { name })}
     </span>
   );
 }
@@ -1375,6 +1406,12 @@ function TaskDetail({
           {/* O CI do PR do cartão: lido só com o detalhe aberto (e de minuto em minuto enquanto roda), nunca no quadro todo. */}
           {task.pr && /^https:\/\/github\.com\/.+\/pull\/\d+/.test(task.pr) && <CiBadge k={`task:${projectId}:${task.id}:${task.pr}`} load={() => api.taskCi(projectId, task.id)} />}
         </section>
+        {task.external && (
+          <p className="small" role="note">
+            <b>{task.external.only ? t('tasks.externalOnly') : t('tasks.externalMixed', { n: task.externalFiles?.length ?? 0 })}</b>
+            {!task.pr && <span className="muted"> {t('tasks.externalNoPr')}</span>}
+          </p>
+        )}
         {task.fallback && (
           <p className="small">
             <TaskFallbackBadge fallback={task.fallback} />

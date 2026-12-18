@@ -12,11 +12,16 @@ export function classifyDenial(text: string): DenialInfo {
     const reason = /Reason:\s*\[([^\]]+)\]/.exec(t)?.[1]?.trim();
     return { layer: 'classifier', ...(reason && { reason }), hint: 'autonomy' };
   }
+  // Aviso do hook de execução local (scripts/hooks/local-exec-lib.mjs, NOTICE): o texto diz que o projeto roda no staging.
+  if (/roda no staging remoto/i.test(t)) return { layer: 'club', hint: 'local' };
   // Regra do Club (--disallowedTools): o comando vai no texto.
   const club = /Permission to use \S+ with command (.+?) has been denied/i.exec(t);
   if (club) {
     const cmd = club[1]!.trim();
-    return { layer: 'club', hint: /^(ssh|scp|sftp|rsync)(\s|$)/i.test(cmd) ? 'servers' : null };
+    if (/^(ssh|scp|sftp|rsync)(\s|$)/i.test(cmd)) return { layer: 'club', hint: 'servers' };
+    // Os programas de contêiner da lista padrão (a lista do projeto pode ter outros; o aviso genérico cobre).
+    if (/^(docker|docker-compose|podman|nerdctl)(\s|$)/i.test(cmd)) return { layer: 'club', hint: 'local' };
+    return { layer: 'club', hint: null };
   }
   // Regra de leitura/edição (deny do Club ou do settings): o Claude Code não diz qual.
   if (/denied by your permission settings/i.test(t)) return { layer: 'settings', hint: null };
@@ -41,6 +46,7 @@ export function denialNotice(tool: string, d: DenialInfo): string {
     case 'classifierError':
       return `\`${tool}\`: o classificador do Claude Code não respondeu; peça para tentar de novo.`;
     case 'club':
+      if (d.hint === 'local') return `\`${tool}\` bloqueado pela política do projeto: ele roda no staging remoto, não na máquina.`;
       return d.hint === 'servers'
         ? `\`${tool}\` bloqueado pelo Club: a ficha não tem conexão SSH.`
         : `\`${tool}\` bloqueado pelo Club: arquivo protegido (segredo ou chave).`;

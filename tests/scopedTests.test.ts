@@ -70,6 +70,20 @@ describe('scopedTestCommand', () => {
     expect(await scopedTestCommand(dir, ['server/a.ts'])).toBe('npm test');
   });
 
+  it('comando canônico: a lista da entrega (ordem das edições, com repetição) e a da mescla (diff com docs) dão a mesma string', async () => {
+    const dir = await project(vitestPkg, { ...code, 'server/z.ts': 'export const z = 1;\n' });
+    // Testes diretos: já saem ordenados e sem repetição.
+    const entrega = await scopedTestCommand(dir, ['tests/a.test.ts', 'server/a.ts', 'tests/a.test.ts']);
+    const mescla = await scopedTestCommand(dir, ['docs/uso/04.md', 'server/a.ts', 'tests/a.test.ts', 'README.md']);
+    expect(entrega).toBe('npx vitest run tests/a.test.ts --passWithNoTests --maxWorkers=2');
+    expect(mescla).toBe(entrega);
+    // Nenhum teste direto: o `related`, só com o código que existe, sem repetição e em ordem alfabética (docs e arquivo removido ficam de fora).
+    const relEntrega = await scopedTestCommand(dir, ['server/z.ts', 'server/a.ts', 'server/z.ts']);
+    const relMescla = await scopedTestCommand(dir, ['docs/uso/04.md', 'server/z.ts', 'server/removido.ts', 'server/a.ts', 'README.md']);
+    expect(relEntrega).toBe('npx vitest related server/a.ts server/z.ts --run --passWithNoTests --maxWorkers=2');
+    expect(relMescla).toBe(relEntrega);
+  });
+
   it('mudança na configuração (dependências, tsconfig, config do vitest, .env): a suíte inteira', async () => {
     const dir = await project(vitestPkg, code);
     for (const cfg of ['package.json', 'package-lock.json', 'tsconfig.json', 'vitest.config.ts', 'client/vite.config.mts', '.env.local']) {
@@ -81,7 +95,8 @@ describe('scopedTestCommand', () => {
     const dir = await project(vitestPkg, code);
     expect(await scopedTestCommand(dir, ['server/removido.ts'])).toBe('npm test');
     expect(await scopedTestCommand(dir, ['packages/outro/src/x.ts'])).toBe('npm test');
-    expect(await scopedTestCommand(dir, ['README.md', 'server/a.ts'])).toBe('npx vitest related README.md server/a.ts --run --passWithNoTests --maxWorkers=2');
+    // Docs e o resto que não é código ficam fora da lista (o comando é o mesmo da entrega, que só tem código: ver `scopedTestCommand`).
+    expect(await scopedTestCommand(dir, ['README.md', 'server/a.ts'])).toBe('npx vitest related server/a.ts --run --passWithNoTests --maxWorkers=2');
   });
 
   it('só docs/CSS sem teste que cite o arquivo: vitest related com --passWithNoTests, nunca a suíte inteira', async () => {
@@ -127,8 +142,10 @@ describe('scopedTestCommand', () => {
   });
 
   it('lista grande demais para a linha de comando: a suíte do projeto', async () => {
-    const dir = await project(vitestPkg, code);
-    const many = ['server/a.ts', ...Array.from({ length: Math.ceil(RELATED_MAX_CHARS / 20) + 10 }, (_, i) => `server/arquivo-${i}.ts`)];
+    // Os arquivos existem: o comando só lista código que existe (ver `scopedTestCommand`), então é a lista real que passa do teto.
+    const names = Array.from({ length: Math.ceil(RELATED_MAX_CHARS / 20) + 10 }, (_, i) => `server/arquivo-${i}.ts`);
+    const dir = await project(vitestPkg, { ...code, ...Object.fromEntries(names.map((n) => [n, ''])) });
+    const many = ['server/a.ts', ...names];
     expect(await scopedTestCommand(dir, many)).toBe('npm test');
   });
 
@@ -195,5 +212,66 @@ describe('testScope', () => {
     const dir = await project(vitestPkg, { ...code, ...ci });
     expect(await testScope(dir, ['server/a.ts'], on)).toEqual({ ci: 'nenhum teste direto do tema do card: a suíte inteira fica para o CI do GitHub' });
     expect(await testScope(dir, ['server/a.ts'])).toEqual({ command: 'npx vitest related server/a.ts --run --passWithNoTests --maxWorkers=2' });
+  });
+
+  // t-f616e9: a mescla local (`capLocal`) acima do teto, com workflows e sem a marca, roda o tsc e os testes diretos até o teto; o resto fica para o CI do PR. Nunca a suíte inteira.
+  describe('a mescla acima do teto (cap)', () => {
+    const tsc = { 'tsconfig.json': '{}\n', 'node_modules/.bin/tsc': '', 'node_modules/.bin/tsc.cmd': '' };
+
+    it('20 testes diretos: tsc + os 15 primeiros, e o motivo diz o que ficou para o CI; a própria lista de arquivos vem antes, mesmo fora da ordem alfabética', async () => {
+      const dir = await project(vitestPkg, { 'server/a.ts': 'export const a = 1;\n', 'tests/zz.test.ts': '', ...citing(20), ...ci, ...tsc });
+      const r = await testScope(dir, ['server/a.ts', 'tests/zz.test.ts'], { capLocal: true });
+      if (!('command' in r)) throw new Error('esperava o comando');
+      const run = r.command!.match(/tests\/\S+\.test\.ts/g)!;
+      expect(run).toHaveLength(DIRECT_TESTS_MAX);
+      expect(run[0]).toBe('tests/zz.test.ts');
+      expect(r.command!.startsWith('npx vitest run ')).toBe(true);
+      expect(r.command).toContain('--maxWorkers=2');
+      expect(r.tsc).toBe('npx tsc --noEmit');
+      expect(r.partial).toBe(`21 testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: rodei o tsc e os ${DIRECT_TESTS_MAX} mais ligados aos arquivos mudados; os outros 6 ficam para o CI do PR`);
+    });
+
+    it('o teste de nome parecido com o arquivo mudado vem antes dos que só o citam', async () => {
+      const dir = await project(vitestPkg, { 'server/a.ts': 'export const a = 1;\n', 'tests/a-extra.test.ts': "import '../server/a';\n", ...citing(20), ...ci });
+      const r = await testScope(dir, ['server/a.ts'], { capLocal: true });
+      expect('command' in r && r.command!.match(/tests\/\S+\.test\.ts/g)![0]).toBe('tests/a-extra.test.ts');
+    });
+
+    it('lista de testes grande demais para a linha de comando: roda os do teto, não a suíte inteira (o caso da t-4ce360)', async () => {
+      const dir = await project(vitestPkg, { 'server/a.ts': 'export const a = 1;\n', ...citing(400), ...ci });
+      expect(await testScope(dir, ['server/a.ts'])).toEqual({ command: 'npm test' }); // sem `cap`: o fallback de sempre (provas da entrega)
+      const r = await testScope(dir, ['server/a.ts'], { capLocal: true });
+      expect('command' in r && r.command!.match(/tests\/\S+\.test\.ts/g)).toHaveLength(DIRECT_TESTS_MAX);
+      expect('command' in r && r.command!.length).toBeLessThan(RELATED_MAX_CHARS);
+      expect('command' in r && r.partial).toContain('400 testes diretos');
+    });
+
+    it('sem tsc no projeto: só os testes, e o motivo não promete o tsc', async () => {
+      const dir = await project(vitestPkg, { 'server/a.ts': 'export const a = 1;\n', ...citing(16), ...ci });
+      const r = await testScope(dir, ['server/a.ts'], { capLocal: true });
+      expect('command' in r && r.tsc).toBeNull();
+      expect('command' in r && r.partial).toBe(`16 testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: rodei os ${DIRECT_TESTS_MAX} mais ligados aos arquivos mudados; os outros 1 ficam para o CI do PR`);
+    });
+
+    it('script typecheck do projeto vale como o comando de tipos', async () => {
+      const dir = await project({ ...vitestPkg, scripts: { test: 'vitest run', typecheck: 'tsc -p .' } }, { 'server/a.ts': 'export const a = 1;\n', ...citing(16), ...ci });
+      const r = await testScope(dir, ['server/a.ts'], { capLocal: true });
+      expect('command' in r && r.tsc).toBe('npm run typecheck');
+    });
+
+    it('abaixo do teto, sem workflows, com a marca (nada roda local) ou sem `cap`: como hoje', async () => {
+      const small = await project(vitestPkg, { 'server/a.ts': 'export const a = 1;\n', ...citing(15), ...ci });
+      const r = await testScope(small, ['server/a.ts'], { capLocal: true });
+      expect('command' in r && r.command).toMatch(/^npx vitest run /);
+      expect('partial' in r).toBe(false);
+      const noCi = await project(vitestPkg, { 'server/a.ts': 'export const a = 1;\n', ...citing(16) });
+      const all = await testScope(noCi, ['server/a.ts'], { capLocal: true });
+      expect('command' in all && all.command!.match(/tests\/\S+\.test\.ts/g)).toHaveLength(16);
+      expect('partial' in all).toBe(false);
+      const big = await project(vitestPkg, { 'server/a.ts': 'export const a = 1;\n', ...citing(16), ...ci });
+      expect(await testScope(big, ['server/a.ts'], { capLocal: true, ci: true })).toEqual({ ci: `16 testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: ficam para o CI do GitHub` });
+      const plain = await testScope(big, ['server/a.ts']);
+      expect('command' in plain && plain.command!.match(/tests\/\S+\.test\.ts/g)).toHaveLength(16);
+    });
   });
 });

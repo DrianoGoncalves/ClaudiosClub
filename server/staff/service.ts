@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
+import { keepCommandRoutines, RoutineCommandError } from '../routineCommandStore';
 import type {
   AccountUsage,
   AnyConnection,
@@ -23,7 +24,8 @@ import type {
 import { PERSON_FIELDS } from '../../shared/person';
 import type { VaultOptions } from '../secretVault';
 import { isFtpConnection, listFtpServers, readFtpConnections, removeFtpConnection, saveFtpConnection, testFtpConnection, type FtpConnector } from './ftp';
-import { keyFilesOf, listServers, readConnections, removeConnection, saveConnection, testConnection, writeStaffSshConfig } from './servers';
+import { projectStaging } from '../stagingPolicy';
+import { keyFilesOf,listServers, readConnections, removeConnection, saveConnection, testConnection, writeStaffSshConfig } from './servers';
 
 /** SSH completas e FTP com senha: o que dá para pôr numa ficha. */
 async function allServers(projectPath: string, vault?: VaultOptions): Promise<ServerInfo[]> {
@@ -90,11 +92,14 @@ import {
   StaffInputSchema,
   type StaffInputParsed,
   RoutinesSchema,
+  knownRoleId,
   withProfileLock,
   writeAtomic,
 } from './store';
 import { buildTeamExport, planTeamImport, type TeamFile } from './teamExport';
+import { applyProject, exportProject, planProject, ProjectConfigConflict, type ProjectDeps } from './projectConfig';
 import { parseTemplateBody } from './teamTemplate';
+import type { ProjectImportPreview, ProjectImportResult } from '../../shared/projectConfig';
 
 /** Uma ficha na lista de todas as empresas (para copiar). Só estes campos: nada de memória, regras ou servidores. */
 export interface StaffDirectoryPerson {
@@ -337,7 +342,10 @@ export class StaffService {
       throw new StaffError(`já existe uma conexão FTP ${wanted.trim()}`);
     }
     const saved = await saveConnection(project.path, body, originalName);
-    if (originalName && originalName !== saved.name) await this.renameInFichas(project, originalName, saved.name);
+    if (originalName && originalName !== saved.name) {
+      await this.renameInFichas(project, originalName, saved.name);
+      await projectStaging.renameConnection(projectId, originalName, saved.name);
+    }
     return saved;
   }
 
@@ -579,6 +587,7 @@ export class StaffService {
       rules: src.rules,
       doneWhen: src.doneWhen,
       ...(src.engine && { engine: src.engine }),
+      ...(src.roleId ? { roleId: src.roleId } : {}),
       model: src.model,
       effort: src.effort,
       ...(src.personality && { personality: src.personality }),
@@ -686,6 +695,74 @@ export class StaffService {
     return { created, warnings: plan.warnings };
   }
 
+  // ---- configuração do projeto em arquivo (server/staff/projectConfig.ts): sem tarefas, anexos, cofre nem skills Globais ----
+
+  private async projectDeps(project: Project): Promise<ProjectDeps> {
+    const localMcps = ((await this.listMcp(project.id)) ?? []).map((m) => m.ref);
+    return {
+      projectId: project.id,
+      root: project.path,
+      homeDir: MYCO_HOME,
+      globalDir: this.opts.globalSkillsDir ?? path.join(defaultLocations().home, 'skills'),
+      localMcps,
+      vault: this.opts.vault,
+      isWorking: (staffId) => !!this.opts.isWorking?.(project.id, staffId),
+      countProjectsWith: async (personId) => {
+        let n = 0;
+        for (const p of await this.adapter.listProjects()) {
+          if (p.exists && (await listProjectStaff(p.path, p.id)).some((s) => s.personId === personId)) n++;
+        }
+        return n;
+      },
+    };
+  }
+
+  /**
+   * O arquivo do projeto (só leitura; sem segredo: quem acha um recusa). Só pela tela: traz as memórias pessoais globais, que valem
+   * para todos os projetos, e um funcionário com o token da conversa não pode lê-las.
+   */
+  async exportProject(projectId: string, fromBrowser: boolean): Promise<Awaited<ReturnType<typeof exportProject>> | null> {
+    if (!fromBrowser) throw new StaffError('só pelo Claudio’s Club');
+    const project = await this.project(projectId);
+    if (!project) return null;
+    return exportProject(await this.projectDeps(project));
+  }
+
+  /** A prévia: o que entra, o que sobrescreve e o que é recusado (com motivo). Não grava nada. Só pela tela. */
+  async previewProjectImport(projectId: string, body: unknown, fromBrowser: boolean): Promise<ProjectImportPreview | null> {
+    if (!fromBrowser) throw new StaffError('só pelo Claudio’s Club');
+    const project = await this.project(projectId);
+    if (!project) return null;
+    return (await planProject(body, await this.projectDeps(project))).preview;
+  }
+
+  /**
+   * Aplica o arquivo. Pede o `planHash` da prévia: se o projeto mudou desde então, 409 e nada é gravado. Recusado em algum item:
+   * 400 com o primeiro motivo. Ficha que está trabalhando: 409. Só pela tela.
+   */
+  async importProject(projectId: string, body: unknown, fromBrowser: boolean): Promise<ProjectImportResult | null> {
+    if (!fromBrowser) throw new StaffError('só pelo Claudio’s Club');
+    const parsed = z.object({ file: z.unknown(), planHash: z.string().regex(/^[0-9a-f]{64}$/, 'planHash inválido') }).safeParse(body);
+    if (!parsed.success) throw new StaffError('pedido de importação inválido: envie { file, planHash } (o planHash da prévia)');
+    const project = await this.project(projectId);
+    if (!project) return null;
+    const deps = await this.projectDeps(project);
+    const plan = await planProject(parsed.data.file, deps);
+    if (plan.preview.planHash !== parsed.data.planHash) {
+      throw new ProjectConfigConflict('o projeto mudou desde a prévia: rode a prévia de novo (nada foi gravado)');
+    }
+    if (plan.busy) throw new StaffBusyError('uma ficha que seria sobrescrita está trabalhando numa conversa: espere e refaça a prévia (nada foi gravado)');
+    const refused = plan.preview.items.find((i) => i.action === 'recusado');
+    if (refused) throw new StaffError(`importação recusada: ${refused.key}: ${refused.motivo} (nada foi gravado)`);
+    return applyProject(plan, deps, {
+      checkModel: (engine, model) => this.checkCodexModel(engine, model),
+      seal: (profile) => this.seal(project, profile),
+      writeFicha: async (profile) => {
+        await writeFicha(profile, await this.context(project, profile));
+      },
+    });
+  }
+
   /**
    * Aplica um modelo de equipe (shared/teamTemplates.ts) a um projeto sem nenhum funcionário (só pelo Claudio’s Club): cria as fichas, de cargos
    * prontos de shared/roles.ts, e a hierarquia (`reportsTo`), nada mais. Nenhuma tarefa, nenhuma conversa e nenhum gasto de cota: as fichas
@@ -710,6 +787,7 @@ export class StaffService {
           if (!role) throw new Error(`cargo pronto ${m.roleId} não existe (modelo ${template.id})`);
           const input = StaffInputSchema.parse({
             ...roleFieldsOf(role),
+            roleId: role.id,
             name: m.name,
             reportsTo: m.reportsTo.map((key) => ids.get(key)!),
             canHire: !!role.canHire,
@@ -797,6 +875,10 @@ export class StaffService {
     const flags = ApplyToCopiesBody.safeParse(body);
     if (!flags.success) throw new StaffError('applyToCopies tem que ser true ou false');
     const { portraitDataUrl, launch: _launch, adoptSessionId: _adopt, force: _force, fallback, ...fields } = parsed.data;
+    // Cargo: um pronto troca o `roleId`; desconhecido é ignorado (fica o da ficha); sem `roleId` no pedido, fica o da ficha (renomear o texto não o muda).
+    const cargo = knownRoleId(fields.roleId);
+    if (cargo) fields.roleId = cargo;
+    else delete fields.roleId;
     // Pedido sem `sshWrite` (a tela ainda não manda o campo): fica o que a ficha já tinha, para editar não zerar a escrita SSH.
     if (!(typeof body === 'object' && body !== null && 'sshWrite' in body)) fields.sshWrite = current.sshWrite ?? [];
     // O mesmo com `canRelease`: a tela ainda não manda a permissão, e editar a ficha não pode desligá-la (o padrão do schema é desligado).
@@ -918,6 +1000,20 @@ export class StaffService {
     return profile && { profile, routineId };
   }
 
+  /** Cria ou troca a rotina de comando (`kind: 'command'`), só pela rota dela (o comando já foi gravado em ~/.myco). Devolve a ficha. */
+  async saveCommandRoutine(projectId: string, staffId: string, routine: Routine): Promise<StaffProfile | null> {
+    return this.editRoutines(
+      projectId,
+      staffId,
+      (list) => {
+        const taken = list.find((r) => r.id === routine.id);
+        if (taken && taken.kind !== 'command') throw new StaffError(`já existe a rotina "${taken.name}" com esse id`);
+        return taken ? list.map((r) => (r.id === routine.id ? routine : r)) : [...list, routine];
+      },
+      { command: true },
+    );
+  }
+
   /** Liga ou desliga uma rotina; null se o projeto, a ficha ou a rotina não existe. */
   async setRoutineEnabled(projectId: string, staffId: string, routineId: string, enabled: boolean): Promise<StaffProfile | null> {
     return this.editRoutines(projectId, staffId, (list) => (list.some((r) => r.id === routineId) ? list.map((r) => (r.id === routineId ? { ...r, enabled } : r)) : null));
@@ -932,7 +1028,7 @@ export class StaffService {
    * Lê a ficha fresca, aplica `edit` à lista de rotinas (null = nada a fazer) e grava, na vez da ficha (duas edições seguidas não perdem uma à
    * outra). A lista nova passa pelo schema (cron ou recorrência, limite de 10, ids sem repetir); a ficha anterior vai para o histórico.
    */
-  private async editRoutines(projectId: string, staffId: string, edit: (current: Routine[]) => unknown): Promise<StaffProfile | null> {
+  private async editRoutines(projectId: string, staffId: string, edit: (current: Routine[]) => unknown, opts: { command?: boolean } = {}): Promise<StaffProfile | null> {
     const project = await this.project(projectId);
     if (!project) return null;
     return withProfileLock(project.path, staffId, async () => {
@@ -943,8 +1039,17 @@ export class StaffService {
       const parsed = RoutinesSchema.safeParse(body);
       if (!parsed.success) throw new StaffError(parsed.error.issues[0]?.message ?? 'rotina inválida');
       if (new Set(parsed.data.map((r) => r.id)).size !== parsed.data.length) throw new StaffError('rotinas com o mesmo id');
+      let routines = parsed.data;
+      if (!opts.command) {
+        try {
+          routines = keepCommandRoutines(current.routines ?? [], parsed.data);
+        } catch (err) {
+          if (err instanceof RoutineCommandError) throw new StaffError(err.message);
+          throw err;
+        }
+      }
       await archiveVersion(project.path, current);
-      const next: StaffProfile = { ...current, projectId, routines: parsed.data, updatedAt: new Date().toISOString() };
+      const next: StaffProfile = { ...current, projectId, routines, updatedAt: new Date().toISOString() };
       await saveProfile(project.path, next);
       return next;
     });
