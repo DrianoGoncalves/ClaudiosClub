@@ -17,8 +17,8 @@ beforeAll(async () => {
 afterAll(() => removeTemp(root));
 
 const block = (...lines: string[]) => ['[BLOQUEADORES]', ...lines, '[/BLOQUEADORES]'].join('\n');
-const RUI = ['REPROVADO', '', '🔴 a.ts:1 quebra com lista vazia', '', block('R1 | a.ts:1 | quebra com lista vazia | rodar tests/a.test.ts e ficar verde')].join('\n');
-const GIO = ['REPROVADO', '', '🔴 print:1 sem print da tela', '', block('R1 | prints | sem print da tela | o caminho do print no relato')].join('\n');
+const RUI = ['REPROVADO', '', '🔴 a.ts:1 quebra com lista vazia', '', block('R1 | a.ts:1 | quebra com lista vazia | rodar tests/a.test.ts e ficar verde | bug')].join('\n');
+const GIO = ['REPROVADO', '', '🔴 print:1 sem print da tela', '', block('R1 | prints | sem print da tela | o caminho do print no relato | bug')].join('\n');
 
 const profile = (id: string, name: string, extra: Partial<StaffProfile> = {}) => ({ id, name, role: 'Back-end', autonomy: 'acceptEdits', worktree: false, ...extra }) as StaffProfile;
 

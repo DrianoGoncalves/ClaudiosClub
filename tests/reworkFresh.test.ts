@@ -19,8 +19,8 @@ beforeAll(async () => {
 });
 afterAll(() => removeTemp(root));
 
-const R1 = 'R1 | a.ts:1 | quebra com lista vazia | rodar tests/a.test.ts e ficar verde';
-const R2 = 'R2 | b.ts:2 | sem teste | existir tests/b.test.ts verde';
+const R1 = 'R1 | a.ts:1 | quebra com lista vazia | rodar tests/a.test.ts e ficar verde | bug';
+const R2 = 'R2 | b.ts:2 | sem teste | existir tests/b.test.ts verde | bug';
 const reject = (...lines: string[]) => ['REPROVADO', '', '🔴 a.ts:1 quebra com lista vazia', '', '🔴 b.ts:2 sem teste', '', ['[BLOQUEADORES]', ...lines, '[/BLOQUEADORES]'].join('\n')].join('\n');
 const REJECT = reject(R1, R2);
 const HEAD = '## Reprovação desta rodada: o que fazer agora';
@@ -181,7 +181,7 @@ describe.each(['claude', 'codex'] as const)('rodada de ajuste em conversa nova, 
     const { id, work } = await begin(b);
     await round(b, id, work, 'Fiz a tela.');
     const w2 = (await b.get(id)).sessionId!;
-    await round(b, id, w2, 'R1: feito — a.ts:1, teste verde.\nR2: feito.', reject('R1 | a.ts:1 | ainda quebra com null | rodar o teste de null', 'R3 | c.ts:3 | nome ruim | renomear'));
+    await round(b, id, w2, 'R1: feito — a.ts:1, teste verde.\nR2: feito.', reject('R1 | a.ts:1 | ainda quebra com null | rodar o teste de null | bug', 'R3 | c.ts:3 | nome ruim | renomear | bug'));
     const second = anaSends(b).at(-1)!;
     expect(second.session).not.toBe(w2);
     expect(second.text).toContain('Reprovações anteriores deste card');
@@ -193,7 +193,7 @@ describe.each(['claude', 'codex'] as const)('rodada de ajuste em conversa nova, 
 
     // A 3ª reprovação seguida: a exigência de premissa é parte do texto que o fluxo monta, e chega no último bloco sem tratamento próprio.
     const w3 = (await b.get(id)).sessionId!;
-    await round(b, id, w3, 'R1: feito.', reject('R1 | a.ts:1 | de novo | provar'));
+    await round(b, id, w3, 'R1: feito.', reject('R1 | a.ts:1 | de novo | provar | bug'));
     const third = anaSends(b).at(-1)!;
     const tail = third.text.slice(third.text.lastIndexOf(HEAD));
     expect(tail).toContain('PREMISSA:');
@@ -207,9 +207,9 @@ describe.each(['claude', 'codex'] as const)('rodada de ajuste em conversa nova, 
     };
     await round(c, x.id, x.work, 'Fiz a tela.', REJECT, alive);
     c.live = null;
-    await round(c, x.id, x.work, 'R1: feito — a.ts:1, teste verde.\nR2: feito.', reject('R1 | a.ts:1 | ainda quebra com null | rodar o teste de null', 'R3 | c.ts:3 | nome ruim | renomear'), alive);
+    await round(c, x.id, x.work, 'R1: feito — a.ts:1, teste verde.\nR2: feito.', reject('R1 | a.ts:1 | ainda quebra com null | rodar o teste de null | bug', 'R3 | c.ts:3 | nome ruim | renomear | bug'), alive);
     c.live = null;
-    await round(c, x.id, x.work, 'R1: feito.', reject('R1 | a.ts:1 | de novo | provar'), alive);
+    await round(c, x.id, x.work, 'R1: feito.', reject('R1 | a.ts:1 | de novo | provar | bug'), alive);
     const msg = c.h.sentTo.at(-1)!.text;
     expect(msg).toContain('PREMISSA:');
     expect(tail).toBe(`${HEAD}\n\n${msg}`);
