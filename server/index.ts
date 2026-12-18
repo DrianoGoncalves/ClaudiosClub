@@ -61,6 +61,7 @@ import { WakeBody, WakeStreakError, watchWakeups } from './chat/wake';
 import { wakeOwnedBy } from './chat/wakeAccess';
 import { StaffSendLimitError, StaffSendRate, sendTargetKey } from './chat/sendRate';
 import { StaffBusyError, StaffError, StaffOpenTasksError, StaffService, StaffTeamExistsError } from './staff/service';
+import { ProjectConfigConflict } from './staff/projectConfig';
 import { sweepFreelas } from './freelaSweep';
 import { CLUB_MCP_FILE, knownMcpNames, MCP_MIGRATION_FILE, McpError, mcpJsonWarnings } from './staff/mcp';
 import { createMcpLibrary } from './staff/mcpLibrary';
@@ -1553,6 +1554,11 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   // Equipe em arquivo (server/staff/teamExport.ts): exportar lê, sem segredo; importar só pela tela, tudo ou nada. Antes da rota de edição: "import" casaria como id.
   ['GET', new RegExp(`^/api/projects/${ID}/staff/export$`), ({ params: [id], url }) => staff.exportTeam(id!, url.searchParams.get('ids'))],
   ['POST', new RegExp(`^/api/projects/${ID}/staff/import$`), ({ params: [id], body, fromBrowser }) => staff.importTeam(id!, body, fromBrowser)],
+  // Configuração do projeto em arquivo (server/staff/projectConfig.ts): exportar lê, sem segredo; a prévia e a importação só pela tela.
+  // Fora da lista de funcionários (apiPolicy.ts): nenhum funcionário chega a estas rotas.
+  ['GET', new RegExp(`^/api/projects/${ID}/config/export$`), ({ params: [id] }) => staff.exportProject(id!)],
+  ['POST', new RegExp(`^/api/projects/${ID}/config/import/preview$`), ({ params: [id], body, fromBrowser }) => staff.previewProjectImport(id!, body, fromBrowser)],
+  ['POST', new RegExp(`^/api/projects/${ID}/config/import$`), ({ params: [id], body, fromBrowser }) => staff.importProject(id!, body, fromBrowser)],
   // Modelo de equipe (shared/teamTemplates.ts): `{ templateId }` cria só as fichas e a hierarquia (nenhuma tarefa, nada começa). Só pela tela; 400 modelo
   // desconhecido, 404 projeto fora do quadro, 409 (`code: 'team-exists'`) se o projeto já tem funcionário. Antes da rota de edição: "template" casaria como id.
   ['POST', new RegExp(`^/api/projects/${ID}/staff/template$`), ({ params: [id], body, fromBrowser }) => staff.applyTeamTemplate(id!, body, fromBrowser)],
@@ -3491,6 +3497,8 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse) {
         if (err instanceof StaffOpenTasksError) return send(res, 409, { error: err.message, code: err.code, openTasks: err.openTasks });
         if (err instanceof StaffTeamExistsError) return send(res, 409, { error: err.message, code: err.code });
         if (err instanceof StaffBusyError) return send(res, 409, { error: err.message });
+        // Configuração do projeto: o projeto mudou desde a prévia (planHash): 409, nada gravado (server/staff/projectConfig.ts).
+        if (err instanceof ProjectConfigConflict) return send(res, 409, { error: err.message, code: 'config-changed' });
         // Dúvida já respondida, ou pergunta que não está mais aberta na conversa: 409; quem não é o gestor: 403 (antes do TaskError, 400).
         if (err instanceof TaskConflictError) return send(res, 409, { error: err.message });
         if (err instanceof TaskForbiddenError) return send(res, 403, { error: err.message });
