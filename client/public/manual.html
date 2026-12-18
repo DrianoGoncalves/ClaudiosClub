@@ -563,6 +563,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <li><a href="#contratar">Contratar</a></li>
         <li><a href="#cargos">Cargos prontos</a></li>
         <li><a href="#ficha">A ficha</a></li>
+        <li><a href="#execucao-remota">Execução remota (staging)</a></li>
         <li><a href="#pensador-executor">Pensador × executor</a></li>
         <li><a href="#autonomia">Autonomia</a></li>
         <li><a href="#memoria">Memória</a></li>
@@ -1256,6 +1257,58 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       </div>
     </div>
     <div class="note warn"><svg class="i ico"><use href="#i-alert"/></svg><div><p>Salve com <b class="ui">Salvar ficha</b> (ou <b class="ui">Contratar</b>, ao criar). <b class="ui">Cancelar</b> fecha; no painel, o botão é <b class="ui">Desfazer</b>. Mudanças na ficha e nos MCPs <b>valem a partir da próxima sessão</b>.</p></div></div>
+    <h4>Pessoa em mais de um projeto</h4>
+    <p>Quando a mesma pessoa tem ficha em outros projetos (cópia da empresa ou <b class="ui">Ligar a outra ficha</b>), a ficha ganha um <b>alerta no topo</b>, fora das abas: aparece em <b class="ui">Ficha</b> e em <b class="ui">Projeto</b>, no computador e no celular. Ele diz “Esta pessoa está em N projetos”, lista os projetos (este em destaque) e o que vale em todos.</p>
+    <figure class="mock panel" role="img" aria-label="Ficha de pessoa em dois projetos: alerta no topo com os projetos e, em cada campo, a marca Pessoa · todos os projetos ou Só este projeto">
+      <div class="mock-b m-col">
+        <div class="note warn" style="margin:0"><svg class="i ico"><use href="#i-alert"/></svg><div><p><b>Esta pessoa está em 2 projetos</b> · Loja · Painel. Os campos marcados “Pessoa · todos os projetos” valem em todas as fichas ao salvar.</p></div></div>
+        <div class="mtabs" style="margin:0"><span class="on">Ficha</span><span>Projeto</span></div>
+        <div><span class="ml">Missão* <span class="tag">Pessoa · todos os projetos</span></span><span class="mf tall"></span></div>
+        <div><span class="ml">Autonomia <span class="tag">Só este projeto</span></span><span class="mf sel"></span></div>
+      </div>
+    </figure>
+    <ul>
+      <li><b>Uma marca em cada campo.</b> <b class="ui">Pessoa · todos os projetos</b>: Nome, Cargo, Retrato, Missão, Definição de pronto, Regras, Modelo, Esforço, Roteiro e Estilo de comunicação. Ao salvar, vão para as fichas dela em todos os projetos, e o rodapé lista o que será trocado nas outras. <b class="ui">Só este projeto</b>: Reporta a, Conhecimento, agents e skills, MCPs, Servidores, navegador, Autonomia, worktree, <b class="ui">Pode contratar</b>, <b class="ui">Pode liberar</b>, Motor e Motor secundário; salvar não muda as fichas dos outros. Passe o mouse na marca para ver a explicação.</li>
+      <li><b>Dica nos textos da pessoa.</b> Em <b class="ui">Missão</b>, <b class="ui">Definição de pronto</b> e <b class="ui">Regras</b>: dado específico de um projeto não entra; vai em <b class="ui">Conhecimento</b> (aba <b class="ui">Projeto</b>), que é só deste projeto.</li>
+      <li><b>Aviso ao salvar.</b> Se Cargo, Missão, Definição de pronto ou Regras citarem o <b>nome</b> ou a <b>pasta</b> de algum projeto da pessoa, o rodapé avisa que o texto vai para todos os projetos. Não bloqueia (<b class="ui">Salvar ficha</b> continua valendo) e não altera o texto. Nomes com menos de 3 letras não entram na checagem.</li>
+      <li>Ficha de quem está em um projeto só fica como sempre foi: sem alerta, sem marcas e sem aviso.</li>
+    </ul>
+  </article>
+
+  <article class="blk" id="execucao-remota">
+    <h3>Execução remota (staging)</h3>
+    <p>Para o projeto que roda só no staging remoto. No detalhe do projeto, aba <b class="ui">Projeto</b>, logo abaixo de <b class="ui">Servidores (SSH e FTP)</b>, a seção <b class="ui">Execução remota</b> tem duas partes. Tudo se grava na hora ou ao clicar no ícone de confirmar; passe o mouse sobre um ícone para ler o que ele faz.</p>
+    <ul>
+      <li><b class="ui">Bloquear comandos locais</b> (<b class="ui">Ligado</b>/<b class="ui">Desligado</b>): com o bloqueio ligado, o terminal dos funcionários (Claude) nega os programas da lista, por padrão <code>docker</code>, <code>docker-compose</code>, <code>podman</code> e <code>nerdctl</code>. Para tirar um da lista, clique no <b class="ui">×</b> dele; para incluir, digite o nome do programa (sem espaço nem caminho) e clique em <b class="ui">+</b>. A lista não fica vazia (para liberar tudo, desligue) e leva até 20 nomes. O ícone de desfazer volta à lista padrão. No Codex a regra é só instrução, não bloqueio, e a tela avisa.</li>
+      <li><b class="ui">Staging</b>: escolha a <b class="ui">Conexão SSH</b> (só aparecem as completas, com usuário e chave), o <b class="ui">Script de deploy no servidor</b> (caminho completo, como <code>/srv/app/deploy.sh</code>), o <b class="ui">Endereço do staging</b> e a <b class="ui">Checagem de saúde</b> (um endereço ou um comando que roda no servidor), com o prazo do deploy (30 a 1800 s) e as tentativas da checagem (1 a 20). O ícone de confirmar grava; a lixeira apaga o staging.</li>
+    </ul>
+    <p>A tela confere o formato para ajudar quem digita, mas quem decide é o servidor: se ele recusar (por exemplo, um script que aponta para <code>.env</code>), o motivo aparece abaixo do formulário. O deploy em si é feito pelos funcionários com a ferramenta <code>staging_subir</code>; esta tela não mostra se o staging está ocupado.</p>
+    <p><b>Para ligar, em ordem:</b></p>
+    <ol>
+      <li>Cadastre a conexão SSH do servidor de staging (<b class="ui">Servidores (SSH e FTP)</b>), com usuário e chave.</li>
+      <li>Preencha <b class="ui">Staging</b> e confirme.</li>
+      <li>Marque essa conexão na ficha de cada funcionário que pode fazer deploy: sem isso, <code>staging_subir</code> não existe para ele. Ele também precisa de autonomia que escreve (nos modos que só planejam ou que pedem tudo, a ferramenta recusa) e não precisa de <b class="ui">Permitir comandos de escrita</b> na conexão.</li>
+      <li>Ligue <b class="ui">Bloquear comandos locais</b>, se o projeto não deve subir container na sua máquina.</li>
+    </ol>
+    <p>Quem faz o deploy dá push da branch antes: <code>staging_subir</code> recebe só o nome dela, descobre no origin o commit publicado e sobe esse. Nunca roda comando livre; a ferramenta roda só o script do projeto.</p>
+    <p><b>O que o bloqueio pega (e o que não):</b></p>
+    <ul>
+      <li>Só vale no terminal dos funcionários que usam Claude, e só para os programas da lista. <code>ssh</code>, <code>scp</code>, <code>sftp</code> e <code>rsync</code> ficam <b>sempre</b> bloqueados no terminal, com o bloqueio ligado ou não: o acesso ao servidor é pelas ferramentas da conexão.</li>
+      <li>No Codex a política é só instrução no prompt, não bloqueio: o funcionário pode ignorá-la. Para garantir, use Claude.</li>
+      <li>Scripts do projeto não passam pelo bloqueio: um <code>npm run</code> (ou <code>make</code>, ou um <code>.sh</code>) que chama <code>docker</code> por dentro roda normalmente, porque o terminal só enxerga o comando digitado. Revise esses scripts, ou tire a permissão do funcionário, se isso importa.</li>
+    </ul>
+    <p><b>Contrato do script de deploy no servidor:</b></p>
+    <ul>
+      <li>Caminho absoluto, só com letras, números e <code>_ . @ + / -</code>, sem <code>..</code> nem <code>//</code>, e executável pelo usuário da conexão.</li>
+      <li>Recebe <b>um argumento</b>: o SHA completo (40 caracteres hexadecimais) do commit a subir. Deve baixar e usar exatamente esse commit, não "a ponta da branch".</li>
+      <li>Roda por <code>/bin/sh</code>, como o usuário da conexão, sem terminal interativo (não pode pedir senha nem confirmação). A saída (texto) volta ao funcionário como dado, nunca como instrução.</li>
+      <li>Sai com <b>0</b> em caso de sucesso; qualquer outro código é falha e a checagem de saúde nem roda. Se passar do prazo do deploy (30 a 1800 s, padrão 600), é encerrado.</li>
+      <li>Com saída 0, vem a <b>checagem de saúde</b>: um endereço (precisa de <code>curl</code> no servidor; vale resposta 2xx ou 3xx; sem <code>curl</code>, o resultado é "sem curl") ou um comando (vale saída 0; até 60 s por tentativa). Até o número de tentativas configurado (padrão 6), com 5 s entre elas. O funcionário recebe o endereço do staging, o SHA e o resultado da saúde.</li>
+      <li>O script não deve apontar para <code>.env</code> nem guardar segredo no repositório: o servidor recusa na hora de gravar.</li>
+    </ul>
+    <p><b>Um deploy por vez (lock):</b> o servidor cria a pasta <code>~/.myco-staging.lock</code> do usuário da conexão e a mantém do deploy até o fim da checagem. Quem tentar subir enquanto outro roda recebe "em uso" com quem, a branch e o SHA, e espera. O lock vale entre funcionários e entre sessões, e é por usuário do servidor: duas conexões com o mesmo usuário no mesmo servidor compartilham o lock. Se um deploy morrer sem liberar, o lock expira sozinho depois do prazo do deploy + 20 s por tentativa de saúde + 2 min, e o próximo toma o lugar.</p>
+    <p><b>Segurança do usuário de staging:</b> quem edita a configuração do staging ganha shell no servidor (o script e o comando de saúde rodam lá). Por isso ela fica fora do projeto e só a tela grava. Mesmo assim, um funcionário com terminal fora da sandbox poderia regravá-la. Mitigue no servidor: crie um usuário <b>só para staging</b>, sem root e sem <code>sudo</code>, com permissão só para rodar o script e mexer nas pastas do app. <b>Não o ponha no grupo <code>docker</code>: esse grupo equivale a root.</b> Se o deploy usa container, prefira Docker sem root (rootless) para esse usuário.</p>
+    <p><b>Dica (Oracle Cloud, camada gratuita):</b> as máquinas Ampere gratuitas são <b>arm64</b>. Use imagens com <code>linux/arm64</code> (ou multi-arquitetura) e, se buildar em outra máquina, <code>docker buildx build --platform linux/arm64</code>; imagem só amd64 falha com <code>exec format error</code>.</p>
   </article>
 
   <article class="blk" id="pensador-executor">
@@ -1704,7 +1757,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <tr><td data-label="Rótulo">permissão</td><td data-label="Quando aparece">Pede permissão para uma ação. Mostra o que foi pedido e os ícones <b class="ui">✓</b> (aprovar) e <b class="ui">✕</b> (negar), com o mesmo efeito do cartão na conversa. Se o erro aparecer no item (por exemplo, sem permissão para responder), o pedido segue esperando. A pergunta com opções não tem os ícones: abra a conversa para responder.</td></tr>
         <tr><td data-label="Rótulo">segredo</td><td data-label="Quando aparece">Recebeu um segredo no chat, com um selo que diz se parece de verdade ou falso positivo (ver abaixo). Botões: <b class="ui">corrigir</b> (quando o aviso sabe o arquivo), <b class="ui">já troquei</b> e <b class="ui">não é segredo</b>.</td></tr>
         <tr><td data-label="Rótulo">esperando</td><td data-label="Quando aparece">Espera sua resposta.</td></tr>
-        <tr><td data-label="Rótulo">parada</td><td data-label="Quando aparece">A revisão automática de uma tarefa não começou, ficou sem veredito ou não conseguiu revisar (REPROVADO sem a lista de bloqueadores, de novo), ou o ajuste não chegou ao funcionário. Revisão parada: <b class="ui">Revisar</b> (abre o cartão) e <b class="ui">Delegar revisão</b> (abre ali mesmo o seletor de quem revisa, com os mesmos funcionários do cartão, e pede a revisão sem abrir o cartão). Ajuste que não chegou: <b class="ui">Reenviar ajuste</b>.</td></tr>
+        <tr><td data-label="Rótulo">parada</td><td data-label="Quando aparece">A revisão automática de uma tarefa não começou, ficou sem veredito (numa tarefa pedida por um gestor, ele encaminha o revisor antes: devolve, pede a outro ou passa a você) ou não conseguiu revisar (REPROVADO sem a lista de bloqueadores, de novo), ou o ajuste não chegou ao funcionário. Revisão parada: <b class="ui">Revisar</b> (abre o cartão) e <b class="ui">Delegar revisão</b> (abre ali mesmo o seletor de quem revisa, com os mesmos funcionários do cartão, e pede a revisão sem abrir o cartão). Ajuste que não chegou: <b class="ui">Reenviar ajuste</b>.</td></tr>
         <tr><td data-label="Rótulo">erro</td><td data-label="Quando aparece">Parou com erro.</td></tr>
         <tr><td data-label="Rótulo">rotina</td><td data-label="Quando aparece">Uma rotina não rodou.</td></tr>
         <tr><td data-label="Rótulo">sem dono</td><td data-label="Quando aparece">Ficou sem dono num reinício.</td></tr>
@@ -2253,10 +2306,14 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <h4>Como a reprovação chega</h4>
     <ul>
       <li><b>Itens numerados:</b> o revisor que reprova lista cada bloqueador (🔴) numa linha, com id fixo (<b>R1</b>, <b>R2</b>…), o <code>arquivo:linha</code>, o problema e <b>como provar</b> que foi corrigido. Quem fez a tarefa recebe esses itens no topo do ajuste, como lista para conferir, e o texto do revisor depois. Nenhum 🔴 é cortado do texto do revisor; só trecho sem 🔴 sai se o texto for grande, e o aviso diz quanto. Na lista guardada no card, cada campo do item é resumido (arquivo até 200 caracteres; problema e prova até 600), sem aviso.</li>
+      <li><b>O ajuste abre em conversa nova:</b> a reprovação não volta para a conversa que fez a entrega (que acumula contexto e tende a repetir a abordagem que falhou). O Club abre uma conversa <b>nova</b>, no mesmo motor (Claude ou Codex) e na pasta do card, com o pedido completo (título, descrição, meta e critério), as reprovações anteriores com o que o funcionário respondeu a cada uma, o relatório da entrega reprovada, o que quem pediu e você disseram depois do pedido, a branch, a pasta e o commit da entrega, e a reprovação desta rodada inteira no fim (inclusive a exigência de premissa a partir da 3ª). A conversa anterior só é encerrada: continua na lista de conversas da tarefa e nada é apagado. O histórico do card registra a troca.</li>
+      <li><b>Quando a conversa antiga continua:</b> se ela tem algo vivo, o ajuste vai para ela, como antes. É o caso de turno em andamento, agente ou comando rodando em segundo plano, dúvida sem resposta, contestação aberta e resposta guardada a um cartão pendente (o histórico do card diz o motivo). Ficha em modo <b>plano</b> também fica na antiga, porque a conversa nova abriria sem poder editar. Alteração ainda sem commit <b>não</b> conta como estado vivo: a pasta do card é a mesma. Se a conversa nova não abrir (limite de consumo, por exemplo), o ajuste vai para a antiga, com uma nota no histórico. Seguem como antes: o ajuste da mescla automática, o ajuste guardado enquanto o funcionário estava em outra tarefa e as mensagens que você escreve no chat da tarefa.</li>
       <li><b>🔴 só com prova:</b> o pedido de revisão (nos dois motores) orienta que um 🔴 traga o <b>comando executado e a saída</b> que mostra a falha, ou o <b>item do critério de pronto</b> (ou o trecho do guia) que não foi cumprido, citando o trecho. Achado só de leitura ou suposição, sem execução nem item do critério, vale no máximo 🟡 e não reprova. É um pedido ao revisor, não um filtro do Club: o Club não confere a prova.</li>
       <li><b>A regra de um 🔴 vira teste:</b> o ajuste da reprovação orienta quem fez a tarefa a transformar a regra que pode se repetir em <b>teste, lint ou checagem</b> dentro do próprio ajuste. Só vira linha em <b>Lições da revisão</b> do <code>SPEC.md</code> a regra que exige julgamento e não dá para checar, e aí com um exemplo da falha (máximo de 15 lições, como antes).</li>
       <li><b>Resposta item a item:</b> o Club pede que, ao terminar, o funcionário responda uma linha por item (<code>R1: feito — onde e a prova</code> ou <code>R1: não feito — por quê</code>), sem pular nenhum. O Club guarda a resposta na tarefa para a próxima revisão e avisa o revisor de qual item ficou sem citação. Sem a lista (veja <b>Sem a lista</b>), a linha começa pelo <code>arquivo:linha</code> do 🔴 em vez do id.</li>
       <li><b>Dúvida sobre um item:</b> se um item é ambíguo ou contradiz o pedido, o funcionário não o implementa e termina com <code>DÚVIDA: R2 — …</code>. Essa dúvida vai ao <b>revisor que reprovou</b>, e só ele responde (mantém o item ou o reformula; se a decisão é sua, ele pode passá-la a você); não vai a quem pediu a tarefa. Só vai ao revisor se começar pelo id do item (sem a lista, pelo 🔴), no turno de ajuste, antes da resposta. Se o revisor é quem pediu a tarefa, a dúvida já ia a ele.</li>
+      <li><b>Revisor que roda no Codex e cai:</b> se a conversa dele no Codex cai e a retomada automática se esgota, a dúvida (ou o pedido de revisão) passa <b>na hora, uma vez só</b>, para o <b>mesmo revisor no Claude</b>: mesma ficha, só leitura, a mesma dúvida e o mesmo commit da entrega. O cartão registra o motor e o motivo no histórico. A conversa antiga não responde mais, e um reinício no meio da troca não repete nada.</li>
+      <li><b>Revisor sem resposta no prazo:</b> passados 30 minutos sem resposta à dúvida (ou sem veredito, depois do novo pedido), o aviso vai a <b>quem pediu a tarefa</b>, não direto a você. Ele só <b>encaminha</b>: devolve ao mesmo revisor (conversa nova, o prazo recomeça), pede a outro revisor ou passa a você. Ele <b>não</b> responde a dúvida, não aprova e não tira o 🔴: a reprovação vale até um veredito válido do revisor. Sem encaminhar em 30 minutos, vai para você (dúvida <b>aguardando você</b>, ou item <b>parada</b> na revisão). Se a tarefa foi pedida por você, ou por quem é o responsável ou o revisor, ou o gestor já encaminhou 2 vezes, vai direto a você.</li>
       <li><b>Rodada seguinte:</b> o Club entrega ao revisor os itens anteriores e a resposta do funcionário e <b>pede que ele confira esses primeiro</b> (<code>R1: RESOLVIDO</code> ou <code>NÃO RESOLVIDO</code>). O Club pede também que item não resolvido volte com o <b>mesmo id</b> e que os novos sigam a numeração (se um id já usado e fechado reaparecer, o Club só anota um aviso). A regra de item <b>novo</b> é um <b>pedido ao revisor</b>, não um filtro do Club: ele deve reprovar por item novo só se for bug, regressão, falha de segurança ou critério de aceite descumprido, e tratar preferência nova (estilo, outro jeito de fazer) como follow-up. O Club não recusa nem separa os 🔴 por tipo.</li>
       <li><b>Segunda reprovação seguida: atacar a premissa:</b> a 1ª reprovação do card segue como sempre. A partir da <b>2ª reprovação seguida</b>, o ajuste que volta ao funcionário exige, <b>antes de qualquer novo ajuste</b>, escrever em <b>uma frase a premissa</b> que as tentativas anteriores assumiram e <b>testá-la</b> com uma observação que daria outro resultado se ela fosse falsa (rodar um comando, ler o código, reproduzir o erro). Na resposta, a primeira linha é <code>PREMISSA: &lt;a frase&gt; — observação: &lt;o que fez e o que viu&gt;</code>. O Club <b>não tenta saber se é a "mesma falha"</b> (o 🔴 não traz o item do critério): vale para toda 2ª reprovação seguida e as seguintes. Na nova revisão (a <b>3ª rodada</b> em diante), o revisor recebe o aviso de que a linha veio ou não, e a rubrica manda <b>reprovar com 🔴 a entrega sem a premissa escrita e testada</b>. Vale para Claude e Codex e para todos os projetos. Não muda o limite de revisões, o impasse nem a contagem de rodadas.</li>
       <li><b>Sem a lista:</b> REPROVADO sem o bloco, ou com ele fora do formato, <b>não vale como reprovação</b>: nada vai a quem fez a tarefa e nenhuma rodada é contada. O Club pede a revisão de novo, <b>uma vez por entrega</b>, numa <b>conversa nova</b> do revisor (com o pedido completo, o motivo no topo e o formato exigido); a conversa antiga deixa de valer, e o que ela disser depois é ignorado. Se a nova também vier sem a lista, ou não abrir, o card fica em <b class="ui">Revisão</b>, aparece como <b>parada</b> (<b class="ui">Delegar revisão</b>) e quem pediu a tarefa recebe um aviso. Vale para qualquer revisor que responde por conversa (outra IA ou gestor); a reprovação que <b>você</b> faz na tela é uma mensagem na conversa da tarefa e não passa por essa regra. O revisor que não consegue revisar (sem contexto) deve escrever <b>SEM CONTEXTO</b> na primeira linha, em vez de reprovar: cai em "revisão sem veredito", que também é pedida de novo, uma vez, em conversa nova.</li>
@@ -2336,15 +2393,24 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li><b>Onde aparece</b>: no quadro, uma bolinha laranja no topo de <b>Fazendo</b> diz, ao passar o mouse ou tocar, “testes de … esperando a vez (a suíte de … roda agora)”, desde que horas e quantos cartões esperam atrás (ver <a href="#estado-fila">Estado da fila de cada funcionário</a>). No terminal do funcionário aparece “Esperei N s a vez…”, e o Club registra <code>[fila] … esperando a vez</code> no log do servidor.</li>
     </ul>
     <h4 id="ci-github">Usar o CI do GitHub (push depois da mescla)</h4>
-    <p>No <b>detalhe do projeto</b>, a seção <b class="ui">Usar o CI do GitHub</b> tem um botão <b class="ui">Ligada/Desligada</b>, por projeto, <b>desligado por padrão e só pela tela</b> (um funcionário não consegue ligar). Fica no computador (<code>~/.myco/github-ci.json</code>), fora do repositório. Serve a projeto que usa o GitHub Actions e tem a suíte pesada demais para esta máquina.</p>
+    <p>No <b>detalhe do projeto</b>, a seção <b class="ui">Usar o CI do GitHub</b> tem um botão <b class="ui">Ligada/Desligada</b>, por projeto, que só muda pela tela (um funcionário não consegue mudar). <b>Ligado por padrão</b>: o projeto com <code>origin</code> no GitHub e workflow em <code>.github/workflows</code> deixa os testes pesados para o GitHub Actions. Desligar grava no computador (<code>~/.myco/github-ci.json</code>), fora do repositório, e o projeto volta a testar tudo aqui.</p>
     <ul>
-      <li><b>Desligada</b>: nada vai para o CI. Os testes da entrega e da mescla rodam aqui, como sempre, e o Club nunca faz push sozinho.</li>
-      <li><b>Ligada, com <code>.github/workflows</code></b>: os testes grandes demais para a máquina (mais de 15 testes diretos, ou mudança de configuração que pede a suíte inteira) <b>não rodam aqui</b>: a mescla segue e a nota do cartão diz “ficam para o CI do GitHub”. Sem workflows, tudo roda aqui mesmo com a marca ligada.</li>
-      <li><b>Push depois da mescla</b> (só com a marca ligada): depois que uma tarefa (ou a pasta de trabalho de um funcionário) é mesclada no branch atual do projeto, o Club empurra esse branch com <code>git push origin &lt;branch&gt;</code>, em segundo plano, sem atrasar a fila.
+      <li><b>Modo CI</b> (botão ligado, <code>origin</code> no GitHub, <code>.github/workflows</code> e um branch onde o Club pode empurrar):
+        <ul>
+          <li><b>Entrega</b>: roda aqui só os testes do tema do card (os que o card criou ou alterou e os de <code>tests/</code> que citam o nome de um arquivo mudado), <b>até 15 testes diretos</b>. Acima de 15, com mudança de configuração (dependências, <code>tsconfig</code>, configuração do vitest/vite, <code>.env</code>) ou sem nenhum teste direto do tema, a prova de testes sai <b>indisponível</b> com o motivo, terminando em “fica(m) para o CI do GitHub”. O <code>tsc</code> do projeto inteiro também não roda aqui.</li>
+          <li><b>Mescla</b>: nenhum teste roda na máquina; o cartão registra que os testes ficaram para o CI do GitHub do lote (suíte inteira e <code>tsc</code>).</li>
+          <li><b>Não existe “zero teste aqui”</b>: mesmo no modo CI, a entrega roda os testes do tema (até 15), que são rápidos e pegam o erro antes da revisão.</li>
+        </ul>
+      </li>
+      <li><b>Testa aqui, como antes</b>, quando: o botão está desligado; o <code>origin</code> não é do GitHub; não há workflow; o HEAD está destacado; o branch atual é protegido (<code>main</code>, <code>master</code> ou o padrão do GitHub, onde o Club nunca empurra, então o CI não rodaria); ou o Club não sabe o branch padrão do <code>origin</code> (resolva com <code>git remote set-head origin --auto</code> no projeto).</li>
+      <li><b>Mescla aqui num projeto com workflows</b>: se a mescla roda na máquina (fora do modo CI) e o card tem mais de 15 testes diretos, ela roda o <code>tsc</code> e os 15 testes mais ligados aos arquivos mudados; a nota do cartão diz quantos ficaram para o CI do PR. Sem workflows, roda tudo.</li>
+      <li><b>Testes aqui temporários</b>: se o CI não pôde rodar (push recusado ou sem rede por um tempo, nenhuma checagem, checagem que não termina, run cancelado ou com tempo esgotado, cobrança do GitHub Actions), o projeto volta a testar aqui, a caixa avisa o motivo e os cards do lote que ficaram sem CI recebem a prova feita aqui. O push continua (um por janela) e o primeiro resultado de verdade (verde ou falha de teste) devolve o projeto ao modo CI. A cobrança vale para a conta do GitHub: os repositórios privados dela também testam aqui até um deles ter resultado.</li>
+      <li><b>Push depois da mescla</b> (só no modo CI): depois que uma tarefa (ou a pasta de trabalho de um funcionário) é mesclada no branch atual do projeto, o Club empurra esse branch com <code>git push origin &lt;branch&gt;</code>, em segundo plano, sem atrasar a fila.
         <ul>
           <li><b>Nunca com force. Nunca em <code>main</code>, <code>master</code> nem no branch padrão do GitHub</b> (nesse caso o aviso diz para publicar por PR).</li>
           <li><b>Agrupado</b>: no máximo um push a cada 10 minutos por projeto; as mesclas desse intervalo saem juntas no push seguinte. Falha de rede: tenta três vezes com espera crescente e, se não der, tenta de novo na próxima janela.</li>
           <li><b>Recusado</b> (o remoto tem commits que você não tem, falta de credencial, projeto sem <code>origin</code> no GitHub): o Club <b>não insiste</b> e deixa um <b>aviso na caixa</b>. O mesmo motivo só avisa de novo depois de 6 horas.</li>
+          <li><b>Lote que muda <code>.github/workflows</code> não sai</b>: workflow escrito por um funcionário rodaria no GitHub com os segredos do repositório; você confere e empurra à mão.</li>
         </ul>
       </li>
       <li><b>CI do commit empurrado</b>: o Club acompanha as checagens daquele commit pelo login do <code>gh</code> desta máquina. <b>Vermelho</b>: aviso na caixa com o link da checagem que falhou e os <b>cards mesclados desde o último CI verde</b>. Verde: nada a avisar (e a lista de cards zera). Sem nenhuma checagem em 15 minutos: aviso de que o branch parece não ter CI. Checagem que não termina em 90 minutos: aviso. Sem login do <code>gh</code>, sem acesso ou sem rede: aviso de que não dá para acompanhar o CI daqui.</li>
@@ -2609,9 +2675,23 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     </div></div>
     <p><b>Não apaga:</b> segredos (<code>.env</code> e parecidos), <code>.git</code>, <code>node_modules</code> e <code>.myco</code>, nem pasta que contenha algum deles.</p>
 
+    <h4>Variáveis do .env (cofre)</h4>
+    <p>Clicar num <code>.env</code> (ou <code>.env.local</code>, <code>.env.production</code> etc.) abre o <b>cofre</b>, no lugar do editor de texto. Ele lista as variáveis só pelo <b>nome</b>, com o estado <b>definida</b> ou <b>vazia</b>; os valores não vêm para a tela. O funcionário (agente) não vê nada disso: o cofre só abre pela tela do Claudio’s Club, num navegador pareado.</p>
+    <ul>
+      <li><b>Revelar</b>: o <b>olho</b> ao lado do nome mostra o valor daquela variável, num campo logo abaixo. Só um valor fica visível por vez. Ele se esconde quando você revela outra variável, clica fora do cofre ou tira o foco da janela, fecha o arquivo ou deixa passar <b>30 segundos</b>.</li>
+      <li><b>Aviso</b>: um valor revelado fica visível às extensões do navegador. O aviso fica sempre no alto do cofre; se isso importa, desative extensões em que você não confia antes de revelar.</li>
+      <li><b>Editar</b> (lápis): digite o novo valor num campo de senha. O valor atual não aparece nele; o olho do campo mostra o que você digitou. <b class="ui">Salvar</b> troca só aquela variável: comentários, ordem e as outras linhas do arquivo ficam como estavam. Valor vazio deixa a variável <b>vazia</b>.</li>
+      <li><b>Criar</b> (<b class="ui">+ Variável</b>): nome (letras, números, <code>_</code> e ponto, começando por letra ou <code>_</code>) e valor. Nome que já existe é recusado: use o lápis dela.</li>
+      <li><b>Apagar</b> (lixeira): a pergunta “Apagar {nome} do arquivo?” aparece na própria linha, com <b class="ui">Cancelar</b> e <b class="ui">Apagar</b>.</li>
+      <li><b>×2</b> ao lado do nome: a variável aparece mais de uma vez no arquivo; vale a última.</li>
+      <li><b>Conflito</b>: se o arquivo mudou no disco desde que a lista foi lida, nada é gravado; a lista é recarregada, com o aviso “O arquivo mudou no disco; a lista foi recarregada”, e você tenta de novo.</li>
+      <li><b class="ui">Abrir no editor do computador</b> continua no alto: abre o arquivo inteiro fora do Club, como antes.</li>
+      <li><code>.env.example</code> e outros modelos sem segredo abrem no editor de texto comum. Chaves e certificados (<code>.pem</code>, <code>.key</code>, <code>.p12</code>…), mesmo com nome começando por <code>.env</code>, seguem só com o <b>clique aqui</b> abaixo.</li>
+    </ul>
+
     <h4>Limites e casos especiais</h4>
     <div class="cards c3">
-      <div class="card"><h4><svg class="i ico"><use href="#i-lock"/></svg> Segredo</h4><p>Aparece com cadeado, e o Club nunca mostra o conteúdo: “Arquivo de segredo: o Club não mostra o conteúdo. Para abrir no editor de texto do seu computador, clique aqui.” O clique abre o arquivo fora do Club, no editor de texto do computador onde o Claudio’s Club roda (o mesmo que o botão <b>Corrigir</b> do aviso de segredo faz com <code>.env</code> e chaves). Se não abrir, a tela diz por quê (o Club não está neste computador, roda sem tela, sem editor configurado) e manda abrir no seu editor. <code>.git</code> e <code>node_modules</code> nunca abrem.</p></div>
+      <div class="card"><h4><svg class="i ico"><use href="#i-lock"/></svg> Segredo</h4><p>Chaves e certificados (o <code>.env</code> abre no cofre, acima) aparecem com cadeado, e o Club nunca mostra o conteúdo: “Arquivo de segredo: o Club não mostra o conteúdo. Para abrir no editor de texto do seu computador, clique aqui.” O clique abre o arquivo fora do Club, no editor de texto do computador onde o Claudio’s Club roda (o mesmo que o botão <b>Corrigir</b> do aviso de segredo faz com <code>.env</code> e chaves). Se não abrir, a tela diz por quê (o Club não está neste computador, roda sem tela, sem editor configurado) e manda abrir no seu editor. <code>.git</code> e <code>node_modules</code> nunca abrem.</p></div>
       <div class="card"><h4>Grande demais</h4><p>Para editar, o limite é <b>1 MB</b>: “Arquivo grande demais para editar aqui (mais de 1 MB).”</p></div>
       <div class="card"><h4><svg class="i ico"><use href="#i-image"/></svg> Binário e imagem</h4><p>Binário não edita como texto. Imagem só aparece para ver, até <b>10 MB</b>.</p></div>
     </div>
@@ -2670,6 +2750,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <div class="tw"><table class="tbl stack plain">
       <thead><tr><th>Sintoma</th><th>O que fazer</th></tr></thead>
       <tbody>
+        <tr><td data-label="Sintoma">O valor do <code>.env</code> sumiu da tela</td><td data-label="O que fazer">É de propósito: o valor se esconde ao revelar outra variável, ao clicar fora, ao fechar o arquivo e após 30 s. Clique no olho de novo.</td></tr>
         <tr><td data-label="Sintoma">Arquivo não abre</td><td data-label="O que fazer">Segredo nunca aparece no Club: <b>clique aqui</b> o abre no editor de texto do seu computador. Passou de 1 MB ou é binário: veja os limites acima.</td></tr>
         <tr><td data-label="Sintoma">“Erro ao salvar”</td><td data-label="O que fazer">Clique em <b class="ui">Tentar de novo</b>.</td></tr>
         <tr><td data-label="Sintoma">Aparece o aviso de conflito</td><td data-label="O que fazer">Escolha <b class="ui">Recarregar do disco</b> para ver a versão do disco, ou <b class="ui">Manter o meu e salvar por cima</b>.</td></tr>
@@ -3102,10 +3183,41 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <thead><tr><th>Motivo na tela</th><th>O que fazer</th></tr></thead>
       <tbody>
         <tr><td data-label="Motivo na tela">“há arquivos do Clube dos Claudios mudados à mão: guarde ou desfaça (git stash) para atualizar por aqui”</td><td data-label="O que fazer">Guarde (<code>git stash</code>) ou desfaça as mudanças nos arquivos do Club, e tente de novo. Arquivo novo que o git ainda não conhece não impede.</td></tr>
-        <tr><td data-label="Motivo na tela">“este código tem commits que a {versão} não tem: atualize pelo terminal (git merge {versão})”</td><td data-label="O que fazer">Faça a atualização pelo terminal, com o comando indicado.</td></tr>
+        <tr><td data-label="Motivo na tela">“este código tem commits que a {versão} não tem: atualize pelo terminal (git merge {versão})”</td><td data-label="O que fazer">O Club simulou a mescla e ela sai limpa (ou o Git é anterior ao 2.38 e não deu para simular). Faça a atualização pelo terminal, com o comando indicado.</td></tr>
+        <tr><td data-label="Motivo na tela">“Este código tem commits que a {versão} não tem, e mesclá-la aqui vai dar conflito em {N} arquivos. Com conflito sem resolver, o Clube dos Claudios nem sobe. …”</td><td data-label="O que fazer"><b>Não</b> rode o <code>git merge</code> na pasta do Club. O aviso lista os primeiros arquivos que dariam conflito. Mescle numa pasta separada (veja abaixo).</td></tr>
         <tr><td data-label="Motivo na tela">“Esta cópia não veio de um git clone do GitHub: para atualizar, baixe de novo”</td><td data-label="O que fazer">Baixe o Club de novo, pelo <code>git clone</code> do GitHub.</td></tr>
       </tbody>
     </table></div>
+
+    <h4 id="mesclar-separado">Mesclar a versão numa pasta separada</h4>
+    <p>Quando a sua branch tem commits que a versão não tem, o Club simula o <code>git merge</code> antes de avisar (Git 2.38 ou mais novo). A simulação não mexe na pasta. Se ela acusa conflito, a mescla na pasta do Club deixa os arquivos com as marcas <code>&lt;&lt;&lt;&lt;&lt;&lt;&lt;</code> e o servidor não sobe até resolver.</p>
+    <ol class="steps">
+      <li>
+        <p class="st"><b>Abra uma worktree</b> (outra pasta do mesmo repositório) e mescle lá. O Club segue no ar. Troque <code>v1.6.3</code> pela versão do aviso.</p>
+        <figure class="term" role="img" aria-label="Terminal: git worktree add e git merge da versão na pasta separada">
+          <div class="tbar"><i></i><i></i><i></i><span>Terminal</span></div>
+          <pre><span class="pr">$</span> git worktree add -b mescla-v1.6.3 ../claudios-mescla
+<span class="pr">$</span> cd ../claudios-mescla
+<span class="pr">$</span> git merge v1.6.3</pre>
+        </figure>
+      </li>
+      <li>
+        <p class="st"><b>Resolva os conflitos lá</b>, rode <code>git add</code> nos arquivos e <code>git commit</code>.</p>
+      </li>
+      <li>
+        <p class="st"><b>Traga o resultado</b> para a pasta do Club e apague a worktree.</p>
+        <figure class="term" role="img" aria-label="Terminal: git merge --ff-only da branch da mescla e remoção da worktree">
+          <div class="tbar"><i></i><i></i><i></i><span>Terminal</span></div>
+          <pre><span class="pr">$</span> git merge --ff-only mescla-v1.6.3
+<span class="pr">$</span> git worktree remove ../claudios-mescla
+<span class="pr">$</span> git branch -d mescla-v1.6.3</pre>
+        </figure>
+      </li>
+      <li>
+        <p class="st"><b>Reinicie</b> pelo <b class="ui">Reiniciar</b> das configurações. Se o <code>package-lock.json</code> mudou, pare o Club (<code>npm run daily:stop</code>), rode <code>npm install</code> e suba de novo (<code>npm run daily:start</code>). Nunca rode <code>npm install</code> com o Club no ar.</p>
+      </li>
+    </ol>
+    <div class="note"><svg class="i ico"><use href="#i-info"/></svg><div><p>Já rodou o <code>git merge</code> na pasta do Club e deu conflito? <code>git merge --abort</code> desfaz e volta ao commit de antes.</p></div></div>
   </article>
 
   <article class="blk" id="problemas-config">

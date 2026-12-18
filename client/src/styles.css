@@ -921,6 +921,36 @@ textarea.q-field { resize: vertical; }
 .files-locked .link { min-height: 32px; padding: 0 2px; }
 .files-locked .link:disabled { opacity: .6; cursor: progress; }
 .files-locked p.small { font-size: var(--fs-md); }
+/* Cofre do .env: lista de nomes com o estado (definida/vazia); o valor só aparece no campo de baixo, de uma variável por vez. */
+.env-vault { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.env-vault p { margin: 0; }
+.env-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.btn-secondary.env-add { display: inline-flex; align-items: center; gap: 4px; }
+.btn-secondary.env-outside { margin-left: auto; }
+.env-notice { padding: 6px 10px; border: 1px solid var(--waiting); border-radius: 10px; background: color-mix(in srgb, var(--waiting) 12%, transparent); font-size: var(--fs-md); }
+.env-list { list-style: none; margin: 0; padding: 0; flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+.env-row { display: grid; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.env-row:last-child { border-bottom: none; }
+.env-row-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.env-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; word-break: normal; }
+.env-dups { flex: none; font-size: var(--fs-md); color: var(--waiting); }
+.env-state { flex: none; font-size: var(--fs-md); color: var(--muted); }
+.env-state.is-set { color: var(--ink-green); }
+.env-acts { flex: none; display: flex; gap: 4px; }
+/* .env-vault na frente: o .btn-icon (28px) vem depois no CSS. */
+.env-vault .btn-secondary.env-act { flex: none; width: var(--btn-h); height: var(--btn-h); padding: 0; display: inline-grid; place-items: center; }
+.env-vault .btn-secondary.env-act[aria-pressed='true'] { border-color: var(--ink-blue); color: var(--ink-blue); }
+.env-vault .btn-secondary.env-act.is-danger:hover:not(:disabled) { border-color: var(--danger); }
+.modal .env-vault textarea.env-value { width: 100%; box-sizing: border-box; resize: vertical; font-family: ui-monospace, Consolas, monospace; font-size: var(--fs-md); word-break: break-all; }
+.env-form { display: grid; gap: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--board); }
+.env-vault > .env-form { background: var(--card); }
+.env-field { display: grid; gap: 4px; min-width: 0; }
+.env-field label { font-size: var(--fs-md); font-weight: 600; }
+.env-pass { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.modal .env-vault :is(.env-pass input, .env-field > input) { flex: 1; min-width: 0; width: 100%; box-sizing: border-box; font-family: ui-monospace, Consolas, monospace; font-size: var(--fs-md); padding: 5px 8px; }
+.env-form-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.env-confirm { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border: 1px solid var(--danger); border-radius: 8px; font-size: var(--fs-md); }
+.env-confirm-actions { display: flex; gap: 6px; }
 .files-image { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
 .files-image-view { flex: 1; min-height: 0; display: grid; place-items: center; overflow: auto; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
 .files-image-view img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
@@ -1059,6 +1089,30 @@ textarea.q-field { resize: vertical; }
 .board-review-row > span { font-size: var(--fs-md); font-weight: 600; }
 .board-review .btn-toggle { min-width: 96px; }
 @media (max-width: 640px) { .board-review .btn-toggle { min-height: var(--btn-h); } }
+/* Permissões liberadas, prazo e tetos por tarefa (FlowPermissions): na área do portão da conclusão, mesma grade do diálogo. */
+.flow-perm { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
+.flow-perm p { margin: 0; overflow-wrap: anywhere; }
+.flow-note { display: flex; align-items: flex-start; gap: 6px; border: 1px solid var(--tone-action); border-radius: 8px; padding: 6px 8px; background: color-mix(in srgb, var(--tone-action) 12%, transparent); color: var(--ink); }
+.flow-note svg { flex: none; margin-top: 2px; color: var(--tone-action-ink); }
+.flow-rules { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.flow-rules li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 8px; padding: 2px 4px 2px 8px; min-width: 0; }
+.flow-rules li.is-wide { border-color: var(--tone-action); }
+.flow-rules code { flex: 1 1 8em; min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-md); }
+.flow-wide { display: inline-flex; align-items: center; gap: 4px; color: var(--tone-action-ink); }
+.flow-add, .flow-field { display: flex; align-items: center; gap: 6px; max-width: 420px; }
+.flow-add input { flex: 1 1 auto; min-width: 0; }
+.flow-field label { flex: 1 1 10em; min-width: 0; font-size: var(--fs-md); }
+.flow-field input { flex: 0 0 6.5em; width: 6.5em; min-width: 0; font: inherit; font-size: var(--fs-lg); color: var(--ink); background: var(--board); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; }
+.flow-field input[aria-invalid='true'] { border-color: var(--danger); }
+.flow-add input[aria-invalid='true'] { border-color: var(--danger); }
+.flow-limits { display: grid; gap: 6px; max-width: 420px; }
+.flow-limits .flow-limits-save { justify-self: end; }
+.flow-perm .btn-secondary.btn-icon { flex: none; width: var(--btn-h); height: var(--btn-h); }
+.flow-rules .btn-secondary.btn-icon { width: 28px; height: 28px; }
+@media (max-width: 640px) { .flow-rules .btn-secondary.btn-icon { width: var(--btn-h); height: var(--btn-h); } }
+/* Cartão em Aguardar por limite acumulado: aviso fixo no lugar do campo do motivo. */
+.task-budget { display: flex; align-items: flex-start; gap: 4px; margin: 0; border: 1px solid var(--tone-action); border-radius: 8px; padding: 3px 8px; background: color-mix(in srgb, var(--tone-action) 14%, transparent); color: var(--ink); overflow-wrap: anywhere; }
+.task-budget svg { flex: none; margin-top: 2px; color: var(--tone-action-ink); }
 /* Cai para o dono aprovar ou reprovar: amarelo do "precisa de mim", como a dúvida escalada. */
 .task-owner-box, .task-dup { display: grid; gap: 4px; border: 1px solid var(--waiting); border-radius: 10px; padding: 8px 12px; background: color-mix(in srgb, var(--waiting) 12%, transparent); min-width: 0; }
 .task-owner-box p, .task-dup p, .task-dup ul { margin: 0; overflow-wrap: anywhere; }
@@ -1823,7 +1877,17 @@ button.link.review-task-link { font-family: ui-monospace, Consolas, monospace; f
 .copy-confirm .check { flex-wrap: wrap; }
 /* Pessoa em mais de um projeto: onde a ficha vale (topo da aba Ficha) e o que o salvar vai trocar nas outras (rodapé,
    em qualquer aba). Aviso com borda de aviso: não é erro, mas pede olho antes de salvar. */
-.person-scope { margin: 0; color: var(--muted); }
+/* Ficha de quem está em mais de um projeto: alerta do topo (fora das abas), marca de cada campo e dica de Conhecimento. Texto sempre --ink: o --warn só serve de borda. */
+.person-alert { display: grid; gap: 6px; flex: none; margin: 0; padding: 8px 10px; border: 1px solid var(--warn); border-radius: 8px; background: color-mix(in srgb, var(--warn) 10%, transparent); color: var(--ink); line-height: 1.4; overflow-wrap: anywhere; }
+.person-alert-projects { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.person-alert-projects li { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--board); font-size: var(--fs-sm); }
+.person-alert-projects li.is-current { border-color: var(--ink-blue); font-weight: 600; }
+.scope-tag { display: inline-block; padding: 0 6px; border: 1px solid var(--line); border-radius: 999px; background: var(--board); color: var(--ink); font-size: var(--fs-sm); font-weight: 600; line-height: 1.5; white-space: nowrap; cursor: help; }
+.scope-tag.scope-person { border-color: var(--ink-blue); background: color-mix(in srgb, var(--ink-blue) 12%, transparent); }
+.field-name { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; }
+.field-hint { font-weight: 400; }
+legend .field-name { display: inline; }
+.person-note ul { margin: 4px 0 0; padding-left: 18px; display: grid; gap: 2px; }
 .person-note { margin: 0; padding: 8px 10px; border: 1px solid var(--warn); border-radius: 8px; color: var(--ink); line-height: 1.4; overflow-wrap: anywhere; }
 .modal-footer .person-note { max-height: 6.5em; overflow-y: auto; }
 /* Impasse "Só planeja" × agent que edita / MCP Livre (ficha): o aviso da borda `--warn`, com os parágrafos juntos e o texto em `--ink`. */
@@ -2240,6 +2304,26 @@ a.usage:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40
 .conn-form { display: grid; gap: 8px; }
 /* Aviso de FTP sem criptografia: texto, não pílula (quebra em duas linhas). */
 .conn-warn { margin: 0; padding: 4px 0 4px 10px; border-left: 3px solid var(--warn); color: var(--warn); font-size: var(--fs-md); }
+
+/* ---- execução remota: comandos locais proibidos e staging ---- */
+.remote-exec h4 { margin: 16px 0 4px; font-size: var(--fs-md); }
+.remote-row strong { font-size: var(--fs-md); }
+.remote-policy { display: grid; gap: 6px; }
+.remote-policy.is-off .remote-cmds { opacity: 0.6; }
+.remote-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.remote-cmds { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.remote-cmds li { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--board); }
+.remote-cmd-form { display: flex; align-items: center; gap: 6px; }
+.btn-secondary.remote-icon-btn, .btn-primary.remote-icon-btn { flex: none; width: var(--btn-h); height: var(--btn-h); padding: 0; display: inline-grid; place-items: center; }
+.remote-cmds .btn-secondary.remote-icon-btn { width: 24px; height: 24px; }
+@media (max-width: 640px) { .remote-cmds .btn-secondary.remote-icon-btn { width: var(--btn-h); height: var(--btn-h); } }
+/* Os campos herdam o desenho do .conn-form (rótulo e entrada); aqui só a largura e o estado de erro. */
+.remote-staging :is(input, select) { box-sizing: border-box; width: 100%; min-height: var(--btn-h); }
+.remote-staging .error { font-size: var(--fs-md); font-weight: 400; }
+.remote-staging [aria-invalid='true'] { border-color: var(--danger); }
+.remote-health { display: grid; gap: 6px; }
+.remote-staging .actions { display: flex; align-items: center; gap: 8px; margin: 0; }
+@media (max-width: 640px) { .remote-staging .grid2 { grid-template-columns: 1fr; } }
 .ok { color: var(--ink-green); }
 
 /* ---- MCPs (Configurações › MCPs): grupos por origem, pares chave/valor ---- */
@@ -2668,6 +2752,8 @@ button.link { background: none; border: none; padding: 0; color: var(--ink-blue)
 .update-commits { margin: 0; padding-left: 18px; display: grid; gap: 3px; font-size: var(--fs-md); line-height: 1.4; }
 .update-commits code { color: var(--muted); }
 .update-notes { white-space: pre-wrap; line-height: 1.45; }
+.update-conflicts { display: grid; gap: 4px; }
+.update-conflicts .update-commits { overflow-wrap: anywhere; }
 /* Quadro com 5 colunas (Aguardar entrou na frente): mesmas medidas das 4 de antes, no celular também. */
 .tasks-columns { grid-template-columns: repeat(5, minmax(200px, 1fr)); }
 @media (max-width: 760px) {
@@ -2706,7 +2792,7 @@ button.link { background: none; border: none; padding: 0; color: var(--ink-blue)
    Contraste medido (tests/buttonContrast.test.ts): primária --on-ink-blue sobre --ink-blue 7,2:1 claro / 9,9:1 escuro; destrutiva --danger sobre card/panel/board ≥ 4,9:1. */
 :is(.btn-primary, .btn-secondary):focus-visible { outline: 2px solid var(--ink-blue); outline-offset: 2px; }
 /* Tamanho único (o do "Salvar ficha"), em qualquer tela; a primária se destaca só pela cor de fundo. */
-:is(.btn-primary, .btn-secondary):not(.btn-icon, .chat-icon-btn, .chat-more-btn, .hr-more, .mcp-pair-remove, .json-more) { font-size: var(--btn-font); line-height: var(--btn-lh); padding: var(--btn-pad); min-height: var(--btn-h); box-sizing: border-box; }
+:is(.btn-primary, .btn-secondary):not(.btn-icon, .chat-icon-btn, .chat-more-btn, .chat-attach, .chat-stop, .chat-send, .hr-more, .mcp-pair-remove, .json-more) { font-size: var(--btn-font); line-height: var(--btn-lh); padding: var(--btn-pad); min-height: var(--btn-h); box-sizing: border-box; }
 /* Ícones animados no hover/foco do botão pai (só transform, sem dependência). Respeita "animações off" e prefers-reduced-motion. */
 .ico-send, .ico-plus, .ico-trash { transition: transform 0.2s ease-out; transform-origin: center; }
 :is(button, a):is(:hover, :focus-visible) > .ico-send { transform: translate(2px, -2px); }

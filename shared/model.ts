@@ -646,6 +646,11 @@ export interface Routine {
   message: string;
   mode: 'continue' | 'new' | 'task';
   enabled: boolean;
+  /**
+   * `command`: roda um comando fixo do projeto (sem IA) e só acorda o funcionário, no `mode`, se ele falhar (ver server/routineCommand.ts).
+   * Ausente = `agent`. O comando (argv) fica fora da ficha, em ~/.myco/routine-commands.json: só a tela grava.
+   */
+  kind?: 'agent' | 'command';
 }
 
 /**
@@ -1085,6 +1090,13 @@ export interface Task {
   capAccepted?: TaskCapAccepted;
   /** Quantas vezes quem pediu reabriu a tarefa no limite de revisões (cada uma dá UMA rodada a mais, ver `TaskService.decideCap`). Ausente = nenhuma. Só o servidor grava. */
   capReopens?: number;
+  /**
+   * O revisor não respondeu no prazo (dúvida ao revisor ou revisão sem veredito) e quem pediu a tarefa encaminha: devolve ao revisor, pede a outro ou passa ao usuário. Quem pediu NÃO responde nem
+   * aprova no lugar dele: a reprovação vale até um veredito válido. Ver `TaskReviewerWait` e server/reviewerWait.ts. Só o servidor grava.
+   */
+  reviewerWait?: TaskReviewerWait;
+  /** Quantas vezes o encaminhamento de quem pediu (devolver ao revisor, ou pedir a outro) já foi usado nesta tarefa: no teto, a próxima espera vai direto ao usuário (sem ciclo). Ausente = nenhuma. */
+  reviewerForwards?: number;
   /** Reprovações que devolveram a tarefa para ajuste (manuais ou automáticas). Ausente = nenhuma. */
   reworkRounds?: number;
   /** As últimas reprovações com os 🔴 e a resposta do executor (ver `Rejection`); o pedido de revisão da rodada seguinte as leva. Só o servidor grava. */
@@ -1542,6 +1554,30 @@ export interface TaskCapWait {
   items: TaskCapItem[];
 }
 
+/**
+ * O revisor sem resposta no prazo (`Task.reviewerWait`). `doubt`: a dúvida ao revisor (`TaskQuestion.to: 'reviewer'`) sem resposta; `review`: a revisão sem veredito depois do re-pedido. Segue o
+ * mesmo desenho do `TaskCapWait` (quem decide, aviso com retry, prazo e escalada ao usuário), com outro conjunto de ações: o gestor só ENCAMINHA.
+ */
+export interface TaskReviewerWait {
+  kind: 'doubt' | 'review';
+  /** Quando a espera abriu (ISO); identifica esta espera (o encaminhamento só vale para ela). */
+  since: string;
+  /** Quem encaminha: o gestor que pediu a tarefa, ou o usuário (já escalada: a espera fica como marca, para o tick não abri-la de novo). */
+  to: 'manager' | 'owner';
+  /** O que aconteceu, em uma linha (o aviso e a nota usam). */
+  why: string;
+  /** `doubt`: a dúvida (`TaskQuestion.id`) que esta espera acompanha. */
+  questionId?: string;
+  /** `review`: a conversa da revisão (`TaskHandoff.sessionId`) sem veredito que esta espera acompanha. */
+  sessionId?: string;
+  /** Quando o aviso chegou à conversa do gestor (ISO): daqui contam os `ESCALATE_AFTER_MS` sem encaminhamento. */
+  deliveredAt?: string;
+  /** O aviso ao gestor ainda não chegou: tentativas e a próxima (backoff); esgotado o retry (`ESCALATE_AFTER_MS` desde a primeira) vai ao usuário. */
+  notifyRetry?: RetryState;
+  /** Quando passou ao usuário (ISO). */
+  escalatedAt?: string;
+}
+
 /** A entrega que quem pediu aceitou como trade-off no limite de revisões (`Task.capAccepted`): o que ficou em aberto, o porquê e o commit aceito. */
 export interface TaskCapAccepted {
   at: string;
@@ -1842,6 +1878,25 @@ export interface TaskQuestion {
    */
   to?: 'reviewer' | 'board';
   reviewerId?: string;
+  /**
+   * Só na dúvida ao revisor do Codex cuja conversa caiu com a retomada esgotada: a dúvida foi passada ao MESMO revisor no Claude, uma vez (`why: 'codex-dropped'`, ver server/reviewerDrop.ts).
+   * Enquanto `managerSession` está vazio, o envio ao Claude ainda não chegou (o tick refaz, ver `pending`); a conversa antiga (`fromSession`) já não vale. Só o servidor grava.
+   */
+  ranOn?: ReviewerRanOn;
+  /** Quando quem pediu a tarefa devolveu a dúvida ao revisor (ou a passou a outro, ver `TaskReviewerWait`): o prazo recomeça daqui. Só o servidor grava. */
+  resentAt?: string;
+}
+
+/**
+ * O motor em que a conversa do revisor roda quando não é o da ficha dele: o revisor do Codex abre no Claude, só leitura, no mesmo commit da entrega (`sha`). `codex-off`: o Codex está desligado
+ * nas configurações; `codex-dropped`: a conversa dele no Codex caiu e a retomada se esgotou (`fromSession` é a que caiu, `at` a hora da troca). A troca é uma só por dúvida ou revisão.
+ */
+export interface ReviewerRanOn {
+  engine: Engine;
+  why: 'codex-off' | 'codex-dropped';
+  sha: string | null;
+  fromSession?: string;
+  at?: string;
 }
 
 /** Um 🔴 da reprovação, de uma linha do bloco `[BLOQUEADORES]` do revisor (ver server/reviewBlockers.ts). `id` (R1, R2…) é o mesmo de uma rodada à outra enquanto o item segue aberto. */
@@ -2211,7 +2266,12 @@ export interface TaskHandoff {
    * O motor em que a conversa de revisão rodou, quando não foi o da ficha do revisor: o revisor do Codex com o Codex desligado nas configurações revisa no Claude (só leitura), no mesmo
    * commit da entrega (`sha`). Ausente = o motor da ficha.
    */
-  ranOn?: { engine: Engine; why: 'codex-off'; sha: string | null };
+  ranOn?: ReviewerRanOn;
+  /**
+   * A troca desta revisão para o Claude (conversa do Codex que caiu, ver `ReviewerRanOn`) tentou e não abriu: o tick tenta de novo com backoff até `ESCALATE_AFTER_MS` desde a primeira falha
+   * (`retry.firstAt`). Some quando a revisão do Claude abre (o pedido troca este registro por outro).
+   */
+  drop?: { fromSession: string; retry: RetryState };
   /**
    * O que o pedido de revisão citou como a entrega quando ela não tinha commit (ou a worktree seguia suja): o commit de snapshot (`refs/myco/review/<tarefa>`, ver `snapshotDelivery`) e os arquivos dele.
    * `outside`: arquivos sujos fora da lista da tarefa, que ficaram de fora do snapshot. Ausente: o pedido usou o checkpoint da entrega.
@@ -3562,6 +3622,12 @@ export interface UpdateCommit {
   subject: string;
 }
 
+/** A mescla com a versão nova, simulada: `conflicts` 0 = limpa; senão, quantos arquivos dariam conflito e os primeiros deles (até 30). */
+export interface MergePreview {
+  conflicts: number;
+  files: string[];
+}
+
 /** O próprio Claudio’s Club contra a versão mais nova publicada no GitHub (server/selfUpdate.ts). */
 export interface UpdateStatus {
   /** É um clone git com remoto? Sem isso, não há o que buscar. */
@@ -3574,6 +3640,11 @@ export interface UpdateStatus {
   behind: number;
   /** Este código tem commits que a versão não tem (impede o fast-forward). */
   diverged: boolean;
+  /**
+   * Com `diverged`: o `git merge` da versão aqui, simulado sem tocar na pasta (git merge-tree). null: não deu para simular (git antes do 2.38,
+   * prazo estourado), ou não há divergência.
+   */
+  merge: MergePreview | null;
   /** Arquivos do Claudio’s Club mudados à mão (impedem atualizar). */
   dirty: boolean;
   /** As notas da versão (texto da tag anotada). */
