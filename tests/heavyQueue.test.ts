@@ -281,6 +281,18 @@ describe('hook do terminal (heavy-guard.mjs)', () => {
     expect((await currentHolder(dir))?.key).toBe('toolu_b');
   }, 30_000);
 
+  it('o hook grava quem é com o ambiente da conversa (projeto e funcionário, sem token); sem eles, a trava sai só com o tipo', async () => {
+    const dir = lockDir();
+    await runGuard(dir, 'pre', call('conv-i', 'toolu_i', 'npx vitest run'), { MYCO_PROJECT: 'Painel', MYCO_STAFF_ID: 'ada-215f', MYCO_TOKEN: 'segredo' }).done;
+    const held = await currentHolder(dir);
+    expect(held?.info).toEqual({ project: 'Painel', staffId: 'ada-215f', kind: 'terminal' });
+    expect(JSON.stringify(held)).not.toContain('segredo');
+    await runGuard(dir, 'post', call('conv-i', 'toolu_i', 'npx vitest run')).done;
+    await runGuard(dir, 'pre', call('conv-j', 'toolu_j', 'npx vitest run')).done;
+    expect((await currentHolder(dir))?.info).toEqual({ kind: 'terminal' });
+    await runGuard(dir, 'post', call('conv-j', 'toolu_j', 'npx vitest run')).done;
+  }, 30_000);
+
   it('passou do prazo da espera: o hook NEGA (com quem segura e desde quando) e nunca segue sem trava; a chamada repetida volta a esperar', async () => {
     const dir = lockDir();
     await hold(dir, { key: 'toolu_x', label: 'npx vitest run', owner: 'conv-x' });

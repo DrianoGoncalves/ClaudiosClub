@@ -119,6 +119,8 @@ export interface ChatProcessOptions {
   sessionId: string;
   /** De quem é a conversa (null: sessão sem ficha). */
   projectId?: string | null;
+  /** Nome de exibição do projeto (ambiente MYCO_PROJECT, para a fila de validação da máquina). */
+  projectName?: string | null;
   staffId?: string | null;
   cwd: string;
   /** Argumentos depois de `claude` (os de stream-json são acrescentados aqui). */
@@ -389,6 +391,9 @@ export class ChatProcess {
       CLAUDE_CODE_ENABLE_TODO_TOOLS: '1',
       CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1',
       MYCO_SESSION_ID: this.opts.sessionId,
+      // Quem é a conversa para a fila de validação da máquina (o hook da trava grava projeto e funcionário; sem eles, ficam de fora).
+      ...(this.opts.projectName && { MYCO_PROJECT: this.opts.projectName }),
+      ...(this.opts.staffId && { MYCO_STAFF_ID: this.opts.staffId }),
       ...(this.opts.mycoToken && { MYCO_TOKEN: this.opts.mycoToken }),
     };
     const args = [...STREAM_FLAGS, ...this.opts.args];

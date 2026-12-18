@@ -1,6 +1,7 @@
 // Hook do Claude Code que o Claudio’s Club põe em todo funcionário (launch.ts, staffSettings), no Bash e no PowerShell: a fila de
 // validação pesada por máquina (suíte completa de testes, tsc do projeto inteiro): uma por vez, as outras esperam aqui, antes de o
-// comando rodar. Teste de um arquivo passa direto. A lógica (o que é pesado, a trava e o prazo) está em heavy-lock.mjs.
+// comando rodar. Toda rodada de testes espera a vez, com arquivo ou filtro também; só o que não roda teste (`vitest list`, versão, ajuda) passa direto.
+// A lógica (o que é pesado, a trava e o prazo) está em heavy-lock.mjs.
 //   uso: node heavy-guard.mjs <pasta da trava> pre|post [pid do dono [prazo da trava em segundos]]
 //   pre:  espera a vez (até WAIT_MAX_MS) e pega a trava; quem esperou ouve disso na tela (`systemMessage`) e na resposta (`additionalContext`). Passou do prazo: NEGA (com quem segura e desde quando), nunca segue sem trava.
 //   post: solta a trava (PostToolUse e PostToolUseFailure: comando que falha, como teste vermelho, só dispara o segundo).
@@ -52,6 +53,8 @@ async function pre(ev, command) {
     owner: owner || null,
     pid: Number(ownerPid) > 0 ? Number(ownerPid) : process.ppid,
     label: command.replace(/\s+/g, ' ').trim(),
+    // Quem é (o ambiente da conversa: funcionário e projeto, quando o Club os põe); o comando não vai no registro.
+    info: { project: process.env.MYCO_PROJECT, staffId: process.env.MYCO_STAFF_ID, kind: 'terminal' },
     leaseMs: leaseMs(ev.tool_input),
     maxWaitMs: WAIT_MAX_MS,
     onWait: (holder) => (who = holder.label ? ` (${holder.label.slice(0, 80)})` : ''), // chamado de novo se a trava mudar de mãos: `who` é sempre o de agora

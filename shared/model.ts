@@ -2191,6 +2191,19 @@ export type QueueState = 'free' | 'busy' | 'delivering' | 'heavy-wait' | 'resour
  */
 export type DeliveryPhase = 'saving' | 'tests' | 'heavy-wait' | 'notice' | 'review';
 
+/**
+ * Quem ocupa ou espera a fila de validação pesada da máquina (todos os projetos): só o quem e o quê, sem comando, caminho nem pid.
+ * `since` (ISO): desde quando segura ou espera. Campo ausente = não conhecido.
+ */
+export interface HeavyQueueWho {
+  project?: string;
+  taskId?: string;
+  title?: string;
+  staffId?: string;
+  kind?: 'prova' | 'revisão' | 'mescla' | 'terminal' | 'cartão';
+  since?: string;
+}
+
 /** Uma entrega em processamento de um funcionário (ver `DeliveryPhase`). */
 export interface QueueDelivery {
   taskId: string;
@@ -2199,8 +2212,10 @@ export interface QueueDelivery {
   since: string;
   /** Desde quando a entrega está em processamento (ISO): o card foi para revisão. */
   startedAt: string;
-  /** Em `heavy-wait`: o nome de quem segura a fila da suíte agora. */
+  /** Em `heavy-wait`: o nome de quem segura a fila da suíte agora (texto, como antes). */
   holder?: string;
+  /** Em `heavy-wait`: quem segura a fila da suíte agora, estruturado (ver `HeavyQueueWho`); `holder` segue como texto. */
+  holderInfo?: HeavyQueueWho;
 }
 
 /** A coluna do quadro em que o que o funcionário faz agora cai (ver `StaffQueue.column`): "Fazendo", "Revisão" ou "A fazer". */

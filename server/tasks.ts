@@ -54,10 +54,11 @@ import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf
 import { UsageStopError } from './usageStop';
 import { AUTO_MERGE_MAX_TRIES, AUTO_MERGE_TIMEOUT_MAX_TRIES, BACKGROUND_WAIT_MS, ESCALATE_AFTER_MS, HELD_MAX_FAILS, OUTCOME_HOLD_MAX_MS, PERMISSION_STUCK_MS, PROOF_MAX_TRIES, PermanentError, REASK_AFTER_MS, REVIEW_WAIT_MS, failedRetry, isTransient, nextRetry, queuedRetry, retryDue } from './retryPolicy';
 import { BLOCKERS_FORMAT, BLOCKERS_MAX, CONTEST_FORMAT, REJECTIONS_MAX, REPLY_MAX, citedIds, contestItems, demotedLine, doubtIsAboutRejection, fitReviewText, keptContestIds, nextBlockerId, ownerItemsOf, parseBlockers, parseContestAnswer, priorBlockers, splitBlockers, type ParsedBlock, type SplitBlockers } from './reviewBlockers';
-import type { CommitLeftovers, CommitLeftoversDone, DeliveryPhase, DeliveryProofs, FlowGates, FlowPolicy, QueueColumn, QueueDelivery, QueueReview, QueueWait, Rejection, ReviewBase, ReviewBlocker, StaffQueue, TaskAutoMerge, TaskCommitLeft, TaskContest, TaskContestItem, TaskImpasse, TaskOwnerGate, TaskPlanAi, TaskPlanApproval, TaskProofWait } from '../shared/model';
+import type { CommitLeftovers, CommitLeftoversDone, DeliveryPhase, DeliveryProofs, FlowGates, FlowPolicy, HeavyQueueWho, QueueColumn, QueueDelivery, QueueReview, QueueWait, Rejection, ReviewBase, ReviewBlocker, StaffQueue, TaskAutoMerge, TaskCommitLeft, TaskContest, TaskContestItem, TaskImpasse, TaskOwnerGate, TaskPlanAi, TaskPlanApproval, TaskProofWait } from '../shared/model';
 import { FlowPolicyInput, applyFlowInput, legacyPolicy, ownerGateOf, type FlowPolicies } from './flowPolicy';
 import { DEFAULT_TASK_LIMITS, isTaskBudgetReason, taskBudgetReason, type TaskBudgets, type TaskBudgetUsage } from './taskBudgets';
-import { cachedCheck, type HeavyRunOpts, type HeavyWaitFn } from './heavyQueue';
+import type { HolderInfo } from '../scripts/hooks/heavy-lock.mjs';
+import { cachedCheck, heavyReserve, type HeavyRunOpts, type HeavyWaitFn } from './heavyQueue';
 import { appendRun, newRunId, readRuns, type RunOutcome, type RunTrigger, type TaskRunEvent } from './taskRuns';
 import { hashSkillFolders } from './skillLibrary';
 import { convertSkills, knownNamesOf, planSkills, type SkillSource } from './skillAccess';
@@ -190,6 +191,8 @@ const REVIEW_REF_SWEEP_MS = 10 * 60_000;
 const REVIEWS_PER_TICK = 3;
 /** Quantas rodadas de provas repetidas o tick deixa em andamento ao mesmo tempo (a fila da máquina já serializa o tsc; mais que isso só espera). */
 const PROOF_RETRIES_MAX = 2;
+/** Quem pede a prova de um card na fila da máquina: a reserva de uma prova retida pelo teto e a prova, quando roda, levam o mesmo nome (ver `heavyReserve`). */
+const proofOwner = (projectId: string, taskId: string) => `prova:${projectId}:${taskId}`;
 /** Quanto vale a resposta "a prova ainda quer a vez" na fila da máquina (o quadro é lido no máximo a esse prazo; ver `deliveryProofs`). */
 const PROOF_WANTED_TTL_MS = 30_000;
 /** Arquivos que o pedido de revisão põe na linha de comando do diff (o resto vai só como contagem; ver `requestReview`). */
@@ -433,6 +436,8 @@ const COLUMN_NAME: Record<TaskStatus, string> = { waiting: 'Aguardar', todo: 'A 
 export interface TaskServiceDeps {
   /** Pasta do projeto (null: projeto não encontrado). */
   projectPath: (projectId: string) => Promise<string | null>;
+  /** Nome de exibição do projeto (o apelido, ou o da pasta): a fila da máquina o mostra. Sem ele, o pedido vai sem projeto. */
+  projectName?: (projectId: string) => Promise<string | null>;
   /** Projetos onde procurar tarefas quando chega um aviso de uma conversa (aprovou, terminou…). */
   projectIds: () => Promise<string[]>;
   readProfile: (projectId: string, staffId: string) => Promise<StaffProfile | null>;
@@ -758,6 +763,8 @@ interface DeliveryActivity {
   holder?: string;
   /** Desde quando `holder` segura a fila da suíte (ISO). */
   holderSince?: string;
+  /** Quem segura, estruturado (ver `HeavyQueueWho`). */
+  holderInfo?: HeavyQueueWho;
 }
 
 export class TaskService {
@@ -4513,8 +4520,14 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (!place) throw new TaskError('o projeto não é um repositório git');
     const command = await detectTest(dir);
     if (!command) throw new TaskError('não achei testes neste projeto (npm test, composer test ou phpunit)');
-    const tests = await runTests(place.path, command);
+    const tests = await runTests(place.path, command, undefined, command, undefined, undefined, undefined, { info: await this.queueInfo(projectId, task, 'cartão') });
     return this.change(projectId, taskId, (t) => ({ ...t, tests, updatedAt: new Date().toISOString() }));
+  }
+
+  /** Quem pede a validação na fila da máquina: projeto (nome de exibição), card, título, funcionário e o tipo. O que não se conhece fica de fora. */
+  private async queueInfo(projectId: string, task: Task, kind: 'prova' | 'cartão' | 'mescla'): Promise<HolderInfo> {
+    const project = await this.deps.projectName?.(projectId).catch(() => null);
+    return { project: project ?? undefined, taskId: task.id, title: task.title, staffId: task.staffId ?? undefined, kind };
   }
 
   /** Pede ao Codex uma segunda opinião sobre o diff da tarefa e guarda no cartão (só quando você pede). */
@@ -4683,7 +4696,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     try {
       // Na fila do projeto (ver `inProjectQueue`): o clique do dono também não mescla por cima de uma mescla automática, nem de um commit, em andamento.
       const scope = scopeConfigOf(await this.flowOf(projectId));
-      const m = await this.inProjectQueue(dir, () => mergeCode(dir, place, task.title, { skipTests, upTo: deliveredAt(task), ci, scope, taskId }));
+      const info = await this.queueInfo(projectId, task, 'mescla');
+      const m = await this.inProjectQueue(dir, () => mergeCode(dir, place, task.title, { skipTests, upTo: deliveredAt(task), ci, scope, taskId, info }));
       return await this.finishMerge(projectId, taskId, m, undefined, byOwner);
     } catch (err) {
       const failedRun = err instanceof CodeError ? err.tests : null;
@@ -7286,7 +7300,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (!marked?.autoMerge?.merging) return;
     // Os testes são obrigatórios e a mescla automática nunca os pula (sem `skipTests`): sem testes ou com teste vermelho, não entra.
     const scope = scopeConfigOf(await this.flowOf(projectId));
-    const result = await mergeCode(dir, place, task.title, { upTo: sha, ci: await this.deps.githubCi?.(projectId), scope, taskId }).then(
+    const info = await this.queueInfo(projectId, task, 'mescla');
+    const result = await mergeCode(dir, place, task.title, { upTo: sha, ci: await this.deps.githubCi?.(projectId), scope, taskId, info }).then(
       (merged) => ({ merged }),
       (err: unknown) => ({ err }),
     );
@@ -7667,7 +7682,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   private async settleProofs(projectId: string, staffId: string, sessionId: string, delivered: Task, prior: TaskProofWait | undefined): Promise<Task | null> {
     const at = delivered.delivery?.at ?? null;
     this.deliveryPhase(projectId, delivered.id, staffId, 'tests');
-    const made = await this.deliveryProofs(projectId, delivered, (wait) => this.deliveryPhase(projectId, delivered.id, staffId, wait ? 'heavy-wait' : 'tests', wait?.holder, wait?.holderSince), prior);
+    const made = await this.deliveryProofs(projectId, delivered, (wait) => this.deliveryPhase(projectId, delivered.id, staffId, wait ? 'heavy-wait' : 'tests', wait?.holder, wait?.holderSince, wait?.holderInfo), prior);
     const hold = made ? proofHold(made.proofs) : null;
     const tries = (prior?.tries ?? 0) + (hold && hold.kind !== 'queue' ? 1 : 0);
     const exhausted = !!hold && tries >= PROOF_MAX_TRIES;
@@ -7720,7 +7735,11 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       .sort((a, b) => Date.parse(a.proofWait!.retry.nextAt) - Date.parse(b.proofWait!.retry.nextAt) || Date.parse(a.proofWait!.since) - Date.parse(b.proofWait!.since));
     for (const t of due) {
       const w = t.proofWait!;
-      if (this.proofRuns.size >= PROOF_RETRIES_MAX) break;
+      // No teto: a prova espera, mas reserva a sua vez na fila da máquina com a hora em que foi pedida (quem chega depois não passa à frente dela).
+      if (this.proofRuns.size >= PROOF_RETRIES_MAX) {
+        await this.holdProofSlot(projectId, t);
+        continue;
+      }
       const key = `review:${projectId}:${t.id}`;
       if (this.inFlight.has(key)) continue;
       this.inFlight.add(key);
@@ -7733,6 +7752,12 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         });
       this.proofRuns.add(run);
     }
+  }
+
+  /** A prova retida pelo teto reserva a vez na fila da máquina (renovada a cada rodada do tick; ver `reserve`): entra com a hora em que foi pedida (`proofWait.since`). */
+  private async holdProofSlot(projectId: string, t: Task): Promise<void> {
+    const info = await this.queueInfo(projectId, t, 'prova');
+    await heavyReserve(proofOwner(projectId, t.id), { since: Date.parse(t.proofWait!.since), info }).catch(() => {});
   }
 
   private async rerunProofs(projectId: string, taskId: string, w: TaskProofWait): Promise<void> {
@@ -7772,12 +7797,20 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   }
 
   /** A fase em que a entrega está agora (ver `DeliveryPhase`), só para o estado da fila (`queueStates`). `holder`: em `heavy-wait`, quem segura a fila da suíte. */
-  private deliveryPhase(projectId: string, taskId: string, staffId: string, phase: DeliveryPhase, holder?: string, holderSince?: string): void {
+  private deliveryPhase(projectId: string, taskId: string, staffId: string, phase: DeliveryPhase, holder?: string, holderSince?: string, holderInfo?: HolderInfo): void {
     const key = `${projectId}:${taskId}`;
     const prev = this.deliveries.get(key);
     // A espera pela fila avisa de novo quando quem segura a vez muda: a espera é a mesma, e começou quando começou.
     const since = phase === 'heavy-wait' && prev?.phase === 'heavy-wait' ? prev.since : new Date().toISOString();
-    this.deliveries.set(key, { staffId, phase, since, startedAt: prev?.startedAt ?? since, ...(holder && { holder }), ...(holder && holderSince && { holderSince }) });
+    this.deliveries.set(key, {
+      staffId,
+      phase,
+      since,
+      startedAt: prev?.startedAt ?? since,
+      ...(holder && { holder }),
+      ...(holder && holderSince && { holderSince }),
+      ...(holder && holderInfo && { holderInfo: { ...holderInfo, ...(holderSince && { since: holderSince }) } }),
+    });
   }
 
   /**
@@ -9611,6 +9644,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const own = (task.changedFiles ?? []).filter((f) => !external.has(pathKey(f)));
       const run =(c: string, cmd: string, timeoutMs: number, queueAs: string, wait?: HeavyWaitFn, o?: HeavyRunOpts) => base(c, cmd, timeoutMs, queueAs, wait, undefined, undefined, o);
       const scope = scopeConfigOf(await this.flowOf(projectId));
+      const info = await this.queueInfo(projectId, task, 'prova');
       const treeBefore = place?.where === 'worktree' ? await cleanTree(cwd).catch(() => null) : null;
       // Quem espera a vez pergunta se a prova ainda vale: o card saiu desta entrega (cancelado, devolvido, entregue de novo) ou o servidor fecha. Lê o quadro no máximo a cada 30 s.
       const at = task.delivery?.at ?? null;
@@ -9621,7 +9655,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const stillWanted = async () => !this.deps.closing?.() && (await onThisDelivery());
       // A repetição (com `prior`) mantém a vez de quando a prova chegou e espera a vez sem teto (em segundo plano); a primeira, numa chamada que não pode ficar presa, tem teto.
       const { proofs, testRun } = await generateProofs(
-        { projectDir: dir, cwd, changed: own, baseSha: await proofBaseSha(dir, place, task.codeAt?.base), onWait, ci: await this.deps.githubCi?.(projectId), scope, arrivedAt: prior ? Date.parse(prior.since) : undefined, waitMaxMs: prior ? undefined : PROOF_INLINE_WAIT_MS, stillWanted },
+        { projectDir: dir, cwd, changed: own, baseSha: await proofBaseSha(dir, place, task.codeAt?.base), onWait, ci: await this.deps.githubCi?.(projectId), scope, arrivedAt: prior ? Date.parse(prior.since) : undefined, waitMaxMs: prior ? undefined : PROOF_INLINE_WAIT_MS, info, owner: proofOwner(projectId, task.id), stillWanted },
         { run },
       );
       // A árvore testada (só com a worktree limpa, a do commit da entrega) antes e depois: mudou no meio, a rodada não vale para a mescla reaproveitar (ver testLedger.ts).

@@ -2,6 +2,8 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import type { DeliveryProof, DeliveryProofs, ProofBaseline, ProofFailure, TestReduction, TestRun } from '../shared/model';
+import { linkDeps, unlinkAll } from './cardWorktree';
+import type { HolderInfo } from '../scripts/hooks/heavy-lock.mjs';
 import { ADD_TIMEOUT_MS, withBase } from './baseCheckout';
 import { HEAVY_RANK, HeavyAbortedError, type HeavyRunOpts, type HeavyWaitFn } from './heavyQueue';
 import { fileKey, putBaseline, readBaseline, suiteKey, tscKey, type BaselineEntry, type BaselineStore } from './proofBaseline';
@@ -218,6 +220,10 @@ export interface ProofInput {
   arrivedAt?: number;
   /** O teto da espera desta chamada (ver `PROOF_INLINE_WAIT_MS`); sem ele, a espera não tem teto (a repetição em segundo plano). */
   waitMaxMs?: number;
+  /** Quem pede a prova (projeto, funcionário, card, título, tipo `prova`), para a fila mostrar. */
+  info?: HolderInfo;
+  /** Quem pede a prova na fila (`prova:<projeto>:<card>`): a reserva de uma prova retida pelo teto passa a ela (ver `reserve`). */
+  owner?: string;
   /** Quem espera a vez pergunta se a prova ainda vale (a entrega segue e o servidor não fecha; ver `withHeavyLock`): `false` = a prova não roda. */
   stillWanted?: () => Promise<boolean>;
   /** O projeto está no modo CI (ver server/ciMode.ts)? Então o tsc do projeto inteiro e os testes além do tema ficam para o CI do GitHub (ver `typecheckPlan` e `testScope`). */
@@ -313,8 +319,7 @@ export async function generateProofs(input: ProofInput, deps: ProofDeps): Promis
   const left = () => Math.max(0, budgetMs - spent.ms);
   const execute = async (cwd: string, command: string, timeoutMs: number, queueAs = command, onWait?: HeavyWaitFn): Promise<TestRun | Fault> => {
     if (left() <= 0) return { unavailable: `o orçamento das provas (${formatLimit(budgetMs)}) acabou antes de rodar`, transient: 'timeout' };
-    const ran = await exec(deps.run, cwd, command, timeoutMs, queueAs, onWait, { rank: HEAVY_RANK.proof, arrivedAt: input.arrivedAt, waitMaxMs: input.waitMaxMs, runBudgetMs: left(), stillWanted: input.stillWanted });
-    if (!isFault(ran)) spent.ms += ran.ms;
+    const ran = await exec(deps.run, cwd, command, timeoutMs, queueAs, onWait, { rank: HEAVY_RANK.proof, arrivedAt: input.arrivedAt, waitMaxMs: input.waitMaxMs, runBudgetMs: left(), info: input.info, owner: input.owner, stillWanted: input.stillWanted });
     return ran;
   };
   try {
