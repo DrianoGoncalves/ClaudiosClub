@@ -72,8 +72,31 @@ O botão **Atualizar** fica desligado nestes casos, com o motivo escrito na tela
 | Motivo na tela | O que fazer |
 | --- | --- |
 | "há arquivos do Clube dos Claudios mudados à mão: guarde ou desfaça (git stash) para atualizar por aqui" | Guarde (`git stash`) ou desfaça as mudanças nos arquivos do Club, e tente de novo. Arquivo novo que o git ainda não conhece não impede. |
-| "este código tem commits que a {versão} não tem: atualize pelo terminal (git merge {versão})" | Faça a atualização pelo terminal, com o comando indicado. |
+| "este código tem commits que a {versão} não tem: atualize pelo terminal (git merge {versão})" | O Club simulou a mescla e ela sai limpa (ou o Git é anterior ao 2.38 e não deu para simular). Faça a atualização pelo terminal, com o comando indicado. |
+| "Este código tem commits que a {versão} não tem, e mesclá-la aqui vai dar conflito em {N} arquivos. Com conflito sem resolver, o Clube dos Claudios nem sobe. …" | **Não** rode o `git merge` na pasta do Club. O aviso lista os primeiros arquivos que dariam conflito. Mescle numa pasta separada (ver "Mesclar a versão numa pasta separada", abaixo). |
 | "Esta cópia não veio de um git clone do GitHub: para atualizar, baixe de novo" | Baixe o Club de novo, pelo git clone do GitHub. |
+
+### Mesclar a versão numa pasta separada
+
+Quando a sua branch tem commits que a versão não tem, o Club simula o `git merge` antes de avisar (Git 2.38 ou mais novo). A simulação não mexe na pasta. Se ela acusa conflito, a mescla na pasta do Club deixa os arquivos com as marcas `<<<<<<<` e o servidor não sobe até resolver.
+
+Faça a mescla numa worktree (outra pasta do mesmo repositório). O Club segue no ar enquanto você resolve. Troque `v1.6.3` pela versão do aviso:
+
+```
+git worktree add -b mescla-v1.6.3 ../claudios-mescla
+cd ../claudios-mescla
+git merge v1.6.3
+```
+
+Resolva os conflitos lá, rode `git add` nos arquivos e `git commit`. Depois, na pasta do Club:
+
+```
+git merge --ff-only mescla-v1.6.3
+git worktree remove ../claudios-mescla
+git branch -d mescla-v1.6.3
+```
+
+O código novo só entra no ar pelo **Reiniciar** das configurações. Se o `package-lock.json` mudou, pare o Club (`npm run daily:stop`), rode `npm install` e suba de novo (`npm run daily:start`). Nunca rode `npm install` com o Club no ar. Já rodou o `git merge` na pasta do Club e deu conflito? `git merge --abort` desfaz.
 
 ## Problemas comuns
 
@@ -81,6 +104,7 @@ O botão **Atualizar** fica desligado nestes casos, com o motivo escrito na tela
 | --- | --- |
 | "Não consegui buscar no GitHub: {erro}" | Sem rede, ou o GitHub está fora. Tente **Procurar agora** depois. |
 | "o Clube dos Claudios não voltou em 3 min: veja o log com npm run daily:status" | Rode `npm run daily:status` para ver o log. |
+| "mescla com conflito em andamento ({N} arquivos: ...): o servidor não sobe com as marcas de conflito no código" (log e página de início) | Você rodou `git merge` na pasta do Club e deu conflito. O vigia não fica religando o servidor: escreve o motivo e espera. Na pasta do Club, `git status` mostra os arquivos. Resolva e faça o commit, ou desfaça com `git merge --abort`. Quando a mescla acabar, o vigia sobe o Club sozinho, em até 10 segundos, com o código que estiver na pasta. Para mesclar sem derrubar o Club, use uma pasta separada (`git worktree add`). |
 | "o código foi atualizado (...), mas o npm install falhou" | Rode `npm run setup` no terminal. |
 | "consumo: instale o myco-tap" | Rode `npm run mod:install`. |
 | "consumo: abra uma sessão nova no app" | Abra uma sessão nova no app e mande uma mensagem. |

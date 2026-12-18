@@ -2,9 +2,9 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { AGING_MS, RANK, RESERVE_MS, acquire, currentHolder, release, reserve, waitingOrder } from '../scripts/hooks/heavy-lock.mjs';
-import { HeavyAbortedError, withHeavyLock } from '../server/heavyQueue';
+import { HeavyAbortedError, cachedCheck, withHeavyLock } from '../server/heavyQueue';
 
 // A fila de validação pesada com prioridade (mescla > prova > terminal) e o tempo: o orçamento de execução começa quando a vez chega, e o teto da espera desiste sem tirar a vaga.
 
@@ -303,6 +303,66 @@ describe('fila de validação: quem pega a vaga livre', () => {
     expect(await currentHolder(dir)).toMatchObject({ key: 'segura' });
     expect(await fs.readdir(path.join(dir, 'espera'))).toEqual([]);
     await release(dir, 'segura');
+  });
+});
+
+describe('fila de validação: quem não quer mais a vez (card que saiu da entrega)', () => {
+  it('`stillWanted` falso na espera: `HeavyAbortedError`, `run` não roda e a vaga segue de quem segurava', async () => {
+    const dir = await dirOf();
+    await acquire({ dir, key: 'segura', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity });
+    const run = vi.fn(async () => 'rodou');
+    const stillWanted = vi.fn(async () => false);
+    await expect(withHeavyLock('npm test', run, { label: 't', leaseMs: 60_000, dir, stillWanted })).rejects.toBeInstanceOf(HeavyAbortedError);
+    expect(stillWanted).toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+    expect(await currentHolder(dir)).toMatchObject({ key: 'segura' });
+    expect(await fs.readdir(path.join(dir, 'espera'))).toEqual([]);
+    await release(dir, 'segura');
+  });
+
+  it('`stillWanted` verdadeiro: a espera segue e a prova roda quando a vez chega', async () => {
+    const dir = await dirOf();
+    await acquire({ dir, key: 'segura', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity });
+    const run = vi.fn(async () => 'rodou');
+    const pending = withHeavyLock('npm test', run, { label: 't', leaseMs: 60_000, dir, stillWanted: async () => true, rank: RANK.proof });
+    await sleep(100);
+    await release(dir, 'segura');
+    expect(await pending).toBe('rodou');
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('`stillWanted` que lança conta como "quer": a espera segue e a prova roda (não roda sem a fila)', async () => {
+    const dir = await dirOf();
+    await acquire({ dir, key: 'segura', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity });
+    const run = vi.fn(async () => 'rodou');
+    const pending = withHeavyLock('npm test', run, {
+      label: 't',
+      leaseMs: 60_000,
+      dir,
+      stillWanted: async () => {
+        throw new Error('quadro ilegível');
+      },
+    });
+    await sleep(100);
+    await release(dir, 'segura');
+    expect(await pending).toBe('rodou');
+  });
+});
+
+describe('fila de validação: a resposta de "ainda quer" vale por um prazo', () => {
+  it('lê o quadro de novo só depois do prazo', async () => {
+    let t = 0;
+    let ok = true;
+    const check = vi.fn(async () => ok);
+    const wanted = cachedCheck(check, 30_000, () => t);
+    expect(await wanted()).toBe(true);
+    ok = false;
+    t = 10_000;
+    expect(await wanted()).toBe(true); // dentro do prazo: não relê
+    expect(check).toHaveBeenCalledTimes(1);
+    t = 30_000;
+    expect(await wanted()).toBe(false);
+    expect(check).toHaveBeenCalledTimes(2);
   });
 });
 

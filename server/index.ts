@@ -61,6 +61,7 @@ import { WakeBody, WakeStreakError, watchWakeups } from './chat/wake';
 import { wakeOwnedBy } from './chat/wakeAccess';
 import { StaffSendLimitError, StaffSendRate, sendTargetKey } from './chat/sendRate';
 import { StaffBusyError, StaffError, StaffOpenTasksError, StaffService, StaffTeamExistsError } from './staff/service';
+import { ProjectConfigConflict } from './staff/projectConfig';
 import { sweepFreelas } from './freelaSweep';
 import { CLUB_MCP_FILE, knownMcpNames, MCP_MIGRATION_FILE, McpError, mcpJsonWarnings } from './staff/mcp';
 import { createMcpLibrary } from './staff/mcpLibrary';
@@ -84,6 +85,10 @@ import { applyUpdate, checkUpdate, GitHubInstallBatchInput, GitHubInstallInput, 
 import { GitHubError, GitHubRateLimited, githubActions, githubCi } from './adapters/github/client';
 import { FileError, projectImageUrl, readAccountRules, readProjectImage, saveAccountRules, saveProjectImage } from './files';
 import { createGuide, GuideExistsError, guideStatus, readShowcase } from './projectGuide';
+import { GuidesPatchSchema, guidesStatus, projectGuides } from './docGuides';
+import { LOCAL_EXEC_DEFAULTS, LocalExecPatchSchema, commandsError, localExecWarningOf, projectLocalExec } from './localExecPolicy';
+import { isSecretPath } from './staff/sshMcp';
+import { StagingInput, projectStaging } from './stagingPolicy';
 import { checkProjectHealth } from './health/scan';
 import { GuideActionError, runGuideAction } from './guideActions';
 import { deleteAttachment, listAttachments, MAX_ATTACHMENT_BYTES, readAttachment, saveAttachment } from './projectAttachments';
@@ -99,6 +104,7 @@ import {
   readProjectImageFile,
 } from './projectFiles';
 import { openEditorRoute } from './openInEditor';
+import { listEnvRoute, revealEnvRoute, writeEnvRoute } from './envFile';
 import { openProjectTerminalRoute } from './openProjectTerminal';
 import { actingStaff, personalAccessError, requesterSessionOf, SANDBOX_HOST, SessionTokens, type Caller } from './callers';
 import { isUnverifiedOrigin, staffOrigin, type OriginDeps } from './chat/origin';
@@ -121,7 +127,7 @@ import { gitState } from './git';
 import { buildOrchestration, buildSavings, MarkBody, readAllMarks, readMarks, saveMark, savingsSince, withRunInfo } from './orchestration';
 import { buildCostReview, COST_REVIEW_MAX_DAYS, parseCostReviewDays } from './costReview';
 import { CostReviewApplyError, runCostReviewApply } from './costReviewApply';
-import type { Board, CommitWaitingSummary, CostReport, InboxItem, InboxKind, LiveSession, Project, TurnNotice } from '../shared/model';
+import type { Board, CommitWaitingSummary, CostReport, InboxItem, InboxKind, LiveSession, Project, Task, TurnNotice } from '../shared/model';
 import { TurnWatcher } from './turns';
 import { ProjectPauses } from './projectPause';
 import { ReleaseError, ReleaseService, type ReleaseDeps } from './release';
@@ -140,6 +146,9 @@ import { ConsultError, ConsultService } from './consult/service';
 import { ConsultStore } from './consult/store';
 import { NotOwnerError, ProjectOwnership, assertOwner, assertProjectRoute, claimKnownProjects, installOwnership, ownedByOther, ownsProject } from './projectOwner';
 import { RoutineScheduler, ownedRoutineStaff, routineKey, type RoutineOutcome } from './routines';
+import { COMMAND_TIMEOUT_DEFAULT_S, CommandSpecSchema, RoutineCommandError, RoutineCommandStore } from './routineCommandStore';
+import { commandEnv, executeCommandRoutine, runCommand } from './routineCommand';
+import { HEAVY_HELD_ENV, withHeavyLock } from './heavyQueue';
 import { buildSchedules, routineSchedule, ScheduleWindowError, scheduleWindow } from './scheduleView';
 import type { AppServerInfo, EngineOverride, Routine, SchedulesResponse, StaffProfile, SystemStats } from '../shared/model';
 import { systemStats } from './systemStats';
@@ -160,12 +169,12 @@ import { StageTimer } from './stageTimer';
 import { boardFilter } from './board';
 import { mycoWorktreeParents, sessionPlaces } from './sessionPlaces';
 import { importableList, importProjects } from './importProjects';
-import { AUTONOMY, dropStaffSessions, hasStaffFiles, listProjectStaff, listProjectStaffStrict, readProfile, saveProfile } from './staff/store';
+import { AUTONOMY, RoutineSchema, dropStaffSessions, hasStaffFiles, listProjectStaff, listProjectStaffStrict, readProfile, saveProfile } from './staff/store';
 import type { Worktree } from './staff/worktree';
 import { StateBusyError } from './atomicWrite';
 import { BoardCorruptError, boardIncidents, boardIncidentSummary, dismissBoardIncident } from './boardGuard';
 import { lastRetentionRun, nextRetentionDelay, retentionPreview, runRetentionSweep, setRetentionDeletion, type RetentionDeps } from './retentionSweep';
-import { editPersonMemory, parsePersonalEdit, readPersonMemory, readPersonMemoryVersion, savePersonMemory } from './staff/personalMemory';
+import { PersonMemoryConflict, editPersonMemory, parsePersonalEdit, readPersonMemory, readPersonMemoryVersion, savePersonMemory } from './staff/personalMemory';
 import { memoryReviewAccessError, memoryReviewOf } from './staff/memoryReview';
 import { writeOwnerFile } from './ownerEdits';
 import { START_DEADLINE_MS, TaskBusyError, TaskConflictError, TaskError, TaskForbiddenError, TaskService, cancelRequest, commitAlerts, deleteRequest, followUpAlerts, notStartedTasks, ownAlerts, readTasks, reasonRequest, stuckDependencies, stuckState } from './tasks';
@@ -174,7 +183,8 @@ import { listRoles, removeRole, restoreBuiltins, RoleError, saveRole, setDefault
 import { ROOT } from './root';
 import { cleanRunDir } from './runCleanup';
 import { SelfUpdater, UpdateError } from './selfUpdate';
-import { pendingRestartCheck } from './pendingRestart';
+import { loadedMark, pendingRestartCheck } from './pendingRestart';
+import { withNow } from './taskNow';
 import { conversationScopes, reapChatScopes } from './scopeCommand';
 import { CLUB_PORT, registerClubServer } from './clubAddress';
 import { Pairing } from './pairing';
@@ -201,6 +211,12 @@ installOwnership(ownership);
 process.once('exit', () => ownership.releaseSync());
 /** Código no disco mais novo que o no ar (marco: o pacote carregado agora, ou a subida pelo tsx). */
 const pendingRestart = pendingRestartCheck({ entry: import.meta.filename, startedAt: Date.parse(STARTED_AT) });
+/** A listagem do quadro com `Task.now` (ver server/taskNow.ts): só nas rotas que a tela lê, nunca dentro de `TaskService.list`, que a fila e o tick chamam. Sem git, sem gravar. */
+async function nowOf(projectId: string, list: Task[] | null): Promise<Task[] | null> {
+  return list ? withNow(list, await tasks.nowInputs(projectId, list)) : list;
+}
+/** O marco do código no ar (ms), lido uma vez: o `Task.now` `merged-restart` compara o que foi mesclado no próprio Club com ele (sem git). */
+const BUILD_MARK = loadedMark(import.meta.filename, Date.parse(STARTED_AT));
 /** Novidades do próprio Claudio’s Club no remoto (GitHub). */
 const updater = new SelfUpdater();
 
@@ -840,6 +856,8 @@ const tasks = new TaskService({
   settleLimit: (sessionId) => chats.settledLimit(sessionId),
   // A linha de parada 5h/7d da empresa conta para a troca de motor (o orçamento do projeto não: espera, como antes).
   stopHit: usageStopHit,
+  // "Falta reiniciar": só o projeto que é o próprio Club tem código no ar (ver `Task.now`).
+  serverBuild: (dir) => (path.relative(path.resolve(dir), path.resolve(ROOT)) === '' ? BUILD_MARK : null),
   // Tira o "continue" e o despertador da conversa antiga: ela não volta sozinha no motor principal. Devolve a hora do despertador.
   cancelContinue: async (sessionId) => {
     const wake = await wakeups.get(sessionId);
@@ -1105,6 +1123,8 @@ const routines = new RoutineScheduler({
   run: runRoutine,
   paused: projectPaused,
 });
+/** Os comandos das rotinas de comando (`kind: 'command'`), fora da ficha: só a tela grava (ver server/routineCommandStore.ts). */
+const routineCommands = new RoutineCommandStore(path.join(MYCO_HOME, 'routine-commands.json'));
 
 /** As fichas cujas rotinas o agendador vê (as arquivadas ficam de fora): as de todos os projetos, ou só as de `projectId`. */
 async function scheduledStaff(projectId?: string): Promise<StaffProfile[]> {
@@ -1117,6 +1137,29 @@ async function scheduledStaff(projectId?: string): Promise<StaffProfile[]> {
 /** Depois de gravar rotinas na ficha: o agendador arma as novas e esquece as apagadas já, sem esperar o tick. Falha dele não desfaz a gravação. */
 async function routinesSaved(profile: StaffProfile): Promise<void> {
   await routines.sync(profile).catch((err) => console.warn(`[rotina] não consegui armar as rotinas de ${profile.name}: ${err instanceof Error ? err.message : String(err)}`));
+  // Comando de rotina apagada (ou trocada) sai do arquivo de comandos: uma entrada sem rotina não roda, mas não fica à toa.
+  await routineCommands.keepFor(profile).catch(() => false);
+}
+
+/**
+ * Rotina de comando: roda o comando fixo na pasta do projeto, com a vez na fila pesada se for suíte ou tsc (ver server/heavyQueue.ts). Código 0 é
+ * `ok`; falha acorda o funcionário no modo da rotina (ver server/routineCommand.ts).
+ */
+async function runCommandRoutine(profile: StaffProfile, r: Routine, minute: string): Promise<RoutineOutcome> {
+  const spec = await routineCommands.get(routineKey(profile.projectId, profile.id, r.id));
+  const cwd = spec ? await projectPathOf(profile.projectId) : null;
+  return executeCommandRoutine({
+    spec,
+    cwd,
+    routine: r,
+    exec: (s, dir) =>
+      withHeavyLock(
+        s.argv.join(' '),
+        (held) => runCommand(s, { cwd: dir, env: { ...commandEnv(), ...(held && { [HEAVY_HELD_ENV]: held }) } }),
+        { label: `rotina ${r.name}`, leaseMs: (s.timeoutSec + 60) * 1000 },
+      ),
+    wake: (rr) => runRoutine(profile, rr, minute),
+  });
 }
 
 /** Uma rotina como a tela central a vê, já com o estado do agendador. */
@@ -1133,6 +1176,7 @@ async function routineView(profile: StaffProfile, routineId: string) {
  * Modo `task`: sem checagem aqui; a tarefa é criada antes, e o `start` põe na fila se o consumo barrar.
  */
 async function runRoutine(profile: StaffProfile, r: Routine, minute: string): Promise<RoutineOutcome> {
+  if (r.kind === 'command') return runCommandRoutine(profile, r, minute);
   if (r.mode === 'task') return runRoutineAsTask(profile, r, minute);
   try {
     await staff.checkUsage(profile.projectId, { engine: profile.engine ?? 'claude' });
@@ -1522,6 +1566,11 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   // Equipe em arquivo (server/staff/teamExport.ts): exportar lê, sem segredo; importar só pela tela, tudo ou nada. Antes da rota de edição: "import" casaria como id.
   ['GET', new RegExp(`^/api/projects/${ID}/staff/export$`), ({ params: [id], url }) => staff.exportTeam(id!, url.searchParams.get('ids'))],
   ['POST', new RegExp(`^/api/projects/${ID}/staff/import$`), ({ params: [id], body, fromBrowser }) => staff.importTeam(id!, body, fromBrowser)],
+  // Configuração do projeto em arquivo (server/staff/projectConfig.ts): exportar, a prévia e a importação só pela tela (`fromBrowser`):
+  // o GET liberado a funcionário com o token deixaria ler as memórias pessoais globais. Fora da lista de funcionários (apiPolicy.ts).
+  ['GET', new RegExp(`^/api/projects/${ID}/config/export$`), ({ params: [id], fromBrowser }) => staff.exportProject(id!, fromBrowser)],
+  ['POST', new RegExp(`^/api/projects/${ID}/config/import/preview$`), ({ params: [id], body, fromBrowser }) => staff.previewProjectImport(id!, body, fromBrowser)],
+  ['POST', new RegExp(`^/api/projects/${ID}/config/import$`), ({ params: [id], body, fromBrowser }) => staff.importProject(id!, body, fromBrowser)],
   // Modelo de equipe (shared/teamTemplates.ts): `{ templateId }` cria só as fichas e a hierarquia (nenhuma tarefa, nada começa). Só pela tela; 400 modelo
   // desconhecido, 404 projeto fora do quadro, 409 (`code: 'team-exists'`) se o projeto já tem funcionário. Antes da rota de edição: "template" casaria como id.
   ['POST', new RegExp(`^/api/projects/${ID}/staff/template$`), ({ params: [id], body, fromBrowser }) => staff.applyTeamTemplate(id!, body, fromBrowser)],
@@ -1531,7 +1580,12 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   [
     'POST',
     new RegExp(`^/api/projects/${ID}/staff/${ID}/delete$`),
-    ({ params: [id, staffId], body, fromBrowser }) => staff.deleteStaff(id!, staffId!, fromBrowser, body),
+    async ({ params: [id, staffId], body, fromBrowser }) => {
+      const deleted = await staff.deleteStaff(id!, staffId!, fromBrowser, body);
+      // A ficha apagada leva os comandos das rotinas dela (sem rotina, nada roda; aqui não fica nada à toa).
+      if (deleted) await routineCommands.removeStaff(id!, staffId!).catch(() => false);
+      return deleted;
+    },
   ],
   [
     'POST',
@@ -2029,7 +2083,7 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   ['GET', /^\/api\/tasks\/summary$/, () => tasks.summary()],
   // Com `inboxWait`: o card parado esperando um item da caixa (derivado, ver server/inboxWait.ts).
   // E `commitLeft`: o estado do aviso de commit parcial do card (waiting, ready ou failed; derivado, ver server/commitLeft.ts).
-  ['GET', new RegExp(`^/api/projects/${ID}/tasks$`), async ({ params: [id] }) => tasks.commitLeftOf(id!, withInboxWait(await tasks.list(id!), id!, chats.attention()))],
+  ['GET', new RegExp(`^/api/projects/${ID}/tasks$`), async ({ params: [id] }) => nowOf(id!, await tasks.withReviewStage(id!, await tasks.commitLeftOf(id!, withInboxWait(await tasks.list(id!), id!, chats.attention()))))],
   // Refazer o commit das sobras de uma tarefa pronta (ver `TaskService.redoLeftovers`): o GET mostra os arquivos, o diff e o `digest`; o POST `{ digest }` faz o commit complementar. Só pela tela
   // (o serviço responde 403 a quem não é a tela; o gate já barra o POST de funcionário e as rotas nem estão na lista de apiPolicy.ts). 404 se o projeto ou a tarefa não existem; 409 com o motivo se não dá.
   // O GET confere o cookie do pareamento (`paired`), como /api/consult/links: o navegador não manda Origin num GET do próprio site, então `fromBrowser` era sempre
@@ -2312,6 +2366,14 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     new RegExp(`^/api/projects/${ID}/tasks/${ID}/resend-held$`),
     ({ params: [id, taskId], fromBrowser }) => tasks.resendHeld(id!, taskId!, fromBrowser),
   ],
+  // "Continuar" do aviso de limite de minutos do turno (`TurnCapHit` `minutes`, card em Aguardar): sem corpo; só `fromBrowser` autoriza (403 no serviço; fora do navegador o gate já recusa o POST,
+  // pois a rota não está em `STAFF_POSTS`). Retoma a mesma conversa pelo caminho da fila, com a mensagem guiada; no máximo `TURN_CONTINUE_MAX` (2) por card. 404 sem a tarefa; 409 com o motivo
+  // (não está em Aguardar parada por minutos, ou as 2 continuações já foram usadas). Devolve a tarefa.
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/tasks/${ID}/continue$`),
+    ({ params: [id, taskId], fromBrowser }) => tasks.continueCapped(id!, taskId!, fromBrowser),
+  ],
   // "Excluir" o ajuste guardado `hid` (o id do item `h:<hid>` de `held` na conversa). Sem corpo: só `fromBrowser` autoriza (403 no serviço; fora do navegador o gate
   // já responde 400 a todo POST fora de `staffMayPost`, convenção global). 404 sem a tarefa; 409 se já foi enviado, ou se é a resposta a uma dúvida. Devolve a tarefa.
   [
@@ -2347,12 +2409,25 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     new RegExp(`^/api/projects/${ID}/tasks/${ID}/review-limit$`),
     ({ params: [id, taskId], body, fromBrowser, caller }) => tasks.decideCap(id!, taskId!, caller, fromBrowser, body),
   ],
+  // Revisor sem resposta no prazo (`Task.reviewerWait`: dúvida ao revisor ou revisão sem veredito): quem pediu o card (o usuário pelo Claudio’s Club, o gestor com o token da conversa dele) só ENCAMINHA:
+  // devolve ao mesmo revisor, pede a outro ou passa ao usuário. Corpo: `{ action: 'again' }`, `{ action: 'other', reviewerId }` ou `{ action: 'escalate', reason? }`. 403 para o responsável e os outros, 409 sem a espera.
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/tasks/${ID}/reviewer-forward$`),
+    ({ params: [id, taskId], body, fromBrowser, caller }) => tasks.forwardReviewer(id!, taskId!, caller, fromBrowser, body),
+  ],
   // O dono reprova a entrega atual do card em Revisão (também com o limite de revisões automáticas atingido). SÓ pela tela (fora de `staffMayPost`: o gate recusa funcionário e agent, e o serviço confere `fromBrowser`).
   // Corpo: `{ deliveryAt, key, reason, items?: [{ problem, where? }] }`. 400 corpo inválido, 403 fora da tela, 404 sem a tarefa, 409 fora de Revisão, entrega velha, revisão automática em curso ou chave repetida com outro conteúdo.
   [
     'POST',
     new RegExp(`^/api/projects/${ID}/tasks/${ID}/owner-reject$`),
     ({ params: [id, taskId], body, fromBrowser }) => tasks.rejectByOwner(id!, taskId!, fromBrowser, body),
+  ],
+  // O dono marca (ou desmarca) um item da conferência dele no card aprovado (`Task.ownerChecks`). SÓ pela tela, como a reprovação. Corpo: `{ item, done }`. 400 corpo inválido, 403 fora da tela, 404 sem a tarefa, 409 sem o item.
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/tasks/${ID}/owner-check$`),
+    ({ params: [id, taskId], body, fromBrowser }) => tasks.checkOwnerItem(id!, taskId!, fromBrowser, body),
   ],
   // Impasse de revisão (`Task.impasse`, card em Aguardar): quem pediu o card (o usuário pelo Claudio’s Club, o gestor com o token da conversa dele) decide: `{ decision: 'accept', reason }` (o responsável tem razão:
   // volta a Revisão aprovado) ou `{ decision: 'return', reason }` (o revisor tem razão: os itens voltam ao responsável). 403 para o responsável e os outros, 409 sem o card em impasse.
@@ -2449,6 +2524,28 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       if (!saved) return null;
       await routinesSaved(saved.profile);
       return { routine: await routineView(saved.profile, saved.routineId) };
+    },
+  ],
+  // Rotina de comando: o comando (argv) vai para ~/.myco/routine-commands.json e a rotina entra na ficha com `kind: 'command'`. Só pela tela.
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/staff/${ID}/routines/command/save$`),
+    async ({ params: [id, staffId], body, fromBrowser }) => {
+      if (!fromBrowser) throw new BadRequest('rotinas de comando só pelo Claudio’s Club');
+      const b = parse(z.object({ routine: z.record(z.string(), z.unknown()), argv: z.unknown(), timeoutSec: z.unknown().optional() }), body);
+      const spec = parse(CommandSpecSchema, { argv: b.argv, timeoutSec: b.timeoutSec ?? COMMAND_TIMEOUT_DEFAULT_S });
+      const routine = parse(RoutineSchema, { ...b.routine, kind: 'command' });
+      // O comando primeiro: se a ficha não gravar, sobra uma entrada sem rotina, que não roda.
+      try {
+        await routineCommands.put(routineKey(id!, staffId!, routine.id), spec);
+      } catch (err) {
+        if (err instanceof RoutineCommandError) throw new BadRequest(err.message);
+        throw err;
+      }
+      const profile = await staff.saveCommandRoutine(id!, staffId!, routine);
+      if (!profile) return null;
+      await routinesSaved(profile);
+      return { routine: await routineView(profile, routine.id) };
     },
   ],
   [
@@ -2643,6 +2740,79 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       return guideStatus(dir);
     },
   ],
+  // Os guias do projeto além do SPEC (ADR, Arquitetura, Design system; ver server/docGuides.ts): `{ guides }` com cada um (ligado, caminho, padrão, existe, cargos).
+  // Ler é livre; gravar `{ adr?, arquitetura?, design? }` com `{ on?, path? }` (path null = padrão). Só a tela: o funcionário não tem esta rota na lista de apiPolicy.ts.
+  ['GET', new RegExp(`^/api/projects/${ID}/guides$`), async ({ params: [id] }) => {
+    const dir = await projectPathOf(id!);
+    return dir ? { guides: await guidesStatus(await projectGuides.settings(id!), dir) } : null;
+  }],
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/guides$`),
+    async ({ params: [id], body }) => {
+      const dir = await projectPathOf(id!);
+      if (!dir) return null;
+      const parsed = GuidesPatchSchema.safeParse(body);
+      if (!parsed.success) throw new BadRequest(parsed.error.issues[0]?.message ?? 'config de guias inválida');
+      return { guides: await guidesStatus(await projectGuides.update(id!, parsed.data), dir) };
+    },
+  ],
+  // A execução local por projeto (ver server/localExecPolicy.ts): `{ localExec: { enabled, commands, defaults, codexWarning } }`. Ler é livre; gravar
+  // `{ enabled?, commands? }` só pela tela (POST fechado a funcionário: lista em apiPolicy.ts). `codexWarning` é o aviso (não erro) do Codex, para a tela mostrar.
+  ['GET', new RegExp(`^/api/projects/${ID}/local-exec$`), async ({ params: [id] }) => {
+    const dir = await projectPathOf(id!);
+    if (!dir) return null;
+    const s = await projectLocalExec.settings(id!);
+    return { localExec: { enabled: s.on, commands: s.commands, defaults: LOCAL_EXEC_DEFAULTS, codexWarning: localExecWarningOf(s, 'codex') } };
+  }],
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/local-exec$`),
+    async ({ params: [id], body }) => {
+      const dir = await projectPathOf(id!);
+      if (!dir) return null;
+      const parsed = LocalExecPatchSchema.safeParse(body);
+      if (!parsed.success) throw new BadRequest(parsed.error.issues[0]?.message ?? 'config de execução local inválida');
+      const err = parsed.data.commands ? commandsError(parsed.data.commands) : null;
+      if (err) throw new BadRequest(err);
+      const s = await projectLocalExec.update(id!, parsed.data);
+      return { localExec: { enabled: s.on, commands: s.commands, defaults: LOCAL_EXEC_DEFAULTS, codexWarning: localExecWarningOf(s, 'codex') } };
+    },
+  ],
+  // O staging remoto do projeto (ver server/stagingPolicy.ts): `{ staging: <config> | null }`. Tudo só pela tela (até a leitura é POST: o script e o comando de
+  // saúde rodam no VPS, e a rota fica de fora de apiPolicy.ts). A conexão tem de ser SSH, completa, do projeto; o script não pode ser caminho de segredo.
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/staging/list$`),
+    async ({ params: [id], fromBrowser }) => {
+      if (!fromBrowser) throw new BadRequest('só pelo Claudio’s Club');
+      if (!(await projectPathOf(id!))) return null;
+      return { staging: await projectStaging.get(id!) };
+    },
+  ],
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/staging$`),
+    async ({ params: [id], body, fromBrowser }) => {
+      if (!fromBrowser) throw new BadRequest('só pelo Claudio’s Club');
+      if (!(await projectPathOf(id!))) return null;
+      const parsed = StagingInput.safeParse(body);
+      if (!parsed.success) throw new BadRequest(parsed.error.issues[0]?.message ?? 'staging inválido');
+      if (isSecretPath(parsed.data.deployScript)) throw new BadRequest('deployScript: caminho de segredo (.env, chave, credencial ou docker-compose)');
+      const conn = ((await staff.listConnections(id!)) ?? []).find((c) => c.protocol === 'ssh' && c.name === parsed.data.connection);
+      if (!conn || !('complete' in conn) || !conn.complete) throw new BadRequest('connection: use uma conexão SSH completa (usuário e chave) deste projeto');
+      return { staging: await projectStaging.set(id!, parsed.data) };
+    },
+  ],
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/staging/delete$`),
+    async ({ params: [id], fromBrowser }) => {
+      if (!fromBrowser) throw new BadRequest('só pelo Claudio’s Club');
+      if (!(await projectPathOf(id!))) return null;
+      return { ok: await projectStaging.remove(id!) };
+    },
+  ],
   // Ações do guia (teste de compreensão, divergência, rascunho): abrem uma conversa nova do funcionário, com o texto da ação.
   // A vitrine não abre conversa: o gerador oculto roda em segundo plano (`started`; o estado sai em /showcase/status).
   [
@@ -2766,6 +2936,22 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       const dir = await projectPathOf(id!);
       return dir ? deleteProjectEntry(dir, input.path) : null;
     },
+  ],
+  // ---- cofre do .env (aba de arquivos → Variáveis): só o navegador pareado. A listagem traz nomes, nunca valor; revelar devolve UMA variável por clique; gravar troca UMA ----
+  [
+    'GET',
+    new RegExp(`^/api/projects/${ID}/files/env$`),
+    async ({ params: [id], url, fromBrowser }) => listEnvRoute({ fromBrowser, path: url.searchParams.get('path') ?? '', projectDir: await projectPathOf(id!) }),
+  ],
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/files/env/reveal$`),
+    async ({ params: [id], body, fromBrowser }) => revealEnvRoute({ fromBrowser, body, projectDir: await projectPathOf(id!) }, { log: (line) => console.log(line) }),
+  ],
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/files/env/write$`),
+    async ({ params: [id], body, fromBrowser }) => writeEnvRoute({ fromBrowser, body, projectDir: await projectPathOf(id!) }, { log: (line) => console.log(line) }),
   ],
   // ---- anexos do projeto (<projeto>/.myco/attachments): listar e baixar; enviar e apagar só pelo Claudio’s Club ----
   [
@@ -3351,10 +3537,14 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse) {
         if (err instanceof ShowcaseRefusedError) return send(res, err.status, { error: err.message });
         // Mescla recusada (sem testes, teste vermelho, conflito): 409 com o motivo; `no-tests` dá para confirmar.
         if (err instanceof CodeError) return send(res, 409, { error: err.message, code: err.code });
+        // Memória pessoal: a revisão lida já não é a atual (o texto mudou): 409, nada gravado; antes do StaffError genérico (400).
+        if (err instanceof PersonMemoryConflict) return send(res, 409, { error: err.message });
         // Ficha em uso (conversa trabalhando): 409, antes do StaffError genérico (400).
         if (err instanceof StaffOpenTasksError) return send(res, 409, { error: err.message, code: err.code, openTasks: err.openTasks });
         if (err instanceof StaffTeamExistsError) return send(res, 409, { error: err.message, code: err.code });
         if (err instanceof StaffBusyError) return send(res, 409, { error: err.message });
+        // Configuração do projeto: o projeto mudou desde a prévia (planHash): 409, nada gravado (server/staff/projectConfig.ts).
+        if (err instanceof ProjectConfigConflict) return send(res, 409, { error: err.message, code: 'config-changed' });
         // Dúvida já respondida, ou pergunta que não está mais aberta na conversa: 409; quem não é o gestor: 403 (antes do TaskError, 400).
         if (err instanceof TaskConflictError) return send(res, 409, { error: err.message });
         if (err instanceof TaskForbiddenError) return send(res, 403, { error: err.message });

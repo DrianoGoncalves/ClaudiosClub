@@ -157,7 +157,7 @@ async function attempt(file, rec, now, alive) {
  * Espera a vez e pega a trava. `acquired: false` = passou de `maxWaitMs` (quem chama decide: o hook nega e o agente repete a chamada, nunca segue sem trava; o servidor espera sem teto). `onWait`: ao começar a esperar e a cada vez que quem segura muda.
  * `key` identifica a chamada (quem pega solta com a mesma); `owner`, quem a pediu (uma conversa); `pid`, o processo que a segura
  * enquanto vale (morreu = órfã); `leaseMs`, o prazo. `signal`: quem pediu desistiu da vez; a espera acaba na hora com `acquired: false, aborted: true`
- * (e a trava não é pega: quem chama não deve rodar nada).
+ * (e a trava não é pega: quem chama não deve rodar nada). `stillWanted`: checado a cada volta da espera; `false` desiste como o `signal` (sem pegar a trava). Não deve lançar.
  * Fila: quem espera entra num registro em `espera/`. A vaga livre é pega só pelo primeiro da fila: menor `rank` (ver `RANK`), empate por `arrivedAt`
  * (quando a espera começou; padrão, a chegada a esta chamada). Sem `rank` (todos iguais), é a ordem de chegada. `waiterPid`: o processo que espera (morto = sai da fila).
  */
@@ -172,6 +172,7 @@ export async function acquire({
   pollMs = 1_000,
   onWait,
   signal,
+  stillWanted,
   rank = RANK.terminal,
   arrivedAt,
   info,
@@ -195,6 +196,7 @@ export async function acquire({
   try {
     for (;;) {
       if (signal?.aborted) return { acquired: false, aborted: true, waitedMs: now() - started, holder: null };
+      if (stillWanted && !(await stillWanted())) return { acquired: false, aborted: true, waitedMs: now() - started, holder: null };
       const at = now();
       const lock = await readLock(file);
       // Trava da mesma conversa (chamada anterior negada ou interrompida, sem hook de saída): é reaproveitada, não se espera a si mesmo (ver `attempt`).

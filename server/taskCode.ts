@@ -8,8 +8,9 @@ import type { HolderInfo } from '../scripts/hooks/heavy-lock.mjs';
 import { HEAVY_HELD_ENV, HEAVY_RANK, withHeavyLock, type HeavyRunOpts, type HeavyWaitFn } from './heavyQueue';
 import { recordSuite } from './proofBaseline';
 import { forgetRun, killRunTree, recordRun } from './testRuns';
-import { worktreeFor } from './staff/worktree';
-import { ISOLATED_TIMEOUT_MS, retryFailedOnce, TestScan } from './testFailures';
+import { runGit, worktreeFor } from './staff/worktree';
+import { ADD_TIMEOUT_MS, withBase } from './baseCheckout';
+import { failingOnBase, ISOLATED_TIMEOUT_MS, rerunPlan, retryFailedOnce, TestScan } from './testFailures';
 import { findGreen, fingerprint, recordLedger, reusedRun, type LedgerProbe } from './testLedger';
 import { CODE_FILE, RELATED_MAX_CHARS, SAFE_TEST_ARG, TEST_CONFIG_FILE, decideScope, reductionText, type ScopeConfig } from './testScope';
 
@@ -26,13 +27,21 @@ export class CodeError extends Error {
      * commit desta worktree até onde mesclar (recusa, nunca o branch inteiro). `main-dirty`: o checkout principal tem mudança sem commit num arquivo que a mescla altera (os arquivos em `files`), ou uma mescla
      * em andamento (do dono): passa sozinho quando ele commita, guarda ou conclui. `conflict`: conflito (os arquivos em `files`; a mescla foi desfeita).
      * `tests-failed`: os testes ficaram vermelhos com a mescla (a saída em `tests`; a mescla foi desfeita).
+     * `main-red`: os testes que falharam com a mescla falham também no principal sem o card (os arquivos em `files`, e `red` com o último commit que tocou cada um): a falha não é do card.
      */
-    readonly code: 'no-tests' | 'tests-timeout' | 'no-delivery' | 'main-dirty' | 'conflict' | 'tests-failed' | null = null,
+    readonly code: 'no-tests' | 'tests-timeout' | 'no-delivery' | 'main-dirty' | 'conflict' | 'tests-failed' | 'main-red' | null = null,
     readonly tests: TestRun | null = null,
     readonly files: string[] = [],
+    readonly red: MainRed | null = null,
   ) {
     super(message);
   }
+}
+
+/** O principal vermelho (ver `CodeError` `main-red`): o commit em que ele foi conferido e, por arquivo de teste, o último commit que o tocou (`<sha curto> <assunto>`). */
+export interface MainRed {
+  sha: string;
+  files: Array<{ file: string; commit: string | null }>;
 }
 
 const NOT_MYCO = [':(exclude).myco', ':(exclude).myco/**'];
@@ -65,8 +74,13 @@ export async function headSha(dir: string): Promise<string | null> {
  * Fecha a entrega numa worktree: commita o que estiver pendente (com o título da tarefa) e devolve o
  * commit. Fora de worktree, null: no projeto principal o Claudio’s Club não commita por você.
  */
-export async function checkpoint(place: CodePlace, title: string): Promise<string | null> {
-  return (await checkpointOutcome(place, title)).sha;
+export async function checkpoint(place: CodePlace, title: string, opts: CheckpointOpts = {}): Promise<string | null> {
+  return (await checkpointOutcome(place, title, opts)).sha;
+}
+
+/** `exclude`: raízes (relativas à worktree) de repos git aninhados, de outro repositório (ver `server/externalCode.ts`): sem elas o `add -A` gravaria um gitlink no branch do card. */
+export interface CheckpointOpts {
+  exclude?: readonly string[];
 }
 
 /** O resultado do checkpoint: o commit, ou `sha` null e, se o git recusou o `add` ou o `commit`, o motivo em `failed` (conflito aberto e fora de worktree não são falha: `failed` ausente). */
@@ -79,20 +93,21 @@ export interface CheckpointOutcome {
  * `checkpoint` com o motivo da falha. O commit que o git recusa (hook, `index.lock`, identidade) NÃO devolve mais o HEAD: com a mudança ainda por commitar, o HEAD é o commit de OUTRA
  * entrega, e guardá-lo como "a entrega desta tarefa" mandava o revisor atrás de um commit que não tem o trabalho (t-804828). Sem commit, o pedido de revisão usa o snapshot (`snapshotDelivery`).
  */
-export async function checkpointOutcome(place: CodePlace, title: string): Promise<CheckpointOutcome> {
+export async function checkpointOutcome(place: CodePlace, title: string, opts: CheckpointOpts = {}): Promise<CheckpointOutcome> {
   if (place.where !== 'worktree') return { sha: null };
   // Conflito aberto (o merge do principal no worktree do card, ver `mergeCard`): o `add -A` commitaria os marcadores `<<<<<<<`. Sem commit: a entrega fica sem checkpoint e a junção a recusa com o motivo.
   if ((await unresolvedFiles(place.path)).length) return { sha: null };
-  if (await dirtyCount(place.path)) {
+  const skip = (opts.exclude ?? []).map((r) => `:(exclude,literal)${r}`);
+  if (await dirtyCount(place.path, skip)) {
     let failed: string | undefined;
     try {
-      await git(place.path, ['add', '-A', '--', '.', ...NOT_MYCO]);
+      await git(place.path, ['add', '-A', '--', '.', ...NOT_MYCO, ...skip]);
       await git(place.path, ['commit', '-m', `${title} (Claudio’s Club)`]);
     } catch (err) {
       failed = firstLine((err as Error).message);
     }
     // Recusa que não deixou nada por commitar (ex.: "nothing to commit") não é falha; com sujeira ainda de pé, é.
-    if (failed && (await dirtyCount(place.path))) return { sha: null, failed };
+    if (failed && (await dirtyCount(place.path, skip))) return { sha: null, failed };
   }
   return { sha: (await git(place.path, ['rev-parse', 'HEAD']).catch(() => '')).trim() || null };
 }
@@ -224,13 +239,15 @@ export async function mergeCode(
   let flaky: string[] = [];
   if (test) {
     // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
-    const ran = await runMergeTests(projectPath, test, { timeoutMs: opts.testTimeoutMs, exec: opts.exec, info: opts.info });
+    const headBefore = (await git(projectPath, ['rev-parse', '--verify', 'HEAD']).catch(() => '')).trim();
+    const ran = await runMergeTests(projectPath, test, { timeoutMs: opts.testTimeoutMs, exec: opts.exec, info: opts.info, ...(headBefore && { base: { projectDir: projectPath, sha: headBefore } }) });
     tests = ran.run;
     flaky = ran.flaky;
     console.log(`[mescla] ${place.branch}: testes em ${Math.round(tests.ms / 1000)} s de execução (a espera pela vez não entra)`);
     if (!tests.ok) {
       await git(projectPath, ['merge', '--abort']).catch(() => {});
       if (tests.timedOut) throw new CodeError(`os testes passaram do tempo-limite de ${formatLimit(tests.limitMs ?? TEST_TIMEOUT_MS)} com a mescla: nada foi mesclado (não é falha de teste: confira se a máquina está cheia e tente de novo)`, 'tests-timeout', tests);
+      if (ran.mainRed) throw new CodeError(`os testes que falharam também falham no principal sem o card (${ran.mainRed.join(', ')}): a falha não é do card, nada foi mesclado`, 'main-red', tests, ran.mainRed, await mainRedOf(projectPath, headBefore, ran.mainRed));
       throw new CodeError('os testes falharam com a mescla: nada foi mesclado', 'tests-failed', tests);
     }
   }
@@ -303,7 +320,8 @@ export const WORKTREE_CHANGED = 'a worktree do card mudou depois da entrega: ent
 
 /** A worktree do card está limpa e, desde a entrega `end`, só andou por merges da base (ver `onlyBaseAfter` e `onlySyncSince`)? As duas recusam na dúvida. */
 async function syncedSince(projectPath: string, place: CodePlace, end: string, branch: string): Promise<boolean> {
-  if (await dirtyCount(place.path)) return false;
+  // Sem os repos git aninhados sem rastreio: são de outro repositório e o checkpoint os deixa de fora (ver `dirtyCountOwn`). `mergeCard` e `syncedTip` passam por aqui.
+  if (await dirtyCountOwn(place.path)) return false;
   const mainHead = (await git(projectPath, ['rev-parse', '--verify', 'HEAD'])).trim();
   return (await onlyBaseAfter(place.path, end, mainHead)) || (await onlySyncSince(projectPath, place, end, branch));
 }
@@ -527,10 +545,15 @@ async function mergeCard(
       // O que o ff leva ao principal, já com ele dentro do card: os testes ligados a isso (ver `testScope`); a suíte inteira fica no CI do PR. No modo CI, nada roda aqui (acima).
       const brought = (await git(place.path, ['diff', '--name-only', '-z', mainHead, 'HEAD']).catch(() => '')).split('\0').filter(Boolean);
       // Projeto que declarou a suíte inteira no CI (`opts.scope`): acima do teto, só o tema do card (tema vazio: nada roda, `ci` diz o motivo, nunca um verde).
-      const scope = await testScope(place.path, brought, { scope: opts.scope });
-      ci = 'ci' in scope ? scope.ci : undefined;
+      // Sem a declaração e acima do teto de testes diretos (`capLocal`): o tsc e os testes diretos até o teto, o resto no CI do PR (`partial`).
+      const scope = await testScope(place.path, brought, { scope: opts.scope, capLocal: true });
+      ci = 'ci' in scope ? scope.ci : scope.partial;
       // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
-      if ('ci' in scope) tests = null;
+      let mainRed: string[] | undefined;
+      // O tsc antes dos testes diretos: vermelho ou cortado no tempo, a mescla para aqui (como teste vermelho), com a saída dele.
+      const types = 'tsc' in scope && scope.tsc ? await runMergeTests(place.path, scope.tsc, { timeoutMs: opts.testTimeoutMs, exec: opts.exec, retry: false }) : null;
+      if (types && !types.run.ok) tests = types.run;
+      else if ('ci' in scope) tests = null;
       else {
         const command = scope.command ?? test;
         // Uma execução verde do próprio Club na MESMA árvore, comando exato, dependências e ambiente (a da entrega, ou a de uma tentativa anterior desta junção) vale: não roda de novo (ver testLedger.ts).
@@ -543,9 +566,10 @@ async function mergeCard(
           console.log(`[mescla] ${place.branch}: testes reaproveitados da execução ${found.hit.id.slice(0, 8)} (${found.hit.source}, árvore ${found.hit.tree.slice(0, 12)})`);
           if (scope.reduced) tests = { ...tests, reduced: { ...scope.reduced, ran: tests.files ?? scope.reduced.ran } };
         } else {
-          const ran = await runMergeTests(place.path, command, { timeoutMs: opts.testTimeoutMs, exec: opts.exec, retry: !retried, info: opts.info });
+          const ran = await runMergeTests(place.path, command, { timeoutMs: opts.testTimeoutMs, exec: opts.exec, retry: !retried, info: opts.info, base: { projectDir: projectPath, sha: mainHead } });
           tests = { ...ran.run, notReusedWhy: found ? found.miss : 'a árvore testada ou o ambiente não puderam ser conferidos (worktree com mudança sem commit, sem git ou dependências ilegíveis)' };
           retried ||= ran.retried;
+          mainRed = ran.mainRed;
           for (const id of ran.flaky) flaky.add(id);
           console.log(`[mescla] ${place.branch}: testes do card em ${Math.round(tests.ms / 1000)} s de execução (a espera pela vez não entra)`);
           // Verde entra no livro; vermelha de verdade tira a verde da mesma chave. Só a rodada do comando da chave: a repetição dos arquivos que falharam (outro comando) não vale pelo todo.
@@ -556,6 +580,7 @@ async function mergeCard(
       }
       if (tests && !tests.ok) {
         if (tests.timedOut) throw new CodeError(`os testes passaram do tempo-limite de ${formatLimit(tests.limitMs ?? TEST_TIMEOUT_MS)} no worktree do card: nada foi mesclado (não é falha de teste: confira se a máquina está cheia e tente de novo)`, 'tests-timeout', tests);
+        if (mainRed) throw new CodeError(`os testes que falharam também falham no principal sem o card (${mainRed.join(', ')}): a falha não é do card, nada foi mesclado`, 'main-red', tests, mainRed, await mainRedOf(projectPath, mainHead, mainRed));
         throw new CodeError('os testes falharam no worktree do card com o principal dentro: nada foi mesclado', 'tests-failed', tests);
       }
     }
@@ -644,8 +669,8 @@ export const CI_MERGE_REASON = 'ficaram para o CI do GitHub do lote (suíte inte
 export async function testScope(
   dir: string,
   files: readonly string[] | null | undefined,
-  opts: { ci?: boolean; scope?: ScopeConfig | null } = {},
-): Promise<{ command: string | null; reduced?: TestReduction } | { ci: string; reduced?: TestReduction }> {
+  opts: { ci?: boolean; scope?: ScopeConfig | null; capLocal?: boolean } = {},
+): Promise<{ command: string | null; reduced?: TestReduction; partial?: string; tsc?: string | null } | { ci: string; reduced?: TestReduction }> {
   if (opts.scope && files?.length && process.env.MYCO_FULL_TESTS !== '1') {
     const d = await decideScope(dir, files, opts.scope);
     if (d.kind === 'theme') return { command: d.command, reduced: d.reduced };
@@ -655,7 +680,27 @@ export async function testScope(
   if (opts.ci && !r.direct && process.env.MYCO_FULL_TESTS !== '1') {
     return { ci: r.big ?? (r.related ? 'nenhum teste direto do tema do card: a suíte inteira fica para o CI do GitHub' : 'sem como rodar só os testes do tema (só a suíte inteira cobriria): fica para o CI do GitHub') };
   }
+  // Só a mescla local (`capLocal`, t-f616e9): acima do teto de testes diretos, com workflows no projeto (há CI do PR a quem deixar o resto), a lista longa não cabe no tempo-limite e a suíte inteira,
+  // menos ainda (a t-4ce360 cortou 5 vezes aos 30 min). Roda o tsc e os `DIRECT_TESTS_MAX` testes mais ligados aos arquivos mudados; o resto fica para o CI do PR. Sem workflows, o comando de sempre.
+  if (opts.capLocal && !opts.ci && r.ranked && process.env.MYCO_FULL_TESTS !== '1' && (await hasGithubCi(dir))) {
+    const run = r.ranked.slice(0, DIRECT_TESTS_MAX);
+    const tsc = await typecheckCommand(dir);
+    const partial = `${r.ranked.length} testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: rodei ${tsc ? 'o tsc e ' : ''}os ${run.length} mais ligados aos arquivos mudados; os outros ${r.ranked.length - run.length} ficam para o CI do PR`;
+    return { command: `npx vitest run ${run.join(' ')} --passWithNoTests --maxWorkers=2`, partial, tsc };
+  }
   return { command: r.command };
+}
+
+const TYPECHECK_SCRIPTS = ['typecheck', 'type-check', 'tsc', 'check:types', 'types'];
+
+/** O comando de tipos do projeto: o script `typecheck` (e parentes) do package.json ou `npx tsc --noEmit` (tsconfig na raiz e tsc instalado); null se não tem. */
+export async function typecheckCommand(dir: string): Promise<string | null> {
+  const scripts = ((await readJson(path.join(dir, 'package.json')))?.scripts ?? {}) as Record<string, unknown>;
+  const name = TYPECHECK_SCRIPTS.find((n) => typeof scripts[n] === 'string' && (scripts[n] as string).trim());
+  if (name) return `npm run ${name}`;
+  const isFile = (p: string) => fs.stat(p).then((s) => s.isFile(), () => false);
+  const tsc = ['tsc', 'tsc.cmd'].map((n) => path.join(dir, 'node_modules', '.bin', n));
+  return (await isFile(path.join(dir, 'tsconfig.json'))) && (await Promise.all(tsc.map(isFile))).some(Boolean) ? 'npx tsc --noEmit' : null;
 }
 
 /** O projeto tem CI do GitHub (algum `.github/workflows/*.yml` ou `*.yaml`)? */
@@ -679,7 +724,7 @@ export async function scopedTestCommand(dir: string, files: readonly string[] | 
  * `scopedTestCommand` com `big`: o motivo, quando o comando é grande demais para a máquina (mais de `DIRECT_TESTS_MAX` testes diretos, ou a suíte inteira por configuração/lista/nome);
  * `related`: nenhum teste direto (o tema do card está vazio), o comando é o `vitest related`; e `direct`: o comando é só os testes diretos, dentro do teto.
  */
-async function scopedTests(dir: string, files: readonly string[] | null | undefined): Promise<{ command: string | null; big?: string; related?: true; direct?: true }> {
+async function scopedTests(dir: string, files: readonly string[] | null | undefined): Promise<{ command: string | null; big?: string; related?: true; direct?: true; ranked?: string[] }> {
   const full = await detectTest(dir);
   if (full !== 'npm test' || !files?.length || process.env.MYCO_FULL_TESTS === '1') return { command: full };
   const suite = (why: string) => ({ command: full, big: `mudança que pede a suíte inteira (${why}): a suíte fica para o CI do GitHub` });
@@ -717,7 +762,13 @@ async function scopedTests(dir: string, files: readonly string[] | null | undefi
   const command = tests.length
     ? `npx vitest run ${tests.join(' ')} --passWithNoTests --maxWorkers=2`
     : `npx vitest related ${seed.join(' ')} --run --passWithNoTests --maxWorkers=2`;
-  if (tests.length > DIRECT_TESTS_MAX) return { command: command.length > RELATED_MAX_CHARS ? full : command, big: `${tests.length} testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: ficam para o CI do GitHub` };
+  if (tests.length > DIRECT_TESTS_MAX) {
+    // `ranked`: os testes por proximidade (o da própria lista, depois o de nome parecido com o arquivo mudado, depois o resto), para a mescla local rodar os primeiros do teto (ver `testScope`).
+    const stems = rel.filter((f) => CODE_FILE.test(f)).map((f) => path.posix.basename(f).replace(CODE_FILE, ''));
+    const rank = (t: string) => (rel.includes(t) ? 0 : stems.some((s) => path.posix.basename(t).startsWith(s)) ? 1 : 2);
+    const ranked = [...tests].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+    return { command: command.length > RELATED_MAX_CHARS ? full : command, big: `${tests.length} testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: ficam para o CI do GitHub`, ranked };
+  }
   if (command.length > RELATED_MAX_CHARS) return suite('lista longa demais para a linha de comando');
   return tests.length ? { command, direct: true } : { command, related: true };
 }
@@ -879,8 +930,8 @@ export const testExec =
 export async function runMergeTests(
   dir: string,
   command: string,
-  o: { timeoutMs?: number; exec?: TestExec; retry?: boolean; graceMs?: number; info?: HolderInfo } = {},
-): Promise<{ run: TestRun; flaky: string[]; retried: boolean; files?: number }> {
+  o: { timeoutMs?: number; exec?: TestExec; retry?: boolean; graceMs?: number; base?: { projectDir: string; sha: string }; info?: HolderInfo } = {},
+): Promise<{ run: TestRun; flaky: string[]; retried: boolean; files?: number; mainRed?: string[] }> {
   const timeoutMs = o.timeoutMs ?? TEST_TIMEOUT_MS;
   const exec = o.exec ?? testExec(o.graceMs);
   const queuedAt = Date.now();
@@ -898,12 +949,34 @@ export async function runMergeTests(
               retried = true;
               return exec(dir, cmd, ISOLATED_TIMEOUT_MS, held, signal);
             }).catch(() => null);
-      return again ? { run: { ...again.run, flaky: again.ids }, flaky: again.ids, retried, files: first.files } : { run: first, flaky: [], retried, files: first.files };
+      if (again) return { run: { ...again.run, flaky: again.ids }, flaky: again.ids, retried, files: first.files };
+      // Vermelha mesmo na repetição: a falha é do card ou já existe no principal? Só os arquivos que falharam, no commit do principal sem o card, ainda dentro da mesma vez da fila.
+      let mainRed: string[] | undefined;
+      if (!first.ok && o.base) {
+        const plan = await rerunPlan(dir, first, { themed: true }).catch(() => null);
+        if (plan) {
+          const base = o.base;
+          mainRed = await withBase(base.projectDir, base.sha, runGit, ADD_TIMEOUT_MS, (baseDir) => exec(baseDir, plan.command, ISOLATED_TIMEOUT_MS, held, signal), 'myco-mergebase')
+            .then((baseRun) => failingOnBase(first, plan.files, baseRun) ?? undefined)
+            .catch(() => undefined); // base indisponível não prova nada: a falha segue sendo do card
+        }
+      }
+      return { run: first, flaky: [], retried, files: first.files, ...(mainRed && { mainRed }) };
     },
-    { label: `testes de ${path.basename(dir)}`, leaseMs: timeoutMs + ISOLATED_TIMEOUT_MS + LEASE_MARGIN_MS, ...MERGE_RUN, info: o.info },
+    { label: `testes de ${path.basename(dir)}`, leaseMs: timeoutMs + 2 * ISOLATED_TIMEOUT_MS + ADD_TIMEOUT_MS + LEASE_MARGIN_MS, ...MERGE_RUN, info: o.info },
   );
   // A espera da vez (a fila de validação pesada) vai na rodada: é a medida da mescla (`TestRun.waitMs`).
   return { ...res, run: { ...res.run, waitMs } };
+}
+
+/** O `main-red` com o último commit que tocou cada arquivo de teste no principal (`sha`). Nunca lança: sem git, o arquivo sai sem commit. */
+async function mainRedOf(projectPath: string, sha: string, files: string[]): Promise<MainRed> {
+  const out: MainRed['files'] = [];
+  for (const file of files) {
+    const line = (await git(projectPath, ['log', '-1', '--format=%h %s', sha, '--', file]).catch(() => '')).trim();
+    out.push({ file, commit: line ? line.slice(0, 200) : null });
+  }
+  return { sha: sha.slice(0, 12), files: out };
 }
 
 /**
@@ -1057,9 +1130,23 @@ export async function changedFiles(dir: string, from: string, to?: string | null
   return files;
 }
 
-async function dirtyCount(dir: string): Promise<number> {
-  const out = await git(dir, ['status', '--porcelain', '--', '.', ...NOT_MYCO]).catch(() => '');
+async function dirtyCount(dir: string, extra: readonly string[] = []): Promise<number> {
+  const out = await git(dir, ['status', '--porcelain', '--', '.', ...NOT_MYCO, ...extra]).catch(() => '');
   return out.split(/\r?\n/).filter(Boolean).length;
+}
+
+/**
+ * `dirtyCount` sem os repos git aninhados sem rastreio (`?? pasta/` com `.git` dentro): são de outro repositório e o checkpoint do card os deixa de fora (ver `checkpoint`, `exclude`), então a worktree
+ * do card entregue os tem sempre "sujos". Num card sem repo aninhado dá o mesmo número.
+ */
+async function dirtyCountOwn(dir: string): Promise<number> {
+  const out = await git(dir, ['status', '--porcelain', '-z', '--', '.', ...NOT_MYCO]).catch(() => '');
+  let count = 0;
+  for (const entry of out.split('\0').filter(Boolean)) {
+    if (entry.startsWith('?? ') && entry.endsWith('/') && (await fs.stat(path.join(dir, entry.slice(3), '.git')).then(() => true, () => false))) continue;
+    count++;
+  }
+  return count;
 }
 
 /** A árvore git (hash do tree) do HEAD de `dir`, só com a worktree limpa (fora de `.myco`): suja ou sem git é null, porque o que rodou então não é o que o commit guarda. */

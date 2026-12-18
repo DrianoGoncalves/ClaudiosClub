@@ -1356,6 +1356,38 @@ describe('ChatManager: folga de cota', () => {
     expect(controls(w)).toEqual([{ subtype: 'set_model', model: 'haiku' }]);
     expect(notice(w)).toBeUndefined();
   });
+
+  it('abriu em max (pela ficha): a folga xhigh não rebaixa, não troca nem avisa; abriu em high: xhigh sobe (controle)', async () => {
+    const quotaBoost = async () => ({ until: '2026-10-31T17:00:00.000Z', level: 'xhigh' as const, perDay: 20 });
+    const open = (effort: string) => {
+      const f = fakeClaude();
+      const m = new ChatManager({
+        transcriptsDir: root,
+        usageFile: path.join(root, `usage-boost-${effort}.json`),
+        listLive: async () => [],
+        resolve: async () => ({ sessionId: 's-e', cwd: root, args: ['--session-id', 's-e', '--model', 'sonnet', '--effort', effort] }),
+        spawnImpl: f.spawnImpl,
+        quotaBoost,
+      });
+      return { f, m };
+    };
+    type Msg = { type: string; request?: Record<string, unknown>; message?: { content: Array<{ text?: string }> } };
+    const written = (f: ReturnType<typeof fakeClaude>) => f.written as Msg[];
+    const applies = (f: ReturnType<typeof fakeClaude>) => written(f).filter((x) => x.type === 'control_request' && x.request?.subtype === 'apply_flag_settings').map((x) => x.request);
+    const folga = (f: ReturnType<typeof fakeClaude>) => written(f).find((x) => x.type === 'user')?.message?.content.find((b) => b.text?.startsWith('[MyCo] Folga'));
+
+    const max = open('max');
+    await max.m.send('p', null, 'bia', 'oi');
+    await tick();
+    expect(applies(max.f)).toEqual([]);
+    expect(folga(max.f)).toBeUndefined();
+
+    const high = open('high'); // controle: o mesmo nível sobe quando a conversa abriu abaixo dele
+    await high.m.send('p', null, 'bia', 'oi');
+    await tick();
+    expect(applies(high.f)).toEqual([{ subtype: 'apply_flag_settings', settings: { effortLevel: 'xhigh' } }]);
+    expect(folga(high.f)).toBeDefined();
+  });
 });
 
 describe('ChatManager: modelo e esforço escolhidos no chat vão para a ficha', () => {

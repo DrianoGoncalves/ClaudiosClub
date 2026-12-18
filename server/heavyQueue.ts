@@ -54,6 +54,8 @@ export interface HeavyRunOpts {
   info?: HolderInfo;
   /** Quem pede, para a vez de uma prova reservada passar a ela (ver `reserve`). Sem ele, a espera é anônima como antes. */
   owner?: string;
+  /** Quem espera pergunta a cada volta se ainda quer a vez: `false` desiste (`HeavyAbortedError`, `run` não roda). Erro ao perguntar conta como "quer". */
+  stillWanted?: () => Promise<boolean>;
 }
 
 /** Um processo da máquina, do que a árvore precisa: quem é o pai, desde quando existe e a linha de comando (só para ver se é validação pesada; nunca gravada). */
@@ -134,6 +136,21 @@ export function heavyReserve(owner: string, o: { since: number; info?: HolderInf
   return reserve(dir, { owner, since: o.since, info: o.info, pid: process.pid });
 }
 
+/**
+ * Uma checagem que lê o quadro, com a resposta guardada por `ttlMs`: a fila pergunta a cada volta (de segundo em segundo) e o quadro só é lido a esse prazo.
+ */
+export function cachedCheck(check: () => Promise<boolean>, ttlMs: number, now: () => number = () => Date.now()): () => Promise<boolean> {
+  let at = -Infinity;
+  let last = true;
+  return async () => {
+    if (now() - at >= ttlMs) {
+      last = await check();
+      at = now();
+    }
+    return last;
+  };
+}
+
 const safely = (fn: () => void): void => {
   try {
     fn();
@@ -196,6 +213,8 @@ export async function withHeavyLock<T>(
         arrivedAt: o.arrivedAt,
         info: o.info,
         owner: o.owner ?? null,
+        // Quem não consegue perguntar segue esperando (não larga a vez por erro de leitura, nem roda sem a fila).
+        stillWanted: o.stillWanted && (async () => { try { return await o.stillWanted!(); } catch { return true; } }),
         // Sem teto: quem espera segue esperando (só o `signal` ou o teto da chamada desistem). A trava órfã (prazo vencido ou dono morto) é tirada pelo `acquire`: é a rede de segurança.
         maxWaitMs: Infinity,
         signal: wait.signal,
