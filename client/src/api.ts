@@ -81,6 +81,7 @@ import type {
   UserScope,
 } from '../../shared/model';
 import type { FlowGates, FlowPolicy, TaskLimits } from '../../shared/model';
+import type { ProjectImportPreview, ProjectImportResult } from '../../shared/projectConfig';
 import type { StaffUsage } from '../../shared/staffUsage';
 import type { RoleEntry, RoleTemplate } from '../../shared/roles';
 import type { ReleaseHistory, ReleaseMode, ReleaseView } from '../../shared/release';
@@ -1016,6 +1017,14 @@ export const api = {
   /** Importar o arquivo de equipe: tudo ou nada. `created` = ids das fichas novas; `warnings` = o que o servidor mudou ou descartou. */
   importTeam: (projectId: string, file: unknown) =>
     post<{ created: string[]; warnings: string[] } | null>(`/api/projects/${projectId}/staff/import`, file),
+  /** Configuração do projeto em arquivo (sem tarefas). O servidor recusa, com motivo, se achar segredo no texto. */
+  exportProject: (projectId: string) => getExplained<unknown>(`/api/projects/${projectId}/config/export`),
+  /** Prévia da importação: o que entra, o que sobrescreve e o que é recusado. Não grava nada. */
+  previewProjectImport: (projectId: string, file: unknown) =>
+    post<ProjectImportPreview | null>(`/api/projects/${projectId}/config/import/preview`, file),
+  /** Aplica o arquivo da prévia; o `planHash` dela garante que o projeto não mudou no meio (409 `config-changed`). */
+  importProject: (projectId: string, file: unknown, planHash: string) =>
+    post<ProjectImportResult | null>(`/api/projects/${projectId}/config/import`, { file, planHash }),
   /** Efetivar um temporário (contratado por outro funcionário). */
   keepStaff: (projectId: string, staffId: string) => post<StaffProfile>(`/api/projects/${projectId}/staff/${staffId}/keep`),
   /**
