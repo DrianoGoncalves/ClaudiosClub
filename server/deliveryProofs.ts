@@ -218,6 +218,8 @@ export interface ProofInput {
   arrivedAt?: number;
   /** O teto da espera desta chamada (ver `PROOF_INLINE_WAIT_MS`); sem ele, a espera não tem teto (a repetição em segundo plano). */
   waitMaxMs?: number;
+  /** Quem espera a vez pergunta se a prova ainda vale (a entrega segue e o servidor não fecha; ver `withHeavyLock`): `false` = a prova não roda. */
+  stillWanted?: () => Promise<boolean>;
   /** O projeto está no modo CI (ver server/ciMode.ts)? Então o tsc do projeto inteiro e os testes além do tema ficam para o CI do GitHub (ver `typecheckPlan` e `testScope`). */
   ci?: boolean;
   /** O projeto declarou que a suíte inteira roda no CI (ver `scopeConfigOf`): acima do teto, os testes se reduzem ao tema do card. Null/ausente = o `related` de sempre. */
@@ -311,7 +313,7 @@ export async function generateProofs(input: ProofInput, deps: ProofDeps): Promis
   const left = () => Math.max(0, budgetMs - spent.ms);
   const execute = async (cwd: string, command: string, timeoutMs: number, queueAs = command, onWait?: HeavyWaitFn): Promise<TestRun | Fault> => {
     if (left() <= 0) return { unavailable: `o orçamento das provas (${formatLimit(budgetMs)}) acabou antes de rodar`, transient: 'timeout' };
-    const ran = await exec(deps.run, cwd, command, timeoutMs, queueAs, onWait, { rank: HEAVY_RANK.proof, arrivedAt: input.arrivedAt, waitMaxMs: input.waitMaxMs, runBudgetMs: left() });
+    const ran = await exec(deps.run, cwd, command, timeoutMs, queueAs, onWait, { rank: HEAVY_RANK.proof, arrivedAt: input.arrivedAt, waitMaxMs: input.waitMaxMs, runBudgetMs: left(), stillWanted: input.stillWanted });
     if (!isFault(ran)) spent.ms += ran.ms;
     return ran;
   };

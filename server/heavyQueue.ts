@@ -42,6 +42,23 @@ export interface HeavyRunOpts {
   waitMaxMs?: number;
   /** O tempo de execução: começa quando a vez chega (a espera não entra). Passou, o `runSignal` aborta o comando. */
   runBudgetMs?: number;
+  /** Quem espera pergunta a cada volta se ainda quer a vez: `false` desiste (`HeavyAbortedError`, `run` não roda). Erro ao perguntar conta como "quer". */
+  stillWanted?: () => Promise<boolean>;
+}
+
+/**
+ * Uma checagem que lê o quadro, com a resposta guardada por `ttlMs`: a fila pergunta a cada volta (de segundo em segundo) e o quadro só é lido a esse prazo.
+ */
+export function cachedCheck(check: () => Promise<boolean>, ttlMs: number, now: () => number = () => Date.now()): () => Promise<boolean> {
+  let at = -Infinity;
+  let last = true;
+  return async () => {
+    if (now() - at >= ttlMs) {
+      last = await check();
+      at = now();
+    }
+    return last;
+  };
 }
 
 const safely = (fn: () => void): void => {
@@ -104,6 +121,8 @@ export async function withHeavyLock<T>(
         leaseMs: o.leaseMs,
         rank: o.rank ?? HEAVY_RANK.terminal,
         arrivedAt: o.arrivedAt,
+        // Quem não consegue perguntar segue esperando (não larga a vez por erro de leitura, nem roda sem a fila).
+        stillWanted: o.stillWanted && (async () => { try { return await o.stillWanted!(); } catch { return true; } }),
         // Sem teto: quem espera segue esperando (só o `signal` ou o teto da chamada desistem). A trava órfã (prazo vencido ou dono morto) é tirada pelo `acquire`: é a rede de segurança.
         maxWaitMs: Infinity,
         signal: wait.signal,
