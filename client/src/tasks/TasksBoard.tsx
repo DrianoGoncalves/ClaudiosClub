@@ -22,6 +22,7 @@ import { ReviewIcon } from '../icons';
 import { ownerAsks, footerPlan, type AskCard } from './detailActions';
 import { ApproveSummary } from './ApproveSummary';
 import { approveSummary } from './approveLines';
+import { OwnerCheckBadge, OwnerChecksBlock } from './OwnerChecks';
 import { OwnerRejectForm } from './OwnerRejectForm';
 import { NeedsYouStrip, TaskDetailFooter } from './TaskDetailParts';
 import { nextActionOf, type NextGo } from './nextAction';
@@ -463,6 +464,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
         </span>
         <span className="task-title">{task.title}</span>
         <NeedsYouBadge needs={taskWaitNeeds(task)} />
+        <OwnerCheckBadge task={task} />
         <PermissionWaitBadge text={permissionOf(task)} />
         <DoubtBadge question={task.question} requestedBy={task.requestedBy} nameOf={nameOf} warm={waitWarm(task.status)} />
         <CancelRequestBadge request={task.cancelRequest} nameOf={nameOf} />
@@ -1267,6 +1269,8 @@ function TaskDetail({
             )}
           </section>
         )}
+        {/* O que só você consegue conferir no card aprovado: marcar não move o card; "Não bateu" o leva para A fazer. */}
+        <OwnerChecksBlock projectId={projectId} task={task} onChanged={onChanged} onNoMatch={() => onMove('todo')} />
         {/* Os cartões de pedido, na ordem do que mais trava: a decisão de cada um fica no próprio cartão (resposta, follow-up) ou no rodapé fixo. */}
         {task.question &&
           slot(

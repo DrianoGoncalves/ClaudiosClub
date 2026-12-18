@@ -1479,6 +1479,17 @@ textarea.q-field { resize: vertical; }
 .task-contest-box { display: grid; gap: 6px; border: 1px dashed var(--line); border-radius: 10px; padding: 8px 12px; min-width: 0; }
 .task-contest-box :is(p, details, ul) { margin: 0; overflow-wrap: anywhere; }
 .task-contest-items { list-style: none; padding: 0; display: grid; gap: 6px; }
+/* Conferência do dono no card aprovado (OwnerChecks.tsx): selo neutro no cartão (ícone + quantos faltam) e lista com caixa de marcar no painel. */
+.task-badge.task-owner-check { display: inline-flex; align-items: center; gap: 4px; }
+.task-owner-checks { display: grid; gap: 6px; border: 1px dashed var(--line); border-radius: 10px; padding: 8px 12px; min-width: 0; }
+.task-owner-checks :is(p, ul) { margin: 0; overflow-wrap: anywhere; }
+.task-owner-checks-list { list-style: none; padding: 0; display: grid; gap: 6px; }
+.task-owner-checks-list label { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; min-height: var(--btn-h); }
+.task-owner-checks-list input[type="checkbox"] { flex: none; width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--ink-green); }
+.task-owner-checks-list li.is-done label span { color: var(--muted); text-decoration: line-through; }
+.task-owner-checks-list li > p { padding-left: 26px; }
+.task-owner-checks-actions { display: flex; justify-content: flex-end; }
+@media (min-width: 641px) { .task-owner-checks-list label { min-height: 0; } }
 /* Formulário de criar com os opcionais abertos: rola por dentro; sem teto ele empurra o quadro (altura 0 no celular). */
 .tasks-modal .task-form { max-height: 60%; overflow-y: auto; }
 .tasks-modal .task-form > .actions { position: sticky; bottom: -10px; z-index: 1; margin-bottom: -10px; padding: 6px 0 10px; background: var(--panel); }

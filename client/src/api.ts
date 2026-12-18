@@ -1049,6 +1049,8 @@ export const api = {
    */
   ownerRejectTask: (projectId: string, taskId: string, body: { deliveryAt: string | null; key: string; reason: string; items?: Array<{ problem: string; where?: string }> }) =>
     post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/owner-reject`, body),
+  /** O dono marca (done) ou desmarca um item da conferência dele no card aprovado (`Task.ownerChecks`). */
+  ownerCheckTask: (projectId: string, taskId: string, item: string, done: boolean) => post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/owner-check`, { item, done }),
   /** Reabrir a cancelada: volta para "a fazer", fora da fila. */
   reopenTask: (projectId: string, taskId: string) => post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/reopen`),
   /** O que fazer com `taskId` (a que espera) agora que `blockerId` foi cancelada: liberar, cancelar junto ou continuar esperando. */

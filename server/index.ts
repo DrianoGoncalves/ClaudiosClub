@@ -70,6 +70,7 @@ import { MCP_TOOLS_FILE } from './staff/mcpTools';
 import { CodexPasswordPolicy } from './codexPasswordPolicy';
 import { managerPlanItemIds, withInboxWait } from './inboxWait';
 import { commitInboxAlerts, commitWaitingCount, resolveBy, withCommitLeft } from './commitLeft';
+import { dropConversation, heavyWaiting } from './heavyQueue';
 import { blockedInboxItem, codexSandboxInboxItem, commitInboxItem, deniedInboxItem, followUpInboxItem, heavyGuardOffInboxItem, mergeWaitAlerts, mergeWaitInboxItem, notStartedInboxItem, permissionInboxItem, questionInboxItem, secretInboxItem, stuckInboxItem, taskQuestionInboxItem, versionPauseEndId, versionPauseItems, withoutSecretHint } from './inboxItems';
 import { InboxResolver, resolvedLast, settleWithin } from './inboxResolved';
 import { capText } from './chat/turnCap';
@@ -577,6 +578,8 @@ const chats: ChatManager = new ChatManager({
   },
   // O aviso de segredo achar o arquivo que um comando leu (vários no mesmo comando): precisa da raiz do projeto para nada fora dela ser aberto.
   projectDirOf: (projectId) => projectPathOf(projectId),
+  projectNameOf: (projectId) => projectNameOf(projectId),
+  heavyRelease: (sessionId) => dropConversation(sessionId),
   // Falta memória (livre abaixo do `minFreeRamGb` da config, o mesmo mínimo da fila): a conversa parada há mais tempo fecha sem esperar os 15 min (ver
   // chat/memoryPressure.ts). Desligado com o portão de recursos desligado ou o mínimo em 0.
   memory: async () => {
@@ -665,6 +668,13 @@ turns.start();
 // Tarefas por projeto (`.myco/tasks.json`): começam numa conversa nova e andam sozinhas com ela.
 // Sem o resumo do `listProjects` (stat de todo transcript): quase toda leitura e gravação de tarefa passa por aqui.
 const projectPathOf = (projectId: string) => adapter.projectPath(projectId);
+/** O nome de exibição do projeto (o apelido do Club, ou o da pasta): o que a fila da máquina mostra. Null: projeto que não existe. */
+const projectNameOf = async (projectId: string): Promise<string | null> => {
+  const alias = (await readConfig()).projectNames?.[projectId];
+  if (alias) return alias;
+  const dir = await projectPathOf(projectId);
+  return dir ? path.basename(dir) : null;
+};
 /** Este servidor manda no projeto (toma a posse se ninguém tem)? Projeto que não existe mais: não há o que proteger, e quem usa o id falha do seu jeito. */
 const ownsProjectId = async (projectId: string): Promise<boolean> => {
   const dir = await projectPathOf(projectId);
@@ -768,6 +778,7 @@ const titles = new TitleService({
 });
 const tasks = new TaskService({
   projectPath: projectPathOf,
+  projectName: projectNameOf,
   // Versão das skills que a ficha marca no registro de execuções (ver tasks.ts, skillsOf).
   skillSources: (projectId) => skillSourcesOf(adapter, projectId),
   projectIds: () => adapter.boardProjectIds(),
@@ -1916,7 +1927,7 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       const { dir, place, profile } = await chatPlace(pid!, b.staffId);
       // A pasta de trabalho inteira, sem tarefa e pelo clique do dono: o único caminho que mescla o branch todo (`wholeBranch`); a mescla de uma tarefa vai até o commit da entrega.
       const title = `Trabalho de ${profile?.name ?? 'funcionário'}`;
-      const merged = await mergeCode(dir, place, title, { skipTests: b.skipTests, wholeBranch: true, ci: (await ciModeOf(pid!)).mode === 'ci' });
+      const merged = await mergeCode(dir, place, title, { skipTests: b.skipTests, wholeBranch: true, ci: (await ciModeOf(pid!)).mode === 'ci', info: { project: (await projectNameOf(pid!)) ?? undefined, kind: 'mescla' } });
       void ciPusher.afterMerge(pid!, { base: merged.base, sha: merged.sha, taskId: null, title, ...(merged.ci && { ci: merged.ci }) });
       return merged;
     },
@@ -2143,6 +2154,11 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   // O estado da fila de cada funcionário (ver `TaskService.queueStates`): livre, ocupado com o card X, esperando recurso, no limite de consumo, projeto pausado, entrega em processamento ou a suíte
   // esperando a vez. Só leitura (lista de `StaffQueue`); 404 se o projeto não existe.
   ['GET', new RegExp(`^/api/projects/${ID}/queues$`), ({ params: [id] }) => tasks.queueStates(id!)],
+  // A fila de validação da máquina (todos os projetos): quem espera a vez, na ordem (ver `heavyWaiting`). Só a tela lê: traz títulos de cards de outros projetos.
+  ['GET', /^\/api\/heavy-queue$/, ({ fromBrowser }) => {
+    if (!fromBrowser) throw new ProjectFileError(403, 'a fila da máquina só é lida pelo Claudio’s Club (a tela)');
+    return heavyWaiting().then((waiting) => ({ waiting }));
+  }],
   ['POST', new RegExp(`^/api/projects/${ID}/pause$`), ({ params: [id], fromBrowser }) => tasks.setPaused(id!, true, fromBrowser)],
   ['POST', new RegExp(`^/api/projects/${ID}/resume$`), ({ params: [id], fromBrowser }) => tasks.setPaused(id!, false, fromBrowser)],
   // Pausa de versão (ver `ProjectPause.mode` e `TaskService.setVersionPause`): a pausa com prazo para montar uma versão do working tree sem trabalho novo mexendo nos arquivos; o que já está em voo termina e ela sai
@@ -2406,6 +2422,12 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     'POST',
     new RegExp(`^/api/projects/${ID}/tasks/${ID}/owner-reject$`),
     ({ params: [id, taskId], body, fromBrowser }) => tasks.rejectByOwner(id!, taskId!, fromBrowser, body),
+  ],
+  // O dono marca (ou desmarca) um item da conferência dele no card aprovado (`Task.ownerChecks`). SÓ pela tela, como a reprovação. Corpo: `{ item, done }`. 400 corpo inválido, 403 fora da tela, 404 sem a tarefa, 409 sem o item.
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/tasks/${ID}/owner-check$`),
+    ({ params: [id, taskId], body, fromBrowser }) => tasks.checkOwnerItem(id!, taskId!, fromBrowser, body),
   ],
   // Impasse de revisão (`Task.impasse`, card em Aguardar): quem pediu o card (o usuário pelo Claudio’s Club, o gestor com o token da conversa dele) decide: `{ decision: 'accept', reason }` (o responsável tem razão:
   // volta a Revisão aprovado) ou `{ decision: 'return', reason }` (o revisor tem razão: os itens voltam ao responsável). 403 para o responsável e os outros, 409 sem o card em impasse.

@@ -26,9 +26,9 @@ function fakeClaude() {
   const proc = Object.assign(new EventEmitter(), { stdin, stdout, stderr, pid: 4242, kill: () => proc.emit('exit', 0) });
   const written: unknown[] = [];
   stdin.on('data', (d: Buffer) => d.toString().split('\n').filter(Boolean).forEach((l) => written.push(JSON.parse(l))));
-  let spawned: { cmd: string; args: string[]; cwd: string } | null = null;
-  const spawnImpl = (cmd: string, args: string[], opts: { cwd: string }) => {
-    spawned = { cmd, args, cwd: opts.cwd };
+  let spawned: { cmd: string; args: string[]; cwd: string; env?: NodeJS.ProcessEnv } | null = null;
+  const spawnImpl = (cmd: string, args: string[], opts: { cwd: string; env?: NodeJS.ProcessEnv }) => {
+    spawned = { cmd, args, cwd: opts.cwd, env: opts.env };
     return proc as never;
   };
   const emit = (ev: object) => stdout.write(JSON.stringify(ev) + '\n');
@@ -38,6 +38,17 @@ function fakeClaude() {
 const tick = () => new Promise((r) => setTimeout(r, 10));
 
 describe('ChatProcess', () => {
+  it('o ambiente da conversa leva quem ela é para a fila de validação (MYCO_PROJECT e MYCO_STAFF_ID); sem eles, não põe as variáveis', () => {
+    const f = fakeClaude();
+    const chat = new ChatProcess({ sessionId: 's-env', cwd: '.', args: [], spawnImpl: f.spawnImpl, projectName: 'Painel', staffId: 'ada-215f' });
+    chat.start();
+    expect(f.spawned()?.env).toMatchObject({ MYCO_SESSION_ID: 's-env', MYCO_PROJECT: 'Painel', MYCO_STAFF_ID: 'ada-215f' });
+    const bare = fakeClaude();
+    new ChatProcess({ sessionId: 's-bare', cwd: '.', args: [], spawnImpl: bare.spawnImpl }).start();
+    expect(bare.spawned()?.env).not.toHaveProperty('MYCO_PROJECT');
+    expect(bare.spawned()?.env).not.toHaveProperty('MYCO_STAFF_ID');
+  });
+
   it('abre o claude em stream-json, manda mensagens e monta a conversa a partir dos eventos', async () => {
     const f = fakeClaude();
     const usage: UsageLimit[][] = [];

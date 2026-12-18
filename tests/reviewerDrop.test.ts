@@ -23,8 +23,8 @@ const EXHAUSTED: TurnCapHit = { kind: 'retry', why: 'exhausted', attempts: 1, er
 const CUT: TurnCapHit = { kind: 'retry', why: 'cut', action: 'git push', error: 'o processo caiu sem aviso' };
 
 const block = (...lines: string[]) => ['[BLOQUEADORES]', ...lines, '[/BLOQUEADORES]'].join('\n');
-const R1 = 'R1 | a.ts:1 | quebra com lista vazia | rodar tests/a.test.ts e ficar verde';
-const R2 = 'R2 | b.ts:2 | sem teste | existir tests/b.test.ts verde';
+const R1 = 'R1 | a.ts:1 | quebra com lista vazia | rodar tests/a.test.ts e ficar verde | bug';
+const R2 = 'R2 | b.ts:2 | sem teste | existir tests/b.test.ts verde | bug';
 const REJECT = ['REPROVADO', '', '🔴 a.ts:1 quebra com lista vazia', '', '🔴 b.ts:2 sem teste', '', block(R1, R2)].join('\n');
 const DOUBT = 'DÚVIDA: R2 — o pedido manda não mexer em b.ts, mas o 🔴 pede teste lá. Qual vale?';
 

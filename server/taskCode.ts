@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { TaskCode, TaskCodeFile, TestReduction, TestRun } from '../shared/model';
 import { cleanEnv } from './auth';
+import type { HolderInfo } from '../scripts/hooks/heavy-lock.mjs';
 import { HEAVY_HELD_ENV, HEAVY_RANK, withHeavyLock, type HeavyRunOpts, type HeavyWaitFn } from './heavyQueue';
 import { recordSuite } from './proofBaseline';
 import { forgetRun, killRunTree, recordRun } from './testRuns';
@@ -185,7 +186,7 @@ export async function mergeCode(
   projectPath: string,
   place: CodePlace,
   title: string,
-  opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number; ci?: boolean; scope?: ScopeConfig | null; exec?: TestExec; taskId?: string } = {},
+  opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number; ci?: boolean; scope?: ScopeConfig | null; exec?: TestExec; taskId?: string; info?: HolderInfo } = {},
 ): Promise<MergeResult> {
   if (place.where !== 'worktree' || !place.branch) throw new CodeError('só dá para mesclar o trabalho de uma worktree');
   if (place.card) return mergeCard(projectPath, place, title, opts);
@@ -239,7 +240,7 @@ export async function mergeCode(
   if (test) {
     // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
     const headBefore = (await git(projectPath, ['rev-parse', '--verify', 'HEAD']).catch(() => '')).trim();
-    const ran = await runMergeTests(projectPath, test, { timeoutMs: opts.testTimeoutMs, exec: opts.exec, ...(headBefore && { base: { projectDir: projectPath, sha: headBefore } }) });
+    const ran = await runMergeTests(projectPath, test, { timeoutMs: opts.testTimeoutMs, exec: opts.exec, info: opts.info, ...(headBefore && { base: { projectDir: projectPath, sha: headBefore } }) });
     tests = ran.run;
     flaky = ran.flaky;
     console.log(`[mescla] ${place.branch}: testes em ${Math.round(tests.ms / 1000)} s de execução (a espera pela vez não entra)`);
@@ -490,7 +491,7 @@ async function mergeCard(
   projectPath: string,
   place: CodePlace,
   title: string,
-  opts: { skipTests?: boolean; upTo?: string | null; testTimeoutMs?: number; ci?: boolean; scope?: ScopeConfig | null; exec?: TestExec; taskId?: string },
+  opts: { skipTests?: boolean; upTo?: string | null; testTimeoutMs?: number; ci?: boolean; scope?: ScopeConfig | null; exec?: TestExec; taskId?: string; info?: HolderInfo },
 ): Promise<MergeResult> {
   const branch = place.branch!;
   const end = await validEnd(place, opts.upTo);
@@ -565,7 +566,7 @@ async function mergeCard(
           console.log(`[mescla] ${place.branch}: testes reaproveitados da execução ${found.hit.id.slice(0, 8)} (${found.hit.source}, árvore ${found.hit.tree.slice(0, 12)})`);
           if (scope.reduced) tests = { ...tests, reduced: { ...scope.reduced, ran: tests.files ?? scope.reduced.ran } };
         } else {
-          const ran = await runMergeTests(place.path, command, { timeoutMs: opts.testTimeoutMs, exec: opts.exec, retry: !retried, base: { projectDir: projectPath, sha: mainHead } });
+          const ran = await runMergeTests(place.path, command, { timeoutMs: opts.testTimeoutMs, exec: opts.exec, retry: !retried, info: opts.info, base: { projectDir: projectPath, sha: mainHead } });
           tests = { ...ran.run, notReusedWhy: found ? found.miss : 'a árvore testada ou o ambiente não puderam ser conferidos (worktree com mudança sem commit, sem git ou dependências ilegíveis)' };
           retried ||= ran.retried;
           mainRed = ran.mainRed;
@@ -929,7 +930,7 @@ export const testExec =
 export async function runMergeTests(
   dir: string,
   command: string,
-  o: { timeoutMs?: number; exec?: TestExec; retry?: boolean; graceMs?: number; base?: { projectDir: string; sha: string } } = {},
+  o: { timeoutMs?: number; exec?: TestExec; retry?: boolean; graceMs?: number; base?: { projectDir: string; sha: string }; info?: HolderInfo } = {},
 ): Promise<{ run: TestRun; flaky: string[]; retried: boolean; files?: number; mainRed?: string[] }> {
   const timeoutMs = o.timeoutMs ?? TEST_TIMEOUT_MS;
   const exec = o.exec ?? testExec(o.graceMs);
@@ -962,7 +963,7 @@ export async function runMergeTests(
       }
       return { run: first, flaky: [], retried, files: first.files, ...(mainRed && { mainRed }) };
     },
-    { label: `testes de ${path.basename(dir)}`, leaseMs: timeoutMs + 2 * ISOLATED_TIMEOUT_MS + ADD_TIMEOUT_MS + LEASE_MARGIN_MS, ...MERGE_RUN },
+    { label: `testes de ${path.basename(dir)}`, leaseMs: timeoutMs + 2 * ISOLATED_TIMEOUT_MS + ADD_TIMEOUT_MS + LEASE_MARGIN_MS, ...MERGE_RUN, info: o.info },
   );
   // A espera da vez (a fila de validação pesada) vai na rodada: é a medida da mescla (`TestRun.waitMs`).
   return { ...res, run: { ...res.run, waitMs } };
