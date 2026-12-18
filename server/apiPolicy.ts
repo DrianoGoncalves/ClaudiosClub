@@ -74,6 +74,8 @@ const SANDBOX_GETS: RegExp[] = [
   new RegExp(`^/api/projects/${ID}/consult/directory$`),
   new RegExp(`^/api/projects/${ID}/release$`),
   new RegExp(`^/api/projects/${ID}/personal-memory$`),
+  // Sugestões de limpeza da memória: a ficha só lê as dela (a rota confere o token; só ids e avisos, sem o texto da memória).
+  new RegExp(`^/api/projects/${ID}/staff/${ID}/memory-review$`),
 ];
 
 const PROJECT_OF = new RegExp(`^/api/projects/(${ID})(?:/|$)`);

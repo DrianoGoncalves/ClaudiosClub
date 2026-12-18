@@ -35,6 +35,15 @@ export const INBOX_TONE: Record<InboxKind, AlertTone> = {
  */
 export const inboxTone = (item: Pick<InboxItem, 'kind' | 'autoCommit'>): AlertTone => (item.kind === 'error' && item.autoCommit?.state === 'ready' ? 'action' : INBOX_TONE[item.kind]);
 
+/** Os tons que pedem atenção, do mais grave ao menos grave. Verde (resolvido) e azul (informativo) não marcam nada. */
+const ATTENTION: ReadonlyArray<AlertTone> = ['error', 'action', 'wait'];
+
+/** O tom mais grave da lista (vermelho > amarelo > laranja); null quando nenhum pede atenção. */
+export const worstTone = (tones: Iterable<AlertTone>): AlertTone | null => {
+  const seen = new Set(tones);
+  return ATTENTION.find((tone) => seen.has(tone)) ?? null;
+};
+
 /** Selos do cartão do quadro que não são um aviso da caixa. */
 export const CARD_TONE = {
   /** Espera você: plano, dúvida do gestor, follow-up, revisão do dono, commit sem ack (`.is-waiting`). */

@@ -3,10 +3,37 @@ import type { StaffProfile } from '../../../shared/model';
 import { api, isPairingError, type ProjectGuide as Guide } from '../api';
 import { t, locale } from '../i18n';
 import { FileIcon } from '../icons';
+import { DocGuides, GuideHead } from './DocGuides';
 import { defaultGuideStaff, type GuideAction } from './guideActions';
 import { ShowcaseBlock } from './ShowcaseBlock';
 
 type Busy = GuideAction | 'create' | null;
+
+const GITIGNORE = '.gitignore';
+
+/**
+ * Aviso "o SPEC.md vai para o git": a palavra `.gitignore` vira botão que abre o do projeto no editor de Arquivos.
+ * Sem `onOpenGitignore` (não há .gitignore, ou nada para abrir arquivo) o texto fica puro. O caminho vem do servidor.
+ */
+export function GuideGitAlert({ path, onOpenGitignore }: { path: string; onOpenGitignore?: () => void }) {
+  const text = t('detail.guideGitAlert', { path });
+  const at = text.lastIndexOf(GITIGNORE);
+  return (
+    <p className="guide-alert small" role="note">
+      {onOpenGitignore && at >= 0 ? (
+        <>
+          {text.slice(0, at)}
+          <button type="button" className="link" title={t('detail.guideGitignoreOpen')} onClick={onOpenGitignore}>
+            {GITIGNORE}
+          </button>
+          {text.slice(at + GITIGNORE.length)}
+        </>
+      ) : (
+        text
+      )}
+    </p>
+  );
+}
 
 /**
  * Guia do projeto (SPEC.md): a equipe lê em caso de dúvida. Cria a partir do modelo ou abre no editor de Arquivos.
@@ -134,15 +161,17 @@ export function ProjectGuide({
     <>
       <section className="section">
         <h3>{t('detail.guideHeading')}</h3>
+        {guide && <GuideHead label={t('detail.guideSpec')} path={guide.path} exists={guide.exists} />}
         {!guide ? (
           !error && <p className="muted small">{t('detail.loading')}</p>
         ) : guide.exists ? (
           <>
             <p className="muted small">{t('detail.guideExists', { path: guide.path })}</p>
             {guide.isGit && !guide.ignored && (
-              <p className="guide-alert small" role="note">
-                {t('detail.guideGitAlert', { path: guide.path })}
-              </p>
+              <GuideGitAlert
+                path={guide.path}
+                onOpenGitignore={onOpen && guide.gitignore?.exists ? () => onOpen(guide.gitignore!.path) : undefined}
+              />
             )}
             {whoPicker()}
             <p className="actions guide-actions">
@@ -183,6 +212,7 @@ export function ProjectGuide({
           </>
         )}
         {error && <p className="error small">{error}</p>}
+        <DocGuides projectId={projectId} />
       </section>
       {guide?.showcase && <ShowcaseBlock key={projectId} projectId={projectId} exists={guide.showcase.exists} onDone={() => void reread()} />}
     </>

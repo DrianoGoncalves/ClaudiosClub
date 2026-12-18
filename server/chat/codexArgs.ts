@@ -28,9 +28,14 @@ export function sandboxOfAutonomy(autonomy: Autonomy): CodexSandbox {
 /** Nomes de modelo do Claude (alias ou id): numa ficha que trocou de motor, não valem para o Codex. */
 const CLAUDE_MODEL = /^(claude-|opus|sonnet|haiku|fable|mythos|inherit|default)/i;
 
+/** É alias ou id do Claude (`opus`, `claude-…`)? Vazio, não. Numa ficha que trocou de motor, o modelo de um motor não vale no outro. */
+export function isClaudeModel(model: string | null | undefined): boolean {
+  return !!model && CLAUDE_MODEL.test(model);
+}
+
 /** O modelo vale para o Codex? Alias/id do Claude não vale; o resto (slug `gpt-…` e os que vierem) segue. */
 export function codexModelOrNull(model: string | null | undefined): string | null {
-  return model && !CLAUDE_MODEL.test(model) ? model : null;
+  return model && !isClaudeModel(model) ? model : null;
 }
 
 /** Texto como string básica do TOML (o valor de `-c chave=valor` é lido como TOML): aspas, barras e controles escapados. */
@@ -681,6 +686,8 @@ export interface CodexRunOptions {
   env?: NodeJS.ProcessEnv;
   /** A conta tem `hooks.json` e a fila ficou de fora desta execução (sem a flag de confiança e sem o hook): quem chama avisa. Ver `accountHooksFile`. */
   onHeavyGuardOff?: (hooksFile: string) => void;
+  /** Imagens anexadas à mensagem (arquivos já gravados): cada uma em `--image=`. Caminho com vírgula não vai (o Codex parte o valor na vírgula). */
+  images?: string[];
 }
 
 /**
@@ -758,6 +765,8 @@ export function buildCodexArgs(o: CodexRunOptions): string[] {
     args.push(...codexHeavyArgs(o.heavyGuard, { accountHooks, platform: o.platform }));
   }
   if (o.instructions && instructionsInArgv(o.instructions, o.platform)) args.push('-c', `developer_instructions=${tomlString(o.instructions)}`);
+  // Com `=`, o valor acaba ali: o `-` (e o thread_id) não viram imagem.
+  for (const img of o.images ?? []) if (!img.includes(',')) args.push(`--image=${img}`);
   if (resume) args.push(o.threadId!);
   args.push('-');
   return args;

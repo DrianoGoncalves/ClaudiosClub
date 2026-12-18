@@ -451,7 +451,7 @@ export interface UsageStopHit {
   projectName?: string;
 }
 
-export type Playbook = 'plan-big-execute-small' | 'scout-then-build' | 'review-gate' | 'ponytail';
+export type Playbook = 'plan-big-execute-small' | 'scout-then-build' | 'review-gate' | 'ponytail' | 'shift-left-testing';
 
 /** Como o usuário avaliou a entrega de um subagent. */
 export type RunMark = 'used' | 'partial' | 'discarded';
@@ -531,6 +531,8 @@ export interface AuthStatus {
   subscription: boolean;
   error: string | null;
   checkedAt: string;
+  /** A consulta falhou e não há estado bom anterior: não é deslogado, o selo fica neutro (sem "Entrar"). */
+  unknown?: boolean;
 }
 
 /** Anexo do projeto: arquivo guardado em `<projeto>/.myco/attachments/` (sem subpastas). */
@@ -651,6 +653,12 @@ export interface Routine {
  * fechada sem entrega (ver `isClosed` e `satisfiesDependency`).
  */
 export const TASK_STATUSES = ['waiting', 'todo', 'planning', 'doing', 'review', 'done', 'cancelled'] as const;
+
+/**
+ * Quantas vezes o dono pode continuar, pelo botão "Continuar" do aviso do teto de minutos do turno, o mesmo card (`Task.capContinues`; ver `TaskService.continueCapped`).
+ * Passou disso, a rota recusa (409) e só sobra "Ignorar" ou escrever na conversa.
+ */
+export const TURN_CONTINUE_MAX = 2;
 
 /** Temporário (contratado por outro funcionário) parado há mais que isso sai do quadro. */
 export const TEMP_IDLE_DAYS = 3;
@@ -780,9 +788,24 @@ export interface FlowPolicy extends FlowGates {
   source: 'default' | 'stored';
   /** Tetos acumulados por tarefa. Campo ausente usa o padrão global, 0 desliga o teto. */
   taskLimits?: Partial<TaskLimits>;
+  /** Os testes da entrega e da mescla em projeto que roda a suíte inteira no CI (ver `TestScopeConfig`). Ausente = desligado: o `related` de sempre. */
+  testScope?: TestScopeConfig;
   /** O dono escolheu a conclusão (um preset, ou `completion` no corpo): só então 'ai' sem revisor vira aviso na caixa. Sempre false na política virtual. */
   completionChosen: boolean;
 }
+
+/**
+ * Declaração do dono (só pela tela/API dele, em `~/.myco/flow-policies.json`, onde o agente não grava): `suiteInCi` = a suíte inteira é obrigatória em outro lugar (o CI do PR antes da `main`). Só com
+ * ela a entrega e a mescla reduzem os testes ao tema do card quando o `related` passa de `cap` arquivos de teste (padrão `TEST_SCOPE_DEFAULTS.cap`); `hubFanout` (padrão `TEST_SCOPE_DEFAULTS.hubFanout`) é
+ * quantos testes importando direto um arquivo o tornam "central" (ele não puxa importadores para o tema). Sem `suiteInCi`, nada muda.
+ */
+export interface TestScopeConfig {
+  suiteInCi: boolean;
+  cap?: number;
+  hubFanout?: number;
+}
+
+export const TEST_SCOPE_DEFAULTS = { cap: 100, hubFanout: 40 } as const;
 
 export interface TaskLimits {
   conversations: number;
@@ -844,6 +867,11 @@ export interface TaskCommit {
    * Sai quando o `left` muda (outro commit, o botão). Só o servidor grava.
    */
   auto?: { key: string; at: string; note?: string };
+  /**
+   * O commit foi ADIADO (`status: 'none'`, `sha: null`): algum arquivo da tarefa ficaria de fora (`left` diz qual e por quê), e um commit sem eles levaria teste sem o código de que depende. O Club
+   * tenta a tarefa inteira de novo quando o motivo some (o card que segurava o arquivo termina) e, nos motivos que dependem de você, de tempos em tempos; sem commit parcial. Some quando o commit sai.
+   */
+  deferred?: true;
 }
 
 /** Quantos commits complementares uma tarefa guarda em `TaskCommit.redos`. */
@@ -960,16 +988,19 @@ export const isClosed = (t: { status: TaskStatus }): boolean => t.status === 'do
 /**
  * A tarefa está pronta, mas o código dela ainda não foi juntado ao projeto principal? Ela escreveu numa worktree (`codeAt.where === 'worktree'`, a do funcionário ou a do card) e a junção
  * não foi gravada (`merged`): o trabalho está só no branch dela. Chegar a 'done' assim é possível (o dono leva o card a "Pronto" à mão, ou a aprovação não achou a worktree). Tarefa feita no
- * projeto principal, ou anterior a `codeAt`, não entra aqui: não há o que juntar.
+ * projeto principal, ou anterior a `codeAt`, não entra aqui: não há o que juntar. Também não entra a que fechou sem nada a juntar: sem commit da entrega (`checkpoint.sha`) e sem arquivo
+ * editado (`changedFiles`, gravado a cada edição), como o card que terminou o turno sem código e o dono levou a "Pronto" (a marca `noCode` sai ao sair de "fazendo"). Com `changedFiles` e sem
+ * checkpoint (o commit da entrega falhou) há código por juntar: continua aguardando.
  */
-export const awaitsMerge = (t: { status: TaskStatus } & Pick<Task, 'codeAt' | 'merged'>): boolean => t.status === 'done' && t.codeAt?.where === 'worktree' && !t.merged;
+export const awaitsMerge = (t: { status: TaskStatus } & Pick<Task, 'codeAt' | 'merged' | 'checkpoint' | 'changedFiles'>): boolean =>
+  t.status === 'done' && t.codeAt?.where === 'worktree' && !t.merged && (!!t.checkpoint?.sha || !!t.changedFiles?.length);
 
 /**
  * A tarefa cumpre a dependência de quem espera por ela? Só a pronta ('done') E, se o código dela vive numa worktree, já juntada ao projeto (`awaitsMerge`): quem começa antes disso
  * parte de uma base sem o trabalho de que depende. A cancelada fecha sem entrega e CONTINUA bloqueando (o dono decide: liberar, cancelar junto ou seguir esperando; ver
  * `TaskService.resolveCancelledBlocker`).
  */
-export const satisfiesDependency = (t: { status: TaskStatus } & Pick<Task, 'codeAt' | 'merged'>): boolean => t.status === 'done' && !awaitsMerge(t);
+export const satisfiesDependency = (t: { status: TaskStatus } & Pick<Task, 'codeAt' | 'merged' | 'checkpoint' | 'changedFiles'>): boolean => t.status === 'done' && !awaitsMerge(t);
 
 /**
  * Tarefa de um projeto (`<projeto>/.myco/tasks.json`), entregue a um funcionário. Guarda o que se
@@ -1080,6 +1111,8 @@ export interface Task {
   codeAt?: { where: 'worktree' | 'project'; branch: string | null; path?: string; card?: true; port?: number; base?: string | null; why?: string; cleanup?: { reason: string; since: string } };
   /** Último teste rodado pelo Claudio’s Club para esta tarefa. */
   tests?: TestRun | null;
+  /** O custo dos testes deste card, da entrega e da mescla (espera na fila, duração, arquivos selecionados, se reaproveitou a execução); só o servidor grava. Ver `TestMetric`. */
+  testMetrics?: { delivery?: TestMetric; merge?: TestMetric };
   /** As provas que o Claudio’s Club gerou na última entrega (tsc e testes relacionados, com baseline); só o servidor grava. Ver `DeliveryProofs`. */
   proofs?: DeliveryProofs;
   /**
@@ -1149,9 +1182,9 @@ export interface Task {
   /**
    * O card voltou de "revisão" para "fazendo" por mensagem na conversa de trabalho (nota "você respondeu"): o turno que vem responde a ela, e resposta não é entrega. Se esse turno não
    * editou arquivo (`edited` marca a edição que o Club viu) nem trouxe a entrega no formato, o card volta para "revisão" com a entrega ANTERIOR (sem resumo novo, sem rodada de revisão nova,
-   * sem aviso a quem pediu). `kept`: o que a revisão tinha antes de sair (a espera pelo dono, a mescla automática, o retry), devolvido junto. Some quando o card sai de "fazendo". Só o servidor grava.
+   * sem aviso a quem pediu) SE a revisão guardada vale para a entrega (aprovada, ou com decisão esperando); senão a revisão é pedida de novo, como numa entrega. `kept`: o que a revisão tinha antes de sair (a espera pelo dono, a mescla automática, o retry, o limite de revisões esperando decisão), devolvido junto. Some quando o card sai de "fazendo". Só o servidor grava.
    */
-  reopened?: { at: string; edited?: true; kept?: Pick<Task, 'ownerGate' | 'autoMerge' | 'reviewRetry'> };
+  reopened?: { at: string; edited?: true; kept?: Pick<Task, 'ownerGate' | 'autoMerge' | 'reviewRetry' | 'capWait'> };
   /**
    * Contestação da reprovação (impasse de revisão): o card foi reprovado e o responsável respondeu SEM editar nenhum arquivo nessa rodada (a prova já existia, ou ele discorda do 🔴). Isso não é
    * rodada nova de revisão: o card fica em "fazendo" (a tela mostra o ícone de espera) enquanto o revisor que reprovou recebe só a resposta, item a item, e mantém ou retira cada 🔴. Retirou todos:
@@ -1178,6 +1211,8 @@ export interface Task {
   engineStop?: TaskEngineStop;
   /** Só na listagem (derivado, não gravado): as subtarefas do card (as de `parentTaskId` igual a este id), na ordem do quadro, as encerradas também. Ausente = sem subtarefa. */
   subtasks?: TaskSubtaskRef[];
+  /** Só na listagem (derivado, não gravado): o estado de cada dependência de `blockedBy` que ainda segura este card (a que já satisfaz não entra). Ausente = nada segurando, ou card encerrado. */
+  dependencies?: TaskDependencyRef[];
   /** Aprovada, mas o aviso ao gestor (`requestedBy`) ficou retido: sai junto com o da última tarefa aberta dele (ver TaskService.settleRequester). */
   outcomeHeld?: boolean;
   /** Quando o aviso passou a ficar retido: depois de 2 h o tick o solta, mesmo com tarefa dele ainda aberta. */
@@ -1222,6 +1257,18 @@ export interface Task {
    * (`queuedForce`). Sai ao usar ou quando o card muda de coluna.
    */
   cutAck?: boolean;
+  /**
+   * Quantas vezes o dono continuou este card pelo botão "Continuar" do aviso do teto de minutos do turno (no máximo `TURN_CONTINUE_MAX`, ver `TaskService.continueCapped`). Nunca zera:
+   * é por card, não por parada. Só o servidor grava; nenhuma edição (tela ou API) aceita este campo.
+   */
+  capContinues?: number;
+  /** A continuação pelo botão está na fila de "a fazer": a vez do card manda a mensagem guiada (`CAP_CONTINUE_TEXT`) junto da retomada. Sai ao usar ou quando o card muda de coluna. Só o servidor grava. */
+  capGuide?: boolean;
+  /**
+   * Você levou o card de "Revisão" para "A fazer" pela tela, com ou sem motivo: o que a retomada leva ao responsável (ver `TaskReturned`). Só o servidor grava, e só a partir da tela;
+   * sai quando o card deixa "a fazer".
+   */
+  returned?: TaskReturned;
   /** Motivo de estar em Aguardar (opcional, texto puro, até 200 caracteres). Limpo ao sair da coluna. */
   waitReason?: string | null;
   /** Mensagens suas nesta conversa esperando o funcionário terminar outra tarefa. */
@@ -1256,6 +1303,16 @@ export interface Task {
    */
   changedFiles?: string[];
   /**
+   * Os arquivos de `changedFiles` que são de OUTRO repositório: dentro de um repo git aninhado na pasta do card, ou num caminho que o `.gitignore` do projeto ignora. Continuam em `changedFiles` (os
+   * guardas de "sem edição" dependem dele), mas nunca entram em commit nem em mescla do branch do card. Só o servidor grava (`classifyExternal`, no registro da edição).
+   */
+  externalFiles?: string[];
+  /**
+   * A entrega é externa: o código do card está em outro repositório e a entrega real é a PR de lá (o link em `pr`). Gravado a cada entrega. `only`: não há código do próprio repo (nenhum commit de
+   * checkpoint, nenhuma mescla, o card vai direto a pronto); falso: card misto, a parte do próprio repo segue o fluxo normal e a parte externa só é avisada.
+   */
+  external?: { only: boolean; at: string };
+  /**
    * Os arquivos de `changedFiles` que outra tarefa aberta, de OUTRA pessoa, também alterou (no mesmo momento ou depois): o diff deles pode trazer mudança da outra tarefa, e as duas
    * conversas são avisadas ("releia antes de editar e não desfaça mudança alheia"), uma vez por par de tarefas e arquivo. Mesma pessoa não conta (a fila dela já serializa), nem tarefa
    * fechada, nem quem trabalha numa worktree (a cópia dela é outra). No máximo `FILE_OVERLAPS_MAX`. Só o servidor grava.
@@ -1278,6 +1335,16 @@ export interface Task {
    * dono) ou `failed` (erro). Existe só com `commit.alert` ainda não ignorado (`commit.ack`: nada na tela lê o estado do aviso ignorado, e calculá-lo custa git) e enquanto alguma sobra ainda tem mudança no git.
    */
   commitLeft?: CommitLeft;
+  /**
+   * Só na listagem (derivado, não gravado): a etapa da Revisão em que o card está e o resultado de cada uma (provas, revisor, mescla), e se ele está aprovado de verdade (ver `ReviewStages`).
+   * Presente em card que tem ou teve revisão; ausente nos demais.
+   */
+  reviewStage?: ReviewStages;
+  /**
+   * Só na listagem (derivado, não gravado): o que acontece com o card AGORA, desde quando, o que vem a seguir e quem age (ver `TaskNow`). Presente em toda tarefa aberta e na pronta;
+   * ausente na cancelada. É a fonte única do "agora": a tela só mostra, nunca deduz de campos soltos.
+   */
+  now?: TaskNow;
   /**
    * Só na listagem (derivado, não gravado): a dúvida da tarefa está escalada a você (`question.status === 'escalated'`) e isso decide se
    * ela prende o funcionário. Ausente = dúvida com o gestor, respondida ou sem dúvida (a fila não muda).
@@ -1371,6 +1438,23 @@ export interface TaskNoCode {
   escalatedAt?: string;
 }
 
+/** Como uma etapa da Revisão está: `pass` verde; `fail` falhou (a entrega volta ou vai voltar ao responsável); `waiting` espera algo que se resolve sozinho; `pending` ainda não chegou ou está rodando; `overruled` o revisor aprovou e uma etapa seguinte falhou; `na` não se aplica. */
+export type ReviewStageResult = 'pass' | 'fail' | 'waiting' | 'pending' | 'overruled' | 'na';
+
+/**
+ * A Revisão tem três etapas, nesta ordem: as provas do Club (tsc e testes relacionados), o revisor e a mescla automática (testes sobre o principal). O card só está APROVADO (`approved`) com todas
+ * verdes; antes disso está em revisão, na etapa `stage`. Projeto sem mescla automática: `merge` é `na` e aprovado = provas + revisor. `mergeWait`: com `merge: 'waiting'`, o motivo da espera
+ * (`main-red`: o principal já está vermelho nesses testes e o card não tem culpa).
+ */
+export interface ReviewStages {
+  stage: 'proofs' | 'reviewer' | 'merge' | 'done';
+  proofs: ReviewStageResult;
+  reviewer: ReviewStageResult;
+  merge: ReviewStageResult;
+  approved: boolean;
+  mergeWait?: 'open-card' | 'main-dirty' | 'retry' | 'main-red' | 'stopped';
+}
+
 /** A mescla automática de uma entrega aprovada (`Task.autoMerge`). */
 export interface TaskAutoMerge {
   /** A revisão (conversa) e a entrega (`delivery.at`) que o revisor aprovou. */
@@ -1383,10 +1467,21 @@ export interface TaskAutoMerge {
   /** Desde quando a mescla toca o checkout principal (gravado ANTES de mexer): se o processo cair no meio, o reinício vê o marcador sem execução viva e desfaz o que ficou pela metade. */
   merging?: string;
   /** Esperando para tentar de novo: o motivo, e quando; `retry` só conta as falhas que se repetem (testes cortados no tempo, falha de git), com teto. Principal sujo num arquivo da mescla e card aberto no caminho esperam sem `retry` e sem teto. */
-  wait?: { why: 'open-card' | 'main-dirty' | 'retry'; detail: string; since: string };
+  wait?: { why: 'open-card' | 'main-dirty' | 'retry' | 'main-red'; detail: string; since: string };
   retry?: RetryState;
-  /** A mescla automática parou e só o dono segue (mescla pelo card): o motivo e quando. */
-  stopped?: { detail: string; at: string };
+  /**
+   * Com `wait.why === 'main-red'`: os testes que falharam com a mescla também falham no principal sem o card (a falha não é dele, e ele não volta ao responsável nem gasta rodada). `sha`: o commit do principal
+   * conferido; `files`: os arquivos de teste e o último commit que tocou cada um; `key`: o conjunto (muda se o principal ou os testes mudam); `notified`: a chave do último aviso (quem pediu e o dono).
+   */
+  red?: { sha: string; key: string; files: Array<{ file: string; commit: string | null }>; notified?: string };
+  /**
+   * A mescla automática parou e só o dono segue (mescla pelo card): o motivo e quando. `code`: o motivo que o Club reavalia no tick e retoma sozinho quando a causa some (`policy`: a política deixou de mandar
+   * a IA concluir; `worktree`: a worktree do card só recebeu merge da base depois da entrega; `no-tests`: o projeto não tinha comando de teste e passou a ter, ou a deixar os testes para o CI do GitHub).
+   * Sem `code` (parada antiga, ou motivo que não se retoma) é terminal; as antigas dos três motivos são reconhecidas pelo texto de `detail`.
+   */
+  stopped?: { detail: string; at: string; code?: 'policy' | 'worktree' | 'no-tests' };
+  /** A última retomada de uma parada com `code` (`code`, e `sig`: o que a causa era na hora, a parada retomada para `policy` e `no-tests`, a ponta da worktree para `worktree`): a mesma causa não retoma outra vez (sem laço). */
+  resumed?: { code: 'policy' | 'worktree' | 'no-tests'; sig: string; at: string };
   /**
    * O pedido é do DONO ("Aprovar entrega" num card de worktree por card): vale sem veredito de revisão nem a política de conclusão por IA, e a junção que não pôde rodar (principal sujo nos arquivos
    * do card, testes cortados) espera aqui, com o motivo em `wait`, e roda sozinha depois; `verdict` é só o da revisão que havia (pode não existir).
@@ -1412,6 +1507,19 @@ export interface TaskCapItem {
   /** arquivo:linha */
   where: string;
   problem: string;
+}
+
+/** A volta de "Revisão" para "A fazer" pelo dono (`Task.returned`): o que `moved()` apagaria ao sair de Revisão e a retomada precisa dizer. */
+export interface TaskReturned {
+  at: string;
+  /** O motivo do dono (texto livre, até 1000 caracteres). Ausente = voltou sem motivo. */
+  reason?: string;
+  /** O estado que segurava o card em Revisão (limite de revisões, provas, mescla parada, sem veredito…), como `stuckState` o diz. Ausente = não estava parado. */
+  blocked?: string;
+  /** Os 🔴 da última reprovação ainda em aberto (vazio sem reprovação, com a entrega vigente aprovada ou com o item retirado na contestação). */
+  items: TaskCapItem[];
+  /** As rodadas de revisão estavam no limite e voltaram a `AUTO_REVIEW_ROUNDS - 1` (a próxima entrega tem UMA revisão automática); `Task.capReopens` contou a volta. */
+  roundsReset?: true;
 }
 
 /** O limite de revisões automáticas esperando a decisão de quem pediu (`Task.capWait`). */
@@ -1515,6 +1623,18 @@ export interface TaskEngineStop {
   deliveredAt?: string;
   /** O aviso a quem pediu ainda não chegou: tentativas e a próxima (backoff); o tick refaz até chegar ou passar 30 min. Some ao entregar ou ao desistir. */
   notifyRetry?: RetryState;
+}
+
+/**
+ * Uma dependência que ainda segura um card (`Task.dependencies`). `merge` só existe quando ela foi aprovada e a mescla ao projeto não aconteceu: 'waiting' é a espera da mescla automática
+ * (`TaskAutoMerge.wait`: o Club tenta de novo sozinho) e 'stopped' é a mescla parada (`TaskAutoMerge.stopped`: só o dono mescla pelo card). Dependência em andamento vem só com id, título e coluna.
+ */
+export interface TaskDependencyRef {
+  id: string;
+  title: string;
+  /** A coluna dela. */
+  status: TaskStatus;
+  merge?: ({ state: 'waiting' } & NonNullable<TaskAutoMerge['wait']>) | { state: 'stopped'; detail: string; since: string };
 }
 
 /** Uma subtarefa de um card (`Task.subtasks`): o que a tela precisa para mostrar "aguardando subtarefas" (aberta = `status` fora de 'done' e 'cancelled', ver `isClosed`). */
@@ -1762,6 +1882,15 @@ export interface Rejection {
   editedAt?: string;
   /** A contestação desta reprovação que o revisor já respondeu (os itens com a decisão dele): o que fecha o laço, porque o item mantido que o executor contesta de novo sem editar vai a Aguardar. */
   contested?: { at: string; items: TaskContestItem[] };
+  /**
+   * `owner`: a reprovação é do dono, pela tela (`TaskService.rejectByOwner`), não de um revisor: `reviewer.staffId` e `reviewer.sessionId` vêm vazios, não há contestação nem dúvida ao revisor, e
+   * os `blockers` (se houver) são os itens que ele escreveu (`proof` vazio). Ausente = reprovação de revisor.
+   */
+  by?: 'owner';
+  /** Só `by: 'owner'`: o motivo que o dono escreveu (o texto geral da reprovação). */
+  reason?: string;
+  /** Só `by: 'owner'`: a chave de idempotência do pedido; o mesmo pedido repetido não grava outra reprovação. */
+  ownerKey?: string;
 }
 
 /** Um 🔴 da reprovação que o executor contesta, com o que ele respondeu sobre ele e, depois, a decisão do revisor. */
@@ -1810,12 +1939,76 @@ export interface TaskImpasse {
   items: TaskContestItem[];
 }
 
+/**
+ * Os códigos do estado "agora" de um card (`TaskNow.code`), um por espera ou fase. A ordem de prioridade quando há vários está em `NOW_PRIORITY` (server/taskNow.ts). A tela escolhe o texto de cada um;
+ * o servidor só diz o código e as referências (tarefa, hora, posição). `cap-accepted` e `cancel-pending` são marcas: nunca são o código principal, só entram em `TaskNow.also`.
+ */
+export const TASK_NOW_CODES = [
+  // Aguardar e gerais
+  'waiting', 'impasse', 'engine-stop', 'wait-cut', 'blocked', 'blocked-cancelled', 'blocked-merge', 'paused', 'usage-limit', 'fallback-blocked',
+  // A fazer
+  'queued', 'resource-wait', 'start-retry', 'held', 'merge-bounced', 'idle',
+  // Fazendo e planejando
+  'planning', 'plan-wait', 'working', 'adjusting', 'question-pending', 'question-open', 'question-escalated', 'contest', 'permission-wait', 'retry', 'background-wait', 'awaiting-subtasks', 'no-code',
+  // Revisão
+  'delivering', 'heavy-wait', 'proof-wait', 'reviewing', 'review-retry', 'review-lost', 'cap-wait', 'owner-gate', 'merge-queued', 'merge-wait-card', 'merge-wait-dirty', 'merge-wait-red', 'merge-retry', 'merging', 'merge-stopped',
+  // Finalizado
+  'done-unmerged', 'merged-restart', 'live', 'done',
+  // Marcas (só em `also`)
+  'cancel-pending', 'cap-accepted',
+] as const;
+export type TaskNowCode = (typeof TASK_NOW_CODES)[number];
+
+/** Quem age agora: `system` o Club (nada a fazer por você), `staff` o responsável, `reviewer` quem revisa, `manager` quem pediu o card, `owner` o dono. `TaskNow.actorId` é o staffId, quando há. */
+export type NowActor = 'system' | 'staff' | 'reviewer' | 'manager' | 'owner';
+
+/** O que destrava um card quando não há hora nem tarefa a apontar. */
+export type NowEvent =
+  | 'owner-decision' | 'owner-resume' | 'owner-restart'
+  | 'manager-answer' | 'review-verdict'
+  | 'staff-free' | 'next-tick' | 'resources'
+  | 'merge-turn' | 'main-clean' | 'main-green' | 'card-approved' | 'heavy-queue';
+
+/** O próximo passo: uma hora conhecida, a tarefa que segura o card, ou o evento esperado. Null: nada a esperar (o card anda) ou o estado final. */
+export type NowNext = { at: string } | { task: string } | { event: NowEvent } | null;
+
+/**
+ * O estado "agora" de um card (`Task.now`): derivado do que o quadro já guarda, nada novo é gravado. Só códigos e referências: o texto é da tela. Sinais de vida (atividade da IA, testes N/M) e a escalada de espera
+ * sem teto NÃO fazem parte deste contrato ainda.
+ */
+export interface TaskNow {
+  code: TaskNowCode;
+  actor: NowActor;
+  actorId?: string;
+  /** Desde quando (ISO), de um campo cujo sentido é o começo desta espera. Null: não há hora confiável (nunca `updatedAt`, nem hora inventada). */
+  since: string | null;
+  next: NowNext;
+  /** Na fila do funcionário (`queued`) e na fila da mescla (`merge-queued`): a posição (1 = a próxima) e o tamanho da fila. A mescla em curso (`merging`) não conta nela. */
+  position?: number;
+  of?: number;
+  /** `adjusting`: a rodada de revisão; `retry`, `merge-retry`, `review-retry`: a tentativa e o teto. */
+  round?: { n: number; max: number };
+  /** `cap-wait` e `adjusting`: quantas vezes quem pediu reabriu no limite de revisões (`Task.capReopens`). */
+  reopens?: number;
+  /** `heavy-wait` e `proof-wait`: quem segura a vez da fila de validação pesada (rótulo da trava, texto da máquina). */
+  holder?: string;
+  /** `proof-wait`: quantos cards deste projeto esperam a vez da fila de validação (este incluso). A trava não é FIFO: não há posição. */
+  waiting?: number;
+  /** Outras esperas ao mesmo tempo (as de menor prioridade, no máximo 3) e as marcas `cancel-pending` e `cap-accepted`. */
+  also?: TaskNowCode[];
+}
+
 export interface TaskDelivery {
   at: string;
   /** Última mensagem do funcionário; passando de 2500 caracteres, cortada em fim de linha com uma marca de corte no fim. */
   summary: string;
   /** Caminho relativo do arquivo → por que mudou (texto puro, até 200 caracteres). Ausente sem lista. */
   notes?: Record<string, string>;
+  /**
+   * A última edição de arquivo de tela (fora teste e doc) que o Club viu nas conversas de trabalho DESTA tarefa até a entrega: a hora em que o print passa a ser velho (edição de outra tarefa
+   * não conta). Ausente: não se sabe (servidor reiniciado no meio do turno, ou edição só por shell). Só o servidor grava.
+   */
+  lastEdit?: { at: string; file: string };
 }
 
 export interface HeldMessage {
@@ -2010,6 +2203,11 @@ export interface TaskHandoff {
   /** A tarefa foi entregue de novo depois deste pedido: é de uma rodada anterior e não decide mais nada (fica só no histórico). */
   superseded?: boolean;
   /**
+   * O veredito `approved` foi SUPERADO por uma etapa seguinte da Revisão que falhou com esta entrega (a mescla automática com teste vermelho que é do card): o revisor aprovou (o veredito segue gravado,
+   * é dado da etapa do revisor), mas o card não está aprovado. Diferente de `superseded`: a revisão desta entrega continua sendo esta (não se pede outra), só deixa de valer como aprovação.
+   */
+  overruled?: { by: 'merge'; at: string; deliveryAt: string | null };
+  /**
    * O motor em que a conversa de revisão rodou, quando não foi o da ficha do revisor: o revisor do Codex com o Codex desligado nas configurações revisa no Claude (só leitura), no mesmo
    * commit da entrega (`sha`). Ausente = o motor da ficha.
    */
@@ -2046,6 +2244,11 @@ export interface TestRun {
   /** A nova rodada só dos arquivos que falharam (ver `isolateFailures`); só na validação da entrega. */
   isolated?: TestIsolation;
   /**
+   * Só na mescla (ver `runMergeTests`): esta rodada É a repetição, uma vez, só dos arquivos que falharam, e passou. Os ids (`arquivo > suíte > teste`) são as falhas da primeira rodada, que não
+   * se repetiram: testes instáveis, que não mudam o veredito.
+   */
+  flaky?: string[];
+  /**
    * A rodada foi cortada no tempo-limite (`limitMs`) sem terminar: `ok` é false, mas NÃO é falha de teste, e o resultado não diz nada sobre o código.
    * Ausente = a suíte terminou (passou ou falhou). Quem mostra o resultado separa "tempo esgotado" de "falhou".
    */
@@ -2070,6 +2273,59 @@ export interface TestRun {
   aborted?: boolean;
   /** O comando não abriu (erro do sistema): `output` é a mensagem do erro. */
   spawnFailed?: boolean;
+  /** A rodada foi reduzida aos testes do tema do card (ver `TestReduction`); ausente = o comando de sempre. Reduzida não é falha. */
+  reduced?: TestReduction;
+  /** Quanto esta rodada esperou a vez da fila de validação pesada, em ms (`ms` não conta a espera); ausente em rodada de antes deste campo. */
+  waitMs?: number;
+  /** Esta rodada NÃO rodou: a mescla reaproveitou uma execução verde que o Club registrou (ver server/testLedger.ts). `output`, `counts` e `files` são os dela. */
+  reused?: TestReuse;
+  /** Rodou de verdade e não pôde reaproveitar: o motivo (ex.: "árvore diferente"). Ausente quando reaproveitou ou quando o reaproveitamento nem se aplicava. */
+  notReusedWhy?: string;
+}
+
+/** De qual execução verde uma rodada reaproveitada veio: o id da execução, a hora, a árvore git testada (hash do tree), o comando, de onde veio e quanto ela levou. */
+export interface TestReuse {
+  runId: string;
+  at: string;
+  tree: string;
+  command: string;
+  from: 'delivery' | 'merge';
+  taskId?: string;
+  ms: number;
+}
+
+/** O custo de uma rodada de testes de um card (entrega ou mescla). `ran` false = a mescla reaproveitou (`reused`); true = rodou (`reusedWhy`: por que não reaproveitou, se a mescla tentou). */
+export interface TestMetric {
+  at: string;
+  /** Espera na fila de validação pesada, em ms. */
+  waitMs: number;
+  /** Duração da execução, em ms (a execução reaproveitada: a da que originou). */
+  ms: number;
+  /** Quantos arquivos de teste o `related` selecionou (a linha "Test Files" do vitest); ausente se a saída não é a do vitest. */
+  files?: number;
+  /** Quantos testes (o total da linha "Tests"). */
+  tests?: number;
+  command?: string;
+  ran: boolean;
+  /** Passou? Só quando rodou. */
+  ok?: boolean;
+  reused?: TestReuse;
+  reusedWhy?: string;
+}
+
+/**
+ * Teste reduzido ao tema do card (server/testScope.ts): o `vitest related` pedia mais arquivos de teste do que o teto e o projeto declara que a suíte inteira roda no CI do PR (`TestScopeConfig.suiteInCi`).
+ * Rodam só os testes que o card criou ou alterou e os que importam direto o código alterado, menos o dos arquivos "centrais".
+ */
+export interface TestReduction {
+  /** Quantos arquivos de teste o `related` pediria (estimado pelo grafo de imports do Club, não pelo vitest). */
+  related: number;
+  /** Quantos arquivos de teste do tema rodaram (0 = tema vazio: nada rodou). */
+  ran: number;
+  /** O teto que estava valendo. */
+  cap: number;
+  /** Os arquivos alterados tratados como centrais (importados direto por mais testes que o limite): não puxaram importadores. */
+  central: string[];
 }
 
 export interface TestCounts {
@@ -2119,6 +2375,8 @@ export interface DeliveryProof {
   baseSha?: string;
   /** De onde veio o baseline: `suite` = a última suíte completa no mesmo sha, `checkout` = rodada num checkout destacado, `cache` = rodada anterior de só estes arquivos. */
   baseFrom?: 'suite' | 'checkout' | 'cache';
+  /** Só nos testes: a prova foi reduzida ao tema do card (rodou, ou ficou `unavailable` por tema vazio). Reduzida não é falha. */
+  reduced?: TestReduction;
 }
 
 /** As provas da entrega: a hora em que foram geradas (comparada com `delivery.at` para saber se são desta entrega). */
@@ -2308,6 +2566,8 @@ export interface StaffProfile {
   personId?: string;
   name: string;
   role: string;
+  /** Cargo pronto de que a ficha veio (id de shared/roles.ts). Ausente = ficha antiga ou sem cargo pronto; ver `knownRoleId` em server/staff/store.ts. */
+  roleId?: string;
   /** Nome do arquivo do retrato ao lado da ficha, se houver. */
   portrait: string | null;
   /**
@@ -2731,6 +2991,8 @@ export type ChatItem =
       heldDiscardable?: boolean;
       /** Quem mandou foi outro funcionário (pela API), não você. */
       fromStaff?: boolean;
+      /** Nome de quem mandou (só em `fromStaff`, lido do carimbo do servidor); ausente quando a origem não foi verificada. */
+      fromStaffName?: string;
     }
   | { kind: 'assistant'; id: string; text: string; at: string | null }
   | {
@@ -2813,7 +3075,8 @@ export interface TurnRetryNotice {
  * Fica na caixa (e põe a tarefa em Aguardar) até você mandar mensagem nova.
  */
 export type TurnCapHit =
-  | { kind: 'tools' | 'minutes'; limit: number }
+  | { kind: 'tools'; limit: number }
+  | { kind: 'minutes'; limit: number; queueMin?: number }
   | { kind: 'permissionTimeouts'; limit: number }
   | { kind: 'restart'; action: string }
   | { kind: 'retry'; why: 'exhausted'; attempts: number; error: string }
@@ -2825,8 +3088,8 @@ export type TurnCapHit =
 export interface DenialInfo {
   layer: 'classifier' | 'classifierError' | 'club' | 'safety' | 'settings' | 'other';
   reason?: string;
-  /** `servers`: dar acesso a servidores; `autonomy`: o classificador do Autônomo barrou; `retry`: tentar de novo. */
-  hint: 'servers' | 'autonomy' | 'retry' | null;
+  /** `servers`: dar acesso a servidores; `autonomy`: o classificador do Autônomo barrou; `retry`: tentar de novo; `local`: a execução local do projeto (staging) barrou. */
+  hint: 'servers' | 'autonomy' | 'retry' | 'local' | null;
 }
 
 /** Quem barrou, no alerta "ação barrada" da caixa: as camadas do Claude (`DenialInfo.layer`) mais a sandbox do Codex (`sandbox`, ver server/chat/denied.ts). */
