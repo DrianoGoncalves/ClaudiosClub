@@ -264,7 +264,8 @@ describe('revisão automática perdida em reinício', () => {
     expect((await b.get(t.id)).review).toBeUndefined();
 
     await b.svc.tick(new Date());
-    expect(b.h.sent.filter((s) => s.staffId === 'gio-1')).toHaveLength(0);
+    // O texto no erro: se alguém for avisado com os testes rodando, a falha diz o que saiu e por onde.
+    expect(b.h.sent.filter((s) => s.staffId === 'gio-1').map((s) => s.text.slice(0, 200))).toEqual([]);
 
     release({ command: 'npm test', ok: true, output: '', ms: 1, at: new Date().toISOString() });
     await delivered;
