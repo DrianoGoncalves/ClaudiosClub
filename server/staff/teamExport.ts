@@ -60,7 +60,7 @@ const RoutineFile = z
   })
   .transform(({ schedule, recurrence, catchUpHours, ...r }) => ({ ...r, ...routineWhen({ schedule, recurrence }), ...(catchUpHours ? { catchUpHours } : {}) }));
 
-const StaffFile = z.object({
+export const StaffFile = z.object({
   ref: z.string().regex(REF, 'referência de ficha inválida'),
   name: text(60).min(1, 'informe o nome'),
   role: text(60).min(1, 'informe o cargo'),
@@ -127,7 +127,7 @@ function firstIssue(err: z.ZodError): string {
 }
 
 /** Lê a pasta de uma skill (texto só; link, binário ou grande demais recusam a exportação inteira). */
-async function readSkillDir(root: string, skill: string, rel: string, out: SkillText['files']): Promise<void> {
+export async function readSkillDir(root: string, skill: string, rel: string, out: SkillText['files']): Promise<void> {
   const entries = await fs.readdir(path.join(root, rel), { withFileTypes: true });
   for (const e of entries) {
     const p = rel ? `${rel}/${e.name}` : e.name;
