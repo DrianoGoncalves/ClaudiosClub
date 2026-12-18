@@ -117,6 +117,23 @@ Cada guia mostra o estado (**Encontrado** ou **Não encontrado**) e o caminho.
 
 Recomendação para não duplicar: com o guia **ADR** ligado, a seção **Decisões** do `SPEC.md` só aponta para a pasta dos ADRs (por exemplo: "Decisões: ver `docs/adr`"), em vez de repetir cada decisão nos dois lugares.
 
+## Exportar e importar o projeto
+
+No detalhe do projeto, aba **Projeto**, a seção **Projeto em arquivo** leva a configuração do projeto para outra pasta ou máquina. Tem dois botões só de ícone (passe o mouse para ler o nome): **Exportar projeto** (seta para baixo) e **Importar projeto** (seta para cima).
+
+- **Vai no arquivo**: fichas, skills e agents do projeto, guias, vitrine, quadro, conexões (sem senha nem chave) e memórias pessoais.
+- **Não vai**: tarefas, anexos, cofre, worktrees e skills Globais.
+
+1. **Exportar**: baixa `projeto-nome-AAAA-MM-DD.json`. Se o servidor achar um segredo (senha, chave) no texto de uma ficha, skill, agent ou memória, recusa e mostra onde; tire o segredo e exporte de novo.
+2. **Importar, escolher o arquivo**: nada é gravado ainda. Aparece a **Prévia da importação**, com cada item marcado como **Entra**, **Sobrescreve** ou **Recusado** (este com o motivo) e as contagens.
+3. **Importar, confirmar**: só o botão **Confirmar importação** grava. Antes, o Club guarda uma cópia do que existia em `.myco/config-backups/` e mostra o caminho no fim. Com qualquer item recusado, o botão fica desligado e nada é gravado (tudo ou nada). **Cancelar** (✕) descarta a prévia.
+
+Duas coisas para ler na prévia:
+- **Memória pessoal é global**: vale em todos os projetos da pessoa; importar muda o que ela lembra nos outros projetos também.
+- **Conexões SSH/FTP chegam sem credencial**: recadastre a chave (SSH) ou a senha (FTP) depois de importar.
+
+Arquivo que não é JSON, grande demais (máx. 4 MB) ou recusado pelo servidor mostra o motivo logo abaixo dos botões. Se o projeto mudar entre a prévia e a confirmação, o servidor recusa sem gravar e a prévia some: escolha o arquivo de novo. O arquivo de equipe (aba **Equipe**) continua à parte e não mudou.
+
 ## Workspaces
 
 Workspace é um grupo de projetos (por cliente, área, pessoal etc.). Cada workspace vira uma aba no quadro, com cor e fundo próprios.

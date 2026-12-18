@@ -531,6 +531,28 @@ export function UndoIcon({ size = 16 }: { size?: number }) {
   );
 }
 
+/** Bandeja com seta para baixo: baixar um arquivo (exportar). */
+export function DownloadIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} aria-hidden="true" {...base}>
+      <path d="M12 3v12" />
+      <path d="m7 10 5 5 5-5" />
+      <path d="M5 21h14" />
+    </svg>
+  );
+}
+
+/** Bandeja com seta para cima: escolher um arquivo para enviar (importar). */
+export function UploadIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} aria-hidden="true" {...base}>
+      <path d="M12 15V3" />
+      <path d="m7 8 5-5 5 5" />
+      <path d="M5 21h14" />
+    </svg>
+  );
+}
+
 /** Lupa: buscas (Grep, Glob, pesquisa na web). */
 export function SearchIcon({ size = 16 }: { size?: number }) {
   return (

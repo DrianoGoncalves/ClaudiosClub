@@ -38,6 +38,7 @@ import { Attachments } from './Attachments';
 import { type ArchivedConversations, isConversationArchived, splitArchived } from './conversationArchive';
 import { type ConversationTitles, conversationTitle, manualTitle, titleToSave } from './conversationTitle';
 import { ConsultSection } from '../consult/ConsultSection';
+import { ProjectFile } from './ProjectFile';
 import { ProjectGuide } from './ProjectGuide';
 import { ProjectName } from './ProjectName';
 import { Routines } from './Routines';
@@ -1038,6 +1039,16 @@ export function ProjectPanel({
             {project.exists && !project.worktreeOf && office}
             {project.exists && !project.worktreeOf && <ConsultSection projectId={project.id} projectName={project.name} team={team.map((r) => ({ id: r.staff.id, name: r.staff.name }))} />}
             {project.exists && <Attachments projectId={project.id} />}
+            {project.exists && !project.worktreeOf && (
+              <ProjectFile
+                projectId={project.id}
+                projectName={project.name}
+                onImported={() => {
+                  onTeamImported?.();
+                  api.project(id).then(setDetail, (e: Error) => setError(e.message));
+                }}
+              />
+            )}
           </>
         )}
         {tab === 'team' && (

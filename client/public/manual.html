@@ -552,6 +552,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <li><a href="#modelos">Equipe pronta</a></li>
         <li><a href="#projeto">Primeiro projeto</a></li>
         <li><a href="#guias-projeto">Guias do projeto</a></li>
+        <li><a href="#projeto-arquivo">Exportar e importar o projeto</a></li>
         <li><a href="#workspaces">Workspaces</a></li>
         <li><a href="#problemas-comecando">Tela em branco</a></li>
       </ul>
@@ -968,6 +969,22 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     </ol>
     <p>Guia <b class="ui">Não encontrado</b>: a equipe só recebe o guia quando o caminho existir; os outros guias não são afetados. A escolha vale por projeto e fica no computador do Club, fora da pasta do projeto: não vai para o git e a equipe não consegue alterá-la.</p>
     <div class="note"><svg class="i ico"><use href="#i-info"/></svg><div><p><b>Para não duplicar:</b> com o guia ADR ligado, a seção <b class="ui">Decisões</b> do <code>SPEC.md</code> só aponta para a pasta dos ADRs (por exemplo: “Decisões: ver <code>docs/adr</code>”), em vez de repetir cada decisão nos dois lugares.</p></div></div>
+  </article>
+
+  <article class="blk" id="projeto-arquivo">
+    <h3>Exportar e importar o projeto</h3>
+    <p>No detalhe do projeto, aba <b class="ui">Projeto</b>, a seção <b class="ui">Projeto em arquivo</b> leva a configuração do projeto para outra pasta ou máquina. Tem dois botões só de ícone (passe o mouse para ler o nome): <b class="ui">Exportar projeto</b> (seta para baixo) e <b class="ui">Importar projeto</b> (seta para cima).</p>
+    <ul>
+      <li><b>Vai no arquivo:</b> fichas, skills e agents do projeto, guias, vitrine, quadro, conexões (sem senha nem chave) e memórias pessoais.</li>
+      <li><b>Não vai:</b> tarefas, anexos, cofre, worktrees e skills Globais.</li>
+    </ul>
+    <ol class="flow">
+      <li><b>Exportar</b><p>Baixa um arquivo <code>projeto-nome-AAAA-MM-DD.json</code>. Se o servidor achar um segredo (senha, chave) no texto de uma ficha, skill, agent ou memória, recusa e mostra onde: tire o segredo e exporte de novo.</p></li>
+      <li><b>Importar: escolher o arquivo</b><p>Nada é gravado ainda. Aparece a <b class="ui">Prévia da importação</b>, com cada item marcado como <b class="ui">Entra</b>, <b class="ui">Sobrescreve</b> ou <b class="ui">Recusado</b> (este com o motivo), e as contagens.</p></li>
+      <li><b>Importar: confirmar</b><p>Só o botão <b class="ui">Confirmar importação</b> grava. Antes, o Club guarda uma cópia do que existia em <code>.myco/config-backups/</code> e mostra o caminho no fim. Com qualquer item recusado, o botão fica desligado e nada é gravado (tudo ou nada). <b class="ui">Cancelar</b> (✕) descarta a prévia.</p></li>
+    </ol>
+    <div class="note"><svg class="i ico"><use href="#i-info"/></svg><div><p><b>Duas coisas para ler na prévia:</b> a <b>memória pessoal é global</b> (vale em todos os projetos da pessoa, então importar muda o que ela lembra nos outros projetos também) e as <b>conexões SSH/FTP chegam sem credencial</b>: recadastre a chave (SSH) ou a senha (FTP) depois de importar.</p></div></div>
+    <p>Arquivo que não é JSON, grande demais (máx. 4 MB) ou recusado pelo servidor mostra o motivo logo abaixo dos botões. Se o projeto mudar entre a prévia e a confirmação, o servidor recusa sem gravar e a prévia some: escolha o arquivo de novo. O arquivo de equipe (aba <b class="ui">Equipe</b>) continua à parte e não mudou.</p>
   </article>
 
   <article class="blk" id="workspaces">
