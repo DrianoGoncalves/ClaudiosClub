@@ -5,7 +5,8 @@ import { pollVisible } from '../usePoll';
 import { Markdown } from '../chat/markdown';
 import { formatAgo, formatShare } from '../format';
 import { t, locale } from '../i18n';
-import { BranchIcon, ClockIcon, SlidersIcon, UserIcon } from '../icons';
+import { BranchIcon, ClockIcon, SlidersIcon, UserIcon, WarnIcon } from '../icons';
+import { budgetWhat } from './budgetWait';
 import { boardEscapeAction } from './boardEscape';
 import { PrimaryReturnBadge, PrimaryReturnLine, TaskFallbackBadge } from '../staff/FallbackBadge';
 import { AutoBadge, AutoInfo } from './AutoCard';
@@ -513,7 +514,13 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
       {/* Atalho do pedido de permissão: fora do botão do cartão (botão não cabe dentro de botão). */}
       <PermissionGo onOpen={openPermission(task)} />
       {/* Motivo de Aguardar: fica fora do botão (o cartão é um botão, e campo não cabe dentro). Salva ao sair do campo. */}
-      {task.status === 'waiting' && (
+      {/* Parada pelo limite acumulado: o motivo é do servidor (e editá-lo soltaria a trava), então vira aviso fixo no idioma da tela, não campo. */}
+      {task.status === 'waiting' && budgetWhat(task.waitReason) && (
+        <p className="task-budget small" role="status" title={t('tasks.budgetStoppedHint', { what: budgetWhat(task.waitReason)! })}>
+          <WarnIcon size={12} /> {t('tasks.budgetStopped', { what: budgetWhat(task.waitReason)! })}
+        </p>
+      )}
+      {task.status === 'waiting' && !budgetWhat(task.waitReason) && (
         <input
           key={task.waitReason ?? ''}
           className="task-wait-reason small"
@@ -530,7 +537,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
           }}
         />
       )}
-      {task.status === 'waiting' && saved === `wait:${task.id}` && (
+      {task.status === 'waiting' && !budgetWhat(task.waitReason) && saved === `wait:${task.id}` && (
         <span className="save-ok" role="status">
           ✓ {t('tasks.saved')}
         </span>

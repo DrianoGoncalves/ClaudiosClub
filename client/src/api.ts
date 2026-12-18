@@ -79,7 +79,7 @@ import type {
   UsageStopHit,
   UserScope,
 } from '../../shared/model';
-import type { FlowGates, FlowPolicy } from '../../shared/model';
+import type { FlowGates, FlowPolicy, TaskLimits } from '../../shared/model';
 import type { StaffUsage } from '../../shared/staffUsage';
 import type { RoleEntry, RoleTemplate } from '../../shared/roles';
 import type { ReleaseHistory, ReleaseMode, ReleaseView } from '../../shared/release';
@@ -979,6 +979,8 @@ export const api = {
   /** Política de fluxo do projeto (portões e preset). Ler é livre; gravar a conclusão só pela tela (403 fora dela). */
   flowPolicy: (projectId: string) => get<FlowPolicy>(`/api/projects/${projectId}/flow-policy`),
   setFlowCompletion: (projectId: string, completion: FlowGates['completion']) => post<FlowPolicy | null>(`/api/projects/${projectId}/flow-policy`, { completion }),
+  /** Permissões liberadas e prazo (`permissions`; null volta à espera sem prazo) e tetos acumulados por tarefa (`taskLimits`, 0 desliga). Só pela tela (403 fora dela). */
+  setFlowLimits: (projectId: string, body: { permissions?: FlowGates['permissions'] | null; taskLimits?: Partial<TaskLimits> }) => post<FlowPolicy | null>(`/api/projects/${projectId}/flow-policy`, body),
   /** Commit automático do projeto (a chave `autoCommit` do mesmo `.myco/board.json`): um commit local por tarefa pronta, nunca push. Servidor sem a rota = 404. */
   boardCommit: (projectId: string) => get<BoardCommitConfig>(`/api/projects/${projectId}/board-commit`),
   saveBoardCommit: (projectId: string, config: BoardCommitConfig) => post<BoardCommitConfig>(`/api/projects/${projectId}/board-commit`, config),
