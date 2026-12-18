@@ -556,6 +556,10 @@ describe.each(['claude', 'codex'] as const)('DÚVIDA sobre um 🔴 vai ao reviso
     b.h.said.set(work, DOUBT);
     await b.svc.onTurnDone(work);
     const q = (await b.get(id)).question!;
+    // Pedida pela Giovana: o prazo vencido vai primeiro a ela, que só encaminha (t-1ff57a); passado o prazo dela, a dúvida escala ao dono.
+    await b.svc.tick(later(ESCALATE_AFTER_MS / MIN + 1));
+    expect((await b.get(id)).question).toMatchObject({ to: 'reviewer', status: 'open' });
+    expect((await b.get(id)).reviewerWait).toMatchObject({ kind: 'doubt', to: 'manager' });
     await b.svc.tick(later(ESCALATE_AFTER_MS / MIN + 1));
     expect((await b.get(id)).question).toMatchObject({ to: 'reviewer', status: 'escalated' });
     await b.svc.answerQuestion('p', id, null, { questionId: q.id, text: 'Mantenha o R2.' }, true);

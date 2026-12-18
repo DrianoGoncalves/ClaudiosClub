@@ -1269,6 +1269,30 @@ export const filesApi = {
     filesFetch<{ path: string; removed: number }>(`/api/projects/${projectId}/files/delete`, { path }),
 };
 
+/** Uma variável do .env como a lista a mostra: só o nome e o estado, nunca o valor. `line` e `state` são os da última ocorrência (a que vale). */
+export interface EnvVarInfo {
+  name: string;
+  line: number;
+  state: 'definida' | 'vazia';
+  ocorrencias: number;
+}
+
+/**
+ * Cofre do .env: listar (só nomes), revelar UMA variável por chamada e gravar UMA por chamada. O arquivo inteiro nunca vem para a tela, e o valor revelado
+ * só vive no estado do componente que o mostra. Só o navegador pareado. Erros com o status (403, 404, 409 = o arquivo mudou, 413, 415, 422).
+ */
+export const envApi = {
+  list: (projectId: string, path: string) =>
+    filesFetch<{ path: string; mtimeMs: number; vars: EnvVarInfo[] }>(`/api/projects/${projectId}/files/env?path=${encodeURIComponent(path)}`),
+  reveal: (projectId: string, path: string, name: string) =>
+    filesFetch<{ name: string; value: string }>(`/api/projects/${projectId}/files/env/reveal`, { path, name }),
+  /** `baseMtimeMs` = a versão da lista; se o disco mudou, o servidor responde 409 e não grava. */
+  set: (projectId: string, path: string, name: string, value: string, baseMtimeMs: number) =>
+    filesFetch<{ mtimeMs: number }>(`/api/projects/${projectId}/files/env/write`, { path, name, op: 'set', value, baseMtimeMs }),
+  remove: (projectId: string, path: string, name: string, baseMtimeMs: number) =>
+    filesFetch<{ mtimeMs: number }>(`/api/projects/${projectId}/files/env/write`, { path, name, op: 'delete', baseMtimeMs }),
+};
+
 /** Anexos do projeto (`.myco/attachments/`): prints, docs e afins. Erros com o status (400, 403, 404, 413). */
 export const attachmentsApi = {
   list: (projectId: string) =>
