@@ -1877,7 +1877,17 @@ button.link.review-task-link { font-family: ui-monospace, Consolas, monospace; f
 .copy-confirm .check { flex-wrap: wrap; }
 /* Pessoa em mais de um projeto: onde a ficha vale (topo da aba Ficha) e o que o salvar vai trocar nas outras (rodapé,
    em qualquer aba). Aviso com borda de aviso: não é erro, mas pede olho antes de salvar. */
-.person-scope { margin: 0; color: var(--muted); }
+/* Ficha de quem está em mais de um projeto: alerta do topo (fora das abas), marca de cada campo e dica de Conhecimento. Texto sempre --ink: o --warn só serve de borda. */
+.person-alert { display: grid; gap: 6px; flex: none; margin: 0; padding: 8px 10px; border: 1px solid var(--warn); border-radius: 8px; background: color-mix(in srgb, var(--warn) 10%, transparent); color: var(--ink); line-height: 1.4; overflow-wrap: anywhere; }
+.person-alert-projects { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.person-alert-projects li { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--board); font-size: var(--fs-sm); }
+.person-alert-projects li.is-current { border-color: var(--ink-blue); font-weight: 600; }
+.scope-tag { display: inline-block; padding: 0 6px; border: 1px solid var(--line); border-radius: 999px; background: var(--board); color: var(--ink); font-size: var(--fs-sm); font-weight: 600; line-height: 1.5; white-space: nowrap; cursor: help; }
+.scope-tag.scope-person { border-color: var(--ink-blue); background: color-mix(in srgb, var(--ink-blue) 12%, transparent); }
+.field-name { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; }
+.field-hint { font-weight: 400; }
+legend .field-name { display: inline; }
+.person-note ul { margin: 4px 0 0; padding-left: 18px; display: grid; gap: 2px; }
 .person-note { margin: 0; padding: 8px 10px; border: 1px solid var(--warn); border-radius: 8px; color: var(--ink); line-height: 1.4; overflow-wrap: anywhere; }
 .modal-footer .person-note { max-height: 6.5em; overflow-y: auto; }
 /* Impasse "Só planeja" × agent que edita / MCP Livre (ficha): o aviso da borda `--warn`, com os parágrafos juntos e o texto em `--ink`. */
