@@ -1631,6 +1631,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <ul>
           <li><b class="ui">Anexar arquivo</b>, ou cole com <kbd>Ctrl</kbd>+<kbd>V</kbd>. Aceita <b>imagem, texto e PDF</b>.</li>
           <li>Imagens são reduzidas no navegador antes de ir.</li>
+          <li>No motor Codex, a imagem vai ao modelo como no Claude. O PDF vai como arquivo, que ele lê pelo terminal só durante aquela mensagem.</li>
         </ul>
         <ul class="chips">
           <li><span class="chip">até 4 imagens por mensagem</span></li>
@@ -2266,7 +2267,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <ul>
       <li>Com <b class="ui">Revisão automática</b> marcada, ao entregar, o revisor escolhido revisa sozinho, com o mesmo veredito.</li>
       <li>O Club faz no máximo <b>3</b> revisões automáticas por tarefa (o cartão mostra <code>n/3</code>). Depois disso, o que sobrar fica com você, anotado no histórico.</li>
-      <li>Levar o cartão de <b>Revisão</b> para <b>A fazer</b> reabre o trabalho: o responsável recebe na retomada o motivo (se você der um), os 🔴 ainda abertos da última reprovação, o que segurava o cartão e o aviso de que o código da entrega já está na branch do cartão (continuar, não refazer). Se o cartão estava no limite de <b>3</b>, as rodadas voltam a <b>2</b>: a próxima entrega tem uma revisão automática, e a volta conta como reabertura do limite.</li>
+      <li>Levar o cartão de <b>Revisão</b> para <b>A fazer</b> (arrastando ou pelo seletor <b class="ui">mover: A fazer</b> do detalhe) abre o pedido <b class="ui">Voltar para A fazer</b>, com o campo <b class="ui">O que ajustar (opcional)</b> (até 1000 caracteres). <b class="ui">Voltar para A fazer</b> move o cartão com o motivo; <b class="ui">Voltar</b>, o <b class="ui">Esc</b> ou um clique fora fecham o pedido e o cartão fica em <b>Revisão</b>. A volta reabre o trabalho: o responsável retoma <b>a mesma conversa</b> e recebe o motivo (se você der um), os 🔴 ainda abertos da última reprovação, o que segurava o cartão e o aviso de que o código da entrega já está na branch do cartão (continuar, não refazer). Se o cartão estava no limite de <b>3</b>, o pedido avisa que a volta <b>reabre o cartão com mais uma revisão automática</b>: as rodadas voltam a <b>2</b>, a próxima entrega tem uma revisão automática, e a volta conta como reabertura do limite.</li>
       <li>Precisa de <b>outro funcionário</b> no projeto. Se quem pediu a tarefa é o revisor, ele recebe só o resultado.</li>
     </ul>
 
@@ -2335,15 +2336,24 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li><b>Onde aparece</b>: no quadro, uma bolinha laranja no topo de <b>Fazendo</b> diz, ao passar o mouse ou tocar, “testes de … esperando a vez (a suíte de … roda agora)”, desde que horas e quantos cartões esperam atrás (ver <a href="#estado-fila">Estado da fila de cada funcionário</a>). No terminal do funcionário aparece “Esperei N s a vez…”, e o Club registra <code>[fila] … esperando a vez</code> no log do servidor.</li>
     </ul>
     <h4 id="ci-github">Usar o CI do GitHub (push depois da mescla)</h4>
-    <p>No <b>detalhe do projeto</b>, a seção <b class="ui">Usar o CI do GitHub</b> tem um botão <b class="ui">Ligada/Desligada</b>, por projeto, <b>desligado por padrão e só pela tela</b> (um funcionário não consegue ligar). Fica no computador (<code>~/.myco/github-ci.json</code>), fora do repositório. Serve a projeto que usa o GitHub Actions e tem a suíte pesada demais para esta máquina.</p>
+    <p>No <b>detalhe do projeto</b>, a seção <b class="ui">Usar o CI do GitHub</b> tem um botão <b class="ui">Ligada/Desligada</b>, por projeto, que só muda pela tela (um funcionário não consegue mudar). <b>Ligado por padrão</b>: o projeto com <code>origin</code> no GitHub e workflow em <code>.github/workflows</code> deixa os testes pesados para o GitHub Actions. Desligar grava no computador (<code>~/.myco/github-ci.json</code>), fora do repositório, e o projeto volta a testar tudo aqui.</p>
     <ul>
-      <li><b>Desligada</b>: nada vai para o CI. Os testes da entrega e da mescla rodam aqui, como sempre, e o Club nunca faz push sozinho.</li>
-      <li><b>Ligada, com <code>.github/workflows</code></b>: os testes grandes demais para a máquina (mais de 15 testes diretos, ou mudança de configuração que pede a suíte inteira) <b>não rodam aqui</b>: a mescla segue e a nota do cartão diz “ficam para o CI do GitHub”. Sem workflows, tudo roda aqui mesmo com a marca ligada.</li>
-      <li><b>Push depois da mescla</b> (só com a marca ligada): depois que uma tarefa (ou a pasta de trabalho de um funcionário) é mesclada no branch atual do projeto, o Club empurra esse branch com <code>git push origin &lt;branch&gt;</code>, em segundo plano, sem atrasar a fila.
+      <li><b>Modo CI</b> (botão ligado, <code>origin</code> no GitHub, <code>.github/workflows</code> e um branch onde o Club pode empurrar):
+        <ul>
+          <li><b>Entrega</b>: roda aqui só os testes do tema do card (os que o card criou ou alterou e os de <code>tests/</code> que citam o nome de um arquivo mudado), <b>até 15 testes diretos</b>. Acima de 15, com mudança de configuração (dependências, <code>tsconfig</code>, configuração do vitest/vite, <code>.env</code>) ou sem nenhum teste direto do tema, a prova de testes sai <b>indisponível</b> com o motivo, terminando em “fica(m) para o CI do GitHub”. O <code>tsc</code> do projeto inteiro também não roda aqui.</li>
+          <li><b>Mescla</b>: nenhum teste roda na máquina; o cartão registra que os testes ficaram para o CI do GitHub do lote (suíte inteira e <code>tsc</code>).</li>
+          <li><b>Não existe “zero teste aqui”</b>: mesmo no modo CI, a entrega roda os testes do tema (até 15), que são rápidos e pegam o erro antes da revisão.</li>
+        </ul>
+      </li>
+      <li><b>Testa aqui, como antes</b>, quando: o botão está desligado; o <code>origin</code> não é do GitHub; não há workflow; o HEAD está destacado; o branch atual é protegido (<code>main</code>, <code>master</code> ou o padrão do GitHub, onde o Club nunca empurra, então o CI não rodaria); ou o Club não sabe o branch padrão do <code>origin</code> (resolva com <code>git remote set-head origin --auto</code> no projeto).</li>
+      <li><b>Mescla aqui num projeto com workflows</b>: se a mescla roda na máquina (fora do modo CI) e o card tem mais de 15 testes diretos, ela roda o <code>tsc</code> e os 15 testes mais ligados aos arquivos mudados; a nota do cartão diz quantos ficaram para o CI do PR. Sem workflows, roda tudo.</li>
+      <li><b>Testes aqui temporários</b>: se o CI não pôde rodar (push recusado ou sem rede por um tempo, nenhuma checagem, checagem que não termina, run cancelado ou com tempo esgotado, cobrança do GitHub Actions), o projeto volta a testar aqui, a caixa avisa o motivo e os cards do lote que ficaram sem CI recebem a prova feita aqui. O push continua (um por janela) e o primeiro resultado de verdade (verde ou falha de teste) devolve o projeto ao modo CI. A cobrança vale para a conta do GitHub: os repositórios privados dela também testam aqui até um deles ter resultado.</li>
+      <li><b>Push depois da mescla</b> (só no modo CI): depois que uma tarefa (ou a pasta de trabalho de um funcionário) é mesclada no branch atual do projeto, o Club empurra esse branch com <code>git push origin &lt;branch&gt;</code>, em segundo plano, sem atrasar a fila.
         <ul>
           <li><b>Nunca com force. Nunca em <code>main</code>, <code>master</code> nem no branch padrão do GitHub</b> (nesse caso o aviso diz para publicar por PR).</li>
           <li><b>Agrupado</b>: no máximo um push a cada 10 minutos por projeto; as mesclas desse intervalo saem juntas no push seguinte. Falha de rede: tenta três vezes com espera crescente e, se não der, tenta de novo na próxima janela.</li>
           <li><b>Recusado</b> (o remoto tem commits que você não tem, falta de credencial, projeto sem <code>origin</code> no GitHub): o Club <b>não insiste</b> e deixa um <b>aviso na caixa</b>. O mesmo motivo só avisa de novo depois de 6 horas.</li>
+          <li><b>Lote que muda <code>.github/workflows</code> não sai</b>: workflow escrito por um funcionário rodaria no GitHub com os segredos do repositório; você confere e empurra à mão.</li>
         </ul>
       </li>
       <li><b>CI do commit empurrado</b>: o Club acompanha as checagens daquele commit pelo login do <code>gh</code> desta máquina. <b>Vermelho</b>: aviso na caixa com o link da checagem que falhou e os <b>cards mesclados desde o último CI verde</b>. Verde: nada a avisar (e a lista de cards zera). Sem nenhuma checagem em 15 minutos: aviso de que o branch parece não ter CI. Checagem que não termina em 90 minutos: aviso. Sem login do <code>gh</code>, sem acesso ou sem rede: aviso de que não dá para acompanhar o CI daqui.</li>
@@ -3101,10 +3111,41 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <thead><tr><th>Motivo na tela</th><th>O que fazer</th></tr></thead>
       <tbody>
         <tr><td data-label="Motivo na tela">“há arquivos do Clube dos Claudios mudados à mão: guarde ou desfaça (git stash) para atualizar por aqui”</td><td data-label="O que fazer">Guarde (<code>git stash</code>) ou desfaça as mudanças nos arquivos do Club, e tente de novo. Arquivo novo que o git ainda não conhece não impede.</td></tr>
-        <tr><td data-label="Motivo na tela">“este código tem commits que a {versão} não tem: atualize pelo terminal (git merge {versão})”</td><td data-label="O que fazer">Faça a atualização pelo terminal, com o comando indicado.</td></tr>
+        <tr><td data-label="Motivo na tela">“este código tem commits que a {versão} não tem: atualize pelo terminal (git merge {versão})”</td><td data-label="O que fazer">O Club simulou a mescla e ela sai limpa (ou o Git é anterior ao 2.38 e não deu para simular). Faça a atualização pelo terminal, com o comando indicado.</td></tr>
+        <tr><td data-label="Motivo na tela">“Este código tem commits que a {versão} não tem, e mesclá-la aqui vai dar conflito em {N} arquivos. Com conflito sem resolver, o Clube dos Claudios nem sobe. …”</td><td data-label="O que fazer"><b>Não</b> rode o <code>git merge</code> na pasta do Club. O aviso lista os primeiros arquivos que dariam conflito. Mescle numa pasta separada (veja abaixo).</td></tr>
         <tr><td data-label="Motivo na tela">“Esta cópia não veio de um git clone do GitHub: para atualizar, baixe de novo”</td><td data-label="O que fazer">Baixe o Club de novo, pelo <code>git clone</code> do GitHub.</td></tr>
       </tbody>
     </table></div>
+
+    <h4 id="mesclar-separado">Mesclar a versão numa pasta separada</h4>
+    <p>Quando a sua branch tem commits que a versão não tem, o Club simula o <code>git merge</code> antes de avisar (Git 2.38 ou mais novo). A simulação não mexe na pasta. Se ela acusa conflito, a mescla na pasta do Club deixa os arquivos com as marcas <code>&lt;&lt;&lt;&lt;&lt;&lt;&lt;</code> e o servidor não sobe até resolver.</p>
+    <ol class="steps">
+      <li>
+        <p class="st"><b>Abra uma worktree</b> (outra pasta do mesmo repositório) e mescle lá. O Club segue no ar. Troque <code>v1.6.3</code> pela versão do aviso.</p>
+        <figure class="term" role="img" aria-label="Terminal: git worktree add e git merge da versão na pasta separada">
+          <div class="tbar"><i></i><i></i><i></i><span>Terminal</span></div>
+          <pre><span class="pr">$</span> git worktree add -b mescla-v1.6.3 ../claudios-mescla
+<span class="pr">$</span> cd ../claudios-mescla
+<span class="pr">$</span> git merge v1.6.3</pre>
+        </figure>
+      </li>
+      <li>
+        <p class="st"><b>Resolva os conflitos lá</b>, rode <code>git add</code> nos arquivos e <code>git commit</code>.</p>
+      </li>
+      <li>
+        <p class="st"><b>Traga o resultado</b> para a pasta do Club e apague a worktree.</p>
+        <figure class="term" role="img" aria-label="Terminal: git merge --ff-only da branch da mescla e remoção da worktree">
+          <div class="tbar"><i></i><i></i><i></i><span>Terminal</span></div>
+          <pre><span class="pr">$</span> git merge --ff-only mescla-v1.6.3
+<span class="pr">$</span> git worktree remove ../claudios-mescla
+<span class="pr">$</span> git branch -d mescla-v1.6.3</pre>
+        </figure>
+      </li>
+      <li>
+        <p class="st"><b>Reinicie</b> pelo <b class="ui">Reiniciar</b> das configurações. Se o <code>package-lock.json</code> mudou, pare o Club (<code>npm run daily:stop</code>), rode <code>npm install</code> e suba de novo (<code>npm run daily:start</code>). Nunca rode <code>npm install</code> com o Club no ar.</p>
+      </li>
+    </ol>
+    <div class="note"><svg class="i ico"><use href="#i-info"/></svg><div><p>Já rodou o <code>git merge</code> na pasta do Club e deu conflito? <code>git merge --abort</code> desfaz e volta ao commit de antes.</p></div></div>
   </article>
 
   <article class="blk" id="problemas-config">
