@@ -1059,6 +1059,30 @@ textarea.q-field { resize: vertical; }
 .board-review-row > span { font-size: var(--fs-md); font-weight: 600; }
 .board-review .btn-toggle { min-width: 96px; }
 @media (max-width: 640px) { .board-review .btn-toggle { min-height: var(--btn-h); } }
+/* Permissões liberadas, prazo e tetos por tarefa (FlowPermissions): na área do portão da conclusão, mesma grade do diálogo. */
+.flow-perm { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
+.flow-perm p { margin: 0; overflow-wrap: anywhere; }
+.flow-note { display: flex; align-items: flex-start; gap: 6px; border: 1px solid var(--tone-action); border-radius: 8px; padding: 6px 8px; background: color-mix(in srgb, var(--tone-action) 12%, transparent); color: var(--ink); }
+.flow-note svg { flex: none; margin-top: 2px; color: var(--tone-action-ink); }
+.flow-rules { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.flow-rules li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 8px; padding: 2px 4px 2px 8px; min-width: 0; }
+.flow-rules li.is-wide { border-color: var(--tone-action); }
+.flow-rules code { flex: 1 1 8em; min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-md); }
+.flow-wide { display: inline-flex; align-items: center; gap: 4px; color: var(--tone-action-ink); }
+.flow-add, .flow-field { display: flex; align-items: center; gap: 6px; max-width: 420px; }
+.flow-add input { flex: 1 1 auto; min-width: 0; }
+.flow-field label { flex: 1 1 10em; min-width: 0; font-size: var(--fs-md); }
+.flow-field input { flex: 0 0 6.5em; width: 6.5em; min-width: 0; font: inherit; font-size: var(--fs-lg); color: var(--ink); background: var(--board); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; }
+.flow-field input[aria-invalid='true'] { border-color: var(--danger); }
+.flow-add input[aria-invalid='true'] { border-color: var(--danger); }
+.flow-limits { display: grid; gap: 6px; max-width: 420px; }
+.flow-limits .flow-limits-save { justify-self: end; }
+.flow-perm .btn-secondary.btn-icon { flex: none; width: var(--btn-h); height: var(--btn-h); }
+.flow-rules .btn-secondary.btn-icon { width: 28px; height: 28px; }
+@media (max-width: 640px) { .flow-rules .btn-secondary.btn-icon { width: var(--btn-h); height: var(--btn-h); } }
+/* Cartão em Aguardar por limite acumulado: aviso fixo no lugar do campo do motivo. */
+.task-budget { display: flex; align-items: flex-start; gap: 4px; margin: 0; border: 1px solid var(--tone-action); border-radius: 8px; padding: 3px 8px; background: color-mix(in srgb, var(--tone-action) 14%, transparent); color: var(--ink); overflow-wrap: anywhere; }
+.task-budget svg { flex: none; margin-top: 2px; color: var(--tone-action-ink); }
 /* Cai para o dono aprovar ou reprovar: amarelo do "precisa de mim", como a dúvida escalada. */
 .task-owner-box, .task-dup { display: grid; gap: 4px; border: 1px solid var(--waiting); border-radius: 10px; padding: 8px 12px; background: color-mix(in srgb, var(--waiting) 12%, transparent); min-width: 0; }
 .task-owner-box p, .task-dup p, .task-dup ul { margin: 0; overflow-wrap: anywhere; }
@@ -2708,7 +2732,7 @@ button.link { background: none; border: none; padding: 0; color: var(--ink-blue)
    Contraste medido (tests/buttonContrast.test.ts): primária --on-ink-blue sobre --ink-blue 7,2:1 claro / 9,9:1 escuro; destrutiva --danger sobre card/panel/board ≥ 4,9:1. */
 :is(.btn-primary, .btn-secondary):focus-visible { outline: 2px solid var(--ink-blue); outline-offset: 2px; }
 /* Tamanho único (o do "Salvar ficha"), em qualquer tela; a primária se destaca só pela cor de fundo. */
-:is(.btn-primary, .btn-secondary):not(.btn-icon, .chat-icon-btn, .chat-more-btn, .hr-more, .mcp-pair-remove, .json-more) { font-size: var(--btn-font); line-height: var(--btn-lh); padding: var(--btn-pad); min-height: var(--btn-h); box-sizing: border-box; }
+:is(.btn-primary, .btn-secondary):not(.btn-icon, .chat-icon-btn, .chat-more-btn, .chat-attach, .chat-stop, .chat-send, .hr-more, .mcp-pair-remove, .json-more) { font-size: var(--btn-font); line-height: var(--btn-lh); padding: var(--btn-pad); min-height: var(--btn-h); box-sizing: border-box; }
 /* Ícones animados no hover/foco do botão pai (só transform, sem dependência). Respeita "animações off" e prefers-reduced-motion. */
 .ico-send, .ico-plus, .ico-trash { transition: transform 0.2s ease-out; transform-origin: center; }
 :is(button, a):is(:hover, :focus-visible) > .ico-send { transform: translate(2px, -2px); }
