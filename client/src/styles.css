@@ -921,6 +921,36 @@ textarea.q-field { resize: vertical; }
 .files-locked .link { min-height: 32px; padding: 0 2px; }
 .files-locked .link:disabled { opacity: .6; cursor: progress; }
 .files-locked p.small { font-size: var(--fs-md); }
+/* Cofre do .env: lista de nomes com o estado (definida/vazia); o valor só aparece no campo de baixo, de uma variável por vez. */
+.env-vault { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.env-vault p { margin: 0; }
+.env-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.btn-secondary.env-add { display: inline-flex; align-items: center; gap: 4px; }
+.btn-secondary.env-outside { margin-left: auto; }
+.env-notice { padding: 6px 10px; border: 1px solid var(--waiting); border-radius: 10px; background: color-mix(in srgb, var(--waiting) 12%, transparent); font-size: var(--fs-md); }
+.env-list { list-style: none; margin: 0; padding: 0; flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+.env-row { display: grid; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.env-row:last-child { border-bottom: none; }
+.env-row-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.env-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; word-break: normal; }
+.env-dups { flex: none; font-size: var(--fs-md); color: var(--waiting); }
+.env-state { flex: none; font-size: var(--fs-md); color: var(--muted); }
+.env-state.is-set { color: var(--ink-green); }
+.env-acts { flex: none; display: flex; gap: 4px; }
+/* .env-vault na frente: o .btn-icon (28px) vem depois no CSS. */
+.env-vault .btn-secondary.env-act { flex: none; width: var(--btn-h); height: var(--btn-h); padding: 0; display: inline-grid; place-items: center; }
+.env-vault .btn-secondary.env-act[aria-pressed='true'] { border-color: var(--ink-blue); color: var(--ink-blue); }
+.env-vault .btn-secondary.env-act.is-danger:hover:not(:disabled) { border-color: var(--danger); }
+.modal .env-vault textarea.env-value { width: 100%; box-sizing: border-box; resize: vertical; font-family: ui-monospace, Consolas, monospace; font-size: var(--fs-md); word-break: break-all; }
+.env-form { display: grid; gap: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--board); }
+.env-vault > .env-form { background: var(--card); }
+.env-field { display: grid; gap: 4px; min-width: 0; }
+.env-field label { font-size: var(--fs-md); font-weight: 600; }
+.env-pass { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.modal .env-vault :is(.env-pass input, .env-field > input) { flex: 1; min-width: 0; width: 100%; box-sizing: border-box; font-family: ui-monospace, Consolas, monospace; font-size: var(--fs-md); padding: 5px 8px; }
+.env-form-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.env-confirm { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border: 1px solid var(--danger); border-radius: 8px; font-size: var(--fs-md); }
+.env-confirm-actions { display: flex; gap: 6px; }
 .files-image { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
 .files-image-view { flex: 1; min-height: 0; display: grid; place-items: center; overflow: auto; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
 .files-image-view img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
