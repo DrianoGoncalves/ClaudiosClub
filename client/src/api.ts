@@ -562,6 +562,15 @@ export interface PersonMemory {
   status: 'ok' | 'empty' | 'fallback' | 'tampered' | 'unavailable';
 }
 
+/** Uma sugestão do avaliador de memória (server/staff/memoryReview.ts). `motivo` nunca traz o valor de um segredo; `linha` null = o arquivo inteiro. */
+export interface MemorySuggestion {
+  arquivo: string;
+  linha: number | null;
+  tipo: 'limite' | 'segredo' | 'referencia' | 'orfao' | 'git';
+  gravidade: 'alta' | 'media' | 'baixa';
+  motivo: string;
+}
+
 /** Uma ficha num projeto (ligar/desligar cópias). */
 export interface StaffRef {
   projectId: string;
@@ -987,7 +996,7 @@ export const api = {
   updateTask: (
     projectId: string,
     taskId: string,
-    patch: Partial<Pick<Task, 'title' | 'description' | 'staffId' | 'status' | 'pr' | 'branch' | 'waitReason' | 'goal' | 'acceptance' | 'blockedBy'>> & { queued?: false },
+    patch: Partial<Pick<Task, 'title' | 'description' | 'staffId' | 'status' | 'pr' | 'branch' | 'waitReason' | 'goal' | 'acceptance' | 'blockedBy'>> & { queued?: false; reason?: string },
   ) =>
     post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}`, patch),
   /** Começos e fins das execuções da tarefa (null = projeto ou tarefa que não existem). */
@@ -1022,6 +1031,12 @@ export const api = {
   /** Decidir o plano que o card entregou (`Task.planWait`): aprovar (com nota opcional) ou recusar (com o motivo). 403 para quem não pediu o card; 409 se o plano já foi decidido. */
   decidePlan: (projectId: string, taskId: string, body: { decision: 'approve'; note?: string } | { decision: 'reject'; reason: string }) =>
     post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/plan`, body),
+  /**
+   * O dono reprova a entrega atual da tarefa em Revisão (só pela tela): `deliveryAt` é a entrega que ele viu, `key` torna o pedido idempotente (repetido não grava outra reprovação), `items` são os
+   * impedimentos a mais (R1, R2…). 409 com o motivo: entrega velha, fora de Revisão ou revisão automática em curso; a mesma chave com outro conteúdo também é 409.
+   */
+  ownerRejectTask: (projectId: string, taskId: string, body: { deliveryAt: string | null; key: string; reason: string; items?: Array<{ problem: string; where?: string }> }) =>
+    post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/owner-reject`, body),
   /** Reabrir a cancelada: volta para "a fazer", fora da fila. */
   reopenTask: (projectId: string, taskId: string) => post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/reopen`),
   /** O que fazer com `taskId` (a que espera) agora que `blockerId` foi cancelada: liberar, cancelar junto ou continuar esperando. */
@@ -1032,6 +1047,8 @@ export const api = {
     post<{ ok: boolean; task: Task | null }>(`/api/projects/${projectId}/tasks/${taskId}/answer`, body),
   /** Reenviar o ajuste guardado que não chegou (item `stuck` com `resend`): zera as falhas e tenta já. Só do navegador pareado (403); 409 se encerrada ou sem ajuste guardado. */
   resendHeld: (projectId: string, taskId: string) => post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/resend-held`),
+  /** "Continuar" do aviso do teto de minutos do turno: retoma a tarefa parada (Aguardar) na mesma conversa. Só do navegador pareado (403); 409 com o motivo se não está parada por minutos ou as `TURN_CONTINUE_MAX` continuações acabaram. */
+  continueCapped: (projectId: string, taskId: string) => post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/continue`),
   /** Excluir a mensagem guardada `heldId` (o id do item `h:<heldId>` do chat). Só do navegador pareado (403); 409 se já foi enviada, já foi excluída ou é resposta a uma dúvida. */
   discardHeld: (projectId: string, taskId: string, heldId: string) =>
     post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/held/${heldId}/discard`),
@@ -1067,6 +1084,8 @@ export const api = {
   /** Garante o `personId` da ficha (o servidor gera se faltar): a memória pessoal é da pessoa. */
   personOf: (projectId: string, staffId: string) => post<{ personId: string }>(`/api/projects/${projectId}/staff/${staffId}/person`),
   personMemory: (personId: string) => get<PersonMemory>(`/api/people/${personId}/memory`),
+  /** As sugestões de limpeza da memória da ficha e da pessoal (só leitura; o servidor calcula a cada pedido). */
+  memoryReview: (projectId: string, staffId: string) => get<{ sugestoes: MemorySuggestion[] }>(`/api/projects/${projectId}/staff/${staffId}/memory-review`),
   savePersonMemory: (personId: string, text: string) => put<PersonMemory>(`/api/people/${personId}/memory`, { text }),
   staffVersions: (projectId: string, staffId: string) =>
     get<Array<{ version: string; name: string; role: string; updatedAt: string }>>(`/api/projects/${projectId}/staff/${staffId}/versions`),
@@ -1097,6 +1116,10 @@ export const api = {
   showcaseStatus: (projectId: string) => get<ShowcaseStatus>(`/api/projects/${projectId}/showcase/status`),
   /** A vitrine em HTML (abre em outra aba; o servidor serve com CSP sandbox). 404 se ainda não existe. */
   showcaseUrl: (projectId: string) => `/api/projects/${projectId}/showcase`,
+  /** Guias além do SPEC (ADR, Arquitetura, Design system): ligado/desligado, caminho e se existe no projeto. */
+  docGuides: (projectId: string) => get<{ guides: DocGuide[] }>(`/api/projects/${projectId}/guides`),
+  /** Grava só o que veio (`path: null` volta ao padrão); devolve todos. 400 com o motivo em português se o caminho não vale. */
+  saveDocGuides: (projectId: string, patch: DocGuidesPatch) => post<{ guides: DocGuide[] }>(`/api/projects/${projectId}/guides`, patch),
   accountRules: () => get<{ path: string; text: string | null }>('/api/account/rules'),
   saveAccountRules: (text: string) => post<{ path: string; text: string | null }>('/api/account/rules', { text }),
 };
@@ -1105,6 +1128,21 @@ export const api = {
  * Guia do projeto. `ignored` = está no .gitignore (só conta com `isGit`).
  * `lastCheck`/`changedSince`: última conferência com o código e quantos arquivos mudaram desde ela (ausentes sem base).
  */
+export type DocGuideId = 'adr' | 'arquitetura' | 'design';
+
+export interface DocGuide {
+  id: DocGuideId;
+  label: string;
+  on: boolean;
+  path: string;
+  defaultPath: string;
+  exists: boolean;
+  /** Cargos que recebem o guia; null = todos. */
+  roles: string[] | null;
+}
+
+export type DocGuidesPatch = Partial<Record<DocGuideId, { on?: boolean; path?: string | null }>>;
+
 export interface ProjectGuide {
   path: string;
   exists: boolean;
@@ -1114,6 +1152,8 @@ export interface ProjectGuide {
   changedSince?: number;
   /** Vitrine (VITRINE.html na raiz); ausente em servidor sem a função. */
   showcase?: { path: string; exists: boolean; lastCheck?: { sha: string; at: string } };
+  /** .gitignore da raiz (ausente em servidor sem a função): o aviso do guia só o abre se `exists`. */
+  gitignore?: { path: string; exists: boolean };
 }
 
 /** Resposta do pedido ao guia: a conversa aberta, ou nada aberto (`skipped`) com o motivo em texto. */

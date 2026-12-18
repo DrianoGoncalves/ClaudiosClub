@@ -60,6 +60,7 @@ import { CopyToLibrary, SkillLibrary } from '../office/SkillLibrary';
 import { GithubInstall } from '../skills/GithubInstall';
 import { GithubBadges, GithubOrigin } from '../skills/GithubOrigin';
 import { SkillManage } from './SkillManage';
+import { ProjectMetricsTab } from './ProjectMetrics';
 import { skillRef } from './skillAccess';
 
 // A conversa (com o markdown e o remark) carrega ao abrir o painel do funcionário, não no pacote inicial.
@@ -1066,6 +1067,7 @@ export function ProjectPanel({
             {project.exists && <TeamFile projectId={project.id} projectName={project.name} staff={team.map((r) => r.staff)} onImported={() => onTeamImported?.()} />}
           </>
         )}
+        {tab === 'metrics' && <ProjectMetricsTab projectId={project.id} team={team} />}
         {tab === 'tools' && (
           <>
             <AgentList
@@ -1102,10 +1104,11 @@ export function ProjectPanel({
   );
 }
 
-type ProjectTab = 'project' | 'team' | 'tools' | 'look';
+type ProjectTab = 'project' | 'team' | 'metrics' | 'tools' | 'look';
 const PROJECT_TABS: Array<[ProjectTab, string]> = [
   ['project', t('detail.tabProject')],
   ['team', t('detail.tabTeam')],
+  ['metrics', t('detail.tabMetrics')],
   ['tools', t('detail.tabTools')],
   ['look', t('detail.tabLook')],
 ];

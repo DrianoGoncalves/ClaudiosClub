@@ -10,7 +10,7 @@ import { TaskService } from '../server/tasks';
 import type { StaffProfile, TaskStatus } from '../shared/model';
 import { removeTemp } from './support/tmp';
 
-// Dados simulados. Cada tarefa na conta vale 3 pontos; A fazer 0, Fazendo/Planejando 1, Revisão 2. Aguardar, Pronto e
+// Dados simulados. Cada tarefa na conta vale 10 pontos; A fazer 0, Fazendo/Planejando 2, Revisão 8. Aguardar, Pronto e
 // Cancelada ficam fora da conta (nem pontos nem máximo).
 
 const task = (status: TaskStatus): ProgressTask => ({ status });
@@ -24,35 +24,35 @@ describe('kanbanProgress', () => {
     expect(kanbanProgress([task('waiting'), task('done'), task('cancelled')])).toBeNull();
   });
 
-  it('cada coluna vale seus pontos de 3', () => {
-    expect(TASK_POINTS).toBe(3);
-    expect(STATUS_POINTS).toEqual({ todo: 0, planning: 1, doing: 1, review: 2 });
-    expect(kanbanProgress([task('todo')])).toEqual({ points: 0, max: 3 });
-    expect(kanbanProgress([task('doing')])).toEqual({ points: 1, max: 3 });
-    expect(kanbanProgress([task('review')])).toEqual({ points: 2, max: 3 });
+  it('cada coluna vale seus pontos de 10', () => {
+    expect(TASK_POINTS).toBe(10);
+    expect(STATUS_POINTS).toEqual({ todo: 0, planning: 2, doing: 2, review: 8 });
+    expect(kanbanProgress([task('todo')])).toEqual({ points: 0, max: 10 });
+    expect(kanbanProgress([task('doing')])).toEqual({ points: 2, max: 10 });
+    expect(kanbanProgress([task('review')])).toEqual({ points: 8, max: 10 });
   });
 
-  it('mistura: soma os pontos sobre 3 × tarefas na conta, ignorando Aguardar e Pronto', () => {
+  it('mistura: soma os pontos sobre 10 × tarefas na conta, ignorando Aguardar e Pronto', () => {
     const p = kanbanProgress([task('waiting'), task('todo'), task('doing'), task('review'), task('done'), task('cancelled')])!;
-    expect(p).toEqual({ points: 3, max: 9 });
+    expect(p).toEqual({ points: 10, max: 30 });
     expect([progressPercent(p), progressTotal(p)]).toEqual([33, 3]);
   });
 
-  it('revisão reprovada volta para Fazendo: de 2/3 para 1/3', () => {
+  it('revisão reprovada volta para Fazendo: de 8/10 para 2/10', () => {
     const before = kanbanProgress([task('review')])!;
     const after = kanbanProgress([task('doing')])!;
-    expect([before.points, after.points, after.max]).toEqual([2, 1, 3]);
-    expect(progressPercent(after)).toBe(33);
+    expect([before.points, after.points, after.max]).toEqual([8, 2, 10]);
+    expect(progressPercent(after)).toBe(20);
   });
 
   it('planejando vale o mesmo que Fazendo', () => {
     expect(STATUS_POINTS.planning).toBe(STATUS_POINTS.doing);
-    expect(kanbanProgress([task('planning')])).toEqual({ points: 1, max: 3 });
+    expect(kanbanProgress([task('planning')])).toEqual({ points: 2, max: 10 });
   });
 
-  it('arredonda para baixo; tudo em Revisão = 66%, nunca 100%', () => {
+  it('arredonda para baixo; tudo em Revisão = 80%, nunca 100%', () => {
     expect(progressPercent({ points: 2, max: 3 })).toBe(66);
-    expect(progressPercent(kanbanProgress([task('review'), task('review')])!)).toBe(66);
+    expect(progressPercent(kanbanProgress([task('review'), task('review')])!)).toBe(80);
   });
 
   it('máximo 0 vindo de um servidor estranho não divide por zero', () => {
@@ -70,18 +70,18 @@ describe('KanbanProgressBar', () => {
   });
 
   it('progressbar com aria e title com a contagem', () => {
-    const html = render({ points: 5, max: 9 }); // 55%, 3 tarefas
+    const html = render({ points: 16, max: 30 }); // 53%, 3 tarefas
     expect(html).toContain('role="progressbar"');
     expect(html).toContain('aria-valuemin="0"');
     expect(html).toContain('aria-valuemax="100"');
-    expect(html).toContain('aria-valuenow="55"');
+    expect(html).toContain('aria-valuenow="53"');
     expect(html).toContain('aria-label="');
-    expect(html).toContain('title="55% · 3 tarefas no cálculo"');
-    expect(html).toContain('width:55%');
+    expect(html).toContain('title="53% · 3 tarefas no cálculo"');
+    expect(html).toContain('width:53%');
   });
 
   it('uma tarefa fica no singular', () => {
-    expect(render({ points: 1, max: 3 })).toContain('title="33% · 1 tarefa no cálculo"');
+    expect(render({ points: 2, max: 10 })).toContain('title="20% · 1 tarefa no cálculo"');
   });
 });
 
@@ -116,7 +116,7 @@ describe('TaskService.summary: progress', () => {
 
   it('open/review seguem como antes e o progresso soma só A fazer, Fazendo e Revisão', async () => {
     const out = await summaryOf([raw('pronta', 'done'), raw('espera', 'waiting'), raw('a-fazer', 'todo'), raw('fazendo', 'doing'), raw('revisao', 'review')]);
-    expect(out).toEqual({ p: { open: 4, review: 1, progress: { points: 3, max: 9 } } });
+    expect(out).toEqual({ p: { open: 4, review: 1, progress: { points: 10, max: 30 } } });
   });
 
   it('só Aguardar em aberto: o projeto aparece, mas sem barra', async () => {

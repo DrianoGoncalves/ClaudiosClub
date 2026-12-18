@@ -7,9 +7,9 @@
 
 - Linha **Claude**: barras **5h** e **7d**, com a porcentagem e o tempo até reiniciar.
 - Cores: verde abaixo de 70%, amarelo de 70% a 89%, vermelho a partir de 90%.
-- Na barra **7d**, o fundo da barra tem uma listra que mostra o ritmo: quanto da cota ainda resta por dia até reiniciar. Verde: 14% por dia ou mais (sobra). Amarelo: de 7% a menos de 14% (aperta). Vermelho: abaixo de 7% (apertado). Nas últimas 24 h o texto passa a "restam N% até reiniciar".
+- Na barra **7d**, o fundo da barra tem uma listra que mostra o ritmo: quanto da cota ainda resta por hora até reiniciar. Verde: 0,58% por hora ou mais (sobra). Amarelo: de 0,29% a menos de 0,58% (aperta). Vermelho: abaixo de 0,29% (apertado). Na última hora o texto passa a "restam N% até reiniciar".
 - Passe o mouse para ver "reinicia em {tempo}" (ou "reiniciou") e "lido {tempo atrás}". O link abre o uso do Claude numa nova aba.
-- Sinal "+" no ícone do Claude: a **Otimizar assinatura** está ativa, em esforço extra alto; "++" quando está em esforço máximo (ver a tabela de travas abaixo).
+- Sinal "+" ao lado de "Claude Conectado": a **Otimizar assinatura** está ativa, em esforço extra alto; "++" quando está em esforço máximo (ver a tabela de travas abaixo).
 - Sem leitura, aparece uma destas mensagens:
   - "consumo: instale o myco-tap": rode `npm run mod:install`.
   - "consumo: abra uma sessão nova no app": abra uma sessão nova no app e mande uma mensagem.
@@ -27,7 +27,7 @@
 ## Motor por ficha
 
 - Na ficha do funcionário, campo **Motor**: **Claude** ou **Codex (GPT)**.
-- **Codex (GPT)** roda numa sandbox: só o projeto, sem internet. Precisa de **Usar o Codex (GPT)** ligado. Com ele desligado, a conversa de quem roda no Codex não abre. Se a ficha já é do Claude, a sua mensagem segue numa **conversa nova no Claude**, com o resumo da antiga e o aviso **Conversa em outro motor**; a antiga fica no histórico. Conversa de tarefa não muda: a mensagem diz que ela abriu no Codex e o que fazer.
+- **Codex (GPT)** roda numa sandbox: só o projeto, sem internet. Precisa de **Usar o Codex (GPT)** ligado. Com ele desligado, a conversa de quem roda no Codex não abre. Se a ficha já é do Claude, a sua mensagem segue numa **conversa nova no Claude**, com o resumo da antiga (se a antiga não tinha mensagem nenhuma, a nova traz só o aviso e a sua mensagem) e o aviso **Conversa em outro motor**; a antiga fica no histórico. Conversa de tarefa não muda: a mensagem diz que ela abriu no Codex e o que fazer.
 - **SSH** vale nos dois motores: quem roda no Codex também opera servidores, pelo mesmo MCP `myco-ssh` do Club (ver **Servidores (SSH e FTP)** em `02-funcionarios.md`). Nessa conversa o Codex fica sem busca na web e sem o Chrome.
 - **FTP** só funciona no Claude. Com conexão FTP marcada na ficha, o botão do Codex fica desligado: para escolher o Codex, tire as conexões FTP na aba **Projeto**.
 
@@ -52,6 +52,7 @@ Os agents da ficha (os do projeto e os da conta, em `.claude/agents`) rodam no C
 - **Somente leitura é só instrução.** O agent sem ferramenta de escrita nem de terminal (como o **Pesquisador**) recebe a ordem de só ler. Mas no Codex ele roda na mesma sandbox de quem o chamou e **consegue escrever**: não conte com isso como trava de proteção.
 - Os agents do roteiro da ficha (**Executor**, **Executor rápido**, **Pesquisador**, **Revisor**, conforme o roteiro) são criados na hora, se faltarem. Na ficha, **Quem ajuda neste roteiro** mostra, para cada um, "modelo da conversa" e o esforço.
 - No Codex, a diferença entre o **Executor** (implementa) e o **Executor rápido** (tarefa mecânica) é só o esforço (Medium e Low): o modelo é o da conversa. Para o Codex gastar menos, o ganho está no esforço, não no modelo.
+- Todo subagent, nos dois motores, leva as **regras-base** do Club: o critério de pronto é o inteiro (sem checagem extra), problema que já existia vira uma linha no relato, a prova sai do artefato real (não do "compila"), a dúvida volta a quem chamou em vez de perguntar ao usuário, e cada afirmação vem marcada como medida, inferida ou chute. No Claude, o Club as soma ao prompt do agent e entrega por `--agents` a cada abertura (o arquivo `.claude/agents` do projeto não muda); no Codex, entram no fim da definição.
 - Agent que a ficha pede e não existe em `.claude/agents` fica de fora: a ficha da conversa lista os que faltam e manda o funcionário avisar você.
 - Precisa de subagents no Codex instalado (recurso `multi_agent`). Sem ele, os agents não rodam.
 
