@@ -1554,9 +1554,9 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   // Equipe em arquivo (server/staff/teamExport.ts): exportar lê, sem segredo; importar só pela tela, tudo ou nada. Antes da rota de edição: "import" casaria como id.
   ['GET', new RegExp(`^/api/projects/${ID}/staff/export$`), ({ params: [id], url }) => staff.exportTeam(id!, url.searchParams.get('ids'))],
   ['POST', new RegExp(`^/api/projects/${ID}/staff/import$`), ({ params: [id], body, fromBrowser }) => staff.importTeam(id!, body, fromBrowser)],
-  // Configuração do projeto em arquivo (server/staff/projectConfig.ts): exportar lê, sem segredo; a prévia e a importação só pela tela.
-  // Fora da lista de funcionários (apiPolicy.ts): nenhum funcionário chega a estas rotas.
-  ['GET', new RegExp(`^/api/projects/${ID}/config/export$`), ({ params: [id] }) => staff.exportProject(id!)],
+  // Configuração do projeto em arquivo (server/staff/projectConfig.ts): exportar, a prévia e a importação só pela tela (`fromBrowser`):
+  // o GET liberado a funcionário com o token deixaria ler as memórias pessoais globais. Fora da lista de funcionários (apiPolicy.ts).
+  ['GET', new RegExp(`^/api/projects/${ID}/config/export$`), ({ params: [id], fromBrowser }) => staff.exportProject(id!, fromBrowser)],
   ['POST', new RegExp(`^/api/projects/${ID}/config/import/preview$`), ({ params: [id], body, fromBrowser }) => staff.previewProjectImport(id!, body, fromBrowser)],
   ['POST', new RegExp(`^/api/projects/${ID}/config/import$`), ({ params: [id], body, fromBrowser }) => staff.importProject(id!, body, fromBrowser)],
   // Modelo de equipe (shared/teamTemplates.ts): `{ templateId }` cria só as fichas e a hierarquia (nenhuma tarefa, nada começa). Só pela tela; 400 modelo

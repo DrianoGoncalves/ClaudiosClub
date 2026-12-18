@@ -717,8 +717,12 @@ export class StaffService {
     };
   }
 
-  /** O arquivo do projeto (só leitura; sem segredo: quem acha um recusa). */
-  async exportProject(projectId: string): Promise<Awaited<ReturnType<typeof exportProject>> | null> {
+  /**
+   * O arquivo do projeto (só leitura; sem segredo: quem acha um recusa). Só pela tela: traz as memórias pessoais globais, que valem
+   * para todos os projetos, e um funcionário com o token da conversa não pode lê-las.
+   */
+  async exportProject(projectId: string, fromBrowser: boolean): Promise<Awaited<ReturnType<typeof exportProject>> | null> {
+    if (!fromBrowser) throw new StaffError('só pelo Claudio’s Club');
     const project = await this.project(projectId);
     if (!project) return null;
     return exportProject(await this.projectDeps(project));

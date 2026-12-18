@@ -100,7 +100,7 @@ async function snap(dir: string): Promise<Record<string, string>> {
   return out;
 }
 
-const exportBody = async () => JSON.parse(JSON.stringify(await service().exportProject('orig'))) as Record<string, any>;
+const exportBody = async () => JSON.parse(JSON.stringify(await service().exportProject('orig', true))) as Record<string, any>;
 
 beforeAll(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'myco-config-'));
@@ -159,8 +159,12 @@ beforeAll(async () => {
 afterAll(() => removeTemp(root, home));
 
 describe('exportar a configuração do projeto', () => {
+  it('R1: recusa o export sem fromBrowser (token de funcionário), sem ler nada', async () => {
+    await expect(service().exportProject('orig', false)).rejects.toBeInstanceOf(StaffError);
+  });
+
   it('leva a equipe, memórias, skills e agents do projeto, guia, quadro e conexões; nada de tarefas, anexos, cofre ou chave', async () => {
-    const file = (await service().exportProject('orig'))!;
+    const file = (await service().exportProject('orig', true))!;
     const json = JSON.stringify(file);
     // Controle positivo: o que deve sair, sai (senão a ausência abaixo não prova nada).
     expect(file.staff.map((s) => s.name)).toEqual(['Ana Souza']);
