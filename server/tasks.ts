@@ -2505,7 +2505,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     timer?.stage('conversa');
     try {
       if (task.startRetry && await this.checkTaskBudget(projectId, taskId, 'retries')) return (await this.fresh(projectId, taskId)) ?? null;
-      // Sem override, o envio é o de sempre (4 argumentos): só a troca carrega o motor secundário.
+      // Sem override, o envio é o de sempre: só a troca carrega o motor secundário. A decisão de provas vai sempre (o último argumento de `deps.send`, ver sendTaskConversation).
       // `cardProofs` vai na abertura: o vínculo sessão → tarefa só é gravado depois do envio (ver `start`), e o processo lê a variável ao abrir.
       const proofs = await this.proofsOn(projectId);
       sessionId = place
