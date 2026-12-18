@@ -9,7 +9,7 @@ import { fileKey, putBaseline, readBaseline, suiteKey, tscKey, type BaselineEntr
 import { gitReason, hasWorktree, runGit, type GitRun } from './staff/worktree';
 import { detectTest, formatLimit, testScope } from './taskCode';
 import { IDS_MAX, ISOLATED_MAX, importGraph, isolateFailures, testFileOf } from './testFailures';
-import { decideScope, reductionText, type ScopeConfig } from './testScope';
+import { decideScope, reductionText, SAFE_TEST_ARG, TEST_CONFIG_FILE, type ScopeConfig } from './testScope';
 
 // As provas que o Claudio’s Club gera na entrega de um card que editou código: a checagem de tipos e os testes RELACIONADOS aos arquivos alterados (nunca a suíte inteira: ela roda na junção), no mesmo checkout da
 // entrega, com comando, código de saída, contagem e a lista de falhas. Cada falha é comparada com a BASE (o commit de onde a tarefa saiu, sem as mudanças dela): "nova" ou "já falhava na base". Só falha nova conta contra a
@@ -168,7 +168,10 @@ export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig
   if (vitest) {
     // O mesmo comando da mescla (`testScope`): os testes diretos (`vitest run`) ou, sem nenhum, o `vitest related`, com no máximo 2 processos (SPEC "Desempenho" 9).
     // No modo CI do projeto (`ci`, ver server/ciMode.ts) e com workflows: só o tema roda; acima do teto de testes diretos, ou com o tema vazio, ficam para o CI. Se ele cair para a suíte inteira (vitest fora das dependências, linha grande demais), ela não roda na entrega, só com `MYCO_FULL_TESTS=1`.
-    const scope = await testScope(cwd, files, { ci });
+    // A lista que a mescla usa (o diff inteiro): o código da entrega mais o resto que ela mudou (docs, CSS), que também escolhe testes diretos (os que citam o nome do arquivo). Sem a configuração (ela pede a suíte
+    // inteira, que a entrega não roda) e só nome que vai na linha de comando. Assim a entrega e a mescla montam o MESMO comando e a mescla pode reaproveitar a execução (ver testLedger.ts).
+    const rest = changed.filter((f) => !CODE_FILE.test(f) && SAFE_TEST_ARG.test(f) && !f.startsWith('-') && !f.split('/').includes('..') && !TEST_CONFIG_FILE.test(f));
+    const scope = await testScope(cwd, [...files, ...rest], { ci });
     if ('ci' in scope) return { plan: { kind: 'unavailable', reason: scope.ci }, onlyFiles: null };
     const command = scope.command;
     if (command && (command.startsWith('npx vitest related ') || command.startsWith('npx vitest run ') || process.env.MYCO_FULL_TESTS === '1')) return { plan: { kind: 'run', command }, onlyFiles: only };

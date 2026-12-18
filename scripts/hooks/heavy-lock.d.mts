@@ -81,6 +81,8 @@ export function reserve(dir: string, o: { owner: string; since: number; info?: H
 export const RESERVE_MS: number;
 /** Quem espera a vez na máquina, na ordem da fila: projeto, card, título, funcionário, tipo e `since` (ISO). Sem comando, caminho nem pid. */
 export function waitingOrder(dir: string, o?: { now?: number; alive?: (pid: number) => boolean }): Promise<Array<HolderInfo & { since: string }>>;
+/** Desde quando (ms) a conversa `session` espera a vez (registro em `espera/`, ver acquire), pelo processo do hook ainda vivo; null = não espera. */
+export function waitingSince(dir: string, session: string | null | undefined, o?: { alive?: (pid: number) => boolean }): number | null;
 /** O comando (texto de uma chamada de terminal) espera a vez na fila de validação pesada? Qualquer rodada de testes, ou o tsc do projeto. */
 export function isHeavyCommand(command: unknown, depth?: number): boolean;
 /** O comando roda a suíte inteira de testes (sem arquivo nem filtro) ou o tsc do projeto? */
