@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { TaskService } from '../server/tasks';
 import type { StaffProfile } from '../shared/model';
 import { removeTemp } from './support/tmp';
+import { BLOCK } from './support/reviewText';
 
 // A revisão roda em paralelo (t-d74d52): o revisor do card (que vale mais que o do quadro) abre a conversa de revisão sem esperar a tarefa de trabalho
 // dele, e a conversa não conta como trabalho para a fila dele. Ela abre sem edição de arquivo (`reviewOnly`).
@@ -142,7 +143,7 @@ describe('revisão em paralelo e sem edição', () => {
     b.h.working.set(anaReviewing, 'ana-1');
     // O Rui reprova o card da Ana: o ajuste chega à conversa dela sem esperar a revisão em andamento.
     const review = (await b.get(first.id)).review!.sessionId;
-    (b.svc as unknown as { deps: { lastText: () => string | null } }).deps.lastText = () => 'REPROVADO\n🔴 a.ts:1 quebrou';
+    (b.svc as unknown as { deps: { lastText: () => string | null } }).deps.lastText = () => 'REPROVADO\n🔴 a.ts:1 quebrou' + BLOCK;
     await b.svc.onTurnDone(review);
     expect(b.h.sentTo.some((m) => m.session === first.work && m.text.includes('reprovou'))).toBe(true);
     expect(await b.get(first.id)).toMatchObject({ status: 'doing' });

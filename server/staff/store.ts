@@ -6,9 +6,12 @@ import { CATCH_UP_MAX_HOURS, type ConsultStamp, type McpAccess, type Recurrence,
 import { cronError } from '../../shared/cron';
 import { normalizeRecurrence, recurrenceError } from '../../shared/recurrence';
 import { PERSONALITIES } from '../../shared/personality';
+import { fichaAutonomy } from '../../shared/autonomy';
+import { BUILTIN_ROLES } from '../../shared/roles';
 import { listDir, tryJson } from '../adapters/claude/fsutil';
 import { writeAtomic } from '../atomicWrite';
 import { ensureMycoGitignore } from '../mycoGitignore';
+import { assertOwner } from '../projectOwner';
 import { codexProfileError } from '../chat/codexArgs';
 import { slugify } from './ficha';
 import { readMcpAccess } from './mcpAccess';
@@ -17,7 +20,7 @@ import { readMcpAccess } from './mcpAccess';
 
 export const AUTONOMY = ['plan', 'manual', 'acceptEdits', 'auto', 'bypassPermissions'] as const;
 const EFFORT = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-const PLAYBOOKS = ['plan-big-execute-small', 'scout-then-build', 'review-gate'] as const;
+const PLAYBOOKS = ['plan-big-execute-small', 'scout-then-build', 'review-gate', 'ponytail', 'shift-left-testing'] as const;
 // Alias ou id de modelo: só caracteres seguros na linha de comando.
 const ModelSchema = z.string().regex(/^[\w.[\]-]{1,60}$/, 'modelo inválido');
 const EffortSchema = z.enum(EFFORT);
@@ -90,7 +93,8 @@ const StaffInputObject = z.object({
   ),
   mission: line(4000).min(1, 'informe a missão'),
   firstTask: line(4000).default(''),
-  autonomy: z.enum(AUTONOMY).default('manual'),
+  // `plan` (ficha antiga ou pedido de outro projeto) vira `manual`: ver shared/autonomy.ts.
+  autonomy: z.enum(AUTONOMY).default('manual').transform(fichaAutonomy),
   agents: list(100),
   skills: list(100),
   mcps: z.array(line(100)).max(100).nullable().default(null),
@@ -228,10 +232,20 @@ export const RoutineSchema = z
   .transform(({ schedule, recurrence, catchUpHours, ...r }): Routine => ({ ...r, ...routineWhen({ schedule, recurrence }), ...(catchUpHours ? { catchUpHours } : {}) }));
 export const RoutinesSchema = z.array(RoutineSchema).max(10, 'no máximo 10 rotinas por funcionário');
 
+/**
+ * O `roleId` de um cargo pronto (shared/roles.ts); qualquer outro valor vira undefined: não é gravado, e o que a ficha tinha fica.
+ * Sem log do valor (pode ser qualquer texto que chegou pela API).
+ */
+export function knownRoleId(v: unknown): string | undefined {
+  return typeof v === 'string' && BUILTIN_ROLES.some((r) => r.id === v) ? v : undefined;
+}
+
 const ProfileSchema = StaffInputObject.omit({ portraitDataUrl: true, launch: true, adoptSessionId: true, force: true, roleId: true }).extend({
   id: z.string(),
   projectId: z.string(),
   portrait: z.string().nullable(),
+  // Cargo pronto de que a ficha veio (ver knownRoleId): valor desconhecido no arquivo é ignorado, sem derrubar a ficha.
+  roleId: z.unknown().transform(knownRoleId).optional(),
   // Lidos sem recusar (ver readMcpAccess, no transform abaixo): a ficha antiga vira `mcpAccess` e estes campos somem do perfil.
   mcpAccess: z.unknown().optional(),
   mcpPolicy: z.unknown().optional(),
@@ -264,6 +278,8 @@ const ProfileSchema = StaffInputObject.omit({ portraitDataUrl: true, launch: tru
         fallback: FallbackSchema.optional().catch(undefined),
         // Conversa de revisão de tarefa (ver chatSpawn): reabrir não devolve as ferramentas de edição.
         readOnly: z.boolean().optional().catch(undefined),
+        // Conversa de revisão: a worktree do código da entrega, que ela só LÊ (`--add-dir`, ver `chatSpawn`); reabrir mantém. Só dentro de `.claude/worktrees` (conferido ao abrir).
+        readDirs: z.array(z.string()).max(4).optional().catch(undefined),
         // Conversa de consulta de outro projeto (ver server/consult/): reabrir mantém o perfil só leitura. Carimbo estragado NUNCA some (a conversa abriria
         // como uma revisão comum, com Bash e MCP): vira um carimbo vazio e o perfil de consulta segue valendo.
         consult: z.unknown().optional().transform(readConsultStamp),
@@ -381,6 +397,8 @@ export async function dropStaffSessions(projectPath: string, staffId: string, id
 }
 
 export async function saveProfile(projectPath: string, p: StaffProfile): Promise<void> {
+  // Equipe é dado do projeto: só a instância que manda nele grava (ver server/projectOwner.ts).
+  await assertOwner(projectPath);
   await writeAtomic(profileFile(projectPath, p.id), JSON.stringify(p, null, 2) + '\n');
 }
 
@@ -443,13 +461,16 @@ export async function createProfile(
   now = new Date(),
   sessions: StaffProfile['sessions'] = [],
 ): Promise<StaffProfile> {
+  await assertOwner(projectPath); // antes do retrato: sem a posse, nada é gravado
   const id = `${slugify(input.name)}-${randomBytes(2).toString('hex')}`;
   // Os legados não vão para a ficha nova: quem chama já os converteu em `mcpAccess` (ver mcpAccessOfInput).
-  const { portraitDataUrl, launch: _launch, adoptSessionId: _adopt, force: _force, roleId: _role, fallback, mcpPolicy: _mp, mcpWrite: _mw, ...fields } = input;
+  const { portraitDataUrl, launch: _launch, adoptSessionId: _adopt, force: _force, roleId, fallback, mcpPolicy: _mp, mcpWrite: _mw, ...fields } = input;
   const portrait = portraitDataUrl ? await savePortrait(projectPath, id, portraitDataUrl) : null;
+  const cargo = knownRoleId(roleId);
   const profile: StaffProfile = {
     ...fields,
     ...(fallback && { fallback }),
+    ...(cargo ? { roleId: cargo } : {}),
     id,
     projectId,
     portrait,
@@ -468,6 +489,7 @@ async function savePortrait(projectPath: string, id: string, dataUrl: string): P
   if (!m) throw new StaffError('retrato inválido: use PNG, JPEG ou WebP');
   const bytes = Buffer.from(m[2]!, 'base64');
   if (bytes.length > 2 * 1024 * 1024) throw new StaffError('retrato grande demais (máx. 2 MB)');
+  await assertOwner(projectPath);
   const name = `${id}.${PORTRAIT_TYPES[m[1]!]}`;
   await fs.mkdir(staffDir(projectPath), { recursive: true });
   await ensureMycoGitignore(projectPath);
@@ -489,6 +511,7 @@ export async function replacePortrait(projectPath: string, p: StaffProfile, data
 }
 
 export async function removePortrait(projectPath: string, p: StaffProfile): Promise<null> {
+  await assertOwner(projectPath);
   if (p.portrait && /^[a-z0-9-]+\.(png|jpg|webp)$/.test(p.portrait)) {
     await fs.rm(path.join(staffDir(projectPath), p.portrait), { force: true });
   }
@@ -501,6 +524,7 @@ export const historyDir = (projectPath: string, id: string) => path.join(staffDi
 const SAFE_VERSION = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/;
 
 export async function archiveVersion(projectPath: string, p: StaffProfile): Promise<string> {
+  await assertOwner(projectPath);
   const version = new Date().toISOString().replace(/[:.]/g, '-');
   await writeAtomic(path.join(historyDir(projectPath, p.id), `${version}.json`), JSON.stringify(p, null, 2) + '\n');
   return version;
@@ -527,6 +551,7 @@ export async function readVersion(projectPath: string, id: string, version: stri
 
 /** Cria a memória com um cabeçalho, se ainda não existir; nunca sobrescreve. */
 export async function ensureMemory(projectPath: string, p: StaffProfile): Promise<void> {
+  await assertOwner(projectPath);
   const file = memoryFile(projectPath, p.id);
   const header = `# Memória de ${p.name} — ${p.role}\n\nNotas curtas que ${p.name} acumula entre sessões (decisões, convenções, pendências).\n`;
   await fs.mkdir(path.dirname(file), { recursive: true });

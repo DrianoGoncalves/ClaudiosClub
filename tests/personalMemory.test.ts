@@ -148,14 +148,16 @@ describe('memória pessoal: prompt da execução', () => {
     const p = profile({ id: 'ana-pp', personId: randomUUID() });
     await savePersonMemory(p.personId!, { text: 'O cliente X prefere contato por e-mail.' }, true);
     const { system, ficha } = await run(p);
-    expect(system).toContain('## Memória pessoal (somente leitura: mantida pelo Claudio’s Club; peça ao usuário para mudar)');
+    expect(system).toContain('## Memória pessoal (sua, vale em todos os projetos em que você trabalha)');
+    expect(system).toContain('não entra em nenhuma memória');
     expect(system).toContain('O cliente X prefere contato por e-mail.');
     expect(ficha).not.toContain('cliente X');
   });
 
-  it('ficha sem personId: nenhuma seção de memória pessoal', async () => {
+  it('ficha sem personId: a seção aparece vazia (orienta o que guardar), sem texto de outra pessoa', async () => {
     const { system } = await run(profile({ id: 'sem-pessoa', personId: undefined }));
-    expect(system).not.toContain('Memória pessoal');
+    expect(system).toContain('## Memória pessoal');
+    expect(system).toContain('(ainda vazia)');
   });
 
   it('arquivo adulterado: o texto não entra no prompt; vale a versão anterior assinada', async () => {

@@ -632,17 +632,55 @@ describe('buildGraph', () => {
     };
 
     // Sem item e com a sessão parada: nada destaca.
-    expect(emp(graph([]), 'h:a:ana')?.needsYou).toBe(false);
+    expect(emp(graph([]), 'h:a:ana')?.needsTone).toBeNull();
     expect(proj(graph([]), 'p:a')?.awaiting).toBe(0);
-    // Pergunta na caixa de uma sessão da ficha: o cartão da ficha destaca; o contador da sala conta a sessão viva.
-    expect(emp(graph([question]), 'h:a:ana')?.needsYou).toBe(true);
+    // Pergunta na caixa de uma sessão da ficha: o cartão da ficha destaca (amarelo); o contador da sala conta a sessão viva.
+    expect(emp(graph([question]), 'h:a:ana')?.needsTone).toBe('action');
     expect(proj(graph([question]), 'p:a')?.awaiting).toBe(1);
-    // Rotina pulada da ficha (sem sessão) também destaca o cartão dela.
-    expect(emp(graph([routine]), 'h:a:ana')?.needsYou).toBe(true);
+    // Rotina pulada da ficha (sem sessão) é informativa (azul): não marca o cartão.
+    expect(emp(graph([routine]), 'h:a:ana')?.needsTone).toBeNull();
     // Sessão esperando em outro lugar que você dispensou (sem item na caixa): o cartão apaga.
     b.live = [{ ...b.live[0]!, status: 'waiting' }];
-    expect(emp(graph([]), 'h:a:ana')?.needsYou).toBe(false);
+    expect(emp(graph([]), 'h:a:ana')?.needsTone).toBeNull();
     expect(proj(graph([]), 'p:a')?.awaiting).toBe(0);
+  });
+
+  it('cor do cartão do funcionário: o tom do alerta mais grave da caixa (vermelho > amarelo > laranja); verde e azul não marcam', () => {
+    const b = board();
+    b.staff = [staffProfile('ana', ['s-a1'])];
+    const base: InboxItem = { id: 'x', kind: 'waiting', projectId: 'a', projectName: 'a', sessionId: 's-a1', staffId: null, name: 'ANA', summary: 's', at: null };
+    const item = (kind: InboxItem['kind'], extra: Partial<InboxItem> = {}): InboxItem => ({ ...base, id: `${kind}:s-a1`, kind, ...extra });
+    const tone = (inbox: InboxItem[], id = 'h:a:ana') => {
+      const n = buildGraph(b, { inbox }).nodes.find((x) => x.id === id);
+      return n?.type === 'employee' ? n.data.needsTone : undefined;
+    };
+    const denied = item('denied');
+    const asks = item('waiting');
+    const perm = item('permission');
+    const queue = item('notStarted');
+    // Só ação barrada: vermelho. Só pergunta ou permissão: amarelo. Fila que não anda: laranja.
+    expect(tone([denied])).toBe('error');
+    expect(tone([asks])).toBe('action');
+    expect(tone([perm])).toBe('action');
+    expect(tone([queue])).toBe('wait');
+    // Misturados, vale o mais grave, em qualquer ordem.
+    expect(tone([asks, denied])).toBe('error');
+    expect(tone([denied, asks])).toBe('error');
+    expect(tone([queue, asks])).toBe('action');
+    expect(tone([queue, asks, denied])).toBe('error');
+    // Informativo (azul) e resolvido (verde) não marcam; ao lado de um alerta, não mudam a cor.
+    expect(tone([item('routine'), item('usage')])).toBeNull();
+    expect(tone([item('error', { resolvedAt: '2026-10-29T10:00:00.000Z' })])).toBeNull();
+    expect(tone([item('routine'), queue])).toBe('wait');
+    // O item da ficha sem sessão (staffId) conta como o da sessão; item de outra pessoa, não.
+    expect(tone([item('denied', { sessionId: '', staffId: 'ana' })])).toBe('error');
+    expect(tone([item('denied', { sessionId: 's-outra', staffId: 'bia' })])).toBeNull();
+    // Tarefa bloqueada/parada/pergunta de tarefa continua fora (isTaskAlert), mesmo vermelha ou amarela.
+    expect(tone([item('stuck', { sessionId: '', staffId: 'ana' })])).toBeNull();
+    // Aviso de commit parcial com decisão do dono (kind error, autoCommit ready) é amarelo, como na caixa.
+    expect(tone([item('error', { autoCommit: { state: 'ready' } as InboxItem['autoCommit'] })])).toBe('action');
+    // O fantasma (conversa sem ficha) usa a mesma regra.
+    expect(tone([item('denied', { sessionId: 's-a2' })], 'g:a')).toBe('error');
   });
 
   it('selo "precisa de você": funcionário e projeto levam `needs` (tom action da caixa), nulo sem item; aviso que não é decisão não conta', () => {
@@ -663,7 +701,7 @@ describe('buildGraph', () => {
     expect(data([])).toEqual({ emp: null, proj: null });
     expect(data([error])).toEqual({ emp: null, proj: null });
     // A tarefa parada tem o staffId do responsável: o selo dele a conta (o cartão amarelo, não: ver o teste abaixo).
-    expect(data([plan, stuck])).toEqual({ emp: { count: 2, reasons: ['plan', 'stuck'] }, proj: { count: 2, reasons: ['plan', 'stuck'] } });
+    expect(data([plan, stuck])).toMatchObject({ emp: { count: 2, reasons: ['plan', 'stuck'] }, proj: { count: 2, reasons: ['plan', 'stuck'] } });
   });
 
   it('tarefa bloqueada na caixa não pinta o cartão do dono da tarefa: não há conversa esperando você', () => {
@@ -675,7 +713,7 @@ describe('buildGraph', () => {
       blocked: { taskId: 't2', taskTitle: 'B', blockerId: 't1', blockerTitle: 'A', blockerStatus: 'review', reason: 'sem responsável' },
     };
     const n = buildGraph(b, { inbox: [blocked] }).nodes.find((x) => x.id === 'h:a:ana');
-    expect(n?.type === 'employee' && n.data.needsYou).toBe(false);
+    expect(n?.type === 'employee' && n.data.needsTone).toBeNull();
   });
 
   it('conversa solta com item na caixa destaca o fantasma, que mostra a conversa viva', () => {
@@ -684,10 +722,10 @@ describe('buildGraph', () => {
     const item: InboxItem = { id: 'error:s-a2', kind: 'error', projectId: 'a', projectName: 'a', sessionId: 's-a2', staffId: null, name: 'sessão', summary: 'erro', at: null };
     const { nodes } = buildGraph(b, { inbox: [item] });
     const n = nodes.find((x) => x.id === 'g:a');
-    expect(n?.type === 'employee' && n.data.needsYou).toBe(true);
+    expect(n?.type === 'employee' && n.data.needsTone).toBe('error');
     expect(n?.type === 'employee' && n.data.session?.id).toBe('s-a2');
     const other = buildGraph(b, { inbox: [] }).nodes.find((x) => x.id === 'g:a');
-    expect(other?.type === 'employee' && other.data.needsYou).toBe(false);
+    expect(other?.type === 'employee' && other.data.needsTone).toBeNull();
   });
 });
 

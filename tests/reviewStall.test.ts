@@ -96,11 +96,16 @@ async function board(dirName: string, o: { engine?: 'claude' | 'codex'; notifyFa
     await svc.onTurnDone(work);
     const review = (await get(t.id)).review!.sessionId;
     await answer(review, 'Preciso olhar com mais calma.');
+    const before = h.sent.filter((s) => s.staffId === 'rev-1').length;
     await svc.tick(later(11));
-    expect(h.to.filter((m) => m.session === review && m.text.includes('APROVADO ou REPROVADO'))).toHaveLength(1);
+    // O re-pedido abre a revisão de novo numa conversa NOVA do revisor (a antiga deixa de valer); é nela que a segunda resposta sem veredito chega.
+    const again = (await get(t.id)).review!;
+    expect(again).toMatchObject({ reasked: true });
+    expect(again.sessionId).not.toBe(review);
+    expect(h.sent.filter((s) => s.staffId === 'rev-1')).toHaveLength(before + 1);
     await edit((all) => void (all.find((x) => x.id === t.id)!.review.reaskAt = new Date(Date.now() - 1000).toISOString()));
-    await answer(review, 'Ainda não consegui concluir.');
-    return { id: t.id, work, review };
+    await answer(again.sessionId, 'Ainda não consegui concluir.');
+    return { id: t.id, work, review: again.sessionId };
   };
   return { dir, svc, h, get, disk, edit, answer, stalls, stalled, reviews: () => h.sent.filter((s) => s.staffId.startsWith('rev-')) };
 }
@@ -227,7 +232,7 @@ describe.each(['claude', 'codex'] as const)('quem pediu manda uma nova rodada de
     expect(out!.review!.sessionId).not.toBe(old);
     expect(out!.reviewStall).toBeUndefined();
     expect(out!.review!.reasked).toBeUndefined();
-    expect(b.reviews()).toHaveLength(2);
+    expect(b.reviews()).toHaveLength(3); // a 1ª, o re-pedido e a nova rodada
     expect(notes(out!, /^Gio pediu nova rodada de revisão \(a anterior ficou sem veredito\); revisão pedida a Rui$/)).toBe(1);
 
     // A resposta tardia da rodada velha não decide nada; o tick não escala de novo (a revisão nova está em andamento).
@@ -247,8 +252,8 @@ describe.each(['claude', 'codex'] as const)('quem pediu manda uma nova rodada de
     const { id } = await b.stalled('Relatório');
     const out = await b.svc.reReview('p', id, caller('gio-1'), false, { staffId: 'rev-2' });
     expect(out).toMatchObject({ status: 'review', reviewerId: 'rev-2', review: { staffId: 'rev-2' } });
-    expect(b.reviews().map((r) => r.staffId)).toEqual(['rev-1', 'rev-2']);
-    await b.answer(out!.review!.sessionId, 'REPROVADO\n🔴 a.ts:1 quebrou o export', 'rev-2');
+    expect(b.reviews().map((r) => r.staffId)).toEqual(['rev-1', 'rev-1', 'rev-2']);
+    await b.answer(out!.review!.sessionId, 'REPROVADO\n🔴 a.ts:1 quebrou o export\n[BLOQUEADORES]\nR1 | a.ts:1 | quebrou o export | rode o teste do export\n[/BLOQUEADORES]', 'rev-2');
     expect((await b.get(id)).status).toBe('doing'); // o veredito do revisor novo move o card como sempre
   });
 
@@ -293,7 +298,7 @@ describe('quem pode pedir a nova rodada, e quando', () => {
     const done = await b.disk(id);
     await expect(b.svc.reReview('p', id, caller('gio-1'), false, {})).rejects.toBeInstanceOf(TaskConflictError); // a nova rodada já saiu
     expect(await b.disk(id)).toEqual(done);
-    expect(b.reviews()).toHaveLength(3); // as duas dos cards acima + a nova: nenhuma terceira rodada saiu
+    expect(b.reviews()).toHaveLength(5); // cada card: a 1ª e o re-pedido; o card parado, mais a nova rodada: nenhuma rodada extra saiu
   });
 
   it('corpo inválido (400) ou revisor que é o responsável: nada muda e a revisão segue parada', async () => {
@@ -305,6 +310,6 @@ describe('quem pode pedir a nova rodada, e quando', () => {
     }
     await expect(b.svc.reReview('p', id, caller('gio-1'), false, { staffId: 'ana-1' })).rejects.toBeInstanceOf(TaskError);
     expect(await b.disk(id)).toEqual(before);
-    expect(b.reviews()).toHaveLength(1);
+    expect(b.reviews()).toHaveLength(2); // a 1ª e o re-pedido
   });
 });

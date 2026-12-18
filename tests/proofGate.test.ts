@@ -145,10 +145,11 @@ describe('1. prova indisponível por causa passageira: "aguardando provas"', () 
     // Passadas horas não é "ninguém revisou" (ação do dono): o Club repete as provas sozinho.
     expect(stuckState(t, Date.now() + 3 * HOUR)).toMatchObject({ selfHeals: true, humanAction: null, reason: expect.stringContaining('aguardando as provas da entrega') });
 
-    // Antes de vencer a próxima tentativa, o tick não pede a revisão da "entrega perdida" nem refaz as provas.
+    // A espera na fila não tem atraso (t-d90edd): o tick põe a prova de volta na fila já, e enquanto ela segue sem a vez o pedido não sai e não conta tentativa.
+    proof(hung('queue'));
     await c.tick(new Date());
     expect(c.reviews()).toEqual([]);
-    expect((await c.get(t.id)).proofWait).toBeDefined();
+    expect((await c.get(t.id)).proofWait).toMatchObject({ kind: 'queue', tries: 0 });
 
     // A fila andou: o tick refaz as provas, e com elas rodadas o pedido de revisão sai (e o aviso ao gestor).
     proof(ranOk());
@@ -239,7 +240,7 @@ describe('1. prova indisponível por causa passageira: "aguardando provas"', () 
       await c.svc.onTurnDone(session);
       ids.push(t.id);
     }
-    const [x, y, z] = ids; // z: a mais antiga, por último no quadro
+    const [x, y, z] = ids as [string, string, string]; // z: a mais antiga, por último no quadro
     expect((await c.svc.list('p'))!.at(-1)!.id).toBe(z);
     const setNextAt = async (id: string, nextAt: string) => {
       const w = (await c.get(id)).proofWait!;
