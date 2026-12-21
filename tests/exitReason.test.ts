@@ -436,11 +436,25 @@ describe('mescla do git com conflito (readMergeConflict, mergeConflictCheck)', (
   });
 
   it('git lento de verdade: o processo é morto no prazo e a resposta é null', async () => {
-    // Sem `git` de mentira: o prazo é o do próprio execFile. Um prazo de 1 ms mata qualquer git antes de responder.
+    // O prazo é o do próprio execFile (`ask` padrão). No Windows, 1 ms mata o git de verdade antes de responder; no Linux ele volta antes de 1 ms e o prazo não o alcança (3 de 4 rodadas do CI
+    // devolviam `[]`): lá, um `git` que não responde no começo do PATH, e o prazo de 200 ms o mata.
     const dir = await repoWithConflict();
-    const t0 = Date.now();
-    expect(await readMergeConflict(dir, undefined, undefined, 1)).toBeNull();
-    expect(Date.now() - t0).toBeLessThan(5_000);
+    const pathBefore = process.env.PATH;
+    let timeoutMs = 1;
+    if (process.platform !== 'win32') {
+      const shim = await fs.mkdtemp(path.join(os.tmpdir(), 'myco-slowgit-'));
+      dirs.push(shim);
+      await fs.writeFile(path.join(shim, 'git'), '#!/bin/sh\nexec sleep 30\n', { mode: 0o755 });
+      process.env.PATH = `${shim}${path.delimiter}${pathBefore ?? ''}`;
+      timeoutMs = 200;
+    }
+    try {
+      const t0 = Date.now();
+      expect(await readMergeConflict(dir, undefined, undefined, timeoutMs)).toBeNull();
+      expect(Date.now() - t0).toBeLessThan(5_000);
+    } finally {
+      process.env.PATH = pathBefore;
+    }
   });
 
   it('mergeConflictCheck: frase com a mescla; null sem ela; sem resposta do git, vale a última', async () => {

@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ESCALATE_AFTER_MS } from '../server/retryPolicy';
+import { ESCALATE_AFTER_MS, REASK_AFTER_MS, REVIEW_WAIT_MS } from '../server/retryPolicy';
 import { TaskService } from '../server/tasks';
 import type { EngineOverride, StaffProfile, TurnCapHit } from '../shared/model';
 import { removeTemp } from './support/tmp';
@@ -454,5 +454,45 @@ describe('pedido de revisão ao revisor do Codex cuja conversa caiu: passa ao me
     // Nenhuma conversa do Claude abriu. Só a recuperação de sempre (revisão sem veredito: um novo pedido, em conversa nova, no motor da ficha) pode ter saído, uma vez.
     expect(reviewsTo(c).filter((s) => s.override)).toEqual([]);
     expect(reviewsTo(c).length).toBeLessThanOrEqual(2);
+  });
+
+  it('a troca não abriu (Claude fora): o turno que caiu não vira "revisão respondida" nem re-pedido na conversa morta', async () => {
+    const b = await club('revisao-claude-fora-turno');
+    const { id, review } = await delivered(b);
+    b.h.failClaude = 1;
+    await b.dies(review);
+    const t = await b.get(id);
+    expect(t.review).toMatchObject({ sessionId: review, drop: { fromSession: review } });
+    expect(t.review!.reasked).toBeUndefined();
+    expect(t.history.map((h) => h.note ?? '')).not.toContain('revisão respondida');
+    expect(reviewsTo(b)).toHaveLength(1);
+
+    await b.svc.tick(later(3)); // o tick refaz a troca: agora abre no Claude
+    expect(reviewsTo(b)).toHaveLength(2);
+    expect((await b.get(id)).review).toMatchObject({ ranOn: { why: 'codex-dropped', fromSession: review } });
+  });
+
+  it('devolver `again` a revisão do Claude que não deu veredito: nova revisão no Claude, nota própria (não diz que o Codex caiu) e o motivo de origem segue', async () => {
+    const b = await club('revisao-again-claude');
+    const { id, review } = await delivered(b);
+    await b.dies(review);
+    await b.svc.tick(later(3));
+    await b.svc.tick(later(3 + REASK_AFTER_MS / MIN + 1));
+    await b.svc.tick(later(3 + REASK_AFTER_MS / MIN + 1 + REVIEW_WAIT_MS / MIN + 1));
+    const w = (await b.get(id)).reviewerWait;
+    expect(w).toMatchObject({ kind: 'review', to: 'manager' });
+    const open = (await b.get(id)).review!.sessionId;
+    const before = reviewsTo(b).length;
+
+    await b.svc.forwardReviewer('p', id, { staffId: 'gio-1', projectId: 'p', sessionId: 'gio-s', engine: 'claude', sandbox: false }, false, { action: 'again' });
+
+    const t = await b.get(id);
+    expect(reviewsTo(b)).toHaveLength(before + 1);
+    expect(reviewsTo(b).at(-1)).toMatchObject({ override: { engine: 'claude' }, reviewOnly: true });
+    expect(t.review).toMatchObject({ sessionId: reviewsTo(b).at(-1)!.session, ranOn: { engine: 'claude', why: 'codex-dropped', fromSession: open } });
+    const notes = t.history.map((h) => h.note ?? '');
+    expect(notes).toContain('revisão pedida a Rui no Claude (a revisão dele no Claude ficou sem veredito)');
+    expect(notes).toContain('revisão sem veredito: pedido de novo ao revisor, em conversa nova no Claude (a revisão anterior dele no Claude não valeu)'); // o re-pedido do tick também
+    expect(notes.filter((n) => n.includes('a conversa dele no Codex caiu'))).toHaveLength(1); // só a da troca de verdade
   });
 });
