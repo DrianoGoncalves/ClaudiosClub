@@ -3,7 +3,7 @@ import type { UpdateDoneNotice, UpdateFailureNotice, WhenFreeEnded, WhenFreeWait
 import { api } from '../api';
 import { t } from '../i18n';
 import { askConfirm } from '../lib/dialogStore';
-import { clearUpdateDone, formatRemaining, leftCount, readUpdateDone, setWhenFreeState, shouldReload, useWhenFree, type LocalUpdateDone } from './whenFree';
+import { clearUpdateDone, formatRemaining, leftCount, readUpdateDone, setWhenFreeState, nextReloadArmed, shouldReload, useWhenFree, type LocalUpdateDone } from './whenFree';
 
 // A faixa do topo de "Reiniciar/Atualizar quando todos ficarem livres": a espera em curso (quantos faltam, tempo restante,
 // "aplicar agora" e "cancelar"), o aviso de "atualização feita" e o de falha, até o dono ver. As vistas são puras (testadas por
@@ -142,7 +142,17 @@ export function WhenFreeBanner() {
   // esta página e, enquanto há espera (ou ela acabou de aplicar), confere a cada 3 s; recarrega uma vez só.
   const baseline = useRef<string | null>(null);
   const reloaded = useRef(false);
-  const armed = waiting !== null;
+  const loadedAt = useRef(Date.now());
+  const [armed, setArmed] = useState(false);
+  const doneAt = state?.done?.at ?? null;
+  // Referência: o startedAt do servidor que serviu esta página, lido ao montar (antes de qualquer reinício).
+  useEffect(() => {
+    void api.serverInfo().then((i) => (baseline.current ??= i.startedAt), () => {});
+  }, []);
+  // Uma vez ligada, a vigia segue ligada (mesmo com `waiting` voltando a null no servidor novo) até recarregar.
+  useEffect(() => {
+    setArmed((prev) => nextReloadArmed(prev, { waiting: waiting !== null, doneAt }, loadedAt.current));
+  }, [waiting !== null, doneAt]);
   useEffect(() => {
     if (!armed) return;
     let alive = true;

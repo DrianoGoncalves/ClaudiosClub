@@ -46,6 +46,17 @@ export function useWhenFree(): WhenFreeState | null {
 }
 
 /**
+ * A vigia de recarga está ligada? Liga quando há espera em curso ou quando surge um "atualização feita" posterior ao carregamento desta página
+ * (o servidor novo já respondeu sem espera, ou o automático cabe entre duas leituras). Uma vez ligada, só desliga recarregando: o servidor novo
+ * responde `waiting: null` e não pode apagar a vigia antes de a tela ler o novo `startedAt`.
+ */
+export function nextReloadArmed(armed: boolean, seen: { waiting: boolean; doneAt: string | null }, pageLoadedMs: number): boolean {
+  if (armed || seen.waiting) return true;
+  const at = seen.doneAt ? Date.parse(seen.doneAt) : NaN;
+  return Number.isFinite(at) && at > pageLoadedMs;
+}
+
+/**
  * Recarregar a página? Só quando o servidor que responde agora (`current`) não é o que serviu esta página (`baseline`): o startedAt mudou.
  * Sem um dos dois (servidor fora ou ainda sem leitura) não recarrega; `alreadyReloaded` evita recarregar duas vezes na mesma página.
  */

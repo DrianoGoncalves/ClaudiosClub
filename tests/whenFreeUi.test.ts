@@ -5,7 +5,7 @@ import type { UpdateDoneNotice, UpdateFailureNotice, WhenFreeWaiting } from '../
 import { RestartWarning } from '../client/src/toolbar/RestartWarning';
 import { AutoUpdateToggle } from '../client/src/toolbar/UpdateNotice';
 import { DoneView, EndedView, FailureView, WaitingView } from '../client/src/toolbar/WhenFreeBanner';
-import { formatRemaining, leftCount, shouldReload } from '../client/src/toolbar/whenFree';
+import { formatRemaining, leftCount, nextReloadArmed, shouldReload } from '../client/src/toolbar/whenFree';
 
 const noop = () => {};
 const waiting = (over: Partial<WhenFreeWaiting> = {}): WhenFreeWaiting => ({
@@ -89,5 +89,27 @@ describe('recarregar quando o servidor novo sobe (depois da espera)', () => {
     expect(shouldReload('t1', 't2', true)).toBe(false); // sem laço
     expect(shouldReload(null, 't2')).toBe(false);
     expect(shouldReload('t1', null)).toBe(false);
+  });
+});
+
+describe('vigia de recarga (quando liga e quando continua ligada)', () => {
+  const loaded = Date.parse('2026-12-21T10:00:00Z');
+  it('1. espera → null continua ligada', () => {
+    let armed = nextReloadArmed(false, { waiting: true, doneAt: null }, loaded);
+    expect(armed).toBe(true);
+    armed = nextReloadArmed(armed, { waiting: false, doneAt: null }, loaded); // servidor novo: waiting null
+    expect(armed).toBe(true);
+  });
+  it('2. done novo (posterior ao carregamento) liga, mesmo sem ter visto a espera', () => {
+    expect(nextReloadArmed(false, { waiting: false, doneAt: '2026-12-21T10:05:00Z' }, loaded)).toBe(true);
+  });
+  it('3. done antigo, já presente no carregamento, não liga', () => {
+    expect(nextReloadArmed(false, { waiting: false, doneAt: '2026-12-21T09:00:00Z' }, loaded)).toBe(false);
+    expect(nextReloadArmed(false, { waiting: false, doneAt: null }, loaded)).toBe(false);
+  });
+  it('4. startedAt igual não recarrega e não entra em laço', () => {
+    expect(shouldReload('t1', 't1')).toBe(false);
+    expect(shouldReload('t1', 't2')).toBe(true);
+    expect(shouldReload('t1', 't2', true)).toBe(false);
   });
 });
