@@ -5,6 +5,7 @@ import { api, isPairingError } from '../api';
 import { t } from '../i18n';
 import { askConfirm } from '../lib/dialogStore';
 import { ProtocolBadge } from './ProtocolBadge';
+import { RemoteExec } from './RemoteExec';
 import { VaultWarning } from './VaultWarning';
 
 // No detalhe do projeto: o workspace dele (a aba onde aparece) e as conexões SSH e FTP, que os
@@ -44,6 +45,7 @@ export function ProjectOffice({ projectId, config, onConfig }: { projectId: stri
       )}
       <GithubCi projectId={projectId} />
       <Connections projectId={projectId} />
+      <RemoteExec projectId={projectId} />
     </>
   );
 }

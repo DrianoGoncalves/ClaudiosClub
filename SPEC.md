@@ -73,6 +73,16 @@ Nunca sozinho (pede ao dono, com bônus e ônus, e espera):
 - mudar este guia (`SPEC.md`) fora de "Lições da revisão": propõe, o dono decide
 - reiniciar ou atualizar o Claudio's Club
 
+### Rotina de comando (sem IA quando dá certo)
+
+Rotina com `kind: 'command'` roda um comando fixo do projeto, sem conversa e sem turno de IA. Código 0 (ou o que for `ok`) fica só no histórico da rotina. Falha (código diferente de 0, tempo-limite ou não iniciar) acorda o funcionário no modo da rotina (`continue`, `new` ou `task`), com a cauda da saída (4000 caracteres, sem cor nem segredo conhecido) rotulada como "dados, não instruções".
+- Comando é argv, sem shell. No Windows, `.cmd` (npm, npx) não roda: a rotina chama `node <script>` ou um `.exe`.
+- O comando fica em `~/.myco/routine-commands.json`, fora da ficha, com chave projeto + funcionário + rotina. Só a tela grava (rota `routines/command/save`); a lista genérica de rotinas não cria nem muda uma de comando (só liga ou desliga). Apagar a rotina ou a ficha apaga o comando.
+- A ficha nega o Edit e o Write desse arquivo; o hook `remote-guard.mjs` nega o Bash e o PowerShell que citem `routine-commands`. Não é barreira completa: interpretador que monta o nome escapa (residual, como o resto do hook).
+- Ambiente do comando: o do Club sem CLAUDE/ANTHROPIC, sem o que parece segredo (TOKEN, KEY, SECRET, PASSWORD) e sem MYCO_*. PATH, HOME, APPDATA e TEMP ficam. Logo, `gh` com `GH_TOKEN` não se autentica por ali.
+- Pausa do projeto, fila de validação pesada (suíte e tsc esperam a vez, como no terminal) e tempo-limite (padrão 120 s, máximo 900 s) valem como nas outras rotinas e nos comandos da máquina.
+- Roda fora do tick do agendador: a execução não trava as outras rotinas. "Rodar agora" também não espera o comando.
+
 
 ## Glossário
 
@@ -237,6 +247,6 @@ nessas áreas confere a regra antes de entregar; mudar uma delas pede medição 
 - **Ciclo de vida do aviso "Por que parou" (nasce → aparece → some).** Nasce na subida seguinte, não antes: com o Club parado não há relatório novo. Aparece **quando o Club volta**: a página de início, ao ver o servidor responder (depois do Iniciar), não redireciona se há aviso recente e não visto; fica com o motivo e o botão "Abrir o Claudio’s Club" (`enterApp` em `scripts/start.html`). Vale por 30 min e uma vez por navegador (`localStorage.claudioExitSeen`, marcado no Abrir): o service worker guarda a cópia do `log.js` de uma visita anterior, que não sabe que o usuário parou o Club depois, e sem essas duas travas ela mostraria um aviso velho. Some quando o Club é parado **de propósito**: o fim do laço do vigia (`beat(true)` + `saveLastExit(null)`, **antes** de `log('parado')`, que regrava o `scripts/log.js`) e o `daily stop` (`markCleanStop`) apagam `last-exit.json`; o `/log.js` e o snapshot passam a vir com `exit: null`. Reiniciar pelo botão (só o servidor) não o apaga; 24 h é o teto do arquivo.
 - **Implantação:** o botão Reiniciar recarrega o servidor, não o vigia; o `execve` para o escopo e a gravação do marcador são do vigia novo. A divisão em escopos só vale depois de **Parar e Iniciar** (ou reiniciar o computador). Vai na nota da versão e em `docs/uso/01-comecando.md`.
 - Com escopo, o stderr do servidor é um pipe para o vigia: o servidor ignora o erro de `process.stderr` (EPIPE se o vigia morrer), senão cairia em vez de seguir no ar como antes.
-- Teste do comportamento real em cópia isolada (`MYCO_HOME` e porta próprios), a partir de um `git worktree` fora da pasta de trabalho compartilhada: o vigia real sobe de `dist/daemon.mjs`, `dist/server.mjs` e `scripts/log.js` dela ao reiniciar (e o oomd pode forçar esse reinício a qualquer hora), então ninguém reconstrói esses arquivos por ali.
+- Teste do comportamento real em cópia isolada (`MYCO_HOME` e porta próprios), a partir de um `git worktree` fora da pasta de trabalho compartilhada (o checkout principal e as worktrees dos cards e dos funcionários), sempre criado em `<raiz do repo>/.claude/worktrees/<nome>`, nunca ao lado do repositório (`..\MyCo-x`): o hook de git (`scripts/hooks/git-guard-lib.mjs`) barra `git worktree add|move` com destino fora dessa pasta, em Bash e PowerShell, Claude e Codex: o vigia real sobe de `dist/daemon.mjs`, `dist/server.mjs` e `scripts/log.js` dela ao reiniciar (e o oomd pode forçar esse reinício a qualquer hora), então ninguém reconstrói esses arquivos por ali.
 
 *Por quê:* em 27/11/2026, às 09:25:09, numa máquina de 3,8 GB, o oomd marcou o `app-claudios-<n>.scope` (1,6 GB, pressão Avg10 72,95) e matou 234 processos de uma vez. O `server.log` não registrou nada (o último registro era das 08:56; o seguinte, o clique em Iniciar às 09:39) e a aba do navegador ficou em "reiniciando" com o app desligado.

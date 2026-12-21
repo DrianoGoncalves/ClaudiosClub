@@ -236,7 +236,8 @@ describe('a trava', () => {
 
 /** Roda o hook de verdade. `done` resolve quando ele sai; `stdout` é tudo o que ele escreveu. */
 function runGuard(dir: string, stage: 'pre' | 'post', ev: unknown, env: Record<string, string | undefined> = {}) {
-  const child = spawn(process.execPath, [guard, dir, stage], { env: { ...process.env, MYCO_SESSION_ID: undefined, ...env } as NodeJS.ProcessEnv });
+  // Sem o ambiente da conversa de quem roda os testes (o Club põe MYCO_PROJECT e MYCO_STAFF_ID nele): cada caso põe o que quer.
+  const child = spawn(process.execPath, [guard, dir, stage], { env: { ...process.env, MYCO_SESSION_ID: undefined, MYCO_PROJECT: undefined, MYCO_STAFF_ID: undefined, ...env } as NodeJS.ProcessEnv });
   let stdout = '';
   child.stdout.on('data', (c) => (stdout += c));
   child.stdin.end(typeof ev === 'string' ? ev : JSON.stringify(ev));
@@ -279,6 +280,18 @@ describe('hook do terminal (heavy-guard.mjs)', () => {
     expect(out.hookSpecificOutput).toMatchObject({ hookEventName: 'PreToolUse', additionalContext: out.systemMessage });
     expect(out.hookSpecificOutput.permissionDecision).toBeUndefined(); // nunca libera por conta própria (a permissão é de quem decide)
     expect((await currentHolder(dir))?.key).toBe('toolu_b');
+  }, 30_000);
+
+  it('o hook grava quem é com o ambiente da conversa (projeto e funcionário, sem token); sem eles, a trava sai só com o tipo', async () => {
+    const dir = lockDir();
+    await runGuard(dir, 'pre', call('conv-i', 'toolu_i', 'npx vitest run'), { MYCO_PROJECT: 'Painel', MYCO_STAFF_ID: 'ada-215f', MYCO_TOKEN: 'segredo' }).done;
+    const held = await currentHolder(dir);
+    expect(held?.info).toEqual({ project: 'Painel', staffId: 'ada-215f', kind: 'terminal' });
+    expect(JSON.stringify(held)).not.toContain('segredo');
+    await runGuard(dir, 'post', call('conv-i', 'toolu_i', 'npx vitest run')).done;
+    await runGuard(dir, 'pre', call('conv-j', 'toolu_j', 'npx vitest run')).done;
+    expect((await currentHolder(dir))?.info).toEqual({ kind: 'terminal' });
+    await runGuard(dir, 'post', call('conv-j', 'toolu_j', 'npx vitest run')).done;
   }, 30_000);
 
   it('passou do prazo da espera: o hook NEGA (com quem segura e desde quando) e nunca segue sem trava; a chamada repetida volta a esperar', async () => {

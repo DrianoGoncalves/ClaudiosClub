@@ -813,6 +813,18 @@ describe('CodexProcess: plano B quando a conta recusa o modelo', () => {
     expect(f.last().args.slice(-2)).toEqual(['01a1babe-0000-7000-8000-000000000002', '-']);
   });
 
+  it('pedido maior que o guardado (32k): o plano B refaz o mesmo turno, sem repetir o pedido original', async () => {
+    const f = fakeCodex();
+    const threadFile = path.join(root, 'planb-long', 'codex-thread.json');
+    const chat = new CodexProcess({ ...profile, sessionId: 'planb-long', model: 'gpt-6.1-sol', threadFile, models: async () => catalog, spawnImpl: f.spawnImpl });
+    const grande = 'linha do pedido\n'.repeat(3000); // ~48 mil caracteres: acima de ORIGINAL_MAX
+    chat.start();
+    chat.send(grande);
+    await falha(f.last());
+    expect(f.runs).toHaveLength(2);
+    expect(f.last().prompt()).toBe(grande);
+  });
+
   it('se foi o resume que falhou, o plano B vale do mesmo jeito, na mesma thread', async () => {
     const f = fakeCodex();
     const chat = new CodexProcess({ ...profile, model: 'gpt-6.1-sol', threadId: '01a1babc-b62c-79a1-baaf-622dd5b1dc25', models: async () => catalog, spawnImpl: f.spawnImpl });

@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { z } from 'zod';
 import type { AskedQuestion, BackgroundTask, ChatAttachment, ChatCommand, ChatEvent, ChatItem, ChatState, SendPriority, TaskQuestion, TurnCapHit, TurnRetryNotice, UsageLimit } from '../../shared/model';
 import { cleanEnv, withoutMycoToken } from '../auth';
@@ -118,6 +119,8 @@ export interface ChatProcessOptions {
   sessionId: string;
   /** De quem é a conversa (null: sessão sem ficha). */
   projectId?: string | null;
+  /** Nome de exibição do projeto (ambiente MYCO_PROJECT, para a fila de validação da máquina). */
+  projectName?: string | null;
   staffId?: string | null;
   cwd: string;
   /** Argumentos depois de `claude` (os de stream-json são acrescentados aqui). */
@@ -203,6 +206,14 @@ export interface ChatProcessOptions {
 }
 
 type Listener = (e: ChatEvent) => void;
+
+/**
+ * A pasta da conversa sumiu (ex.: a worktree de um card já removida): o claude e o codex não abrem nela, e no Windows o erro sai como
+ * "spawn claude ENOENT", que parece "não instalado". Devolve a mensagem para o dono, ou null se a pasta existe.
+ */
+export function missingCwdMessage(cwd: string): string | null {
+  return existsSync(cwd) ? null : `a pasta desta conversa não existe mais (pode ser a worktree de um card já removida): ${cwd}`;
+}
 
 export class ChatProcess {
   readonly sessionId: string;
@@ -382,6 +393,9 @@ export class ChatProcess {
       CLAUDE_CODE_ENABLE_TODO_TOOLS: '1',
       CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1',
       MYCO_SESSION_ID: this.opts.sessionId,
+      // Quem é a conversa para a fila de validação da máquina (o hook da trava grava projeto e funcionário; sem eles, ficam de fora).
+      ...(this.opts.projectName && { MYCO_PROJECT: this.opts.projectName }),
+      ...(this.opts.staffId && { MYCO_STAFF_ID: this.opts.staffId }),
       ...(this.opts.mycoToken && { MYCO_TOKEN: this.opts.mycoToken }),
       ...(this.opts.cardProofs && { MYCO_CARD_PROOFS: '1' }),
     };

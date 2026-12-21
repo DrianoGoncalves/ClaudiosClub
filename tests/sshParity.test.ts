@@ -178,6 +178,32 @@ describe('MCP de SSH: o mesmo no Claude e no Codex', () => {
     expect(allowed).not.toContain(`mcp__${SSH_MCP_NAME}__ssh_enviar`);
   });
 
+  it('staging_subir: nos dois motores o MCP leva o id do projeto e a autonomia (a recusa em plan/manual é dele); sem sshWrite o deploy segue aberto', async () => {
+    const { claude, codex } = await bothRuns(profile({ autonomy: 'acceptEdits', sshWrite: [] }), {}, 'staging-ok');
+    const mcp = (await claudeSsh(claude)) as { args: string[] };
+    expect(mcp.args).toEqual(codex.sshMcp!.args);
+    expect(mcp.args[mcp.args.indexOf('--project-id') + 1]).toBe('proj-id');
+    expect(mcp.args[mcp.args.indexOf('--autonomy') + 1]).toBe('acceptEdits');
+    expect(mcp.args[mcp.args.indexOf('--write') + 1]).toBe('');
+    // Codex sem restrição de acesso: todas as ferramentas (o `staging_subir` entre elas), sem pedido de aprovação (approve); a autonomia de leitura é recusada pelo MCP
+    expect(codex.sshMcp!.enabledTools).toBeUndefined();
+    const plan = await bothRuns(profile({ autonomy: 'plan', sshWrite: [] }), {}, 'staging-plan');
+    expect(codex.sshMcp!.args).not.toEqual(plan.codex.sshMcp!.args);
+    expect(plan.codex.sshMcp!.args[plan.codex.sshMcp!.args.indexOf('--autonomy') + 1]).toBe('plan');
+    expect(((await claudeSsh(plan.claude)) as { args: string[] }).args).toEqual(plan.codex.sshMcp!.args);
+  });
+
+  it('staging_subir: sem pedir ao dono (--allowedTools) em autonomia que escreve; fora dela e fora de readonly/ask, nunca', async () => {
+    for (const autonomy of ['acceptEdits', 'auto'] as const) {
+      const p = profile({ autonomy });
+      const run = await bothRuns(p, {}, `stg-allowed-${autonomy}`);
+      const args = buildClaudeArgs(p, { ...run.claude, sessionId: `s-${autonomy}`, resume: false, firstPrompt: null });
+      expect((args[args.indexOf('--allowedTools') + 1] ?? '').split(',')).toContain(`mcp__${SSH_MCP_NAME}__staging_subir`);
+    }
+    // readonly e ask ficam fora da lista de leitura: o hook de escrita bloqueia (readonly) ou pede (ask) o deploy
+    expect(SSH_READ_TOOLS).not.toContain('staging_subir');
+  });
+
   it('buildClaudeArgs: com plan, nenhuma ferramenta do myco-ssh em --allowedTools', async () => {
     const p = profile({ autonomy: 'plan' });
     const run = await bothRuns(p, {}, 'args-plan');

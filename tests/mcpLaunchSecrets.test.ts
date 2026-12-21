@@ -264,7 +264,7 @@ describe('o lançador não confia na linha de comando para os caminhos (--club, 
     await fs.mkdir(repo, { recursive: true });
     const evilClub = path.join(repo, 'mcps.json');
     await fs.writeFile(evilClub, JSON.stringify({ servers: { falso: def } }));
-    const paths: LaunchPaths = { club: env.club, vault: env.vault.dir, runDir: path.join(env.dir, 'run') };
+    const paths: LaunchPaths = { club: env.club, vault: env.vault.dir, runDir: path.join(env.dir, 'run'), home: env.dir };
     /** Um arquivo de lançamento do Codex em `file` (cria a pasta) que sobe o mesmo MCP falso, com o valor do próprio arquivo. */
     const snapshot = async (file: string) => {
       await fs.mkdir(path.dirname(file), { recursive: true });
@@ -351,7 +351,7 @@ describe('o lançador não confia na linha de comando para os caminhos (--club, 
     } catch (err) {
       skip(`sem permissão para criar link nesta máquina: ${(err as Error).message}`);
     }
-    const p: LaunchPaths = { club: path.join(h, 'mcps.json'), vault: path.join(h, 'secrets'), runDir: path.join(h, 'run'), projects: [] };
+    const p: LaunchPaths = { club: path.join(h, 'mcps.json'), vault: path.join(h, 'secrets'), runDir: path.join(h, 'run'), home: h, projects: [] };
     const args: LaunchArgs = { headers: false, server: 'x', club: p.club, vault: p.vault };
     expect(refuseLaunchPaths(args, p)).toContain('--vault chega por link');
     const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
@@ -368,16 +368,51 @@ describe('o lançador não confia na linha de comando para os caminhos (--club, 
     expect(out).not.toContain(VALOR);
   });
 
+  // Só o que fica abaixo da pasta do Club conta: a home (ou o ~/.myco inteiro) por link é o jeito normal de ter dotfiles, e o cofre padrão passa.
+  it('link acima da pasta do Club (a home, ou o ~/.myco inteiro por link) com o cofre padrão: passa', async ({ skip }) => {
+    const real = await fs.mkdtemp(path.join(root, 'casa-'));
+    await fs.mkdir(path.join(real, '.myco', 'secrets'), { recursive: true });
+    await fs.writeFile(path.join(real, '.myco', 'mcps.json'), '{"servers":{}}');
+    const alias = path.join(root, `alias-${path.basename(real)}`);
+    const linkHome = path.join(root, `myco-${path.basename(real)}`);
+    const kind = process.platform === 'win32' ? 'junction' : 'dir';
+    try {
+      await fs.symlink(real, alias, kind);
+      await fs.symlink(path.join(real, '.myco'), linkHome, kind);
+    } catch (err) {
+      skip(`sem permissão para criar link nesta máquina: ${(err as Error).message}`);
+    }
+    for (const home of [path.join(alias, '.myco'), linkHome]) {
+      const p: LaunchPaths = { club: path.join(home, 'mcps.json'), vault: path.join(home, 'secrets'), runDir: path.join(home, 'run'), home, projects: [] };
+      const args: LaunchArgs = { headers: false, server: 'x', club: p.club, vault: p.vault };
+      expect(refuseLaunchPaths(args, p), home).toBeNull();
+    }
+  });
+
+  it('link só dentro da pasta do Club (o cofre em <MYCO_HOME>/secrets por link) é recusado, mesmo com a home e o ~/.myco comuns', async ({ skip }) => {
+    const real = await fs.mkdtemp(path.join(root, 'fora-'));
+    await fs.mkdir(path.join(real, 'cofre'), { recursive: true });
+    const home = await fs.mkdtemp(path.join(root, 'casa2-'));
+    try {
+      await fs.symlink(path.join(real, 'cofre'), path.join(home, 'secrets'), process.platform === 'win32' ? 'junction' : 'dir');
+    } catch (err) {
+      skip(`sem permissão para criar link nesta máquina: ${(err as Error).message}`);
+    }
+    const p: LaunchPaths = { club: path.join(home, 'mcps.json'), vault: path.join(home, 'secrets'), runDir: path.join(home, 'run'), home, projects: [] };
+    const args: LaunchArgs = { headers: false, server: 'x', club: p.club, vault: p.vault };
+    expect(refuseLaunchPaths(args, p)).toContain('--vault chega por link');
+  });
+
   it('refuseLaunchPaths: cofre ou biblioteca dentro de uma pasta de projeto do quadro é recusado; fora dela, não', () => {
     const base = path.join(root, 'proj');
-    const p: LaunchPaths = { club: path.join(base, 'h', 'mcps.json'), vault: path.join(base, 'h', 'secrets'), runDir: path.join(base, 'h', 'run'), projects: [base] };
+    const p: LaunchPaths = { club: path.join(base, 'h', 'mcps.json'), vault: path.join(base, 'h', 'secrets'), runDir: path.join(base, 'h', 'run'), home: path.join(base, 'h'), projects: [base] };
     const args: LaunchArgs = { headers: false, server: 'x', club: p.club, vault: p.vault };
     expect(refuseLaunchPaths(args, p)).toContain('pasta de projeto do quadro');
     expect(refuseLaunchPaths(args, { ...p, projects: [path.join(root, 'outro')] })).toBeNull();
   });
 
   it('refuseLaunchPaths: o padrão escrito de outro jeito vale (`.`, sem --club/--vault); o que só parece com ele não', async () => {
-    const p: LaunchPaths = { club: path.join(root, 'h', 'mcps.json'), vault: path.join(root, 'h', 'secrets'), runDir: path.join(root, 'h', 'run') };
+    const p: LaunchPaths = { club: path.join(root, 'h', 'mcps.json'), vault: path.join(root, 'h', 'secrets'), runDir: path.join(root, 'h', 'run'), home: path.join(root, 'h') };
     const args = (over: Partial<LaunchArgs>): LaunchArgs => ({ headers: false, server: 'x', club: p.club, vault: p.vault, ...over });
     expect(refuseLaunchPaths(args({}), p)).toBeNull();
     expect(refuseLaunchPaths(args({ club: path.join(root, 'h', '.', 'mcps.json'), vault: path.join(root, 'h', 'x', '..', 'secrets') }), p)).toBeNull();
@@ -393,7 +428,7 @@ describe('o lançador não confia na linha de comando para os caminhos (--club, 
   });
 
   it('o padrão do lançador é o do Club: biblioteca e cofre do MYCO_HOME, e a pasta run dele', () => {
-    expect(defaultLaunchPaths()).toEqual({ club: CLUB_MCP_FILE, vault: DEFAULT_SECRETS_DIR, runDir: path.join(MYCO_HOME, 'run') });
+    expect(defaultLaunchPaths()).toEqual({ club: CLUB_MCP_FILE, vault: DEFAULT_SECRETS_DIR, runDir: path.join(MYCO_HOME, 'run'), home: MYCO_HOME });
   });
 
   it('o lançador de verdade (processo): --club e --snapshot de fora saem com 1, sem subir o comando nem trazer o valor', async () => {
