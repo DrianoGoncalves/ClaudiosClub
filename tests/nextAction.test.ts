@@ -106,8 +106,10 @@ describe('Selo "Esperando": bloqueadora aprovada', () => {
   });
 
   it('o cartão da dependente mostra o selo "Esperando" com a bloqueadora parada', () => {
-    const t = task({ id: 't-e00efa', blockedBy: ['t-973be5'] });
+    // Desde a t-e23fd5 (e67c0f3) o selo diz por que a dependência não liberou, e o motivo da junção vem do servidor em `Task.dependencies`.
+    const dependencies = [{ id: 't-973be5', title: 'Mescla do plano', status: 'review' as const, merge: { state: 'stopped' as const, detail: STOPPED.detail, since: STOPPED.at } }];
+    const t = task({ id: 't-e00efa', blockedBy: ['t-973be5'], dependencies });
     const html = renderToStaticMarkup(createElement(TasksBoard, { projectId: 'p', projectName: 'Projeto', staff: [ANA], costs: null, onClose: noop, onOpenStaff: noop, onChanged: noop, initialTasks: [t, blocker()], onOpenInbox: noop }));
-    expect(html).toContain('Esperando: “Mescla do plano”');
+    expect(html).toContain('Depende de “Mescla do plano” (t-973be5): aprovada, junção parada');
   });
 });

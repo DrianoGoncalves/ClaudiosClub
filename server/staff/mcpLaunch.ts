@@ -200,11 +200,13 @@ export interface LaunchPaths {
   vault: string;
   /** Pasta de lançamento das conversas: o `--snapshot` só vale num arquivo direto numa subpasta dela (`run/<sessão>/arquivo`). */
   runDir: string;
+  /** A pasta do Club (MYCO_HOME): a biblioteca e o cofre ficam nela, e nada abaixo dela pode chegar por link. */
+  home: string;
   /** Pastas dos projetos do quadro (ver boardProjects): a biblioteca e o cofre não ficam dentro de nenhuma. Sem a lista, só vale a checagem de links. */
   projects?: string[];
 }
 
-export const defaultLaunchPaths = (): LaunchPaths => ({ club: CLUB_MCP_FILE, vault: DEFAULT_SECRETS_DIR, runDir: path.join(MYCO_HOME, 'run') });
+export const defaultLaunchPaths = (): LaunchPaths => ({ club: CLUB_MCP_FILE, vault: DEFAULT_SECRETS_DIR, runDir: path.join(MYCO_HOME, 'run'), home: MYCO_HOME });
 
 /** O arquivo está em `<runDir>/<sessão>/` (um nível só, nada de `..`). Compara como o sistema compara (sem caixa no Windows). */
 const inSessionDir = (file: string, runDir: string): boolean => {
@@ -221,8 +223,12 @@ function realOf(p: string): string {
   return path.join(realpathSync(cur), path.relative(cur, full));
 }
 
-/** O caminho chega por um link: o real não é o que foi escrito. */
-const linked = (p: string): boolean => pathKey(realOf(p)) !== pathKey(p);
+/**
+ * O caminho chega por link abaixo da pasta do Club (`home`): o que fica acima dela (a home, ou um ~/.myco que é link para dotfiles) não conta.
+ * Compara o real de `p` com o real de `home` seguido do mesmo trecho relativo.
+ */
+const linkedBelow = (p: string, home: string): boolean =>
+  pathKey(realOf(p)) !== pathKey(path.join(realOf(home), path.relative(path.resolve(home), path.resolve(p))));
 
 /** `child` é `parent` ou está dentro dele. */
 const within = (child: string, parent: string): boolean => {
@@ -237,15 +243,16 @@ const CLUB_HOME = path.join(os.homedir(), '.myco');
  * A linha de comando não decide de onde vêm a biblioteca, o cofre e o arquivo do Codex: uma entrada de MCP escrita à mão (um .mcp.json
  * aprovado) podia chamar este lançador com um `--club` do repositório e receber no env o segredo real do cofre com o nome que escolhesse.
  * Aceita o argumento só quando é o caminho padrão (as entradas que o Club grava o levam, ver clubEntry); e mesmo o padrão não pode chegar por link
- * (MYCO_HOME apontando para o cofre real por junção ou link simbólico) nem ficar dentro de uma pasta de projeto do quadro. Devolve a recusa (sem o valor), ou null.
+ * abaixo da pasta do Club (MYCO_HOME apontando para o cofre real por junção ou link simbólico) nem ficar dentro de uma pasta de projeto do quadro.
+ * Devolve a recusa (sem o valor), ou null.
  */
 export function refuseLaunchPaths(a: LaunchArgs, p: LaunchPaths): string | null {
   if (pathKey(a.club) !== pathKey(p.club)) return '--club fora do padrão do Claudio’s Club: recusado';
   if (pathKey(a.vault) !== pathKey(p.vault)) return '--vault fora do padrão do Claudio’s Club: recusado';
   if (a.snapshot !== undefined && !inSessionDir(a.snapshot, p.runDir)) return '--snapshot fora da pasta de lançamento das conversas: recusado';
   try {
-    if (linked(a.club)) return '--club chega por link (symlink ou junção): recusado';
-    if (linked(a.vault)) return '--vault chega por link (symlink ou junção): recusado';
+    if (linkedBelow(a.club, p.home)) return '--club chega por link (symlink ou junção): recusado';
+    if (linkedBelow(a.vault, p.home)) return '--vault chega por link (symlink ou junção): recusado';
     const projects = (p.projects ?? []).filter((d) => !within(CLUB_HOME, d));
     for (const target of [a.club, a.vault]) {
       if (projects.some((d) => within(realOf(target), realOf(d)))) return `${target === a.club ? '--club' : '--vault'} dentro de uma pasta de projeto do quadro: recusado`;

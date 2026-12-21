@@ -39,7 +39,7 @@ import { CodexProcess } from './codexProcess';
 import type { CodeEdit } from './codeEdits';
 import { locateSecretFile } from './secretOrigin';
 import { denialWeight, type DeniedInfo } from './denied';
-import { ChatProcess, type ChatProcessOptions, type Remember } from './process';
+import { ChatProcess, missingCwdMessage, type ChatProcessOptions, type Remember } from './process';
 import { cleanAnswers } from './questions';
 import { finalQuestion } from './question';
 import { CEILING_AT, contextNotice, kTokens, NOTICE_AT, rereadUsd, switchDecision, usd, type TurnInfo } from './contextPolicy';
@@ -161,6 +161,10 @@ export interface ChatManagerOptions {
   tokens?: SessionTokens;
   /** A pasta do projeto (a raiz que o `files/read` abre), para o aviso de segredo achar o arquivo que um comando leu (ver `locateSecretFile`). Sem ele, o aviso fica sem arquivo nesse caso. */
   projectDirOf?: (projectId: string) => Promise<string | null>;
+  /** Nome de exibição do projeto: vai ao ambiente da conversa (MYCO_PROJECT) para a fila de validação da máquina mostrar quem a ocupa. */
+  projectNameOf?: (projectId: string) => Promise<string | null>;
+  /** A conversa fechou: solta a vez dela na fila da máquina e encerra a validação pesada da árvore dela (ver `dropConversation`). */
+  heavyRelease?: (sessionId: string) => Promise<unknown>;
   /** Processos abertos, gravados em disco para achar os órfãos depois de um reinício. */
   registry?: ChatRegistry;
   /** Testes trocam (pid vivo? / encerrar processo / nome e hora de criação do processo que tem o pid). */
@@ -313,6 +317,9 @@ function argOf(args: string[], flag: string): string | null {
   const i = args.indexOf(flag);
   return i >= 0 && i + 1 < args.length ? args[i + 1]! : null;
 }
+
+/** Ordem dos esforços do Claude: a folga de cota só sobe a conversa, nunca a rebaixa. */
+const EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 /** "sáb., 14:00": quando a folga de cota acaba (o reset da cota de 7 dias), no fuso desta máquina. */
 function boostEnd(iso: string): string {
@@ -938,7 +945,7 @@ export class ChatManager {
    * do nível (xhigh ou max) sem trocar o modelo; troca de nível troca o esforço; acabou, volta ao esforço
    * com que abriu. Devolve o aviso para o funcionário (os agents também mudam de esforço), só na troca.
    * Se você trocou o modelo ou o esforço à mão nesta conversa (ou a conversa abriu com uma escolha
-   * gravada), vale a sua escolha.
+   * gravada), vale a sua escolha. Nível abaixo ou igual ao esforço de abertura (ex.: max pela ficha) não mexe nem avisa.
    */
   private async applyBoost(chat: ChatProcess): Promise<string | null> {
     // A folga de cota é do Claude: numa conversa do Codex nunca mexe no esforço.
@@ -954,6 +961,9 @@ export class ChatManager {
       // Sem esforço na linha de comando, o padrão do Claude Code (alto).
       return `${BOOST_NOTICE} acabou: esta conversa voltou ao esforço de antes. Chame os agents sem effort (vale o de cada um).`;
     }
+    // Sem esforço na linha de comando, o padrão do Claude Code (alto), como na volta acima.
+    const opened = EFFORT_ORDER.indexOf(this.launched.get(chat)?.effort ?? 'high');
+    if (EFFORT_ORDER.indexOf(boost.level) <= opened) return null;
     if (boost.level === state) return null;
     this.boosts.set(chat, boost.level);
     const end = boostEnd(boost.until);
@@ -1743,6 +1753,8 @@ export class ChatManager {
     try {
       await Promise.race([chat.stopAndWait(), late]);
     } finally {
+      // A conversa fechou: a vez da fila da máquina que ela deixou (e a validação pesada que a árvore dela roda) é solta (ver `dropConversation`).
+      void Promise.resolve(this.opts.heavyRelease?.(chat.sessionId)).catch(() => {});
       clearTimeout(timer);
     }
   }
@@ -1828,6 +1840,9 @@ export class ChatManager {
     const override = sessionId ? this.overrides.get(sessionId) : engineOverride;
     const spawn = await this.opts.resolve(projectId, sessionId, staffId, forkFrom, override, reviewOnly, consult, place);
     if (!spawn) throw new ChatError('funcionário ou projeto não encontrado');
+    // Pasta da conversa sumida: não abre processo e não tenta de novo (o erro de abrir sairia como "spawn claude ENOENT").
+    const gone = missingCwdMessage(spawn.cwd);
+    if (gone) throw new ChatError(gone);
     // O resto (sua mensagem, tarefa, retomadas), num processo do Claude a mais (o Codex abre um por mensagem e parado não segura memória): com a RAM abaixo do
     // mínimo, fecha até 2 conversas paradas do Claude e abre do mesmo jeito.
     if (this.opts.memory && spawn.engine !== 'codex' && !(reviewOnly && !sessionId)) {
@@ -1851,9 +1866,11 @@ export class ChatManager {
     const permissions = !codex && !spawn.consult ? await this.opts.projectPermissions?.(projectId) : undefined;
     const mode = argOf(spawn.args, '--permission-mode');
     const args = permissions && staffId && !spawn.readOnly && mode !== 'plan' ? withProjectAllows(spawn.args, permissions.allow) : spawn.args;
+    const projectName = (await this.opts.projectNameOf?.(projectId).catch(() => null)) ?? null;
     const base: Omit<ChatProcessOptions, 'args'> = {
       sessionId: spawn.sessionId,
       projectId,
+      projectName,
       staffId,
       cwd: spawn.cwd,
       model,

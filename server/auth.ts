@@ -25,17 +25,16 @@ export function withoutMycoToken(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return rest;
 }
 
-export function parseAuthStatus(stdout: string, checkedAt = new Date()): AuthStatus {
+/** Lê o JSON do `claude auth status`. Null quando não dá para ler (timeout, saída vazia, JSON fora do formato): isso não é "deslogado". */
+export function parseAuthStatus(stdout: string, checkedAt = new Date()): AuthStatus | null {
   const json = stdout.slice(stdout.indexOf('{'), stdout.lastIndexOf('}') + 1);
   let parsed: z.ZodSafeParseResult<z.infer<typeof StatusOutput>>;
   try {
     parsed = StatusOutput.safeParse(JSON.parse(json));
   } catch {
-    parsed = StatusOutput.safeParse(null);
+    return null;
   }
-  if (!parsed.success) {
-    return { cliFound: true, loggedIn: false, authMethod: null, subscription: false, error: 'resposta inesperada do `claude auth status`', checkedAt: checkedAt.toISOString() };
-  }
+  if (!parsed.success) return null;
   const { loggedIn, authMethod = null } = parsed.data;
   return {
     cliFound: true,
@@ -47,27 +46,42 @@ export function parseAuthStatus(stdout: string, checkedAt = new Date()): AuthSta
   };
 }
 
-let cache: { at: number; status: Promise<AuthStatus> } | null = null;
 /**
  * Quanto o status do login vale sem perguntar de novo. Cada pergunta sobe o CLI do `claude` inteiro (centenas de MB; no HDD, segundos), e o selo da
  * barra relê a cada minuto por aba: com 20 s, era um `claude` novo por minuto à toa. O login muda raramente, e o fluxo de entrar pede `fresh`.
  */
 const AUTH_TTL_MS = 5 * 60_000;
+let cache: { at: number; life: { ttl: number }; status: Promise<AuthStatus> } | null = null;
+/** Consulta que falhou (timeout, saída que não é JSON) fica pouco tempo guardada: a próxima pergunta vem logo. */
+const AUTH_FAIL_TTL_MS = 30_000;
+/** Último status lido com sucesso: uma consulta que falha mantém este, em vez de virar "deslogado". */
+let lastKnown: AuthStatus | null = null;
 
 export function getAuthStatus(opts: { fresh?: boolean } = {}): Promise<AuthStatus> {
-  if (!opts.fresh && cache && Date.now() - cache.at < AUTH_TTL_MS) return cache.status;
+  const cur = cache;
+  if (!opts.fresh && cur && Date.now() - cur.at < cur.life.ttl) return cur.status;
+  // O prazo (`ttl`) fica num objeto à parte: a resposta pode chegar antes de `cache` existir (no teste, o execFile é síncrono).
+  const life = { ttl: AUTH_TTL_MS };
   const status = new Promise<AuthStatus>((resolve) => {
-    // Deslogado, o CLI sai com código 1 mas ainda imprime o JSON: o stdout decide, não o código.
-    // No Windows o `claude` do npm é um .cmd: sem shell o execFile não o acha (os argumentos são fixos, sem aspas).
-    execFile('claude', ['auth', 'status', '--json'], { env: cleanEnv(), timeout: 15_000, windowsHide: true, shell: process.platform === 'win32' }, (err, stdout) => {
-      if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
-        resolve({ cliFound: false, loggedIn: false, authMethod: null, subscription: false, error: '`claude` não encontrado no PATH', checkedAt: new Date().toISOString() });
-        return;
-      }
-      resolve(parseAuthStatus(stdout));
+      // Deslogado, o CLI sai com código 1 mas ainda imprime o JSON: o stdout decide, não o código.
+      // No Windows o `claude` do npm é um .cmd: sem shell o execFile não o acha (os argumentos são fixos, sem aspas).
+      execFile('claude', ['auth', 'status', '--json'], { env: cleanEnv(), timeout: 15_000, windowsHide: true, shell: process.platform === 'win32' }, (err, stdout) => {
+        if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+          resolve({ cliFound: false, loggedIn: false, authMethod: null, subscription: false, error: '`claude` não encontrado no PATH', checkedAt: new Date().toISOString() });
+          return;
+        }
+        const known = parseAuthStatus(stdout);
+        if (known) {
+          lastKnown = known;
+          resolve(known);
+          return;
+        }
+        // Não deu para ler: não é deslogado. Vale o último estado bom; sem ele, neutro (sem botão "Entrar").
+        life.ttl = AUTH_FAIL_TTL_MS;
+        resolve(lastKnown ?? { cliFound: true, loggedIn: false, authMethod: null, subscription: false, error: 'não consegui ler o status do `claude auth status`', checkedAt: new Date().toISOString(), unknown: true });
+      });
     });
-  });
-  cache = { at: Date.now(), status };
+  cache = { at: Date.now(), life, status };
   return status;
 }
 

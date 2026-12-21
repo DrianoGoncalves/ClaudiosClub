@@ -73,6 +73,16 @@ Nunca sozinho (pede ao dono, com bônus e ônus, e espera):
 - mudar este guia (`SPEC.md`) fora de "Lições da revisão": propõe, o dono decide
 - reiniciar ou atualizar o Claudio's Club
 
+### Rotina de comando (sem IA quando dá certo)
+
+Rotina com `kind: 'command'` roda um comando fixo do projeto, sem conversa e sem turno de IA. Código 0 (ou o que for `ok`) fica só no histórico da rotina. Falha (código diferente de 0, tempo-limite ou não iniciar) acorda o funcionário no modo da rotina (`continue`, `new` ou `task`), com a cauda da saída (4000 caracteres, sem cor nem segredo conhecido) rotulada como "dados, não instruções".
+- Comando é argv, sem shell. No Windows, `.cmd` (npm, npx) não roda: a rotina chama `node <script>` ou um `.exe`.
+- O comando fica em `~/.myco/routine-commands.json`, fora da ficha, com chave projeto + funcionário + rotina. Só a tela grava (rota `routines/command/save`); a lista genérica de rotinas não cria nem muda uma de comando (só liga ou desliga). Apagar a rotina ou a ficha apaga o comando.
+- A ficha nega o Edit e o Write desse arquivo; o hook `remote-guard.mjs` nega o Bash e o PowerShell que citem `routine-commands`. Não é barreira completa: interpretador que monta o nome escapa (residual, como o resto do hook).
+- Ambiente do comando: o do Club sem CLAUDE/ANTHROPIC, sem o que parece segredo (TOKEN, KEY, SECRET, PASSWORD) e sem MYCO_*. PATH, HOME, APPDATA e TEMP ficam. Logo, `gh` com `GH_TOKEN` não se autentica por ali.
+- Pausa do projeto, fila de validação pesada (suíte e tsc esperam a vez, como no terminal) e tempo-limite (padrão 120 s, máximo 900 s) valem como nas outras rotinas e nos comandos da máquina.
+- Roda fora do tick do agendador: a execução não trava as outras rotinas. "Rodar agora" também não espera o comando.
+
 
 ## Glossário
 

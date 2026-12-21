@@ -531,6 +531,8 @@ export interface AuthStatus {
   subscription: boolean;
   error: string | null;
   checkedAt: string;
+  /** A consulta falhou e não há estado bom anterior: não é deslogado, o selo fica neutro (sem "Entrar"). */
+  unknown?: boolean;
 }
 
 /** Anexo do projeto: arquivo guardado em `<projeto>/.myco/attachments/` (sem subpastas). */
@@ -644,6 +646,11 @@ export interface Routine {
   message: string;
   mode: 'continue' | 'new' | 'task';
   enabled: boolean;
+  /**
+   * `command`: roda um comando fixo do projeto (sem IA) e só acorda o funcionário, no `mode`, se ele falhar (ver server/routineCommand.ts).
+   * Ausente = `agent`. O comando (argv) fica fora da ficha, em ~/.myco/routine-commands.json: só a tela grava.
+   */
+  kind?: 'agent' | 'command';
 }
 
 /**
@@ -651,6 +658,12 @@ export interface Routine {
  * fechada sem entrega (ver `isClosed` e `satisfiesDependency`).
  */
 export const TASK_STATUSES = ['waiting', 'todo', 'planning', 'doing', 'review', 'done', 'cancelled'] as const;
+
+/**
+ * Quantas vezes o dono pode continuar, pelo botão "Continuar" do aviso do teto de minutos do turno, o mesmo card (`Task.capContinues`; ver `TaskService.continueCapped`).
+ * Passou disso, a rota recusa (409) e só sobra "Ignorar" ou escrever na conversa.
+ */
+export const TURN_CONTINUE_MAX = 2;
 
 /** Temporário (contratado por outro funcionário) parado há mais que isso sai do quadro. */
 export const TEMP_IDLE_DAYS = 3;
@@ -1077,6 +1090,13 @@ export interface Task {
   capAccepted?: TaskCapAccepted;
   /** Quantas vezes quem pediu reabriu a tarefa no limite de revisões (cada uma dá UMA rodada a mais, ver `TaskService.decideCap`). Ausente = nenhuma. Só o servidor grava. */
   capReopens?: number;
+  /**
+   * O revisor não respondeu no prazo (dúvida ao revisor ou revisão sem veredito) e quem pediu a tarefa encaminha: devolve ao revisor, pede a outro ou passa ao usuário. Quem pediu NÃO responde nem
+   * aprova no lugar dele: a reprovação vale até um veredito válido. Ver `TaskReviewerWait` e server/reviewerWait.ts. Só o servidor grava.
+   */
+  reviewerWait?: TaskReviewerWait;
+  /** Quantas vezes o encaminhamento de quem pediu (devolver ao revisor, ou pedir a outro) já foi usado nesta tarefa: no teto, a próxima espera vai direto ao usuário (sem ciclo). Ausente = nenhuma. */
+  reviewerForwards?: number;
   /** Reprovações que devolveram a tarefa para ajuste (manuais ou automáticas). Ausente = nenhuma. */
   reworkRounds?: number;
   /** As últimas reprovações com os 🔴 e a resposta do executor (ver `Rejection`); o pedido de revisão da rodada seguinte as leva. Só o servidor grava. */
@@ -1190,6 +1210,11 @@ export interface Task {
    */
   impasse?: TaskImpasse;
   /**
+   * Conferências do dono pendentes (a revisão marcou 🔴 com base `conferência do dono`: prova que nenhum agente tem, como login, deploy, produção ou aparelho físico). Não reprova: a entrega foi aprovada
+   * e o que o dono confere fica aqui, da entrega `deliveryAt`. Só o servidor grava; a tela os mostra em outro card.
+   */
+  ownerChecks?: TaskOwnerChecks;
+  /**
    * O card foi para Aguardar porque a conversa "parou no meio" de uma ação com efeito fora do projeto (`TurnCapHit` `restart`, ou `retry` com `why: 'cut'`): uma parada PRESUMIDA, lida do
    * transcript. Se o turno da conversa terminar normal depois (a parada era falsa, ou ela seguiu por mensagem), o card sai de Aguardar e o fim do turno decide como em "fazendo": a entrega
    * é gravada e ele vai para revisão. Some quando o card sai de Aguardar. Só o servidor grava.
@@ -1249,6 +1274,13 @@ export interface Task {
    * (`queuedForce`). Sai ao usar ou quando o card muda de coluna.
    */
   cutAck?: boolean;
+  /**
+   * Quantas vezes o dono continuou este card pelo botão "Continuar" do aviso do teto de minutos do turno (no máximo `TURN_CONTINUE_MAX`, ver `TaskService.continueCapped`). Nunca zera:
+   * é por card, não por parada. Só o servidor grava; nenhuma edição (tela ou API) aceita este campo.
+   */
+  capContinues?: number;
+  /** A continuação pelo botão está na fila de "a fazer": a vez do card manda a mensagem guiada (`CAP_CONTINUE_TEXT`) junto da retomada. Sai ao usar ou quando o card muda de coluna. Só o servidor grava. */
+  capGuide?: boolean;
   /**
    * Você levou o card de "Revisão" para "A fazer" pela tela, com ou sem motivo: o que a retomada leva ao responsável (ver `TaskReturned`). Só o servidor grava, e só a partir da tela;
    * sai quando o card deixa "a fazer".
@@ -1325,6 +1357,11 @@ export interface Task {
    * Presente em card que tem ou teve revisão; ausente nos demais.
    */
   reviewStage?: ReviewStages;
+  /**
+   * Só na listagem (derivado, não gravado): o que acontece com o card AGORA, desde quando, o que vem a seguir e quem age (ver `TaskNow`). Presente em toda tarefa aberta e na pronta;
+   * ausente na cancelada. É a fonte única do "agora": a tela só mostra, nunca deduz de campos soltos.
+   */
+  now?: TaskNow;
   /**
    * Só na listagem (derivado, não gravado): a dúvida da tarefa está escalada a você (`question.status === 'escalated'`) e isso decide se
    * ela prende o funcionário. Ausente = dúvida com o gestor, respondida ou sem dúvida (a fila não muda).
@@ -1520,6 +1557,30 @@ export interface TaskCapWait {
   escalatedAt?: string;
   /** Os 🔴 da última reprovação, que a entrega aceita deixa em aberto: o aviso os mostra e quem aceitar os grava. */
   items: TaskCapItem[];
+}
+
+/**
+ * O revisor sem resposta no prazo (`Task.reviewerWait`). `doubt`: a dúvida ao revisor (`TaskQuestion.to: 'reviewer'`) sem resposta; `review`: a revisão sem veredito depois do re-pedido. Segue o
+ * mesmo desenho do `TaskCapWait` (quem decide, aviso com retry, prazo e escalada ao usuário), com outro conjunto de ações: o gestor só ENCAMINHA.
+ */
+export interface TaskReviewerWait {
+  kind: 'doubt' | 'review';
+  /** Quando a espera abriu (ISO); identifica esta espera (o encaminhamento só vale para ela). */
+  since: string;
+  /** Quem encaminha: o gestor que pediu a tarefa, ou o usuário (já escalada: a espera fica como marca, para o tick não abri-la de novo). */
+  to: 'manager' | 'owner';
+  /** O que aconteceu, em uma linha (o aviso e a nota usam). */
+  why: string;
+  /** `doubt`: a dúvida (`TaskQuestion.id`) que esta espera acompanha. */
+  questionId?: string;
+  /** `review`: a conversa da revisão (`TaskHandoff.sessionId`) sem veredito que esta espera acompanha. */
+  sessionId?: string;
+  /** Quando o aviso chegou à conversa do gestor (ISO): daqui contam os `ESCALATE_AFTER_MS` sem encaminhamento. */
+  deliveredAt?: string;
+  /** O aviso ao gestor ainda não chegou: tentativas e a próxima (backoff); esgotado o retry (`ESCALATE_AFTER_MS` desde a primeira) vai ao usuário. */
+  notifyRetry?: RetryState;
+  /** Quando passou ao usuário (ISO). */
+  escalatedAt?: string;
 }
 
 /** A entrega que quem pediu aceitou como trade-off no limite de revisões (`Task.capAccepted`): o que ficou em aberto, o porquê e o commit aceito. */
@@ -1822,7 +1883,29 @@ export interface TaskQuestion {
    */
   to?: 'reviewer' | 'board';
   reviewerId?: string;
+  /**
+   * Só na dúvida ao revisor do Codex cuja conversa caiu com a retomada esgotada: a dúvida foi passada ao MESMO revisor no Claude, uma vez (`why: 'codex-dropped'`, ver server/reviewerDrop.ts).
+   * Enquanto `managerSession` está vazio, o envio ao Claude ainda não chegou (o tick refaz, ver `pending`); a conversa antiga (`fromSession`) já não vale. Só o servidor grava.
+   */
+  ranOn?: ReviewerRanOn;
+  /** Quando quem pediu a tarefa devolveu a dúvida ao revisor (ou a passou a outro, ver `TaskReviewerWait`): o prazo recomeça daqui. Só o servidor grava. */
+  resentAt?: string;
 }
+
+/**
+ * O motor em que a conversa do revisor roda quando não é o da ficha dele: o revisor do Codex abre no Claude, só leitura, no mesmo commit da entrega (`sha`). `codex-off`: o Codex está desligado
+ * nas configurações; `codex-dropped`: a conversa dele no Codex caiu e a retomada se esgotou (`fromSession` é a que caiu, `at` a hora da troca). A troca é uma só por dúvida ou revisão.
+ */
+export interface ReviewerRanOn {
+  engine: Engine;
+  why: 'codex-off' | 'codex-dropped';
+  sha: string | null;
+  fromSession?: string;
+  at?: string;
+}
+
+/** Em que o 🔴 se apoia (5º campo da linha do bloco): item N do critério de pronto, bug, regressão, segurança ou conferência do dono (prova que só o dono consegue dar; não reprova). */
+export type ReviewBase = 'criterio' | 'bug' | 'regressao' | 'seguranca' | 'dono';
 
 /** Um 🔴 da reprovação, de uma linha do bloco `[BLOQUEADORES]` do revisor (ver server/reviewBlockers.ts). `id` (R1, R2…) é o mesmo de uma rodada à outra enquanto o item segue aberto. */
 export interface ReviewBlocker {
@@ -1832,11 +1915,17 @@ export interface ReviewBlocker {
   problem: string;
   /** Como provar que foi corrigido. */
   proof: string;
+  /** A base do 🔴. Ausente nas reprovações gravadas antes do campo existir, e na linha que o revisor escreveu sem ele. */
+  base?: ReviewBase;
+  /** Só com `base: 'criterio'`: o número do item do critério de pronto. */
+  item?: number;
 }
 
 /**
  * Uma reprovação da revisão (ver `TaskService.reject`): os 🔴, a resposta do executor e a quem a dúvida sobre eles vai. Fica no card (sobrevive a reinício) para o pedido
  * da rodada seguinte levar o que o revisor pediu e o que o executor respondeu. Mais antigas primeiro, no máximo 10. Só o servidor grava.
+ * Toda revisão que responde REPROVADO com o bloco de 🔴 válido vira uma entrada, com o ajuste guardado (executor ocupado), de Codex ou de Claude, e também a que já não é a revisão do card
+ * (outra foi pedida à mesma entrega, ou o revisor não é o marcado em `Task.reviewerId`): `overlapped`. Duas reprovações da mesma entrega ficam as duas (`deliveryAt` igual), e o executor recebe as duas.
  */
 export interface Rejection {
   /** 1 = a primeira reprovação do card (`reworkRounds` + 1 na hora). */
@@ -1852,7 +1941,9 @@ export interface Rejection {
   warnings?: string[];
   /** Só sem bloco válido: o texto do revisor que foi ao executor (a parte sem 🔴 pode ter sido cortada). */
   raw?: string;
-  /** A resposta do executor, ao fim do turno que seguiu a reprovação (a entrega seguinte). `cited`: os ids Rn que ela cita, lidos antes do corte. */
+  /** A revisão que reprovou já não era a do card quando respondeu (outra revisão da mesma entrega foi pedida depois, ou o revisor não era o marcado): a reprovação vale igual e foi ao executor, mas os ids Rn são só dela. */
+  overlapped?: true;
+  /** A resposta do executor, ao fim do turno que seguiu a reprovação (a entrega seguinte). `cited`: os ids Rn que ela cita, lidos antes do corte. Vale para todas as reprovações da mesma entrega. */
   reply?: { at: string; text: string; cut?: true; cited: string[] };
   /** A última edição que o Club viu o executor fazer depois desta reprovação (ISO): é o que separa a reentrega com edição (rodada nova) da sem edição (contestação, ver `Task.contest`). */
   editedAt?: string;
@@ -1883,6 +1974,8 @@ export interface TaskContestItem {
   decision?: 'keep' | 'withdraw';
   /** Por que ele decidiu assim, em uma linha. */
   reason?: string;
+  /** O executor declarou (`R1: prova inviável — …`) que a prova deste item nenhum agente consegue dar: o revisor que o mantém leva o card ao impasse já na primeira contestação. */
+  inviable?: true;
 }
 
 /** A contestação em andamento (`Task.contest`): a reprovação contestada, os itens e a conversa curta do revisor que os confere. */
@@ -1903,16 +1996,89 @@ export interface TaskContest {
   reasked?: true;
 }
 
+/** As conferências do dono que a revisão deixou pendentes (`Task.ownerChecks`): cada item é um 🔴 de base `dono` (`problem`: o que conferir; `proof`: como). */
+export interface TaskOwnerChecks {
+  at: string;
+  /** `delivery.at` da entrega aprovada com a pendência. */
+  deliveryAt: string | null;
+  reviewer: { staffId: string; name: string };
+  items: ReviewBlocker[];
+  /** Os itens que o dono já conferiu: id do item → quando (ISO). Só `POST .../owner-check` grava; uma revisão nova só mantém a marca do item que ficou igual. */
+  checked?: Record<string, string>;
+}
+
 /** O impasse de revisão que levou o card a Aguardar (`Task.impasse`): de qual reprovação, quem era o revisor e os dois lados de cada item. */
 export interface TaskImpasse {
   at: string;
   /** `Rejection.round` da reprovação contestada. */
   round: number;
-  /** `repeated`: o responsável contestou de novo, sem editar, o item que o revisor já manteve. `undecided`: o revisor não decidiu a contestação (não respondeu, ou a conversa não abriu). */
-  why: 'repeated' | 'undecided';
+  /**
+   * `repeated`: o responsável contestou de novo, sem editar, o item que o revisor já manteve. `undecided`: o revisor não decidiu a contestação (não respondeu, ou a conversa não abriu).
+   * `unprovable`: o responsável declarou a prova inviável para agente e o revisor manteve o item na primeira contestação.
+   */
+  why: 'repeated' | 'undecided' | 'unprovable';
   reviewer: { staffId: string; name: string };
   /** Os itens em disputa, com o que cada lado disse (texto de funcionário, a tela o mostra como texto puro). */
   items: TaskContestItem[];
+}
+
+/**
+ * Os códigos do estado "agora" de um card (`TaskNow.code`), um por espera ou fase. A ordem de prioridade quando há vários está em `NOW_PRIORITY` (server/taskNow.ts). A tela escolhe o texto de cada um;
+ * o servidor só diz o código e as referências (tarefa, hora, posição). `cap-accepted` e `cancel-pending` são marcas: nunca são o código principal, só entram em `TaskNow.also`.
+ */
+export const TASK_NOW_CODES = [
+  // Aguardar e gerais
+  'waiting', 'impasse', 'engine-stop', 'wait-cut', 'blocked', 'blocked-cancelled', 'blocked-merge', 'paused', 'usage-limit', 'fallback-blocked',
+  // A fazer
+  'queued', 'resource-wait', 'start-retry', 'held', 'merge-bounced', 'idle',
+  // Fazendo e planejando
+  'planning', 'plan-wait', 'working', 'adjusting', 'question-pending', 'question-open', 'question-escalated', 'contest', 'permission-wait', 'retry', 'background-wait', 'awaiting-subtasks', 'no-code',
+  // Revisão
+  'delivering', 'heavy-wait', 'proof-wait', 'reviewing', 'review-retry', 'review-lost', 'cap-wait', 'owner-gate', 'merge-queued', 'merge-wait-card', 'merge-wait-dirty', 'merge-wait-red', 'merge-retry', 'merging', 'merge-stopped',
+  // Finalizado
+  'done-unmerged', 'merged-restart', 'live', 'done',
+  // Marcas (só em `also`)
+  'cancel-pending', 'cap-accepted',
+] as const;
+export type TaskNowCode = (typeof TASK_NOW_CODES)[number];
+
+/** Quem age agora: `system` o Club (nada a fazer por você), `staff` o responsável, `reviewer` quem revisa, `manager` quem pediu o card, `owner` o dono. `TaskNow.actorId` é o staffId, quando há. */
+export type NowActor = 'system' | 'staff' | 'reviewer' | 'manager' | 'owner';
+
+/** O que destrava um card quando não há hora nem tarefa a apontar. */
+export type NowEvent =
+  | 'owner-decision' | 'owner-resume' | 'owner-restart'
+  | 'manager-answer' | 'review-verdict'
+  | 'staff-free' | 'next-tick' | 'resources'
+  | 'merge-turn' | 'main-clean' | 'main-green' | 'card-approved' | 'heavy-queue';
+
+/** O próximo passo: uma hora conhecida, a tarefa que segura o card, ou o evento esperado. Null: nada a esperar (o card anda) ou o estado final. */
+export type NowNext = { at: string } | { task: string } | { event: NowEvent } | null;
+
+/**
+ * O estado "agora" de um card (`Task.now`): derivado do que o quadro já guarda, nada novo é gravado. Só códigos e referências: o texto é da tela. Sinais de vida (atividade da IA, testes N/M) e a escalada de espera
+ * sem teto NÃO fazem parte deste contrato ainda.
+ */
+export interface TaskNow {
+  code: TaskNowCode;
+  actor: NowActor;
+  actorId?: string;
+  /** Desde quando (ISO), de um campo cujo sentido é o começo desta espera. Null: não há hora confiável (nunca `updatedAt`, nem hora inventada). */
+  since: string | null;
+  next: NowNext;
+  /** Na fila do funcionário (`queued`) e na fila da mescla (`merge-queued`): a posição (1 = a próxima) e o tamanho da fila. A mescla em curso (`merging`) não conta nela. */
+  position?: number;
+  of?: number;
+  /** `adjusting`: a rodada de revisão; `retry`, `merge-retry`, `review-retry`: a tentativa e o teto. */
+  round?: { n: number; max: number };
+  /** `cap-wait` e `adjusting`: quantas vezes quem pediu reabriu no limite de revisões (`Task.capReopens`). */
+  reopens?: number;
+  /** `heavy-wait` e `proof-wait`: quem segura a vez da fila de validação pesada (rótulo da trava, texto da máquina). */
+  holder?: string;
+  /** `proof-wait`: quantos cards deste projeto esperam a vez da fila de validação (este incluso). A trava não é FIFO: não há posição. */
+  waiting?: number;
+  /** Outras esperas ao mesmo tempo (as de menor prioridade, no máximo 3) e as marcas `cancel-pending` e `cap-accepted`. */
+  also?: TaskNowCode[];
 }
 
 export interface TaskDelivery {
@@ -2025,6 +2191,19 @@ export type QueueState = 'free' | 'busy' | 'delivering' | 'heavy-wait' | 'resour
  */
 export type DeliveryPhase = 'saving' | 'tests' | 'heavy-wait' | 'notice' | 'review';
 
+/**
+ * Quem ocupa ou espera a fila de validação pesada da máquina (todos os projetos): só o quem e o quê, sem comando, caminho nem pid.
+ * `since` (ISO): desde quando segura ou espera. Campo ausente = não conhecido.
+ */
+export interface HeavyQueueWho {
+  project?: string;
+  taskId?: string;
+  title?: string;
+  staffId?: string;
+  kind?: 'prova' | 'revisão' | 'mescla' | 'terminal' | 'cartão';
+  since?: string;
+}
+
 /** Uma entrega em processamento de um funcionário (ver `DeliveryPhase`). */
 export interface QueueDelivery {
   taskId: string;
@@ -2033,8 +2212,10 @@ export interface QueueDelivery {
   since: string;
   /** Desde quando a entrega está em processamento (ISO): o card foi para revisão. */
   startedAt: string;
-  /** Em `heavy-wait`: o nome de quem segura a fila da suíte agora. */
+  /** Em `heavy-wait`: o nome de quem segura a fila da suíte agora (texto, como antes). */
   holder?: string;
+  /** Em `heavy-wait`: quem segura a fila da suíte agora, estruturado (ver `HeavyQueueWho`); `holder` segue como texto. */
+  holderInfo?: HeavyQueueWho;
 }
 
 /** A coluna do quadro em que o que o funcionário faz agora cai (ver `StaffQueue.column`): "Fazendo", "Revisão" ou "A fazer". */
@@ -2104,12 +2285,19 @@ export interface TaskHandoff {
   at: string;
   /** Quando o turno dele terminou (a resposta está na conversa). */
   doneAt?: string;
+  /**
+   * A entrega (`Task.delivery.at`, null = sem entrega gravada) que este pedido de revisão julga: gravada no pedido, não muda depois. A tela diz "entrega atual sem revisão" quando
+   * `review?.deliveryAt !== delivery?.at` (nenhuma revisão pedida a esta entrega). Ausente em pedido de antes do campo: vale então `at >= delivery.at` (ver `liveReview`).
+   */
+  deliveryAt?: string | null;
   /** Veredito da revisão (primeira linha da resposta: APROVADO ou REPROVADO); null = a resposta não trouxe um. */
   verdict?: 'approved' | 'rejected' | null;
   /** Revisão automática sem veredito (ou revisor que não respondeu): quando re-pedir; depois de `reasked`, quando foi re-pedido. */
   reaskAt?: string;
   /** O re-pedido (revisão aberta de novo, em conversa nova) já foi feito, uma vez só por entrega. */
   reasked?: boolean;
+  /** Por que foi re-pedido: `protocol` (REPROVADO sem o bloco de bloqueadores válido, ou sem o campo de base) ou `no-verdict` (sem veredito). Só a recuperação grava; ausente em re-pedido antigo. */
+  reaskKind?: 'protocol' | 'no-verdict';
   /** A revisão não conseguiu revisar (REPROVADO sem o bloco de bloqueadores válido, de novo, ou a recuperação não abriu): o motivo. Não é reprovação: o card fica em revisão, parado para o dono. */
   protocolFail?: string;
   /** A tarefa foi entregue de novo depois deste pedido: é de uma rodada anterior e não decide mais nada (fica só no histórico). */
@@ -2123,7 +2311,12 @@ export interface TaskHandoff {
    * O motor em que a conversa de revisão rodou, quando não foi o da ficha do revisor: o revisor do Codex com o Codex desligado nas configurações revisa no Claude (só leitura), no mesmo
    * commit da entrega (`sha`). Ausente = o motor da ficha.
    */
-  ranOn?: { engine: Engine; why: 'codex-off'; sha: string | null };
+  ranOn?: ReviewerRanOn;
+  /**
+   * A troca desta revisão para o Claude (conversa do Codex que caiu, ver `ReviewerRanOn`) tentou e não abriu: o tick tenta de novo com backoff até `ESCALATE_AFTER_MS` desde a primeira falha
+   * (`retry.firstAt`). Some quando a revisão do Claude abre (o pedido troca este registro por outro).
+   */
+  drop?: { fromSession: string; retry: RetryState };
   /**
    * O que o pedido de revisão citou como a entrega quando ela não tinha commit (ou a worktree seguia suja): o commit de snapshot (`refs/myco/review/<tarefa>`, ver `snapshotDelivery`) e os arquivos dele.
    * `outside`: arquivos sujos fora da lista da tarefa, que ficaram de fora do snapshot. Ausente: o pedido usou o checkpoint da entrega.
@@ -2138,6 +2331,8 @@ export interface TaskSession {
   staffId: string | null;
   engine: Engine;
   at: string;
+  /** Só `role: 'review'`: a entrega que esta revisão julga (ver `TaskHandoff.deliveryAt`). `Task.review` guarda só a última revisão pedida; aqui fica a de cada uma, e é por ela que a resposta de uma revisão que já não é a do card ainda vira `Rejection`. */
+  deliveryAt?: string | null;
 }
 
 export interface TestRun {
@@ -3003,8 +3198,8 @@ export type TurnCapHit =
 export interface DenialInfo {
   layer: 'classifier' | 'classifierError' | 'club' | 'safety' | 'settings' | 'other';
   reason?: string;
-  /** `servers`: dar acesso a servidores; `autonomy`: o classificador do Autônomo barrou; `retry`: tentar de novo. */
-  hint: 'servers' | 'autonomy' | 'retry' | null;
+  /** `servers`: dar acesso a servidores; `autonomy`: o classificador do Autônomo barrou; `retry`: tentar de novo; `local`: a execução local do projeto (staging) barrou. */
+  hint: 'servers' | 'autonomy' | 'retry' | 'local' | null;
 }
 
 /** Quem barrou, no alerta "ação barrada" da caixa: as camadas do Claude (`DenialInfo.layer`) mais a sandbox do Codex (`sandbox`, ver server/chat/denied.ts). */
@@ -3477,6 +3672,12 @@ export interface UpdateCommit {
   subject: string;
 }
 
+/** A mescla com a versão nova, simulada: `conflicts` 0 = limpa; senão, quantos arquivos dariam conflito e os primeiros deles (até 30). */
+export interface MergePreview {
+  conflicts: number;
+  files: string[];
+}
+
 /** O próprio Claudio’s Club contra a versão mais nova publicada no GitHub (server/selfUpdate.ts). */
 export interface UpdateStatus {
   /** É um clone git com remoto? Sem isso, não há o que buscar. */
@@ -3489,6 +3690,11 @@ export interface UpdateStatus {
   behind: number;
   /** Este código tem commits que a versão não tem (impede o fast-forward). */
   diverged: boolean;
+  /**
+   * Com `diverged`: o `git merge` da versão aqui, simulado sem tocar na pasta (git merge-tree). null: não deu para simular (git antes do 2.38,
+   * prazo estourado), ou não há divergência.
+   */
+  merge: MergePreview | null;
   /** Arquivos do Claudio’s Club mudados à mão (impedem atualizar). */
   dirty: boolean;
   /** As notas da versão (texto da tag anotada). */

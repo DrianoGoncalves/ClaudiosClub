@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Engine, StaffProfile } from '../shared/model';
-import { BRIEF_RULES, DELIVERY_FORMAT, PREMISE_LINE, PROPORTIONAL_CRITERIA_LINE, REQUIRED_PROOFS_LINE, REVIEW_RUBRIC, SCOPE_LINE, SUBAGENT_BASE_RULES } from '../server/deliveryRules';
+import { BRIEF_RULES, DELIVERY_FORMAT, hasPremiseLine, PREMISE_LINE, PREMISE_TAG, premiseDemand, PROPORTIONAL_CRITERIA_LINE, REQUIRED_PROOFS_LINE, REVIEW_RUBRIC, SCOPE_LINE, SUBAGENT_BASE_RULES } from '../server/deliveryRules';
 import { BUILTIN_ROLES } from '../shared/roles';
 import { renderFicha, type FichaContext } from '../server/staff/ficha';
 import { TaskService } from '../server/tasks';
@@ -63,6 +63,38 @@ describe('os textos fixos', () => {
     expect(REVIEW_RUBRIC).toContain('- Não reprova (no máximo 🟡 ou 🟢): prova que o critério não pede (se valer a pena, vira follow-up)');
     expect(REVIEW_RUBRIC).toContain('só escopo fora do assunto reprova');
     expect(REVIEW_RUBRIC).toContain('Na dúvida sobre a premissa do pedido (o código já é outro, o arquivo citado não existe), pergunte em vez de reprovar.');
+  });
+
+  it('a premissa na 2ª reprovação seguida: a exigência só existe da 2ª em diante, e a rubrica reprova a 3ª rodada sem a premissa escrita e testada', () => {
+    expect(premiseDemand(0)).toBe('');
+    expect(premiseDemand(1)).toBe('');
+    for (const round of [2, 3, 7]) {
+      const text = premiseDemand(round);
+      expect(text).toContain(`Esta é a reprovação ${round} seguida deste card`);
+      expect(text).toContain('escreva em uma frase a premissa que as tentativas anteriores assumiram');
+      expect(text).toContain('teste-a com uma observação que daria outro resultado se a premissa fosse falsa');
+      expect(text).toContain('`PREMISSA: <a frase> — observação:');
+    }
+    expect(REVIEW_RUBRIC).toContain('Entrega que responde à 2ª reprovação seguida do card (3ª rodada em diante)');
+    expect(REVIEW_RUBRIC).toContain('Sem a premissa escrita e testada é 🔴');
+    expect(REVIEW_RUBRIC).toContain('a 1ª e a 2ª rodada não são cobradas');
+    expect(REVIEW_RUBRIC).toContain(PREMISE_TAG);
+  });
+
+  it('hasPremiseLine acha a linha PREMISSA: no começo de uma linha (markdown em volta vale), e não o texto solto', () => {
+    expect(hasPremiseLine('PREMISSA: x — observação: y\nR1: feito')).toBe(true);
+    expect(hasPremiseLine('R1: feito\n**PREMISSA:** x')).toBe(true);
+    expect(hasPremiseLine('> premissa: x')).toBe(true);
+    expect(hasPremiseLine('R1: feito — a premissa: era outra')).toBe(false);
+    expect(hasPremiseLine('')).toBe(false);
+  });
+
+  it('a rubrica: 🔴 só com prova (comando + saída, ou item do critério citado); sem execução nem item do critério é no máximo 🟡', () => {
+    expect(REVIEW_RUBRIC).toContain('- 🔴 só com prova: o comando que você executou e a saída que mostra a falha, ou o item do critério de pronto (ou o trecho do guia) que não foi cumprido, citando o trecho.');
+    expect(REVIEW_RUBRIC).toContain('Achado sem execução e sem item do critério, só de leitura ou suposição, é no máximo 🟡.');
+    // Vem antes do que não reprova e depois do que reprova: a rubrica lê de cima para baixo.
+    expect(REVIEW_RUBRIC.indexOf('- Reprova (🔴)')).toBeLessThan(REVIEW_RUBRIC.indexOf('- 🔴 só com prova'));
+    expect(REVIEW_RUBRIC.indexOf('- 🔴 só com prova')).toBeLessThan(REVIEW_RUBRIC.indexOf('- Não reprova'));
   });
 
   it('a rubrica (t-7e8c79): print só é velho por edição da PRÓPRIA tarefa, e prova impossível de produzir vira pergunta, não reprovação', () => {

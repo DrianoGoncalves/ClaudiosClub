@@ -240,6 +240,7 @@ export const RoutineSchema = z
     message: line(4000).min(1, 'escreva a mensagem da rotina'),
     mode: z.enum(['continue', 'new', 'task']).default('continue'),
     enabled: z.boolean().default(true),
+    kind: z.enum(['agent', 'command']).optional(),
   })
   .superRefine((r, ctx) => {
     const err = routineWhenError(r);
@@ -330,7 +331,7 @@ export const memoryFile = (projectPath: string, id: string) => path.join(staffDi
 export const memoryDir = (projectPath: string, id: string) => path.join(staffDir(projectPath), `${id}.memory`);
 export const profileFile = (projectPath: string, id: string) => path.join(staffDir(projectPath), `${id}.json`);
 
-const SAFE_ID = /^[a-z0-9-]{1,40}$/;
+export const SAFE_ID = /^[a-z0-9-]{1,40}$/;
 
 /** O id de uma ficha pelo arquivo (`<id>.json` em .myco/staff); null se o arquivo não é ficha. */
 const fichaIdOf = (e: { name: string; isFile(): boolean }) => (e.isFile() && e.name.endsWith('.json') && SAFE_ID.test(e.name.slice(0, -5)) ? e.name.slice(0, -5) : null);

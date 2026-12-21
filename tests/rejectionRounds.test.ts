@@ -22,8 +22,8 @@ const later = (min: number) => new Date(Date.now() + min * MIN);
 const API = { claude: 'http://127.0.0.1:4848', codex: 'http://127.0.0.2:4848' } as const;
 
 const block = (...lines: string[]) => ['[BLOQUEADORES]', ...lines, '[/BLOQUEADORES]'].join('\n');
-const R1 = 'R1 | a.ts:1 | quebra com lista vazia | rodar tests/a.test.ts e ficar verde';
-const R2 = 'R2 | b.ts:2 | sem teste | existir tests/b.test.ts verde';
+const R1 = 'R1 | a.ts:1 | quebra com lista vazia | rodar tests/a.test.ts e ficar verde | bug';
+const R2 = 'R2 | b.ts:2 | sem teste | existir tests/b.test.ts verde | bug';
 const REJECT = ['REPROVADO', '', '🔴 a.ts:1 quebra com lista vazia', '', '🔴 b.ts:2 sem teste', '', '🟡 c.ts:3 nome ruim', '', block(R1, R2)].join('\n');
 
 const profile = (id: string, name: string, extra: Partial<StaffProfile> = {}) => ({ id, name, role: 'Back-end', autonomy: 'acceptEdits', worktree: false, ...extra }) as StaffProfile;
@@ -130,6 +130,25 @@ describe.each(['claude', 'codex'] as const)('reprovação com itens, revisor no 
     expect(request).not.toContain('Rodada anterior');
   });
 
+  it.each([
+    { guide: false, where: 'na sua memória' },
+    { guide: true, where: 'na seção "Lições da revisão" do `SPEC.md`' },
+  ])('o ajuste manda transformar a regra do 🔴 em teste/checagem primeiro; texto só se exigir julgamento, com exemplo ($where)', async ({ guide, where }) => {
+    const b = await club(`licao-${engine}-${guide}`, engine);
+    if (guide) await fs.writeFile(path.join(root, `licao-${engine}-${guide}`, 'SPEC.md'), '# Guia\n', 'utf8');
+    const { id, work } = await begin(b);
+    const { review } = await deliver(b, id, work, 'Fiz a tela.');
+    await verdict(b, review, REJECT);
+    const msg = adjustment(b, work);
+    expect(msg).toContain('transforme-a em teste, lint ou checagem dentro deste mesmo ajuste');
+    expect(msg).toContain('Só quando ela exige julgamento e não dá para checar, registre-a em uma linha');
+    expect(msg).toContain('um exemplo da falha');
+    expect(msg).toContain(where);
+    expect(msg.indexOf('transforme-a em teste')).toBeLessThan(msg.indexOf('Só quando ela exige julgamento')); // teste primeiro, texto depois
+    expect(msg).not.toContain('registre-a em uma linha na sua memória, substituindo o que ficou velho. Erro pontual'); // a orientação antiga (direto para texto) caiu
+    expect(msg).toContain('Erro pontual não vira lição.');
+  });
+
   it('bloco válido: os 🔴 no topo como checklist, o texto completo depois (sem repetir o bloco), resposta item a item e DÚVIDA ao revisor; a reprovação fica no card', async () => {
     const b = await club(`bloco-${engine}`, engine);
     const { id, work } = await begin(b);
@@ -161,8 +180,8 @@ describe.each(['claude', 'codex'] as const)('reprovação com itens, revisor no 
         reviewer: { staffId: 'rev-1', name: 'Rui', sessionId: review },
         block: 'ok',
         blockers: [
-          { id: 'R1', where: 'a.ts:1', problem: 'quebra com lista vazia', proof: 'rodar tests/a.test.ts e ficar verde' },
-          { id: 'R2', where: 'b.ts:2', problem: 'sem teste', proof: 'existir tests/b.test.ts verde' },
+          { id: 'R1', where: 'a.ts:1', problem: 'quebra com lista vazia', proof: 'rodar tests/a.test.ts e ficar verde', base: 'bug' },
+          { id: 'R2', where: 'b.ts:2', problem: 'sem teste', proof: 'existir tests/b.test.ts verde', base: 'bug' },
         ],
       },
     ]);
@@ -343,7 +362,7 @@ describe.each(['claude', 'codex'] as const)('reprovação com itens, revisor no 
     expect(second.request).not.toContain('O responsável não citou');
 
     b.restart(); // e outro, com o pedido da rodada 2 já feito: o veredito vira a 2ª reprovação, com a 1ª e a resposta dela intactas
-    await verdict(b, second.review, ['REPROVADO', '🔴 b.ts:2 o teste não cobre o caso vazio', block('R2 | b.ts:2 | o teste não cobre o caso vazio | tests/b.test.ts com um caso de lista vazia verde')].join('\n'));
+    await verdict(b, second.review, ['REPROVADO', '🔴 b.ts:2 o teste não cobre o caso vazio', block('R2 | b.ts:2 | o teste não cobre o caso vazio | tests/b.test.ts com um caso de lista vazia verde | bug')].join('\n'));
     const t = await b.get(id);
     expect(t.rejections!.map((r) => r.round)).toEqual([1, 2]);
     expect(t.rejections![0]).toMatchObject({ block: 'ok', reply: { text: reply, cited: ['R1', 'R2'] } });
@@ -359,7 +378,7 @@ describe.each(['claude', 'codex'] as const)('reprovação com itens, revisor no 
     await verdict(b, r1.review, REJECT); // R1 e R2
     const r2 = await deliver(b, id, work, 'R1: feito.\nR2: não feito — o pedido manda não mexer em b.ts.');
     // Rodada 2: o R1 foi resolvido (sai), o R2 segue aberto com o MESMO id e há um 🔴 novo, que é o R3.
-    await verdict(b, r2.review, ['REPROVADO', '🔴 b.ts:2 sem teste', '🔴 d.ts:4 regressão no filtro', block('R2 | b.ts:2 | sem teste | existir tests/b.test.ts verde', 'R3 | d.ts:4 | regressão no filtro | tests/d.test.ts verde')].join('\n'));
+    await verdict(b, r2.review, ['REPROVADO', '🔴 b.ts:2 sem teste', '🔴 d.ts:4 regressão no filtro', block('R2 | b.ts:2 | sem teste | existir tests/b.test.ts verde | bug', 'R3 | d.ts:4 | regressão no filtro | tests/d.test.ts verde | regressão')].join('\n'));
     let t = await b.get(id);
     expect(t.rejections![1]).toMatchObject({ round: 2, block: 'ok', blockers: [{ id: 'R2' }, { id: 'R3' }] });
     expect(t.rejections![1]!.warnings).toBeUndefined();
@@ -378,7 +397,7 @@ describe.each(['claude', 'codex'] as const)('reprovação com itens, revisor no 
     expect(r3.request).toContain('o próximo livre é R4');
 
     // O revisor reaproveita o R1 (já resolvido) para um problema novo: o bloco vale, com o aviso ao executor.
-    await verdict(b, r3.review, ['REPROVADO', '🔴 e.ts:5 vaza dado', block('R1 | e.ts:5 | vaza dado | tests/e.test.ts verde')].join('\n'));
+    await verdict(b, r3.review, ['REPROVADO', '🔴 e.ts:5 vaza dado', block('R1 | e.ts:5 | vaza dado | tests/e.test.ts verde | segurança')].join('\n'));
     t = await b.get(id);
     expect(t.rejections![2]).toMatchObject({ round: 3, block: 'ok', blockers: [{ id: 'R1' }], warnings: [expect.stringContaining('R1 já foi usado numa rodada anterior e não estava aberto')] });
     expect(adjustment(b, work)).toContain('Atenção: R1 já foi usado numa rodada anterior e não estava aberto');
@@ -426,7 +445,7 @@ describe.each(['claude', 'codex'] as const)('reprovação com itens, revisor no 
     const sentToAna = b.h.sentTo.filter((m) => m.session === work).length;
 
     // A conversa da rodada 1 ainda fala (REPROVADO antigo, com outro bloco): não decide nada.
-    await verdict(b, first.review, ['REPROVADO', '🔴 x.ts:1 velho', block('R5 | x.ts:1 | velho | prova')].join('\n'));
+    await verdict(b, first.review, ['REPROVADO', '🔴 x.ts:1 velho', block('R5 | x.ts:1 | velho | prova | bug')].join('\n'));
     let t = await b.get(id);
     expect(t).toMatchObject({ status: 'review', reworkRounds: 1, review: { sessionId: second.review } });
     expect(t.rejections).toHaveLength(1);
@@ -537,6 +556,10 @@ describe.each(['claude', 'codex'] as const)('DÚVIDA sobre um 🔴 vai ao reviso
     b.h.said.set(work, DOUBT);
     await b.svc.onTurnDone(work);
     const q = (await b.get(id)).question!;
+    // Pedida pela Giovana: o prazo vencido vai primeiro a ela, que só encaminha (t-1ff57a); passado o prazo dela, a dúvida escala ao dono.
+    await b.svc.tick(later(ESCALATE_AFTER_MS / MIN + 1));
+    expect((await b.get(id)).question).toMatchObject({ to: 'reviewer', status: 'open' });
+    expect((await b.get(id)).reviewerWait).toMatchObject({ kind: 'doubt', to: 'manager' });
     await b.svc.tick(later(ESCALATE_AFTER_MS / MIN + 1));
     expect((await b.get(id)).question).toMatchObject({ to: 'reviewer', status: 'escalated' });
     await b.svc.answerQuestion('p', id, null, { questionId: q.id, text: 'Mantenha o R2.' }, true);
@@ -620,5 +643,71 @@ describe.each(['claude', 'codex'] as const)('DÚVIDA sobre um 🔴 vai ao reviso
     await b.svc.onTurnDone(work);
     expect(b.h.sent.filter((s) => s.staffId === 'gio-1' && /Dúvida da tarefa "Tela"/.test(s.text))).toHaveLength(1);
     expect((await b.get(t.id)).question!.to).toBeUndefined();
+  });
+});
+
+// Segunda reprovação seguida: atacar a premissa antes do próximo ajuste (t-b6c1c6). A 1ª reprovação não exige nada; a partir da 2ª, o ajuste manda escrever e testar a premissa das
+// tentativas anteriores, e o pedido de revisão da rodada seguinte diz se a resposta trouxe a linha `PREMISSA:` (a rubrica reprova sem ela). Texto igual nos dois motores.
+describe.each(['claude', 'codex'] as const)('premissa na 2ª reprovação seguida, revisor no %s', (engine) => {
+  const DEMAND = 'ANTES de qualquer novo ajuste: (1) escreva em uma frase a premissa que as tentativas anteriores assumiram';
+  const ROUND_LINE = 'Esta entrega responde à reprovação';
+  const answered = 'R1: feito — a.ts:1 trata a lista vazia.\nR2: feito — tests/b.test.ts criado.';
+
+  /** Card reprovado `n` vezes seguidas (a Ana responde sem premissa); devolve o clube, o card e a mensagem de ajuste da última reprovação. */
+  async function rejected(name: string, n: number) {
+    const b = await club(`${name}-${engine}`, engine);
+    const { id, work } = await begin(b);
+    let step = await deliver(b, id, work, 'Fiz a tela.');
+    for (let i = 1; i <= n; i++) {
+      await verdict(b, step.review, REJECT);
+      if (i < n) step = await deliver(b, id, work, answered);
+    }
+    return { b, id, work, msg: adjustment(b, work) };
+  }
+
+  it('a 1ª reprovação NÃO exige a premissa (nem o pedido da rodada 2 a cobra)', async () => {
+    const { b, id, work, msg } = await rejected('premissa-1', 1);
+    expect(msg).toContain('Rui reprovou a entrega (reprovação 1)');
+    expect(msg).not.toContain(DEMAND);
+    expect(msg).not.toContain('PREMISSA:');
+    const second = await deliver(b, id, work, answered);
+    expect(second.request).toContain('Rodada anterior: Rui reprovou a entrega (reprovação 1)');
+    expect(second.request).not.toContain(ROUND_LINE); // a 2ª rodada não é cobrada
+  });
+
+  it('a 2ª reprovação seguida injeta a exigência no ajuste (antes das linhas por item), e a seguinte também', async () => {
+    const { b, id, work, msg } = await rejected('premissa-2', 2);
+    expect(msg).toContain('Rui reprovou a entrega (reprovação 2)');
+    expect(msg).toContain('Esta é a reprovação 2 seguida deste card');
+    expect(msg).toContain(DEMAND);
+    expect(msg).toContain('(2) teste-a com uma observação que daria outro resultado se a premissa fosse falsa');
+    expect(msg).toContain('`PREMISSA: <a frase> — observação: <o que você fez e o que viu>`');
+    expect(msg.indexOf(DEMAND)).toBeLessThan(msg.indexOf('Ao terminar, responda com uma linha por item'));
+    expect(msg).toContain('- [ ] R1 · a.ts:1'); // o ajuste de sempre segue inteiro
+    expect(msg).toContain('`DÚVIDA: R<n> — …`');
+
+    const third = await deliver(b, id, work, answered);
+    await verdict(b, third.review, REJECT);
+    expect(adjustment(b, work)).toContain('Esta é a reprovação 3 seguida deste card');
+  });
+
+  it('a rodada seguinte à 2ª reprovação: o pedido de revisão cobra a premissa e diz que a linha PREMISSA: não veio', async () => {
+    const { b, id, work } = await rejected('premissa-3', 2);
+    const third = await deliver(b, id, work, answered);
+    expect(third.request).toContain('Rodada anterior: Rui reprovou a entrega (reprovação 2)');
+    expect(third.request).toContain(`${ROUND_LINE} 2, a 2ª seguida deste card: a rubrica cobra a premissa.`);
+    expect(third.request).toContain('O Club NÃO achou a linha `PREMISSA:` na resposta');
+    expect(third.request).toContain('reprove com um 🔴');
+    expect(third.request).toContain('Entrega que responde à 2ª reprovação seguida do card (3ª rodada em diante)'); // a rubrica, no mesmo pedido
+  });
+
+  it('resposta com a linha PREMISSA: (mesmo em markdown): o pedido pede só conferir a observação, sem reprovar por ausência', async () => {
+    const { b, id, work } = await rejected('premissa-4', 2);
+    const said = `**PREMISSA:** o teste rodava no arquivo antigo — observação: rodei \`vitest tests/a.test.ts\` e o antigo não é importado\n${answered}`;
+    const third = await deliver(b, id, work, said);
+    expect(third.request).toContain('A resposta traz a linha `PREMISSA:`');
+    expect(third.request).toContain('repetir o teste que já passava não conta');
+    expect(third.request).not.toContain('NÃO achou a linha');
+    expect(third.request).not.toContain('reprove com um 🔴');
   });
 });

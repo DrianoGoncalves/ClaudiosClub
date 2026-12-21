@@ -5,6 +5,8 @@ import { personalityName, personalitySection } from '../../shared/personality';
 import { FTP_MCP_NAME, GIT_MCP_NAME, GIT_READ_TOOLS, GIT_WRITE_TOOLS, GPT_MCP_NAME, GPT_TOOL_NAME, MEMORIA_MCP_NAME, TAREFA_MCP_NAME, TEMP_IDLE_DAYS, type Autonomy, type Playbook, type ServerInfo, type StaffProfile } from '../../shared/model';
 import { GUIDE_PATH } from '../projectGuide';
 import { GUIDES_FILE, type GuideRef } from '../docGuides';
+import { LOCAL_EXEC_FILE, localExecPromptLines } from '../localExecPolicy';
+import { STAGING_FILE } from '../stagingPolicy';
 import { PROPORTIONAL_CRITERIA_LINE, REQUIRED_PROOFS_LINE, REVIEW_RUBRIC } from '../deliveryRules';
 import { MYCO_HOME } from '../config';
 import { ROOT } from '../root';
@@ -12,7 +14,7 @@ import { MEMORY_DETAIL_MAX_BYTES, MEMORY_INDEX_MAX_BYTES, MEMORY_INDEX_MAX_LINES
 import { defaultLocations, pathKey } from '../adapters/claude/paths';
 import { mcpOffDenyRules } from './mcpAccess';
 import { CLEAN_BROWSER_DENIED, CLEAN_BROWSER_MCP_NAME, CONSULT_CREDENTIAL_DIRS, CONSULT_CREDENTIAL_FILES } from '../chat/codexArgs';
-import { SSH_MCP_NAME, SSH_READ_TOOLS } from './sshMcp';
+import { SSH_MCP_NAME, SSH_READ_TOOLS, STAGING_TOOL } from './sshMcp';
 import { tarefaToolName } from './tarefaText';
 import type { TarefaTool } from './tarefaMcp';
 import type { CodexMcpMotivo } from './mcp';
@@ -70,6 +72,8 @@ export interface FichaContext {
   tarefa?: TarefaInfo;
   /** O índice da memória passa do teto (ver memory-cap.mjs): o tamanho que ele tem. O aviso vai só no prompt (`systemPrompt`), não no .md da ficha. Ausente = dentro do teto. */
   memoryOver?: { bytes: number; lines: number };
+  /** Execução local proibida no projeto (política ligada): os comandos. Vai só no prompt (`systemPrompt`), nos dois motores, não no .md da ficha. Ausente = desligada. */
+  localExec?: { commands: string[] };
   /** Codex com Navegador na ficha: o que a seção Navegador diz (ver `codexChromeLines`). Ausente = sem Navegador no Codex. */
   codexChrome?: CodexChromeInfo;
   /** Navegador limpo (MCP `myco-navegador`) pedido na ficha: o que a seção Navegador diz (ver `cleanBrowserLines`). Ausente = a ficha não pede. */
@@ -281,7 +285,7 @@ export function isClaudeRoot(projectPath: string): boolean {
  * Bloqueios de leitura e escrita da sessão (o que cada um cobre está nos comentários do array). Inclui o ~/.claude.json e os backups dele (do Claude Code e do Club),
  * e a pasta de lançamento: o mcp.json de cada sessão não é lido nem editado, mas a pasta não é negada toda (o plugin da sessão mora nela).
  */
-export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpServers: string[] = [], manualEditable = false): string[] {
+export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpServers: string[] = [], manualEditable = false, localExec: string[] = []): string[] {
   const people = peopleRuleDir();
   const run = ruleDirOf(path.join(MYCO_HOME, 'run'));
   const backups = ruleDirOf(path.join(MYCO_HOME, 'backups'));
@@ -289,6 +293,8 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
   const mycoConfig = ruleDirOf(path.join(MYCO_HOME, 'config.json'));
   // A política de fluxo dos projetos (server/flowPolicy.ts): quem leva a tarefa a "pronto" e quem aprova o plano. Só a tela muda; um agente que a ampliasse tiraria o dono do portão. Com o `.bad` e o temporário da gravação.
   const flowPolicies = ruleDirOf(path.join(MYCO_HOME, 'flow-policies.json'));
+  // Os comandos das rotinas de comando (server/routineCommandStore.ts): só a tela grava. Um agente que mudasse o comando rodaria o que quisesse, sem conversa e sem os hooks (o Bash é barrado pelo remote-guard.mjs).
+  const routineCommands = ruleDirOf(path.join(MYCO_HOME, 'routine-commands.json'));
   // Os guias do projeto (ADR, Arquitetura, Design system), ligados e caminhos por projeto (server/docGuides.ts): só a tela muda; o funcionário não liga um guia por fora.
   const docGuides = ruleDirOf(GUIDES_FILE);
   const taskBudgets = ruleDirOf(path.join(MYCO_HOME, 'task-budgets'));
@@ -301,6 +307,10 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
   const deploys = ruleDirOf(path.join(MYCO_HOME, 'deploys'));
   // O `testarLocal` (server/githubCiSetting.ts) desliga o push do Club com as credenciais do dono (o CI do GitHub é o padrão, ver server/ciMode.ts), e o estado do push e do CI (server/ciPush.ts) decide o que é empurrado e avisado: só o Club grava.
   const githubCi = ruleDirOf(path.join(MYCO_HOME, 'github-ci.json'));
+  // A execução local por projeto (server/localExecPolicy.ts): ligada e a lista, só a tela muda; um funcionário que desligasse a regra liberaria o docker na máquina.
+  const localExecFile = ruleDirOf(LOCAL_EXEC_FILE);
+  // O staging remoto por projeto (server/stagingPolicy.ts): o script de deploy e o comando de saúde rodam no VPS, então quem grava o arquivo ganha shell lá. Só a tela grava.
+  const stagingFile = ruleDirOf(STAGING_FILE);
   const ciPush = ruleDirOf(path.join(MYCO_HOME, 'ci-push'));
   // Um ~/.claude.json fora da home (MYCO_CLAUDE_CONFIG) entra com o caminho dele.
   const claudeConfig = defaultLocations().configFile;
@@ -341,8 +351,14 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
     `Write(${mycoConfig})`,
     `Edit(${flowPolicies}*)`,
     `Write(${flowPolicies}*)`,
+    `Edit(${routineCommands}*)`,
+    `Write(${routineCommands}*)`,
     `Edit(${docGuides})`,
     `Write(${docGuides})`,
+    `Edit(${localExecFile})`,
+    `Write(${localExecFile})`,
+    `Edit(${stagingFile})`,
+    `Write(${stagingFile})`,
     `Edit(${taskBudgets}/**)`,
     `Write(${taskBudgets}/**)`,
     `Edit(${consult}/**)`,
@@ -371,13 +387,15 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
     .map((f) => f.replace(/\\/g, '/').replace(/^([A-Za-z]):\//, (_, d: string) => `//${d.toLowerCase()}/`).replace(/\s/g, '?'))
     .map((f) => `Read(${f.startsWith('//') ? f : `/${f}`})`);
   const remote = REMOTE_TOOLS.flatMap((t) => [`Bash(${t}:*)`, `PowerShell(${t}:*)`]);
+  // Execução local proibida no projeto (só com a política ligada; a lista vem de localExec): os mesmos prefixos do --disallowedTools. Ver server/localExecPolicy.ts.
+  const containers = localExec.flatMap((t) => [`Bash(${t}:*)`, `PowerShell(${t}:*)`]);
   // O chaveiro do sistema guarda os segredos do cofre no Linux (server/secretVault.ts): com ele destravado, `secret-tool search` lista tudo. Só o Claudio’s Club o usa.
   const keyring = ['Bash(secret-tool:*)'];
   // Para todos: os .env de verdade e as chaves privadas. O .env.example (e afins) fica livre, que é o modelo
   // que o dev lê e edita; rodar o app, os testes e as migrações carrega o .env pelo próprio programa, sem o Read.
   const envFiles = ['.env', '.env.local', '.env.*.local', '.env.development', '.env.dev', '.env.staging', '.env.production', '.env.prod'];
   const local = [...envFiles.flatMap((f) => [`Read(**/${f})`, `Edit(**/${f})`]), 'Read(**/*.pem)', 'Read(**/*.key)'];
-  if (!p.servers.length) return [...always, ...local, ...remote, ...keyring, ...keys];
+  if (!p.servers.length) return [...always, ...local, ...remote, ...containers, ...keyring, ...keys];
   // Com servidor, qualquer .env.* (backup, cópia do de produção), mesmo o .env.example. Em "Sem travas" o modelo
   // (.env.example e derivados) fica livre para criar as variáveis sem abrir o .env real: no lugar do .env.* vão as cópias e backups.
   const envCopies = ['.env.bak*', '.env.backup*', '.env.old*', '.env.orig*', '.env.save*', '.env.copy*', '.env.*.bak*', '.env.*.backup*', '.env.*.old*', '.env.*.orig*'];
@@ -385,7 +403,7 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
     p.autonomy === 'bypassPermissions'
       ? envCopies.flatMap((f) => [`Read(**/${f})`, `Edit(**/${f})`])
       : ['Read(**/.env.*)', 'Edit(**/.env.*)'];
-  return [...always, ...local, ...secrets, ...keys, ...remote, ...keyring];
+  return [...always, ...local, ...secrets, ...keys, ...remote, ...containers, ...keyring];
 }
 
 const FTP_TOOLS = ['ftp_list', 'ftp_download', 'ftp_upload', 'ftp_delete', 'ftp_rename', 'ftp_mkdir'];
@@ -400,6 +418,10 @@ function sshSemMcp(ssh: SshInfo | undefined): string {
   if (ssh?.politica) return 'O acesso ao MCP `myco-ssh` está desligado na sua ficha: as conexões SSH não estão ao seu alcance nesta conversa. Se a tarefa precisar de um servidor, avise o usuário.';
   return 'As conexões SSH da sua ficha não estão ao seu alcance nesta conversa: avise o usuário.';
 }
+
+/** O deploy no staging remoto, igual nos dois motores. A ferramenta só aparece se o projeto tem staging e a conexão dele está na ficha. */
+const STAGING_LINE =
+  '- Staging remoto: se o projeto tiver um e a conexão dele estiver na sua ficha, a ferramenta `staging_subir` (branch) sobe uma branch já publicada no origin, sem pedir confirmação: é staging, um deploy por vez (se estiver ocupado, ela diz quem usa e desde quando), e devolve a URL, o SHA e a checagem de saúde. Dê push antes; precisa de autonomia que escreve. Não exige a escrita acima.';
 
 /** Os servidores liberados para escrita, ou "nenhum, só leitura" (a seção Servidores, nos dois motores). */
 const escritaDe = (writable: string[]) => (writable.length ? writable.map((n) => `\`${n}\``).join(', ') : 'nenhum, só leitura');
@@ -416,6 +438,7 @@ function serversSection(p: StaffProfile, ctx: FichaContext): string {
         '- Leia e diagnostique com as ferramentas `ssh_*` do MCP `myco-ssh` (status, processos, logs do Docker, serviços, journal, listar e ler arquivos). Elas rodam fora da sandbox, pelo Claudio’s Club; o terminal continua sem rede.',
         '- No terminal não há ssh, scp, sftp nem rsync, e não há transferência de arquivos.',
         `- Escrita (\`ssh_executar\`, comando livre) só nos servidores liberados: ${writable.length ? writable.map((n) => `\`${n}\``).join(', ') : 'nenhum, só leitura'}.`,
+        STAGING_LINE,
         '- Antes de algo irreversível ou que afete produção (reiniciar, apagar, mudar configuração), avise e confirme com o usuário. Um servidor pode ter mais de um projeto: confirme a pasta e o serviço antes de agir.',
         '- Nunca exiba no chat chaves, senhas ou `.env`, nem os grave na memória.',
       ].join('\n'),
@@ -460,6 +483,7 @@ function serversSection(p: StaffProfile, ctx: FichaContext): string {
       ? [
           '- Leia e diagnostique com as ferramentas `ssh_*` do MCP `myco-ssh` (status, processos, logs do Docker, serviços, journal, listar e ler arquivos). Não use outro cliente ssh.',
           `- Escrita: \`ssh_executar\` (comando livre) e \`ssh_enviar\` (um arquivo do projeto para a pasta remota da conexão; trocar um que já existe exige \`sobrescrever\`) só nos servidores liberados: ${escritaDe(ssh.writable)}.`,
+          STAGING_LINE,
           '- Antes de sobrescrever algo no servidor, faça backup pelo `ssh_executar` (um `cp` com a data no nome).',
           '- No terminal, ssh, scp, sftp e rsync ficam bloqueados (Bash e PowerShell): o acesso aos servidores é só pelo MCP.',
         ]
@@ -1204,6 +1228,7 @@ export function systemPrompt(p: StaffProfile, ctx: FichaContext, ficha: string, 
     `Sua ficha está abaixo (a mesma de ${ctx.fichaPath}): siga-a. Sua memória fica em ${ctx.memoryPath}: leia no início de cada conversa, antes de qualquer outra coisa, sem avisar que vai ler.`,
     ...(ctx.memoryOver ? [memoryOverLine(ctx, ctx.memoryOver)] : []),
     `Se avisarem que a ficha foi atualizada, releia ${ctx.fichaPath}: vale a versão do arquivo.`,
+    ...localExecPromptLines(ctx.localExec?.commands),
     '',
     // Memória pessoal antes da ficha: o estilo de comunicação (última seção da ficha) fica no fim do prompt.
     ...(personal ? [personalMemorySection(personal, `${ctx.mycoUrl}/api/projects/${p.projectId}`), ''] : []),
@@ -1283,6 +1308,8 @@ export interface ClaudeArgsOptions {
   keyFiles?: string[];
   /** Conexões da ficha que são FTP (ver secretDenyRules). */
   ftpServers?: string[];
+  /** Comandos de execução local proibidos no projeto (política ligada): viram Bash/PowerShell negados no --disallowedTools (ver secretDenyRules). */
+  localExec?: string[];
   /** O manual (docs/uso do ROOT) pode ser editado: projeto é o próprio Claudio’s Club e a sessão não está numa worktree (ver prepareRun). Ausente = negado. */
   manualEditable?: boolean;
   /** false: o mcpConfig só acrescenta (o MCP de FTP numa ficha sem lista de MCPs); padrão true (só os da ficha). */
@@ -1441,7 +1468,8 @@ export function buildClaudeArgs(p: StaffProfile, o: ClaudeArgsOptions): string[]
   // Edita sozinho em diante: o navegador não pede permissão a cada clique; as regras de segredo seguem negadas pelo --disallowedTools.
   const editing = AUTONOMY_ORDER.indexOf(p.autonomy) >= AUTONOMY_ORDER.indexOf('acceptEdits');
   // As de leitura do SSH; as de escrita (ssh_executar, ssh_enviar) seguem a permissão normal e o hook de escrita (mcp-write.json).
-  const sshRead = o.sshMcp && editing ? SSH_READ_TOOLS.map((t) => `mcp__${SSH_MCP_NAME}__${t}`) : [];
+  // O staging_subir (deploy no staging remoto, script fixo + SHA, um por vez) também entra, sem pedir ao dono: marcar a conexão de staging na ficha é o consentimento. Sem staging a ferramenta nem aparece.
+  const sshRead = o.sshMcp && editing ? [...SSH_READ_TOOLS, STAGING_TOOL].map((t) => `mcp__${SSH_MCP_NAME}__${t}`) : [];
   // A memória própria em plan e na revisão: o MCP só grava a memória da ficha dona (memoriaMcp.ts), então é liberado inteiro.
   const memoria = o.memoriaMcp && (p.autonomy === 'plan' || o.readOnly) ? [`mcp__${MEMORIA_MCP_NAME}`] : [];
   // As de leitura do git; commit, push e PR seguem a permissão normal (pede em aceitar edições) e o hook de escrita, e saem de vez na revisão.
@@ -1459,7 +1487,7 @@ export function buildClaudeArgs(p: StaffProfile, o: ClaudeArgsOptions): string[]
   // Revisão: nada de editar arquivo (o revisor só lê e responde APROVADO ou REPROVADO). Vale a cada abertura, também ao reabrir a conversa.
   // O revisor também não cancela: o `myco-tarefa` nem entra na revisão (ver tarefaLaunchOf), e a regra cobre um servidor de mesmo nome que viesse de outra config.
   const review = o.readOnly ? [...REVIEW_DENIED, ...(o.gitMcp ? GIT_WRITE_TOOLS.map((t) => `mcp__${GIT_MCP_NAME}__${t}`) : []), `mcp__${TAREFA_MCP_NAME}`] : [];
-  args.push('--disallowedTools', [...secretDenyRules(p, o.keyFiles, o.ftpServers, o.manualEditable === true), ...web, ...clean, ...mcpOffDenyRules(p.mcpAccess), ...review].join(','));
+  args.push('--disallowedTools', [...secretDenyRules(p, o.keyFiles, o.ftpServers, o.manualEditable === true, o.localExec ?? []), ...web, ...clean, ...mcpOffDenyRules(p.mcpAccess), ...review].join(','));
   if (o.mcpConfigPath) args.push('--mcp-config', o.mcpConfigPath, ...(o.strictMcp === false ? [] : ['--strict-mcp-config']));
   return args;
 }

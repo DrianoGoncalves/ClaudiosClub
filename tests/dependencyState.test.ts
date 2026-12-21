@@ -90,7 +90,7 @@ describe('Task.dependencies: o que segura o card bloqueado', () => {
     const p = await project('so-pendentes', [
       { id: 't-done', status: 'done' },
       { id: 't-joined', status: 'done', codeAt: worktree, merged } as Partial<Task> & { id: string },
-      { id: 't-unjoined', status: 'done', codeAt: worktree } as Partial<Task> & { id: string },
+      { id: 't-unjoined', status: 'done', codeAt: worktree, changedFiles: ['a.ts'] } as Partial<Task> & { id: string },
       { id: 't-x', blockedBy: ['t-done', 't-joined', 't-gone', 't-unjoined'] },
       { id: 't-y', blockedBy: ['t-done', 't-joined'] },
       { id: 't-z' },
