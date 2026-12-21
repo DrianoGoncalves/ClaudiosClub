@@ -1228,7 +1228,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
           <li><b class="ui">MCPs</b>: marque os que ele usa (<a href="#mcps">ver MCPs</a>).</li>
           <li><b class="ui">Servidores (SSH e FTP)</b>: clique em <b class="ui">+ dar acesso a servidores (SSH e FTP)</b> e marque as conexões que ele pode usar. A chave fica no seu computador; a ficha guarda só o nome da conexão.</li>
           <li><b class="ui">Usar o navegador (Claude in Chrome)</b>: usa o seu Chrome, com os seus logins. Envios, compras e formulários pedem o seu ok. Precisa da extensão instalada.</li>
-          <li><b class="ui">Sites do navegador</b> (só no GPT, o motor Codex): os sites que o navegador dele pode abrir, um por linha. <a href="#navegador-gpt">Ver</a>.</li>
+          <li><b class="ui">Sites liberados</b> (só no GPT, o motor Codex): aparece na aba <b class="ui">Projeto</b>, logo abaixo de <b class="ui">Usar o navegador</b>, com ele marcado. Escreva um domínio por linha (até 30); o texto de ajuda do campo resume as regras. Um domínio inválido mostra o erro embaixo do campo e a ficha não salva. Com o campo vazio, o GPT fica sem navegador. <a href="#navegador-gpt">Ver</a>.</li>
         </ul>
       </div>
     </div>
@@ -1237,7 +1237,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
 
   <article class="blk" id="navegador-gpt">
     <h3>Navegador do GPT: só nos sites que você liberou</h3>
-    <p>Quem roda no GPT (Codex) e tem <b class="ui">Usar o navegador</b> marcado recebe um navegador do Claudio’s Club: um Chrome à parte, sem janela, sem login e sem os seus cookies, que <b>só abre os sites da lista</b> <b class="ui">Sites do navegador</b> da ficha. Sem nenhum site na lista, ele <b>não recebe navegador</b> (a ficha diz o motivo).</p>
+    <p>Quem roda no GPT (Codex) e tem <b class="ui">Usar o navegador</b> marcado recebe um navegador do Claudio’s Club: um Chrome à parte, sem janela, sem login e sem os seus cookies, que <b>só abre os sites da lista</b> <b class="ui">Sites liberados</b> da ficha. Sem nenhum site na lista, ele <b>não recebe navegador</b> (a ficha diz o motivo).</p>
     <div class="note warn"><svg class="i ico"><use href="#i-alert"/></svg><div><p><b>Mudou:</b> antes, o GPT com <b class="ui">Usar o navegador</b> marcado abria qualquer site. Agora fica sem o navegador até você liberar sites: abra a ficha e preencha a lista.</p></div></div>
     <ul>
       <li><b>Como escrever</b>: um domínio por linha, só o domínio (sem <code>https://</code>, caminho nem porta), até 30. <code>exemplo.com</code> abre <b>só esse endereço</b> (<code>www.exemplo.com</code> <b>não</b>); <code>*.exemplo.com</code> abre <b>todos os subdomínios</b>, mas não o <code>exemplo.com</code> em si (para os dois, liste os dois).</li>

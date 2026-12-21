@@ -109,7 +109,7 @@ Na aba **Projeto**:
 - **MCPs**: marque os que ele usa e, em cada um, escolha o acesso: **Livre**, **Pede antes de escrever**, **Só leitura** ou **Desligado** (ver **MCPs** abaixo).
 - **Servidores (SSH e FTP)**: clique em **+ dar acesso a servidores (SSH e FTP)** e marque as conexões que ele pode usar. A chave fica no seu computador; a ficha guarda só o nome da conexão. Em cada conexão SSH há **Permitir comandos de escrita** (ver **Servidores (SSH e FTP)** abaixo).
 - **Usar o navegador (Claude in Chrome)**: usa o seu Chrome, com os seus logins. Envios, compras e formulários pedem o seu ok. Precisa da extensão instalada. Com ele marcado, **Acesso do navegador** limita o que ele faz (ver **MCPs** abaixo).
-- **Sites do navegador** (só no GPT, o motor Codex): os sites que o navegador dele pode abrir, um por linha (ver **Navegador do GPT: só nos sites que você liberou** abaixo).
+- **Sites liberados** (só no GPT, o motor Codex): aparece na aba **Projeto**, logo abaixo de **Usar o navegador**, com ele marcado. Escreva um domínio por linha (até 30); o texto de ajuda do campo resume as regras. Um domínio inválido mostra o erro embaixo do campo e a ficha não salva. Com o campo vazio, o GPT fica sem navegador (ver **Navegador do GPT: só nos sites que você liberou** abaixo).
 
 Salve com **Salvar ficha** (ou **Contratar**, ao criar). **Cancelar** fecha; no painel, o botão é **Desfazer**. Mudanças na ficha e nos MCPs valem a partir da próxima sessão.
 
@@ -237,7 +237,7 @@ Deixa um funcionário de um projeto fazer uma pergunta a um funcionário de outr
 
 **Navegador do GPT: só nos sites que você liberou**
 
-Quem roda no GPT (Codex) e tem **Usar o navegador** marcado recebe um navegador do Claudio’s Club: um Chrome à parte, sem janela, sem login e sem os seus cookies, que **só abre os sites da lista** **Sites do navegador** da ficha. Sem nenhum site na lista, ele **não recebe navegador** (a ficha diz o motivo).
+Quem roda no GPT (Codex) e tem **Usar o navegador** marcado recebe um navegador do Claudio’s Club: um Chrome à parte, sem janela, sem login e sem os seus cookies, que **só abre os sites da lista** **Sites liberados** da ficha. Sem nenhum site na lista, ele **não recebe navegador** (a ficha diz o motivo).
 
 > **Mudou:** antes, o GPT com **Usar o navegador** marcado abria qualquer site. Agora fica sem o navegador até você liberar sites. Quem já usava precisa abrir a ficha e preencher a lista.
 

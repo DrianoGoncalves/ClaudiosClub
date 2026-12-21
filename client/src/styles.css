@@ -1768,6 +1768,11 @@ button.link.review-task-link { font-family: ui-monospace, Consolas, monospace; f
 .mcp-hint { margin: 4px 0 0 22px; overflow-wrap: anywhere; }
 .mcp-browser { display: grid; gap: 4px; }
 .mcp-browser .mcp-hint { margin-left: 0; }
+.browser-sites { display: grid; gap: 4px; }
+.browser-sites textarea { width: 100%; font-family: var(--font-mono, monospace); }
+.browser-sites textarea[aria-invalid="true"] { border-color: var(--danger); }
+.browser-sites-help { margin: 0; padding-left: 18px; display: grid; gap: 2px; }
+.browser-sites .error { font-size: var(--fs-sm); }
 @media (max-width: 640px) { .mcp-row select.mcp-access { min-height: var(--btn-h); } }
 /* Selos de peso na ficha (WeightFlag.tsx): neutros (o laranja é só do A fazer); memória = borda contínua, limite = tracejada, além do texto. A dica abre ao tocar. */
 .weight-flags { display: grid; gap: 2px; }
