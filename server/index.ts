@@ -136,7 +136,7 @@ import { ConsultStore } from './consult/store';
 import { NotOwnerError, ProjectOwnership, assertOwner, assertProjectRoute, claimKnownProjects, installOwnership, ownedByOther, ownsProject } from './projectOwner';
 import { RoutineScheduler, ownedRoutineStaff, routineKey, type RoutineOutcome } from './routines';
 import { buildSchedules, routineSchedule, ScheduleWindowError, scheduleWindow } from './scheduleView';
-import type { AppServerInfo, EngineOverride, Routine, SchedulesResponse, StaffProfile, SystemStats } from '../shared/model';
+import type { AppServerInfo, EngineOverride, RestartInterruptions, Routine, SchedulesResponse, StaffProfile, SystemStats } from '../shared/model';
 import { systemStats } from './systemStats';
 import { PresenceBody, TabPresence } from './tabPresence';
 import { ResourceGate } from './resourceGate';
@@ -162,13 +162,14 @@ import { BoardCorruptError, boardIncidents, boardIncidentSummary, dismissBoardIn
 import { lastRetentionRun, nextRetentionDelay, retentionPreview, runRetentionSweep, setRetentionDeletion, type RetentionDeps } from './retentionSweep';
 import { readPersonMemory, savePersonMemory } from './staff/personalMemory';
 import { writeOwnerFile } from './ownerEdits';
-import { START_DEADLINE_MS, TaskBusyError, TaskConflictError, TaskError, TaskForbiddenError, TaskService, cancelRequest, commitAlerts, deleteRequest, followUpAlerts, notStartedTasks, ownAlerts, readTasks, reasonRequest, stuckDependencies } from './tasks';
+import { START_DEADLINE_MS, TaskBusyError, TaskConflictError, TaskError, TaskForbiddenError, TaskService, cancelRequest, commitAlerts, deleteRequest, followUpAlerts, notStartedTasks, ownAlerts, readActiveTasks, readTasks, reasonRequest, stuckDependencies } from './tasks';
 import { retainedSessionIds } from './retention';
 import { listRoles, removeRole, restoreBuiltins, RoleError, saveRole, setDefaultRole } from './roles';
 import { ROOT } from './root';
 import { cleanRunDir } from './runCleanup';
 import { SelfUpdater, UpdateError } from './selfUpdate';
 import { pendingRestartCheck } from './pendingRestart';
+import { restartInterruptions } from './restartImpact';
 import { conversationScopes, reapChatScopes } from './scopeCommand';
 import { CLUB_PORT, registerClubServer } from './clubAddress';
 import { Pairing } from './pairing';
@@ -1300,6 +1301,33 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       working: chats.working(),
       ...pendingRestart(),
     }),
+  ],
+  // Quem o reinício (ou a atualização) interrompe, com nomes: o aviso chama ao abrir, não em polling (junta o quadro e as fichas; o `/api/server` de 30 s fica só com as contagens).
+  // Só a tela: traz nomes de funcionários e títulos de tarefas (nunca pasta, token nem conteúdo de conversa).
+  [
+    'GET',
+    /^\/api\/server\/interruptions$/,
+    async ({ paired }): Promise<RestartInterruptions> => {
+      if (!paired) throw new BadRequest('só pelo Claudio’s Club');
+      return restartInterruptions({
+        chats: () => chats.interruptible(),
+        projects: () => projectsLite(),
+        projectIds: () => adapter.boardProjectIds(),
+        owns: ownsProjectId,
+        allTasks: async (projectId) => {
+          const dir = await projectPathOf(projectId);
+          return dir ? readTasks(dir) : [];
+        },
+        openTasks: async (projectId) => {
+          const dir = await projectPathOf(projectId);
+          return dir ? readActiveTasks(dir) : [];
+        },
+        profile: async (projectId, staffId) => {
+          const dir = await projectPathOf(projectId);
+          return dir ? readProfile(dir, staffId) : null;
+        },
+      });
+    },
   ],
   [
     'POST',
