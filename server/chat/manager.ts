@@ -50,6 +50,7 @@ import { confirmProcess, startedBeforeBoot, type ProcLister } from '../procIdent
 import { CONTINUE_TEXT, type AutoContinue, type AutoContinueEvent, type CancelBy, type Pending, type RetryInfo } from './autoContinue';
 import { causeKnown, causeLabel, causeLogLine } from './exitCause';
 import { attemptsAllowed, backoffMs, classifyTurnError, errorLine, isAuthFailure, retryField, retryNotice, TurnRetryLedger, type Transient, type TurnEnd, type TurnError } from './turnRetry';
+import { clearAuthExpired, markAuthExpired } from '../auth';
 import { limitNotice, MAX_LIMIT_HITS, resumePlan, type LimitHit, type ResumePlan } from './usageLimit';
 import { codexLimitHit } from '../codexUsage';
 import { WAKE_MAX_STREAK, WakeStreakError, wakeNotice, type WakeInput } from './wake';
@@ -2118,6 +2119,8 @@ export class ChatManager {
   private turnEnded(sessionId: string, projectId: string, staffId: string | null, engine: 'claude' | 'codex', end: TurnEnd): void {
     const retries = this.opts.retries;
     if (end.kind === 'ok') {
+      // Turno do Claude que conclui prova que o login voltou: sai o "sessão expirada" do selo (ver `clearAuthExpired`).
+      if (engine === 'claude') clearAuthExpired();
       this.engineStops.delete(sessionId);
       // O turno terminou normal: a parada "no meio de…" guardada antes dele era presumida e não se confirmou (a conversa estava viva). O fim de turno da tarefa (que vem logo depois) não a lê mais.
       if (presumedStop(this.inbox.turnCapOf(sessionId))) this.inbox.setTurnCap(sessionId, null);
@@ -2129,6 +2132,8 @@ export class ChatManager {
     }
     // Uma linha por queda do processo, qualquer que seja a decisão que vem depois (retomar, segurar ou nada): é a única que traz a causa inteira.
     if (end.kind === 'lost') this.log(causeLogLine(sessionId, engine, end.error.exit));
+    // Login recusado ou expirado no Claude: o selo mostra "sessão expirada" já na próxima consulta, com ou sem ficha (ver `markAuthExpired`).
+    if (engine === 'claude' && isAuthFailure(end.error)) markAuthExpired();
     // Só conversa de funcionário: a sem ficha é sua, e é você quem decide continuar.
     if (!staffId) return;
     // Login recusado ou expirado (o sinal estruturado do motor, ver `isAuthFailure`): tentar de novo não adianta e não gasta o orçamento da retomada (`retryLedger.take` nem é chamado).

@@ -262,7 +262,9 @@ export function AuthBadge({ boost }: { boost: QuotaBoost | null }) {
     ? t('toolbar.reasonNoCli')
     : auth.loggedIn
       ? t('toolbar.reasonApi', { method: String(auth.authMethod) })
-      : t('toolbar.reasonLoggedOut');
+      : auth.expiredSince
+        ? t('toolbar.reasonExpired')
+        : t('toolbar.reasonLoggedOut');
 
   // Semáforo: amarelo = logado pela API (cobra por token) ou aguardando login; vermelho = sem sessão possível.
   const light = waiting || (auth.cliFound && auth.loggedIn) ? 'auth-api' : 'auth-off';
@@ -274,7 +276,7 @@ export function AuthBadge({ boost }: { boost: QuotaBoost | null }) {
       <ConnName name={name} />
       {auth.cliFound ? (
         <button className="btn-login" onClick={login} disabled={waiting} title={reason}>
-          {waiting ? t('toolbar.waitingLogin') : auth.loggedIn ? t('toolbar.loginSubscription') : t('toolbar.loginClaude')}
+          {waiting ? t('toolbar.waitingLogin') : auth.loggedIn ? t('toolbar.loginSubscription') : auth.expiredSince ? t('toolbar.loginExpired') : t('toolbar.loginClaude')}
         </button>
       ) : (
         <span className="usage-note" title={reason}>{t('toolbar.cliNotFound')}</span>

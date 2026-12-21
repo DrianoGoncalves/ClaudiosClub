@@ -54,6 +54,7 @@ Se você não acha **Usar o Codex (GPT)**, mude **Nível de uso** para **Avança
 
 - Na linha **Claude**, no topo: "CLI logado pela assinatura" é o estado normal.
 - **Entrar no Claude** aparece quando o CLI está deslogado.
+- **Sessão expirada: entrar de novo** aparece quando uma conversa do Claude recusou o login (o OAuth expirou), mesmo com o CLI ainda mostrando a credencial salva. O selo sai do verde na hora, e volta ao normal quando uma conversa do Claude conclui um turno, ou depois de você entrar de novo e mandar uma mensagem.
 - **Entrar pela assinatura** aparece quando o CLI está logado pela API, e não pela assinatura.
 
 ## Atualizar o Club

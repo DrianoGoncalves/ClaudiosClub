@@ -54,7 +54,32 @@ let cache: { at: number; status: Promise<AuthStatus> } | null = null;
  */
 const AUTH_TTL_MS = 5 * 60_000;
 
+/**
+ * Sessão recusada num turno (login expirado, ver `isAuthFailure`): desde quando. O `claude auth status` segue dizendo `loggedIn: true` enquanto a credencial
+ * existir, mesmo com o refresh do OAuth falhando, então este sinal manda no status até um turno concluir (`clearAuthExpired`).
+ */
+let expiredSince: string | null = null;
+
+/** Marca a sessão como expirada e descarta o cache: a próxima consulta já mostra. Repetir não muda a data da primeira falha. */
+export function markAuthExpired(at = new Date()): void {
+  expiredSince ??= at.toISOString();
+  cache = null;
+}
+
+/** Um turno do Claude concluiu: o token funciona, então a sessão não está mais expirada. */
+export function clearAuthExpired(): void {
+  expiredSince = null;
+}
+
+export function authExpiredSince(): string | null {
+  return expiredSince;
+}
+
 export function getAuthStatus(opts: { fresh?: boolean } = {}): Promise<AuthStatus> {
+  return cliAuthStatus(opts).then((status) => (expiredSince && status.cliFound ? { ...status, loggedIn: false, subscription: false, expiredSince } : status));
+}
+
+function cliAuthStatus(opts: { fresh?: boolean }): Promise<AuthStatus> {
   if (!opts.fresh && cache && Date.now() - cache.at < AUTH_TTL_MS) return cache.status;
   const status = new Promise<AuthStatus>((resolve) => {
     // Deslogado, o CLI sai com código 1 mas ainda imprime o JSON: o stdout decide, não o código.

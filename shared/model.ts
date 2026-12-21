@@ -527,6 +527,11 @@ export interface AuthStatus {
   subscription: boolean;
   error: string | null;
   checkedAt: string;
+  /**
+   * Desde quando uma conversa teve o login recusado (`loggedIn` vem false mesmo com a credencial salva). Some quando um turno do Claude conclui; o novo login pelo
+   * botão não o tira sozinho, porque o CLI ainda vê a credencial antiga.
+   */
+  expiredSince?: string;
 }
 
 /** Anexo do projeto: arquivo guardado em `<projeto>/.myco/attachments/` (sem subpastas). */

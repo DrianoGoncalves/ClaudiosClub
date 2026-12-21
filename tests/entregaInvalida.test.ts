@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sandboxVerdict, staffMayPost } from '../server/apiPolicy';
 import { resolveCaller, SessionTokens } from '../server/callers';
 import { AutoContinue } from '../server/chat/autoContinue';
+import { authExpiredSince, clearAuthExpired, markAuthExpired } from '../server/auth';
 import { ChatManager } from '../server/chat/manager';
 import { capReason, capText } from '../server/chat/turnCap';
 import { isAuthFailure, TurnRetryLedger } from '../server/chat/turnRetry';
@@ -171,12 +172,15 @@ describe('isAuthFailure: só o sinal estruturado do motor', () => {
 
 describe('Claude: o turno que termina em erro do motor não é entrega', () => {
   it('login expirado (o caso t-0db450): fica registrado como `auth`, sem retomada e sem gastar tentativa; a caixa do dono só recebe quando a tarefa segura', async () => {
+    clearAuthExpired();
     const h = claudeBuild();
     const p = await h.start();
     p.emit(authMsg);
     p.emit(failed(AUTH_TEXT));
     await settle();
     expect(stopOf(h.m, 's1')).toEqual({ kind: 'engine', why: 'auth', engine: 'claude', error: expect.stringContaining('OAuth session expired') });
+    // O selo do Claude sabe já na próxima consulta (ver `markAuthExpired`), sem esperar o cache de 5 min.
+    expect(authExpiredSince()).not.toBeNull();
     expect(await h.retries.get('s1')).toBeNull();
     expect(await h.m.awaitingLimit('s1')).toBe(false);
     expect(h.ledger.get('s1')).toBeNull();
@@ -186,6 +190,15 @@ describe('Claude: o turno que termina em erro do motor não é entrega', () => {
     h.m.holdEngineStop('s1');
     expect(h.m.turnCapOf('s1')).toMatchObject({ kind: 'engine', why: 'auth', engine: 'claude' });
     expect(h.m.turnCaps()).toEqual([expect.objectContaining({ sessionId: 's1', kind: 'engine', why: 'auth' })]);
+  });
+
+  it('um turno do Claude que conclui tira o sinal de sessão expirada (a volta do selo)', async () => {
+    markAuthExpired();
+    const h = claudeBuild();
+    const p = await h.start();
+    p.emit(okResult);
+    await settle();
+    expect(authExpiredSince()).toBeNull();
   });
 
   it('auth depois de uma retomada por erro passageiro: a tentativa que já foi fica como está, nenhuma nova é gasta', async () => {
