@@ -67,6 +67,16 @@ Em linguagem simples:
 - Sem o vigia, o botão é **Atualizar**. Depois, reinicie à mão: "pare e rode `npm run daily:start` na pasta dele".
 - **Procurar agora** busca no GitHub. Só busca de novo uma vez por minuto.
 
+### Reiniciar ou Atualizar com trabalho em andamento
+
+Se há conversa trabalhando ou tarefa em **Fazendo**, o aviso de **Reiniciar** e de **Atualizar e reiniciar** (com o vigia) explica o que acontece. Sem trabalho em andamento, o aviso continua curto. **Atualizar** sem o vigia não reinicia o servidor e não mostra esse aviso.
+
+- **Você não perde o trabalho.** As conversas ficam salvas e os arquivos já editados ficam no disco. Quem estava no meio de um turno volta sozinho, de onde parou, e as tarefas em **Fazendo** são retomadas uma vez. O que você digitou e não enviou na caixa do chat também fica: o rascunho é guardado na aba e volta quando a página recarrega.
+- **Pode gastar mais do limite de uso.** O passo que estava rodando é cortado e refeito. No **Reiniciar** o gasto extra costuma ser pequeno. No **Atualizar** pode ser bem maior: se a versão nova mudar a ficha ou as ferramentas, cada conversa retomada relê o histórico inteiro sem desconto, e conversas longas custam mais.
+- **Quem é cortado** fica em **Ver detalhes**: as conversas (com o funcionário e o projeto), as tarefas em **Fazendo** e as revisões em andamento.
+- **O que não volta sozinho:** agents em segundo plano morrem e recomeçam do zero; uma ação com efeito fora do projeto cortada no meio (push, deploy) não é refeita e vai para a **Inbox**; nada é retomado se o projeto está pausado, se o limite de uso acabou ou se o Club ficar fora por mais de 30 minutos.
+- **No Atualizar:** se a instalação de dependências falhar, o código novo já fica no lugar e o Club não reinicia. Rode `npm run setup` no terminal, na pasta do Club, e reinicie.
+
 O botão **Atualizar** fica desligado nestes casos, com o motivo escrito na tela:
 
 | Motivo na tela | O que fazer |

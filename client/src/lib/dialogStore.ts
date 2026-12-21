@@ -2,6 +2,8 @@
 // pergunta (qualquer código do cliente, `await askConfirm(...)`) e o modal que o App monta uma vez (lib/DialogHost.tsx).
 // Lógica pura, testada em tests/dialogStore.test.ts.
 
+import type { ReactNode } from 'react';
+
 export interface DialogRequest {
   /** Chave do pedido na fila (remonta os botões e refaz o foco quando o próximo assume). */
   id: number;
@@ -9,6 +11,8 @@ export interface DialogRequest {
   text: string;
   /** Rótulo do botão que confirma (só no confirm). Sem ele, "OK". */
   okLabel?: string;
+  /** Conteúdo a mais abaixo do texto (aviso com lista recolhida, por exemplo). */
+  body?: ReactNode;
   /** Quem chamou espera isto: o confirm responde true/false, o alert só termina. */
   resolve: (ok: boolean) => void;
 }
@@ -25,19 +29,20 @@ export function onDialogRequest(fn: (req: DialogRequest) => void): () => void {
 
 let nextId = 1;
 
-function open(kind: DialogRequest['kind'], text: string, okLabel?: string): Promise<boolean> {
+function open(kind: DialogRequest['kind'], text: string, okLabel?: string, body?: ReactNode): Promise<boolean> {
   return new Promise((resolve) => {
     // Sem o modal montado (antes do App subir): recusa o confirm em vez de seguir sem o dono ter visto a pergunta.
     if (!sink) return resolve(false);
-    sink({ id: nextId++, kind, text, ...(okLabel && { okLabel }), resolve });
+    sink({ id: nextId++, kind, text, ...(okLabel && { okLabel }), ...(body && { body }), resolve });
   });
 }
 
 /**
  * "OK / Cancelar" no modal. Fechar (Esc, clique fora, Cancelar) é false. Quebras de linha do texto são mantidas.
  * `okLabel` troca o "OK" pelo nome da ação (ex.: "Excluir"): em pergunta destrutiva o botão diz o que vai acontecer.
+ * `body` põe conteúdo de tela abaixo do texto (ver toolbar/RestartWarning).
  */
-export const askConfirm = (text: string, okLabel?: string): Promise<boolean> => open('confirm', text, okLabel);
+export const askConfirm = (text: string, okLabel?: string, body?: ReactNode): Promise<boolean> => open('confirm', text, okLabel, body);
 
 /** Aviso com um "OK" só. Termina quando o dono fecha. */
 export const showAlert = (text: string): Promise<void> => open('alert', text).then(() => undefined);

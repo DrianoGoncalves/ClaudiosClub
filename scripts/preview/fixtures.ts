@@ -131,7 +131,18 @@ export const config = {
 } as unknown as AppConfig;
 
 export const taskSummary = { open: 4, review: 1, progress: { points: 3, max: 7 } };
-export const server = { daemon: false, paired: true, pid: 0, port: 0, startedAt: ago(60), working: { busy: 0, background: 0 }, pendingRestart: false };
+// Com vigia, mudança pendente e trabalho em andamento: a prévia mostra o botão de reiniciar e o aviso com a lista de quem é cortado.
+export const server = { daemon: true, paired: true, pid: 0, port: 0, startedAt: ago(60), working: { busy: 1, background: 1 }, pendingRestart: true, pendingReasons: ['server'] };
+export const interruptions = {
+  chats: [
+    { sessionId: 's-ana', staff: { id: 'ana', name: 'Ana' }, project: { id: P1, name: 'Loja' }, task: { id: 't-1', title: 'Tela de login', role: 'work' }, busy: true, background: false },
+    { sessionId: 's-voce', staff: null, project: { id: P1, name: 'Loja' }, task: null, busy: false, background: true },
+  ],
+  tasks: [
+    { id: 't-1', title: 'Tela de login', project: { id: P1, name: 'Loja' }, kind: 'doing', staff: { id: 'ana', name: 'Ana' }, live: true },
+    { id: 't-2', title: 'Revisar carrinho', project: { id: P1, name: 'Loja' }, kind: 'review', staff: { id: 'bia', name: 'Bia' }, live: false },
+  ],
+};
 export const system = { cpu: 12, memTotal: 16e9, memFree: 8e9 };
 export const usage = { tapInstalled: true, limits: [{ kind: 'five_hour', percentUsed: 35, resetsAt: ago(-120) }, { kind: 'seven_day', percentUsed: 52, resetsAt: ago(-4000) }], updatedAt: ago(1) };
 export const auth = { cliFound: true, loggedIn: true, authMethod: 'claude.ai', subscription: true, error: null, checkedAt: ago(1) };

@@ -39,6 +39,10 @@ Você pode mandar mensagem no meio do trabalho. O que acontece depende de **Conf
 - **Compactar**: resume o início da conversa para liberar contexto. O anel ao lado mostra o quanto do contexto está em uso (o número aparece ao passar o mouse).
 - Ícone **O que mudou**: os arquivos que ele mudou, o diff, os testes e, na worktree dele, **mesclar**.
 
+## Reiniciar o Club com conversas em andamento
+
+Reiniciar (ou atualizar) corta o passo que cada conversa estava fazendo. A conversa fica salva e volta sozinha de onde parou, e a mensagem que você digitou e não enviou continua na caixa depois que a página recarrega. O passo cortado é refeito e pode gastar mais do limite de uso. O aviso antes de confirmar mostra quem será cortado e o que não volta sozinho; veja os detalhes em `07-configuracoes-e-atualizacao.md`.
+
 ## Inbox
 
 O botão **Inbox** fica no topo do quadro, com um contador. Clique para abrir a lista; clique num item para abrir a conversa dele.

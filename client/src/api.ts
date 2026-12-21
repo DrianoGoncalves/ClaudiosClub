@@ -4,6 +4,7 @@ import type {
   AccountUsage,
   AnyConnection,
   AppServerInfo,
+  RestartInterruptions,
   AppConfig,
   RetentionPreview,
   AuthStatus,
@@ -669,6 +670,7 @@ export const api = {
   setDefaultRole: (id: string | null) => post<RoleEntry[]>('/api/roles/default', { id }),
   restoreRoles: () => post<RoleEntry[]>('/api/roles/restore'),
   serverInfo: () => get<AppServerInfo>('/api/server'),
+  serverInterruptions: () => get<RestartInterruptions>('/api/server/interruptions'),
   /** CPU e RAM da máquina, para o monitor do canto. */
   system: () => get<SystemStats>('/api/system'),
   serverAction: (action: 'stop' | 'restart') => post<{ ok: boolean; daemon: boolean }>(`/api/server/${action}`),

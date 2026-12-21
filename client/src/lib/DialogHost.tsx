@@ -79,6 +79,7 @@ export function DialogHost() {
         <p id="dialog-text" className="dialog-text">
           {req.text}
         </p>
+        {req.body && <div className="dialog-body">{req.body}</div>}
         <div className="usage-warning-actions">
           {confirm && (
             <button type="button" className="btn-secondary" autoFocus onClick={() => answer(false)}>
