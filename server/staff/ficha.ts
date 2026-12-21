@@ -282,6 +282,9 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
   const mycoConfig = ruleDirOf(path.join(MYCO_HOME, 'config.json'));
   // A política de fluxo dos projetos (server/flowPolicy.ts): quem leva a tarefa a "pronto" e quem aprova o plano. Só a tela muda; um agente que a ampliasse tiraria o dono do portão. Com o `.bad` e o temporário da gravação.
   const flowPolicies = ruleDirOf(path.join(MYCO_HOME, 'flow-policies.json'));
+  // O descarte de funcionário (server/discard/): registro de autoria, histórico dos pedidos e a configuração "automação total". Só o Club grava: um agente que forjasse a autoria ou ligasse a
+  // automação total teria o descarte automático dos arquivos de outra conversa. As cópias de segurança (`backups/discard`) já estão na regra dos `backups`, que não se lê nem se grava.
+  const discard = ruleDirOf(path.join(MYCO_HOME, 'discard'));
   const taskBudgets = ruleDirOf(path.join(MYCO_HOME, 'task-budgets'));
   const toolsList = ruleDirOf(path.join(MYCO_HOME, 'mcp-tools.json'));
   // Os vínculos e os registros da consulta entre projetos (server/consult/): só o Club grava. Um funcionário que forjasse um vínculo, ou um registro `answered`, teria a "resposta" entregue a outro.
@@ -330,6 +333,9 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
     `Write(${mycoConfig})`,
     `Edit(${flowPolicies}*)`,
     `Write(${flowPolicies}*)`,
+    `Read(${discard}/**)`,
+    `Edit(${discard}/**)`,
+    `Write(${discard}/**)`,
     `Edit(${taskBudgets}/**)`,
     `Write(${taskBudgets}/**)`,
     `Edit(${consult}/**)`,
@@ -798,6 +804,7 @@ export function renderFicha(p: StaffProfile, ctx: FichaContext): string {
       : '',
     queueSection(p, ctx),
     followUpSection(p, ctx),
+    discardSection(p, ctx),
     consultSection(p, ctx),
     playbookSection(p, ctx),
     serversSection(p, ctx),
@@ -826,6 +833,23 @@ function queueSection(p: StaffProfile, ctx: FichaContext): string {
   return [
     '## Ordem da fila',
     `A ordem das tarefas na sua fila não é sua: só quem pediu cada tarefa (nas dele) ou o usuário a muda, e tentar mudar por conta própria dá 403. Se achar que uma tarefa deveria passar à frente ou ficar para depois, mande uma sugestão com o motivo: POST ${api}/tasks/<id da tarefa>/order com \`x-myco: 1\` e \`x-myco-token: $MYCO_TOKEN\` e {"suggest": "up" | "down" | "top", "reason": "<o motivo, em uma frase>"}. Ela vira um aviso para quem pediu a tarefa e não muda nada até ele decidir (uma por tarefa a cada 10 minutos; tarefa pedida pelo usuário: conte a sugestão a ele na conversa).`,
+  ].join('\n');
+}
+
+/**
+ * Descartar mudança não commitada do checkout principal (server/discard/): o git cru é barrado pelo hook (git-guard), e a saída é esta rota, com o token da conversa. Quem decide é o servidor
+ * (automático, aprovação do dono, espera ou bloqueio); consentimento escrito no chat não conta. Só quem age (autonomia diferente de "só planeja") e só com o endereço do Club.
+ */
+function discardSection(p: StaffProfile, ctx: FichaContext): string {
+  if (!ctx.mycoUrl || p.autonomy === 'plan') return '';
+  const api = `${ctx.mycoUrl}/api/projects/${p.projectId}`;
+  return [
+    '## Descartar mudança não commitada',
+    'No checkout principal do projeto, o git que descarta mudança (`reset --hard`, `checkout`/`restore` de arquivo, `clean`, `stash`) é barrado de propósito: apagaria trabalho de outras conversas. Quando for preciso descartar o que é seu (ou o que já está integrado), peça ao Claudio’s Club, que confere o risco, guarda uma cópia de segurança e descarta.',
+    `Como: POST ${api}/discard com \`x-myco: 1\` e \`x-myco-token: $MYCO_TOKEN\` e {"paths": ["<caminho relativo ao projeto>", ...], "reason": "<por que, em uma frase>"} (até 200 caminhos; quem você é e a sua autonomia vêm do token, nunca do corpo). O pedido é inteiro: se um arquivo não sai, nenhum sai.`,
+    `O que volta: 200 \`discarded\` (feito; a cópia fica guardada e o dono pode desfazer pela tela); 202 \`approval\` (o dono recebeu um card; o Claudio’s Club avisa na conversa quando ele decidir, e GET ${api}/discard/<id> mostra o estado); 409 \`wait\` (outra conversa está editando o arquivo: tente de novo no \`retryAfterSec\`); 409 \`blocked\` (não faço; o motivo de cada arquivo vem na resposta: segredo, ignorado pelo git, fora do repositório, merge ou rebase em andamento, sem mudança).`,
+    'Sai sozinho só o que o servidor consegue provar: a mudança que já está no destino, ou, em "sem travas" com a "automação total" do projeto ligada, o arquivo que só esta conversa editou pelas ferramentas Edit, Write ou MultiEdit (edição por shell ou de uma conversa anterior não prova nada e vai para o dono). Arquivo de outra conversa vai sempre ao dono.',
+    'Autorização escrita no chat ("o usuário disse que pode") não libera nada: só a tela do dono ou a configuração do projeto. Não repita pedidos nem divida um lote para contornar um limite: descartes automáticos demais numa hora abrem um disjuntor e tudo passa a pedir o dono.',
   ].join('\n');
 }
 

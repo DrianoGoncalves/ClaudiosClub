@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { applyUpdate, readUpdateStatus, SelfUpdater } from '../server/selfUpdate';
+import { applyUpdate, readUpdateStatus, SelfUpdater, UpdateBlockedError } from '../server/selfUpdate';
 import { removeTempSync } from './support/tmp';
 
 // Um "GitHub" de mentira (repositório bare), o clone em que o Claudio’s Club roda e outro clone que publica
@@ -112,8 +112,11 @@ describe('atualizar o Claudio’s Club pela versão publicada no GitHub', () => 
     git(dev, 'push', '-q');
     release('v0.2.0');
 
+    // Mudança própria (a versão nem mexe no README): recusa e devolve a lista; o descarte (e a cópia) é do "descartar e atualizar" do dono (tests/updateChanges.test.ts).
     fs.writeFileSync(path.join(app, 'README.md'), 'mexido\n');
-    await expect(applyUpdate(app, noInstall)).rejects.toThrow(/mudados à mão/);
+    await expect(applyUpdate(app, noInstall, { backupRoot: path.join(dir, 'cópias') })).rejects.toBeInstanceOf(UpdateBlockedError);
+    await expect(applyUpdate(app, noInstall, { backupRoot: path.join(dir, 'cópias') })).rejects.toThrow(/mudado\(s\) à mão/);
+    expect(fs.existsSync(path.join(dir, 'cópias'))).toBe(false);
     git(app, 'checkout', '-q', '--', 'README.md');
 
     commit(app, 'meu.txt', 'meu\n', 'meu commit');

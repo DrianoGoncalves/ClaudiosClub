@@ -2793,7 +2793,7 @@ export type QuestionAnswers = Record<string, string | string[]>;
 export type QuestionAnnotations = Record<string, { preview?: string; notes?: string }>;
 
 /** O que espera você, de todas as salas (a caixa "precisa de mim"). */
-export type InboxKind = 'plan' | 'permission' | 'secret' | 'waiting' | 'error' | 'routine' | 'orphan' | 'usage' | 'blocked' | 'notStarted' | 'question' | 'stuck' | 'followUp' | 'denied';
+export type InboxKind = 'plan' | 'permission' | 'secret' | 'waiting' | 'error' | 'routine' | 'orphan' | 'usage' | 'blocked' | 'notStarted' | 'question' | 'stuck' | 'followUp' | 'denied' | 'discard';
 
 /** Um turno que acabou (trabalhando → parado): vira o aviso "Fulano terminou". */
 export interface TurnNotice {
@@ -2871,6 +2871,8 @@ export interface InboxItem {
   itemId?: string;
   /** Pergunta detectada no texto da resposta: o cliente acha o trecho dentro do balão (ou nos últimos balões, sem `itemId`). */
   quote?: string;
+  /** Pedido de descarte esperando a decisão do dono (kind `discard`, ver server/discard/): a tela abre o card com os fatos do servidor. */
+  discard?: { id: string; files: string[]; expiresAt: string };
   /** Segredo no chat: o cliente monta a frase no idioma da página (sem isso, vale `summary`, em pt-BR). Nunca traz o valor. */
   secret?: {
     kind: SecretKind;
@@ -3243,7 +3245,10 @@ export interface UpdateStatus {
   behind: number;
   /** Este código tem commits que a versão não tem (impede o fast-forward). */
   diverged: boolean;
-  /** Arquivos do Claudio’s Club mudados à mão (impedem atualizar). */
+  /**
+   * Arquivos rastreados do Claudio’s Club mudados à mão. Não impede mais o Atualizar por si: o que a versão já tem é descartado com cópia de
+   * segurança; o resto pede o "descartar e atualizar" do dono (a lista classificada vem em GET /api/update/changes).
+   */
   dirty: boolean;
   /** As notas da versão (texto da tag anotada). */
   notes: string | null;
@@ -3254,6 +3259,115 @@ export interface UpdateStatus {
   error: string | null;
   /** Rodando com o vigia: atualizar já reinicia sozinho (só na resposta da API). */
   daemon?: boolean;
+}
+
+/**
+ * Um arquivo do Claudio’s Club mudado à mão, visto da versão de destino do Atualizar (server/updateChanges.ts).
+ * `integrated`: a versão já tem essa mudança (descartar não perde nada que ela não traga); `own`: mudança que só existe aqui.
+ */
+export interface UpdateLocalChange {
+  /** Caminho relativo à raiz do Club, com `/`. */
+  path: string;
+  state: 'modified' | 'deleted' | 'other';
+  kind: 'integrated' | 'own';
+  /**
+   * O que decidiu: `history` (o conteúdo daqui é igual a uma versão do arquivo entre este código e a versão de destino), `merge` (o merge de 3 vias
+   * dá exatamente o arquivo da versão), `conflict` (o merge conflita), `differs` (outra coisa), `unsupported` (tipo de mudança que o Atualizar não
+   * descarta: arquivo novo, link, renomeado, em conflito de merge, caminho com link simbólico).
+   */
+  why: 'history' | 'merge' | 'conflict' | 'differs' | 'unsupported';
+  /** A frase para a tela. */
+  reason: string;
+  /** A versão de destino mexe neste arquivo (o conteúdo dela difere do de agora no HEAD). */
+  touched: boolean;
+}
+
+/** As mudanças locais classificadas contra a versão de destino (GET /api/update/changes e o 409 de POST /api/update). */
+export interface UpdateLocalChanges {
+  /** A versão de destino (tag vX.Y.Z), escolhida pelo servidor; null sem versão publicada. */
+  target: string | null;
+  /** O commit daqui, abreviado. */
+  head: string | null;
+  files: UpdateLocalChange[];
+  /** Há arquivos e todos já estão na versão de destino: o Atualizar descarta sozinho, com cópia de segurança. */
+  allIntegrated: boolean;
+  /** Onde ficam as cópias de segurança (pasta que a conversa de funcionário não lê nem grava). */
+  backupRoot: string;
+}
+
+/** Resposta do "descartar e atualizar" e do Atualizar que descartou sozinho: o que saiu e onde ficou a cópia. */
+export interface UpdateDiscarded {
+  /** Os arquivos descartados. */
+  files: string[];
+  /** Desses, os que eram mudança própria (só no "descartar e atualizar" do dono). */
+  own: string[];
+  /** A pasta da cópia de segurança (patch.diff, meta.json e files/). */
+  backup: string;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Descartar (server/discard/): o funcionário pede ao Club para descartar mudança não commitada da pasta principal
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+/** O que o servidor respondeu ao pedido: `discarded` (feito), `approval` (card para o dono), `wait` (outra conversa está editando), `blocked` (não faz). */
+export type DiscardDecision = 'discarded' | 'approval' | 'wait' | 'blocked';
+
+/** Veredito de um arquivo: `auto` pode sair sozinho, `approval` precisa do dono, `wait` espera outra conversa, `block` nunca sai por esta rota. */
+export type DiscardVerdict = 'auto' | 'approval' | 'wait' | 'block';
+
+/** O que um arquivo é na pasta principal. */
+export type DiscardFileState = 'modified' | 'deleted' | 'untracked' | 'staged-new' | 'other';
+
+/** Um arquivo do pedido, como o servidor o viu (fatos do servidor, nunca texto do agente). */
+export interface DiscardFile {
+  path: string;
+  state: DiscardFileState;
+  verdict: DiscardVerdict;
+  /** Por que (frase para o agente e para o dono). */
+  reason: string;
+  /** Em que se apoiou o `auto`: `destination` (já está no destino) ou `authorship` (só desta conversa, provado pelo servidor). */
+  basis?: 'destination' | 'authorship';
+  /** Autoria provada pelo registro do servidor: `own` (só desta conversa), `other` (há outra conversa na cadeia), `unknown` (sem prova). */
+  authorship: 'own' | 'other' | 'unknown';
+  /** Nomes das outras conversas que editaram este arquivo. */
+  also: string[];
+  added: number | null;
+  removed: number | null;
+}
+
+export type DiscardStatus = 'pending' | 'executed' | 'denied' | 'invalidated' | 'expired' | 'blocked' | 'undone' | 'failed';
+
+/** Um pedido de descarte, como a API o devolve (ao funcionário que pediu e à tela do dono). */
+export interface DiscardRequest {
+  id: string;
+  projectId: string;
+  sessionId: string;
+  staffId: string;
+  staffName: string;
+  requestedAt: string;
+  /** O que o funcionário escreveu: texto dele, truncado em 300 caracteres. A tela o marca como tal. */
+  reason: string;
+  files: DiscardFile[];
+  status: DiscardStatus;
+  /** Como saiu: `automatic` (o servidor decidiu), `approved` (o dono aprovou), `denied` (o dono recusou); null enquanto pende ou se não saiu. */
+  decidedBy: 'automatic' | 'approved' | 'denied' | null;
+  decidedAt: string | null;
+  /** Só pendente: até quando o card vale. */
+  expiresAt: string | null;
+  /** Onde ficou a cópia de segurança (pasta em ~/.myco/backups/discard/); null sem descarte. */
+  backup: string | null;
+  /** Desfazer: quando foi feito e o que aconteceu com cada arquivo. */
+  undoneAt: string | null;
+  undo: { path: string; result: 'restored' | 'saved-beside' | 'refused'; savedAs?: string; note?: string }[] | null;
+  note: string | null;
+}
+
+/** A configuração "automação total" do projeto (server/discard/policy.ts): vale só para quem roda em "sem travas". */
+export interface DiscardPolicy {
+  fullAuto: boolean;
+  /** `default` (nunca gravada: ligada) ou `owner` (o dono a gravou). */
+  source: 'default' | 'owner';
+  at: string | null;
 }
 
 /**
@@ -3384,7 +3498,8 @@ export interface UpdateDoneNotice {
   commits: UpdateCommit[];
 }
 
-export type UpdateFailureKind = 'unsupported' | 'fetch' | 'uptodate' | 'diverged' | 'apply' | 'install' | 'unexpected';
+/** `local-changes`: o Atualizar parou por mudança própria do dono (nada descartado); o `UpdateFailureNotice.hint` manda ao Atualizar, que mostra a lista. */
+export type UpdateFailureKind = 'unsupported' | 'fetch' | 'uptodate' | 'diverged' | 'apply' | 'local-changes' | 'install' | 'unexpected';
 
 /** A atualização que não deu: o Club não reiniciou. Fica até o dono ver; o automático não tenta de novo a mesma versão (salvo falha de rede, na próxima busca). */
 export interface UpdateFailureNotice {

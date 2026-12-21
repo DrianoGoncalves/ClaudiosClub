@@ -14,7 +14,7 @@ import type {
   WhenFreeWaiting,
 } from '../shared/model';
 import { writeAtomic } from './atomicWrite';
-import { UpdateError } from './selfUpdate';
+import { UpdateBlockedError, UpdateError } from './selfUpdate';
 
 // Reiniciar ou atualizar o Claudio’s Club só quando ninguém está trabalhando, para não cortar turno nem gastar o limite de uso de novo (a conversa cortada volta e relê tudo).
 //
@@ -127,7 +127,7 @@ const NoticeFile = z.object({
       mode: z.enum(['manual', 'auto']),
       action: z.enum(['restart', 'update']),
       target: z.string().nullable(),
-      kind: z.enum(['unsupported', 'fetch', 'uptodate', 'diverged', 'apply', 'install', 'unexpected']),
+      kind: z.enum(['unsupported', 'fetch', 'uptodate', 'diverged', 'apply', 'local-changes', 'install', 'unexpected']),
       error: z.string(),
       changedCode: z.boolean(),
       hint: z.string(),
@@ -163,7 +163,7 @@ function preflight(s: UpdateStatus, fetched: boolean): { kind: UpdateFailureKind
 }
 
 /** O que fazer agora, para cada tipo de falha. */
-function hintFor(kind: UpdateFailureKind): string {
+function hintFor(kind: UpdateFailureKind, mode: WhenFreeMode): string {
   switch (kind) {
     case 'unsupported':
       return 'Atualizar sozinho precisa do Claudio’s Club num clone git do GitHub.';
@@ -175,6 +175,9 @@ function hintFor(kind: UpdateFailureKind): string {
       return 'Este código tem commits que a versão publicada não tem, então não dá para só avançar. O Club não foi reiniciado; junte pelo terminal (git merge) e use Atualizar.';
     case 'apply':
       return 'O Club não foi reiniciado e segue na versão de antes. Corrija o que a mensagem diz (por exemplo, guarde ou desfaça as mudanças com git stash) e use Atualizar.';
+    case 'local-changes':
+      // Nada foi descartado (só o dono descarta mudança própria, e só pelo Atualizar): o servidor reabriu e segue na versão de antes.
+      return `Há arquivos do Claudio’s Club mudados à mão que a versão nova não tem. Nada foi descartado; o Club não foi reiniciado e segue na versão de antes. Abra Atualizar: ele mostra a lista, e você escolhe “descartar e atualizar” (com cópia de segurança) ou guarda as mudanças com git stash.${mode === 'auto' ? ' A atualização automática não tenta esta versão de novo.' : ''}`;
     case 'install':
       return 'O código novo já está no lugar e o Club segue no ar, sem reiniciar. Pare o Club (botão Parar ou npm run daily:stop) e rode npm run setup na pasta dele: o setup instala e sobe o Club de novo.';
     case 'unexpected':
@@ -517,7 +520,8 @@ export class ApplyWhenFree {
     } catch {
       /* sem a leitura, fica como "não mudou": a mensagem do erro já diz o que aconteceu */
     }
-    const kind: UpdateFailureKind = changedCode ? 'install' : err instanceof UpdateError ? 'apply' : 'unexpected';
+    // `UpdateBlockedError` (mudança própria do dono, que o `apply` daqui nunca descarta) vem antes de `UpdateError`: é subclasse dele e tem aviso próprio.
+    const kind: UpdateFailureKind = changedCode ? 'install' : err instanceof UpdateBlockedError ? 'local-changes' : err instanceof UpdateError ? 'apply' : 'unexpected';
     await this.fail(p, kind, err instanceof Error ? err.message : String(err), changedCode, before.latest, true);
   }
 
@@ -538,7 +542,7 @@ export class ApplyWhenFree {
 
   private async recordFailure(mode: WhenFreeMode, action: WhenFreeAction, target: string | null, kind: UpdateFailureKind, error: string, changedCode: boolean): Promise<void> {
     this.log(`falhou (${kind}): ${error}`);
-    const failure: UpdateFailureNotice = { at: this.iso(this.now()), mode, action, target, kind, error: clip(error), changedCode, hint: hintFor(kind) };
+    const failure: UpdateFailureNotice = { at: this.iso(this.now()), mode, action, target, kind, error: clip(error), changedCode, hint: hintFor(kind, mode) };
     // O automático não tenta de novo a mesma versão (sem laço). Falha de rede é passageira: a próxima busca (6 h) tenta de novo.
     const block = mode === 'auto' && target && kind !== 'fetch' ? target : this.notices.autoBlockedTarget;
     this.notices = { ...this.notices, failure, autoBlockedTarget: block };

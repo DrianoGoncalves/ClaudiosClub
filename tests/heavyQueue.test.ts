@@ -732,7 +732,7 @@ describe('o lançamento leva o hook e a lib para a pasta da conversa (o agente n
       hook: path.join(proj, 'run', 'sess-h', 'hooks', 'heavy-guard.mjs'),
       lockDir: heavyLockDir(),
       ownerPid: process.pid,
-      git: { hook: path.join(proj, 'run', 'sess-h', 'hooks', 'git-guard.mjs'), projectPath: proj }, // o bloqueio do git destrutivo (t-0ccbff)
+      git: { hook: path.join(proj, 'run', 'sess-h', 'hooks', 'git-guard.mjs'), projectPath: proj, discardUrl: 'http://127.0.0.2:1/api/projects/proj-id/discard' }, // o bloqueio do git destrutivo (t-0ccbff), com a rota de descarte que a mensagem aponta
     });
     for (const f of ['heavy-guard.mjs', 'heavy-lock.mjs', 'git-guard.mjs', 'git-guard-lib.mjs']) {
       expect(await fs.readFile(path.join(proj, 'run', 'sess-h', 'hooks', f), 'utf8')).toBe(await fs.readFile(fileURLToPath(new URL(`../scripts/hooks/${f}`, import.meta.url)), 'utf8'));

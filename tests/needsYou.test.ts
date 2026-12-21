@@ -17,10 +17,10 @@ const stuck = (over: Partial<NonNullable<InboxItem['stuck']>> = {}): Partial<Inb
 const followUp = { id: 'fu:t1:a', kind: 'followUp', followUp: { taskId: 't1' } } as unknown as Partial<InboxItem>;
 
 describe('needsYouItems: o que a caixa considera que espera o dono', () => {
-  it('só o tom action: plano, permissão, resposta, dúvida, parada e follow-up; erro, rotina, bloqueio e uso não', () => {
-    const kinds = ['plan', 'permission', 'waiting', 'question', 'stuck', 'followUp', 'error', 'routine', 'blocked', 'notStarted', 'usage', 'secret', 'orphan', 'denied'] as const;
+  it('só o tom action: plano, permissão, resposta, dúvida, parada, follow-up e pedido de descarte; erro, rotina, bloqueio e uso não', () => {
+    const kinds = ['plan', 'permission', 'waiting', 'question', 'stuck', 'followUp', 'error', 'routine', 'blocked', 'notStarted', 'usage', 'secret', 'orphan', 'denied', 'discard'] as const;
     const got = needsYouItems(kinds.map((kind) => item({ id: kind, kind })));
-    expect(got.map((i) => i.kind)).toEqual(['plan', 'permission', 'waiting', 'question', 'stuck', 'followUp']);
+    expect(got.map((i) => i.kind)).toEqual(['plan', 'permission', 'waiting', 'question', 'stuck', 'followUp', 'discard']);
   });
 
   it('aviso resolvido e espera da troca de motor (sem ação do dono) ficam de fora', () => {
@@ -74,7 +74,7 @@ describe('o selo: render com e sem pendência', () => {
 
   it('en e es: as chaves existem nos três idiomas', () => {
     const src = readFileSync('client/src/i18n/staff.ts', 'utf8');
-    for (const key of ['needs.badge', 'needs.badgeMany', 'needs.label', 'needs.reason.plan', 'needs.reason.permission', 'needs.reason.waiting', 'needs.reason.question', 'needs.reason.noCode', 'needs.reason.stuck', 'needs.reason.followUp', 'needs.reason.review', 'needs.reason.resend', 'needs.reason.blocked']) {
+    for (const key of ['needs.badge', 'needs.badgeMany', 'needs.label', 'needs.reason.plan', 'needs.reason.permission', 'needs.reason.waiting', 'needs.reason.question', 'needs.reason.noCode', 'needs.reason.stuck', 'needs.reason.followUp', 'needs.reason.discard', 'needs.reason.review', 'needs.reason.resend', 'needs.reason.blocked']) {
       expect(src.split(`'${key}':`).length - 1, key).toBe(3);
     }
     expect(needsYouText({ count: 2, reasons: ['plan'] }).text).toBe('2 precisam de você');

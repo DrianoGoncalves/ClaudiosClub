@@ -6,15 +6,17 @@
 // Além da porta do servidor, vale toda origem local que sirva a tela dele: o Vite do `npm run dev` (127.0.0.1:5173, com proxy de /api para o
 // servidor) abre a mesma tela, e o cookie do pareamento vale para o host em qualquer porta. Quem serve a tela grava a origem ao subir
 // (scripts/hooks/club-origins.mjs; o servidor em index.ts, o Vite no vite.config.ts) e o bloqueio lê esse registro, sem sondar porta.
-// A prévia de interface (npm run preview:ui, 127.0.0.1:5199, sem servidor) e uma instância isolada com MYCO_HOME próprio não entram.
+// Só barra o Vite cujo /api vai para o servidor do Club (a porta dele ou a de um servidor registrado e vivo): o de uma cópia isolada, com proxy
+// para outro servidor, não é a tela do dono. A prévia de interface (npm run preview:ui, 127.0.0.1:5199, sem servidor) e uma instância isolada com
+// MYCO_HOME próprio não entram.
 
-import { registeredPorts, registerOrigin } from '../scripts/hooks/club-origins.mjs';
+import { clubPorts, registerOrigin } from '../scripts/hooks/club-origins.mjs';
 
 export const CLUB_PORT = Number(process.env.MYCO_PORT ?? 4848);
 
-/** As portas (fora a do servidor) onde há uma origem registrada e viva que serve a tela do Club (o Vite do dev). Lê o registro agora. */
+/** As portas (fora a do servidor) onde há uma origem registrada e viva que serve a tela do Club (o Vite do dev com proxy para ele). Lê o registro agora. */
 export function registeredClubPorts(): number[] {
-  return registeredPorts().filter((p) => p !== CLUB_PORT);
+  return clubPorts(CLUB_PORT).filter((p) => p !== CLUB_PORT);
 }
 
 /** O servidor registra a origem que serve (ao abrir a porta). Devolve quem apaga o registro; `null` se não gravou (não derruba o servidor). */

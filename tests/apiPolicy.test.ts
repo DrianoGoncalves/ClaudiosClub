@@ -21,6 +21,8 @@ describe('POST de funcionário pela API (lista fechada)', () => {
       '/api/projects/p1/tasks/t-1a2b3c',
       // Decidir o plano do card que pediu (t-5a9ef6): a rota exige o token e `decidePlan` confere quem pediu.
       '/api/projects/p1/tasks/t-1a2b3c/plan',
+      // Pedir o descarte de mudança não commitada da pasta principal (server/discard/): o token diz quem é; a decisão é do servidor.
+      '/api/projects/p1/discard',
     ]) {
       expect(staffMayPost(p), p).toBe(true);
     }
@@ -64,6 +66,15 @@ describe('POST de funcionário pela API (lista fechada)', () => {
       '/api/server/when-free/now',
       '/api/server/when-free/ack',
       '/api/rota-nova',
+      // Aprovar, negar, desfazer e a configuração "automação total" do descarte são só da tela do dono.
+      '/api/projects/p1/discards/d-1/approve',
+      '/api/projects/p1/discards/d-1/deny',
+      '/api/projects/p1/discards/d-1/undo',
+      '/api/projects/p1/discards',
+      '/api/projects/p1/discard-policy',
+      '/api/projects/p1/discard/d-1',
+      '/api/projects/p1/discard/',
+      '/api/projects/p1/discard/extra/x',
       // Sem truque de prefixo ou sufixo.
       '/api/projects/p1/tasks/',
       '/api/projects/p1/tasks/../config',
@@ -97,6 +108,27 @@ describe('sandbox do Codex: cancelar a própria tarefa', () => {
       expect(sandboxVerdict('POST', `/api/projects/p1/tasks/t-1/${route}`, 'p1'), route).toBeNull();
       expect(sandboxVerdict('POST', `/api/projects/p2/tasks/t-1/${route}`, 'p1'), route).toMatchObject({ status: 403 });
       expect(sandboxVerdict('GET', `/api/projects/p1/tasks/t-1/${route}`, 'p1'), route).toMatchObject({ status: 403 });
+    }
+  });
+});
+
+describe('sandbox do Codex: descartar mudança não commitada', () => {
+  it('pedir (POST) e ver o estado do próprio pedido (GET) passam no projeto da própria conversa; o resto do descarte é só da tela do dono', () => {
+    expect(sandboxVerdict('POST', '/api/projects/p1/discard', 'p1')).toBeNull();
+    expect(sandboxVerdict('GET', '/api/projects/p1/discard/d-abc123-0011aabb', 'p1')).toBeNull();
+    expect(sandboxVerdict('POST', '/api/projects/p2/discard', 'p1')).toMatchObject({ status: 403 });
+    expect(sandboxVerdict('GET', '/api/projects/p2/discard/d-abc123-0011aabb', 'p1')).toMatchObject({ status: 403 });
+    for (const [m, p] of [
+      ['GET', '/api/projects/p1/discards'],
+      ['POST', '/api/projects/p1/discards/d-1/approve'],
+      ['POST', '/api/projects/p1/discards/d-1/deny'],
+      ['POST', '/api/projects/p1/discards/d-1/undo'],
+      ['GET', '/api/projects/p1/discard-policy'],
+      ['POST', '/api/projects/p1/discard-policy'],
+      ['GET', '/api/projects/p1/discard'],
+      ['POST', '/api/projects/p1/discard/d-1'],
+    ] as const) {
+      expect(sandboxVerdict(m, p, 'p1'), `${m} ${p}`).toMatchObject({ status: 403 });
     }
   });
 });
@@ -176,7 +208,7 @@ describe('rotas POST citadas na ficha × lista de POST de funcionário', () => {
     }
     const routes = new Set(fichas.flatMap(postedPaths));
     // Sanidade: o extrator enxerga as rotas conhecidas (senão o teste passaria vazio se a ficha mudasse de forma).
-    for (const known of ['/tasks', '/tasks/x-1', '/staff', '/staff/x-1/done', '/chat/send', '/chat/x-1/wake', '/consult', '/tasks/x-1/cancel', '/tasks/x-1/cancel-request', '/tasks/x-1/order', '/tasks/x-1/followup', '/tasks/x-1/review-anyway', '/tasks/x-1/plan']) {
+    for (const known of ['/tasks', '/tasks/x-1', '/staff', '/staff/x-1/done', '/chat/send', '/chat/x-1/wake', '/consult', '/tasks/x-1/cancel', '/tasks/x-1/cancel-request', '/tasks/x-1/order', '/tasks/x-1/followup', '/tasks/x-1/review-anyway', '/tasks/x-1/plan', '/discard']) {
       expect([...routes], known).toContain(`${API}${known}`);
     }
     const fora = [...routes].filter((u) => !staffMayPost(u.slice(MYCO.length)));

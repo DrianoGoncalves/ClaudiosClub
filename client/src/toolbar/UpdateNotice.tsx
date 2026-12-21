@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { UpdateStatus } from '../../../shared/model';
-import { api } from '../api';
+import type { UpdateDiscarded, UpdateLocalChanges, UpdateStatus } from '../../../shared/model';
+import { api, ApiError, type UpdateApplied } from '../api';
 import { formatAgo, updateVersions } from '../format';
 import { t } from '../i18n';
 import { askConfirm, isInsideDialog } from '../lib/dialogStore';
 import { hasWorkInProgress, RestartWarning } from './RestartWarning';
+import { UpdateBlockedPanel, UpdateDiscardedNotice } from './UpdateChanges';
 import { rememberUpdateDone, setWhenFreeState } from './whenFree';
 import type { WhenFreeChoiceValue } from './WhenFreeChoice';
 
@@ -25,19 +26,75 @@ export function useUpdateStatus(): [UpdateStatus | null, (s: UpdateStatus) => vo
   return [status, setStatus];
 }
 
-/** Por que não dá para atualizar por aqui; null quando dá. */
+const DISCARDED_KEY = 'claudios.updateDiscarded';
+
+/** O que o Atualizar descartou: guardado antes do reinício (a página recarrega) para o aviso aparecer na versão nova. */
+function rememberDiscarded(d: UpdateDiscarded) {
+  try {
+    window.localStorage.setItem(DISCARDED_KEY, JSON.stringify(d));
+  } catch {}
+}
+function readDiscarded(): UpdateDiscarded | null {
+  try {
+    const d = JSON.parse(window.localStorage.getItem(DISCARDED_KEY) ?? 'null') as UpdateDiscarded | null;
+    return d && Array.isArray(d.files) && typeof d.backup === 'string' ? { files: d.files, own: Array.isArray(d.own) ? d.own : [], backup: d.backup } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Por que não dá para atualizar por aqui; null quando dá. Arquivo mudado à mão não trava: o servidor classifica e a tela pede a confirmação. */
 function blockedReason(s: UpdateStatus): string | null {
-  if (s.dirty) return t('toolbar.updateDirty');
   if (s.diverged) return t('toolbar.updateDiverged', { latest: s.latest ?? '' });
   return null;
 }
 
-/** O botão que atualiza, com a confirmação e a tela de "atualizando" por cima de tudo. */
+/** O botão que atualiza, com a confirmação, a lista de arquivos que travam e a tela de "atualizando" por cima de tudo. */
 function UpdateButton({ status }: { status: UpdateStatus }) {
   const [state, setState] = useState<'idle' | 'updating' | 'updated'>('idle');
-  const [done, setDone] = useState<{ from: string; to: string } | null>(null);
+  const [done, setDone] = useState<UpdateApplied | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // O Atualizar parou por mudança própria: a lista classificada que o servidor devolveu (409) e o erro do último "descartar e atualizar".
+  const [blocked, setBlocked] = useState<UpdateLocalChanges | null>(null);
+  const [blockedError, setBlockedError] = useState<string | null>(null);
   const daemon = !!status.daemon;
+
+  /** Roda o Atualizar (comum ou "descartar e atualizar") e espera o servidor voltar. */
+  const perform = async (call: () => Promise<UpdateApplied>, startedAt: string | undefined): Promise<void> => {
+    setError(null);
+    setBlockedError(null);
+    setState('updating');
+    let result: UpdateApplied;
+    try {
+      result = await call();
+    } catch (e) {
+      const changes = e instanceof ApiError && e.code === 'local-changes' ? (e.details.changes as UpdateLocalChanges | undefined) : undefined;
+      if (changes) {
+        setBlocked(changes);
+        setBlockedError(blocked ? (e as Error).message : null);
+      } else if (blocked) setBlockedError((e as Error).message);
+      else setError((e as Error).message);
+      setState('idle');
+      return;
+    }
+    setBlocked(null);
+    if (result.discarded) rememberDiscarded(result.discarded);
+    if (!result.restarting) {
+      setDone(result);
+      setState('updated');
+      return;
+    }
+    // O recarregamento apaga a tela: guarda o "atualização feita" para a faixa do topo mostrar até o dono ver.
+    rememberUpdateDone({ from: result.from, to: result.to, at: new Date().toISOString(), notes: status.notes, commits: status.commits });
+    // Espera o servidor novo (outro startedAt): o vigia ainda refaz o build do cliente antes de subir.
+    for (let i = 0; i < 120; i++) {
+      await new Promise((r) => setTimeout(r, 1500));
+      const now = await api.serverInfo().catch(() => null);
+      if (now && now.startedAt !== startedAt) return window.location.reload();
+    }
+    setError(t('toolbar.updateNotBack'));
+    setState('idle');
+  };
 
   const run = async () => {
     const info = await api.serverInfo().catch(() => null);
@@ -57,38 +114,25 @@ function UpdateButton({ status }: { status: UpdateStatus }) {
       }
       return;
     }
-    setState('updating');
-    let result: Awaited<ReturnType<typeof api.applyUpdate>>;
-    try {
-      result = await api.applyUpdate();
-    } catch (e) {
-      setError((e as Error).message);
-      setState('idle');
-      return;
-    }
-    if (!result.restarting) {
-      setDone(result);
-      setState('updated');
-      return;
-    }
-    // O recarregamento apaga a tela: guarda o "atualização feita" para a faixa do topo mostrar até o dono ver.
-    rememberUpdateDone({ from: result.from, to: result.to, at: new Date().toISOString(), notes: status.notes, commits: status.commits });
-    // Espera o servidor novo (outro startedAt): o vigia ainda refaz o build do cliente antes de subir.
-    for (let i = 0; i < 120; i++) {
-      await new Promise((r) => setTimeout(r, 1500));
-      const now = await api.serverInfo().catch(() => null);
-      if (now && now.startedAt !== info?.startedAt) return window.location.reload();
-    }
-    setError(t('toolbar.updateNotBack'));
-    setState('idle');
+    await perform(() => api.applyUpdate(), info?.startedAt);
+  };
+
+  // O clique no botão vermelho é a confirmação (o texto de responsabilidade está na própria lista): manda os arquivos que o dono viu.
+  const discard = async () => {
+    if (!blocked) return;
+    const info = await api.serverInfo().catch(() => null);
+    await perform(() => api.discardAndUpdate(blocked.files.map((f) => f.path)), info?.startedAt);
   };
 
   return (
     <>
-      <button type="button" className="btn-primary" disabled={state !== 'idle' || !!blockedReason(status)} onClick={() => void run()}>
-        {daemon ? t('toolbar.updateBtn') : t('toolbar.updateBtnNoDaemon')}
-      </button>
-      {error && <span className="error small">{error}</span>}
+      <span className="setting-buttons">
+        <button type="button" className="btn-primary" disabled={state !== 'idle' || !!blockedReason(status)} onClick={() => void run()}>
+          {daemon ? t('toolbar.updateBtn') : t('toolbar.updateBtnNoDaemon')}
+        </button>
+        {error && <span className="error small">{error}</span>}
+      </span>
+      {blocked && <UpdateBlockedPanel changes={blocked} busy={state !== 'idle'} error={blockedError} onDiscard={() => void discard()} />}
       {state !== 'idle' &&
         createPortal(
           <div className="server-overlay" role="alertdialog" aria-live="assertive">
@@ -104,6 +148,7 @@ function UpdateButton({ status }: { status: UpdateStatus }) {
                 <>
                   <h2>{t('toolbar.updatedTitle', { from: done.from, to: done.to })}</h2>
                   <p>{t('toolbar.updatedRestart')}</p>
+                  {done.discarded && <UpdateDiscardedNotice discarded={done.discarded} />}
                   <span>
                     <button type="button" className="btn-secondary" onClick={() => setState('idle')}>
                       {t('toolbar.updateClose')}
@@ -116,6 +161,31 @@ function UpdateButton({ status }: { status: UpdateStatus }) {
           document.body,
         )}
     </>
+  );
+}
+
+/** Depois do reinício: o que o último Atualizar descartou e onde ficou a cópia. Fica até o dono fechar. */
+export function UpdateDiscardedMenu() {
+  const [discarded, setDiscarded] = useState<UpdateDiscarded | null>(readDiscarded);
+  const [open, setOpen] = useState(false);
+  if (!discarded) return null;
+  const close = () => {
+    try {
+      window.localStorage.removeItem(DISCARDED_KEY);
+    } catch {}
+    setDiscarded(null);
+  };
+  return (
+    <div className="update-notice">
+      <button className="update-button" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {t('toolbar.discardedBadge', { n: discarded.files.length })}
+      </button>
+      {open && (
+        <div className="update-menu" role="dialog" aria-label={t('toolbar.discardedTitle')}>
+          <UpdateDiscardedNotice discarded={discarded} onClose={close} />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -135,10 +205,9 @@ function UpdateDetails({ status }: { status: UpdateStatus }) {
         {more > 0 && <li className="muted">{t('toolbar.updateMore', { n: more })}</li>}
       </ul>
       {blocked && <p className="muted small">{blocked}</p>}
+      {status.dirty && <p className="muted small">{t('toolbar.updateDirty')}</p>}
       {!blocked && !status.daemon && <p className="muted small">{t('toolbar.updateNoDaemon')}</p>}
-      <span className="setting-buttons">
-        <UpdateButton status={status} />
-      </span>
+      <UpdateButton status={status} />
     </>
   );
 }

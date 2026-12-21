@@ -167,7 +167,7 @@ Fontes: as páginas 01 a 07 desta pasta e `shared/roles.ts` (nomes dos cargos). 
 - Autonomia mínima: comece com **Só planeja** ou **Edita sozinho**. **Sem travas** só para quem você confia, em projeto com git.
 - Projeto sem git não tem worktree, diff nem **Mesclar**: crie o repositório na hora de criar o projeto.
 - Confira **O que mudou** e rode **Rodar testes** antes de **Mesclar em {base}**.
-- Antes de **Atualizar** o Club, deixe a árvore limpa (commit ou `git stash`).
+- Mudança sua nos arquivos do Club: o **Atualizar** descarta sozinho o que a versão já tem (com cópia em `~/.myco/backups/atualizar/`); o que é só seu, ele lista, e você escolhe. Para guardar o que é seu, faça commit ou `git stash`.
 - Mensagem durante o trabalho: **Pôr na fila** espera; **Enviar agora** interrompe.
 - Antes de tentar outro caminho, use **Duplicar**: a conversa original fica.
 - **Voltar até aqui** desfaz arquivos, não comandos (instalar, banco, git).
@@ -185,6 +185,6 @@ Fontes: as páginas 01 a 07 desta pasta e `shared/roles.ts` (nomes dos cargos). 
 | **Mesclar em {base}** não aparece | A tarefa não está numa worktree. Marque **Trabalhar numa worktree própria** na ficha de quem executa (o projeto precisa ser git). |
 | **Aprovar entrega** marcou **Finalizado**, mas o código não entrou na branch | Em card sem cópia própria, esse botão não roda testes nem mescla. Use **Mesclar em {base}**. Com a cópia do card ele pede a junção e só vai a **Finalizado** se ela entrar. |
 | A revisão automática parou | O limite são 3 revisões automáticas (o cartão mostra `n/3`). Use **Delegar revisão** para o resto. |
-| **Atualizar** está desligado | Há arquivos do Club mudados à mão. Guarde-os com `git stash` e tente de novo. |
+| **Atualizar** não avança por "arquivos mudados à mão" | São mudanças suas que a versão não traz. Veja a lista e escolha **descartar e atualizar** (a cópia fica em `~/.myco/backups/atualizar/`), ou guarde com `git stash`. |
 | Ações dizem que o navegador não está pareado | Clique em **Parear este navegador** e rode o `npm run pair CÓDIGO` que aparece, sempre no mesmo endereço (`claudio.localhost`). |
 | A conversa de um funcionário com motor Codex não abre | **Usar o Codex (GPT)** está desligado. Ligue-o em **Geral**. Se a ficha já é do Claude, escreva na conversa direta: ela segue numa conversa nova no Claude (aviso **Conversa em outro motor**). |

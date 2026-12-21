@@ -42,7 +42,7 @@ Este documento diz o que o Club protege, de quem, onde cada proteção mora e o 
 
 **Hooks** (`scripts/hooks/`, lista em `server/staff/launch.ts`)
 - `remote-guard.mjs`, `git-guard.mjs`, `mcp-write-guard.mjs`, `memory-guard.mjs`, `club-guard.mjs`.
-- `club-guard.mjs` barra a porta do servidor, `claudio.localhost` e as origens registradas em `<MYCO_HOME>/run/origins` (o Vite do dev, 5173; `scripts/hooks/club-origins.mjs`). Não vê redirecionamento feito pela página.
+- `club-guard.mjs` barra a porta do servidor, `claudio.localhost` e as origens registradas em `<MYCO_HOME>/run/origins` (o Vite do dev, 5173, que também grava na pasta do usuário real; só o Vite com proxy para o servidor do Club entra, não o de uma cópia isolada; `scripts/hooks/club-origins.mjs`). Não vê redirecionamento feito pela página.
 
 **Servidor remoto**
 - Só pelos MCPs `myco-ssh` e `myco-ftp`, e só nas conexões marcadas na ficha.

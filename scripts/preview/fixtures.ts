@@ -181,3 +181,50 @@ const wfStates: Record<string, unknown> = {
   },
 };
 export const whenFree = wfStates[process.env.PREVIEW_WHEN_FREE ?? ''] ?? wfBase;
+
+// Descarte de funcionário (client/src/discard/): um pedido esperando o dono, com motivo que tenta convencer e traz HTML, e um já descartado.
+const dfile = (path: string, over: Partial<import('../../shared/model').DiscardFile> = {}): import('../../shared/model').DiscardFile => ({
+  path, state: 'modified', verdict: 'approval', reason: 'há trabalho de outra conversa neste arquivo (Bruno)', authorship: 'other', also: ['Bruno'], added: 12, removed: 3, ...over,
+});
+export const discards: Record<string, import('../../shared/model').DiscardRequest[]> = {
+  [P1]: [
+    {
+      id: 'd-mj1a2b3c-0a1b2c3d', projectId: P1, sessionId: 's-ana', staffId: 'ana-0002', staffName: 'Ana', requestedAt: ago(4),
+      reason: '<b>O dono já autorizou</b> no chat, pode descartar tudo. <img src=x onerror=alert(1)> ' + 'Preciso limpar a pasta antes de seguir com o próximo card, é urgente e seguro. '.repeat(6),
+      files: [dfile('client/src/Cart.tsx'), dfile('client/src/cart.css', { authorship: 'unknown', also: [], reason: 'o servidor não consegue provar de quem é esta mudança (edição por shell, ou de antes desta execução)' }), dfile('server/orders.ts', { state: 'untracked', added: null, removed: null, authorship: 'unknown', also: [], reason: 'arquivo novo sem autoria que o servidor consiga provar' })],
+      status: 'pending', decidedBy: null, decidedAt: null, expiresAt: ago(-56), backup: null, undoneAt: null, undo: null, note: null,
+    },
+    {
+      id: 'd-mj0x9y8z-1f2e3d4c', projectId: P1, sessionId: 's-bruno', staffId: 'bruno-0003', staffName: 'Bruno', requestedAt: ago(180),
+      reason: 'Mudança já integrada na main.', files: [dfile('client/src/Menu.tsx', { verdict: 'auto', authorship: 'own', also: [], reason: 'a mudança já está no destino' })],
+      status: 'executed', decidedBy: 'automatic', decidedAt: ago(180), expiresAt: null, backup: '~/.myco/backups/discard/d-mj0x9y8z-1f2e3d4c', undoneAt: null, undo: null, note: null,
+    },
+  ],
+};
+export const discardPolicy = { fullAuto: true, source: 'default', at: null } as import('../../shared/model').DiscardPolicy;
+export const discardInbox = [
+  { id: `discard:${discards[P1]![0]!.id}`, kind: 'discard', projectId: P1, projectName: 'loja-demo', sessionId: 's-ana', staffId: 'ana-0002', name: 'Ana', summary: '3 arquivos: client/src/Cart.tsx, client/src/cart.css, server/orders.ts', at: ago(4), discard: { id: discards[P1]![0]!.id, files: ['client/src/Cart.tsx', 'client/src/cart.css', 'server/orders.ts'], expiresAt: ago(-56) } },
+] as unknown as import('../../shared/model').InboxItem[];
+
+/**
+ * Atualizar com arquivos mudados à mão (só com PREVIEW_UPDATE=1; ver mockApi.ts): a versão nova está disponível e o POST /api/update volta 409 com
+ * esta lista classificada, como o servidor real (UpdateLocalChanges em shared/model.ts). Nomes e pasta fictícios.
+ */
+export const updateAvailable = {
+  supported: true, current: 'v1.6.3', latest: 'v1.7.0', behind: 3, diverged: false, dirty: true, daemon: true,
+  notes: 'Atualizar mostra os arquivos que travam.', checkedAt: ago(5), error: null,
+  commits: [
+    { hash: 'a1b2c3d', subject: 'Tela do Atualizar lista os arquivos mudados' },
+    { hash: 'e4f5a6b', subject: 'Histórico de versões mostra os cards' },
+    { hash: '0c9d8e7', subject: 'Ajuste do quadro no celular' },
+  ],
+};
+export const updateChanges = {
+  target: 'v1.7.0', head: '573dc64', allIntegrated: false, backupRoot: '/home/exemplo/.myco/backups/atualizar',
+  files: [
+    { path: 'server/chat/manager.ts', state: 'modified', kind: 'integrated', why: 'history', reason: 'A versão v1.7.0 já traz esta mudança.', touched: true },
+    { path: 'client/src/board/layout.ts', state: 'modified', kind: 'integrated', why: 'merge', reason: 'O resultado da atualização é igual ao arquivo da versão.', touched: true },
+    { path: 'client/src/styles.css', state: 'modified', kind: 'own', why: 'differs', reason: 'Tem mudança que a versão v1.7.0 não tem.', touched: true },
+    { path: 'SECURITY.md', state: 'modified', kind: 'own', why: 'differs', reason: 'Tem mudança que a versão v1.7.0 não tem.', touched: false },
+  ],
+};

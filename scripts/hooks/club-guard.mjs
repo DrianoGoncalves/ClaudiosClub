@@ -8,16 +8,21 @@
 // leve ao Club: é uma camada, não a única (a ficha também proíbe; no Codex, o --blocked-origins do Playwright barra na rede).
 // Lê o evento em JSON no stdin e responde em JSON no stdout. Qualquer erro: não responde nada (o Claude Code segue).
 
-import { registeredPorts } from './club-origins.mjs';
+import { clubPorts } from './club-origins.mjs';
 
 const PORT = Number(process.env.MYCO_PORT ?? 4848);
 
 const CLUB_NAME = /(?:^|[^a-z0-9-])(?:claudio|myco)\.localhost\b/i;
-// Qualquer host numa porta que serve a tela do Club (localhost, 127.x, [::1], 0.0.0.0, o IP da máquina...): a do servidor e as das origens
-// registradas e vivas (o Vite do dev, 5173, com proxy de /api para ele). Só essas portas: o projeto do funcionário pode rodar em outra porta
-// de localhost à vontade, e a prévia de interface (127.0.0.1:5199, sem servidor) não está no registro. Zeros à esquerda contam: o navegador lê
+// Qualquer host numa porta que serve a tela do Club (localhost, 127.x, [::1], 0.0.0.0, o IP da máquina...): a do servidor, as dos servidores
+// registrados e vivos e as dos Vites registrados e vivos com proxy de /api para um deles (o do dev, 5173; ver clubPorts). Só essas portas: o
+// projeto do funcionário pode rodar em outra porta de localhost à vontade, a prévia de interface (127.0.0.1:5199, sem servidor) não está no
+// registro e um Vite de cópia isolada, com proxy para outro servidor (4849), não é a tela do dono. Zeros à esquerda contam: o navegador lê
 // :04848 como :4848. O registro é relido a cada chamada (um Vite que sobe depois da conversa também vale).
-const clubPortPattern = () => new RegExp(`[a-z0-9.\\]-]:0*(?:${[...new Set([PORT, ...registeredPorts()])].join('|')})(?![0-9])`, 'i');
+const clubPortPattern = () => {
+  const ports = clubPorts(PORT);
+  // MYCO_PORT inválido e nada registrado: sem porta, o padrão não casa (a alternância vazia casaria qualquer "https:").
+  return ports.length === 0 ? /(?!)/ : new RegExp(`[a-z0-9.\\]-]:0*(?:${ports.join('|')})(?![0-9])`, 'i');
+};
 
 const NEGADO =
   '[MyCo] O navegador dos funcionários não abre o Claudio’s Club: a tela dele é do dono (aprovações, permissões e mesclas são dele). ' +

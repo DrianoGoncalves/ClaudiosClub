@@ -19,6 +19,8 @@ import type {
   CommitWaitingSummary,
   BoardConfig,
   BoardWriterConfig,
+  DiscardPolicy,
+  DiscardRequest,
   BrowserStatus,
   ChatAttachment,
   ChatChanges,
@@ -78,6 +80,7 @@ import type {
   TestRun,
   TaskSummary,
   UsageStop,
+  UpdateDiscarded,
   UpdateStatus,
   UsageStopHit,
   UserScope,
@@ -286,6 +289,15 @@ export const isPairingError = (e: unknown): boolean => (e instanceof ApiError ||
 /** Aviso (modal) com o erro de uma ação; na recusa por pareamento, nada (o aviso do App já explica). */
 export function alertError(e: unknown): void {
   if (!isPairingError(e)) void showAlert((e as Error).message);
+}
+
+/** A resposta do Atualizar; `discarded` quando ele descartou arquivos (sozinho ou pelo botão do dono). */
+export interface UpdateApplied {
+  from: string;
+  to: string;
+  installed: boolean;
+  restarting: boolean;
+  discarded?: UpdateDiscarded;
 }
 
 export class ApiError extends Error {
@@ -693,7 +705,9 @@ export const api = {
   extensionRevoke: (id: string) => post<{ ok: true }>(`/api/extension/pairings/${encodeURIComponent(id)}/revoke`),
   extensionDownload: () => postFile('/api/extension/download'),
   updateStatus: (fresh = false) => get<UpdateStatus>(fresh ? '/api/update?fresh=1' : '/api/update'),
-  applyUpdate: () => post<{ from: string; to: string; installed: boolean; restarting: boolean }>('/api/update'),
+  applyUpdate: () => post<UpdateApplied>('/api/update'),
+  /** "Descartar e atualizar": `paths` é a lista que o dono viu (se mudou, o servidor recusa com 409 e a lista nova). */
+  discardAndUpdate: (paths: string[]) => post<UpdateApplied>('/api/update/discard', { confirm: true, paths }),
   /** `fresh`: relê o login do Codex na hora (a tela pede enquanto espera o login). */
   usage: (fresh = false) => get<AccountUsage>(fresh ? '/api/usage?fresh=1' : '/api/usage', true),
   /** Instala o Codex CLI (npm) pelo Claudio’s Club; se já estiver, não faz nada. `error` é o texto curto para o usuário. */
@@ -988,6 +1002,14 @@ export const api = {
   /** Um escritor por vez no checkout principal (a chave `singleWriter` do mesmo `.myco/board.json`). Servidor sem a rota = 404; gravar só pela tela (403 fora dela). */
   boardWriter: (projectId: string) => get<BoardWriterConfig>(`/api/projects/${projectId}/board-writer`),
   saveBoardWriter: (projectId: string, config: BoardWriterConfig) => post<BoardWriterConfig>(`/api/projects/${projectId}/board-writer`, config),
+  /** Descartes de funcionário (server/discard/): histórico, aprovar, recusar e desfazer só pela tela do dono (403 fora dela). */
+  discards: (projectId: string) => get<DiscardRequest[]>(`/api/projects/${projectId}/discards`),
+  approveDiscard: (projectId: string, id: string) => post<DiscardRequest>(`/api/projects/${projectId}/discards/${id}/approve`),
+  denyDiscard: (projectId: string, id: string) => post<DiscardRequest>(`/api/projects/${projectId}/discards/${id}/deny`),
+  undoDiscard: (projectId: string, id: string) => post<DiscardRequest>(`/api/projects/${projectId}/discards/${id}/undo`),
+  /** "Automação total" do descarte: ler é livre, gravar só pela tela. */
+  discardPolicy: (projectId: string) => get<DiscardPolicy>(`/api/projects/${projectId}/discard-policy`),
+  saveDiscardPolicy: (projectId: string, fullAuto: boolean) => post<DiscardPolicy>(`/api/projects/${projectId}/discard-policy`, { fullAuto }),
   /** Criar. A resposta é a tarefa gravada, com `warnings` quando há possível duplicata (só aviso: a tarefa foi criada). */
   createTask: (
     projectId: string,
