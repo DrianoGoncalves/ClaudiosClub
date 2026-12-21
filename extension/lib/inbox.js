@@ -19,6 +19,7 @@ export const KIND_MESSAGE = {
   stuck: 'kindStuck',
   followUp: 'kindFollowUp',
   denied: 'kindDenied',
+  discard: 'kindDiscard',
 };
 
 /** Mais que isso de uma vez vira um aviso só (uma fila de notificações empilhadas esconde o que importa). */
