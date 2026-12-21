@@ -57,6 +57,7 @@ O botão **Inbox** fica no topo do quadro, com um contador. Clique para abrir a 
 | rotina | Uma rotina não rodou. |
 | sem dono | Ficou sem dono num reinício. |
 | ação barrada | Uma regra de permissão barrou uma ferramenta numa conversa de tarefa. Mostra a tarefa, a ferramenta, quem barrou e o motivo, com um atalho para destravar e o **×** para ignorar (ver abaixo). |
+| descarte | Um funcionário pediu para descartar mudança não commitada da pasta principal e o Club não consegue provar que é só dele: a decisão é sua (veja **Descartar mudança não commitada**, em Funcionários). Mostra quem pediu e quantos arquivos são (com os nomes); o motivo escrito pelo funcionário não aparece na linha da caixa; ele só aparece dentro do card, cortado e marcado como texto dele. O card tem **Aprovar** e **Recusar**. Vale por 1 hora. |
 | dúvida, parada, bloqueada, não começou | Itens de tarefa: dúvida que espera você, revisão ou ajuste que não anda, tarefa que espera outra parada, cartão esquecido. Cada um traz a ação e abre o cartão da tarefa (ver 04, "A fila se recupera sozinha"). |
 
 - Pergunta, espera e rotina têm um **×** para tirar o item da caixa. Ao tirar uma pergunta, ela sai sem resposta ("Tira da caixa sem responder agora"). Ao tirar uma espera, ela só sai da caixa até a sessão mudar de status.

@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
-import { claudeEditedFile, codePath, codexEditedFiles, type CodeEdit } from '../server/chat/codeEdits';
+import { claudeEditedFile, codePath, codexEditedChanges, codexEditedFiles, type CodeEdit } from '../server/chat/codeEdits';
+import type { LedgerEdit } from '../server/discard/ledger';
 import { CodexProcess } from '../server/chat/codexProcess';
 import { ChatManager } from '../server/chat/manager';
 import { ChatProcess } from '../server/chat/process';
@@ -112,6 +113,30 @@ describe('Claude: a edição só conta quando o resultado chega sem erro', () =>
     expect(seen).toEqual([['/p/a.ts'], ['/p/b.ts']]);
   });
 
+  it('onEditDetail traz o que a ferramenta recebeu (para o registro de autoria do descarte), só da edição que deu certo', async () => {
+    const f = fakeClaude();
+    const seen: LedgerEdit[][] = [];
+    const chat = new ChatProcess({ sessionId: 'c4', cwd: '.', args: [], spawnImpl: f.spawnImpl, onEditDetail: (edits) => seen.push(edits) });
+    chat.start();
+    const edit = { file_path: '/p/a.ts', old_string: 'a', new_string: 'b' };
+    f.emit(use('e1', 'Edit', edit));
+    f.emit(use('e2', 'Write', { file_path: '/p/b.ts', content: 'x' }));
+    f.emit(use('e3', 'Edit', { file_path: '/p/c.ts', old_string: 'a', new_string: 'b' }));
+    f.emit(use('b1', 'Bash', { command: "sed -i 's/a/b/' /p/e.ts" }));
+    await tick();
+    expect(seen).toEqual([]); // sem resultado, nada
+    f.emit(result('e1'));
+    f.emit(result('e2'));
+    f.emit(result('e3', true)); // com erro: não foi editado
+    f.emit(result('b1'));
+    await tick();
+    expect(seen).toEqual([[{ file: '/p/a.ts', tool: 'Edit', input: edit }], [{ file: '/p/b.ts', tool: 'Write', input: { file_path: '/p/b.ts', content: 'x' } }]]);
+    // Evento duplicado do mesmo resultado não repete.
+    f.emit(result('e1'));
+    await tick();
+    expect(seen).toHaveLength(2);
+  });
+
   it('as edições dos subagents também contam (e continuam fora da conversa principal)', async () => {
     const f = fakeClaude();
     const seen: string[][] = [];
@@ -178,10 +203,51 @@ describe('Codex: o file_change concluído equivale à edição do Claude', () =>
   });
 });
 
+describe('codexEditedChanges: o que o file_change disse de cada arquivo', () => {
+  const item = (changes: unknown[], status = 'completed', type = 'file_change') => ({ id: 'i', type, status, changes });
+
+  it('add, update e delete (kind em texto ou em objeto); só concluído e sem falha', () => {
+    expect(codexEditedChanges('completed', item([{ path: '/p/a', kind: 'add' }, { path: '/p/b', kind: 'update' }, { path: '/p/c', kind: 'delete' }, { path: '/p/d', kind: { type: 'add' } }, { path: '/p/e' }]))).toEqual([
+      { file: '/p/a', change: 'add' },
+      { file: '/p/b', change: 'update' },
+      { file: '/p/c', change: 'delete' },
+      { file: '/p/d', change: 'add' },
+      { file: '/p/e', change: 'update' },
+    ]);
+    expect(codexEditedChanges('started', item([{ path: '/p/a', kind: 'add' }]))).toEqual([]);
+    expect(codexEditedChanges('completed', item([{ path: '/p/a', kind: 'add' }], 'failed'))).toEqual([]);
+    expect(codexEditedChanges('completed', item([{ path: '/p/a', kind: 'add' }], 'completed', 'command_execution'))).toEqual([]);
+    expect(codexEditedChanges('completed', item([{ path: '  ', kind: 'add' }, { kind: 'add' }, null, 3]))).toEqual([]);
+    expect(codexEditedChanges('completed', null)).toEqual([]);
+  });
+});
+
+describe('Codex: onEditDetail marca o motor e o tipo da mudança', () => {
+  it('só o item concluído, com tool "codex" e o change; o `add` é o que prova autoria', async () => {
+    const stdout = new PassThrough();
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout, stderr: new PassThrough(), pid: 5100 });
+    const seen: LedgerEdit[][] = [];
+    const chat = new CodexProcess({ cwd: '/proj', sessionId: 'cx-2', permissionMode: 'default', secrets: { projectPath: '/proj', home: '/nao-existe', mycoHome: '/nao-existe/.myco' }, spawnImpl: () => child as never, onEditDetail: (e) => seen.push(e) });
+    chat.start();
+    chat.send('crie um arquivo');
+    const emit = (ev: object) => void stdout.write(JSON.stringify(ev) + '\n');
+    emit({ type: 'item.started', item: { id: 'item_0', type: 'file_change', changes: [{ path: '/proj/novo.txt', kind: 'add' }], status: 'in_progress' } });
+    emit({ type: 'item.completed', item: { id: 'item_1', type: 'file_change', changes: [{ path: '/proj/falhou.txt', kind: 'add' }], status: 'failed' } });
+    await tick();
+    expect(seen).toEqual([]);
+    emit({ type: 'item.completed', item: { id: 'item_0', type: 'file_change', changes: [{ path: '/proj/novo.txt', kind: 'add' }, { path: '/proj/a.ts', kind: 'update' }], status: 'completed' } });
+    emit({ type: 'turn.completed', usage: {} });
+    child.emit('close', 0);
+    await tick();
+    expect(seen).toEqual([[{ file: '/proj/novo.txt', tool: 'codex', change: 'add' }, { file: '/proj/a.ts', tool: 'codex', change: 'update' }]]);
+  });
+});
+
 describe('ChatManager repassa a edição com quem, onde e o pedido, nos dois motores', () => {
   it('só conversa de funcionário: Claude e Codex trazem staffId, projectId, motor, cwd e o último pedido; sem ficha não avisa', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'myco-edit-mgr-'));
     const edits: CodeEdit[] = [];
+    const details: Array<{ sessionId: string; projectId: string; cwd: string; edits: LedgerEdit[] }> = [];
     // Um processo falso por abertura: a conversa da Ana (Claude), a sem ficha (Claude) e a da Cris (Codex).
     const claudes: Array<ReturnType<typeof fakeClaude>> = [];
     const codex: { run: { emit: (ev: object) => void; close: () => void } | null } = { run: null };
@@ -190,6 +256,7 @@ describe('ChatManager repassa a edição com quem, onde e o pedido, nos dois mot
       usageFile: path.join(dir, 'usage.json'),
       listLive: async () => [],
       onEdit: (e) => edits.push(e),
+      onEditDetail: (e) => details.push(e),
       resolve: async (_p, sid, staffId) =>
         staffId === 'cris'
           ? {
@@ -239,6 +306,11 @@ describe('ChatManager repassa a edição com quem, onde e o pedido, nos dois mot
       expect(edits).toEqual([
         { sessionId: 'sess-claude', projectId: 'p1', staffId: 'ana', engine: 'claude', cwd: dir, files: [path.join(dir, 'src', 'a.ts')], request: 'Corrija o botão de exportar' },
         { sessionId: 'sess-codex', projectId: 'p1', staffId: 'cris', engine: 'codex', cwd: dir, files: [path.join(dir, 'rel.ts')], request: 'Crie o relatório' },
+      ]);
+      // O registro de autoria recebe o mesmo, com o detalhe da ferramenta; a conversa sem ficha (a que não é de funcionário) não entra.
+      expect(details).toEqual([
+        { sessionId: 'sess-claude', projectId: 'p1', cwd: dir, edits: [{ file: path.join(dir, 'src', 'a.ts'), tool: 'Edit', input: { file_path: path.join(dir, 'src', 'a.ts'), old_string: 'a', new_string: 'b' } }] },
+        { sessionId: 'sess-codex', projectId: 'p1', cwd: dir, edits: [{ file: path.join(dir, 'rel.ts'), tool: 'codex', change: 'add' }] },
       ]);
     } finally {
       // A execução do Codex termina antes de fechar tudo (o processo é falso: fechar com ela aberta tentaria encerrar um pid de verdade).

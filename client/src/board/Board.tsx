@@ -25,7 +25,7 @@ import { layoutKey, loadPositions, positionsOf, savePositions, withMoved, withRe
 import { UsersIcon } from '../icons';
 import { SettingsMenu } from '../toolbar/SettingsMenu';
 import { AuthBadge, CodexUsageLine, CompanyTitle, UsageMeters, useAccountUsage } from '../toolbar/Toolbar';
-import { UpdateNotice } from '../toolbar/UpdateNotice';
+import { UpdateDiscardedMenu, UpdateNotice } from '../toolbar/UpdateNotice';
 import { PendingRestartNotice } from '../toolbar/ServerAction';
 import { t } from '../i18n';
 import { companyName } from '../format';
@@ -415,6 +415,7 @@ export function BoardView(props: BoardViewProps) {
             {usage?.codex && <CodexUsageLine codex={usage.codex} />}
           </div>
           <UpdateNotice />
+          <UpdateDiscardedMenu />
           <PendingRestartNotice />
           <span className="toolbar-sep" />
           <InboxMenu inbox={props.inbox} titleOf={titleOf} staff={props.board.staff} onOpen={props.onOpenInbox} onOpenFile={props.onOpenInboxFile} onOpenSheet={props.onOpenInboxSheet} />

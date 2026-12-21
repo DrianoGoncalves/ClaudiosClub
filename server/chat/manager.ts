@@ -37,6 +37,7 @@ import type { CodexEnvStatus } from '../codexEnv';
 import type { CodexModelInfo } from '../codexModels';
 import { CodexProcess } from './codexProcess';
 import type { CodeEdit } from './codeEdits';
+import type { LedgerEdit } from '../discard/ledger';
 import { locateSecretFile } from './secretOrigin';
 import { denialWeight, type DeniedInfo } from './denied';
 import { ChatProcess, type ChatProcessOptions, type Remember } from './process';
@@ -178,6 +179,8 @@ export interface ChatManagerOptions {
   onSent?: (sessionId: string) => void;
   /** Um funcionário alterou arquivo(s) com as ferramentas de edição (Claude e Codex; ver chat/codeEdits.ts): o quadro abre o card automático. */
   onEdit?: (edit: CodeEdit) => void;
+  /** As edições de uma conversa de funcionário com o que a ferramenta recebeu: alimenta o registro de autoria do descarte (server/discard/ledger.ts). */
+  onEditDetail?: (edit: { sessionId: string; projectId: string; cwd: string; edits: LedgerEdit[] }) => void;
   /** Uma conversa parou de trabalhar (a fila de tarefas do funcionário anda). `engine` é o do processo que parou (o do Codex não passa pelo vigia de turnos, ver `TaskService.onIdle`). */
   onIdle?: (sessionId: string, projectId: string, staffId: string | null, reason: 'turn' | 'background' | 'exit', engine: 'claude' | 'codex') => void;
   /** O que a caixa lembra entre reinícios; sem ele, fica só na memória. */
@@ -278,6 +281,17 @@ const AUTONOMY_NAME: Record<Autonomy, string> = {
   auto: 'automático',
   bypassPermissions: 'sem travas',
 };
+
+/**
+ * A autonomia com que o processo abre, lida do que o SERVIDOR montou para lançá-lo (o `--permission-mode` do Claude, o `autonomy` do Codex), nunca da ficha relida depois.
+ * Modo que não se reconhece (`default` é o `manual`; qualquer outro): undefined, que o descarte trata como a mais restrita.
+ */
+export function launchAutonomy(args: string[] | undefined, codexAutonomy?: Autonomy): Autonomy | undefined {
+  if (codexAutonomy) return codexAutonomy;
+  const mode = args ? argOf(args, '--permission-mode') : null;
+  if (mode === 'default') return 'manual';
+  return (Object.keys(CLI_MODE) as Autonomy[]).find((a) => a === mode);
+}
 
 /** Aviso no topo do histórico: o que passou do limite da conversa ao vivo e do trecho lido do transcript só está no arquivo. A tela o escreve no idioma dela (`note`). */
 function olderInFile(): ChatItem {
@@ -1064,6 +1078,8 @@ export class ChatManager {
   private gitMode(sessionId: string, mode: string): void {
     const autonomy = (Object.keys(CLI_MODE) as Autonomy[]).find((a) => CLI_MODE[a] === mode);
     if (autonomy) void updateGitPolicyAutonomy(path.join(this.runDir, sessionId), autonomy).catch(() => {});
+    // O descarte de funcionário decide pela autonomia que o SERVIDOR registrou: a troca feita aqui (a tela, o plano aprovado) vale na hora, e só ela.
+    if (autonomy) this.opts.tokens?.setAutonomy(sessionId, autonomy);
   }
 
   /**
@@ -1868,6 +1884,10 @@ export class ChatManager {
         if (!staffId) return;
         this.opts.onEdit?.({ sessionId: spawn.sessionId, projectId, staffId, engine: codex ? 'codex' : 'claude', cwd: spawn.cwd, files, request: this.chats.get(spawn.sessionId)?.lastUserText() ?? null });
       },
+      onEditDetail: (edits) => {
+        if (!staffId) return;
+        this.opts.onEditDetail?.({ sessionId: spawn.sessionId, projectId, cwd: spawn.cwd, edits });
+      },
       onIdle: (reason) => {
         if (reason !== 'exit') this.noteQuestion(spawn.sessionId);
         if (reason === 'turn') void this.noteTurn(spawn.sessionId).catch(() => {});
@@ -1883,7 +1903,7 @@ export class ChatManager {
       onPlan: (requestId, plan) => this.opts.onPlan?.(spawn.sessionId, requestId, plan),
       // Quem ela é para a API: o mesmo token em toda execução da conversa (o Codex abre uma por mensagem), regerado se o servidor reiniciou.
       // Consulta de outro projeto não recebe token: sem ele a conversa não alcança nenhuma rota (chat/send, tarefa, contratação, nova consulta). Um salto só.
-      mycoToken: spawn.consult ? undefined : this.opts.tokens?.issue({ staffId, projectId, sessionId: spawn.sessionId, engine: codex ? 'codex' : 'claude' }),
+      mycoToken: spawn.consult ? undefined : this.opts.tokens?.issue({ staffId, projectId, sessionId: spawn.sessionId, engine: codex ? 'codex' : 'claude', autonomy: launchAutonomy(spawn.args, codex?.autonomy) }),
       ...(spawn.consult && { denyPermissions: 'Conversa de consulta de outro projeto: só leitura da pasta do projeto, e nenhum pedido de permissão é aprovado.' }),
       onExit: (pid, error) => {
         this.log(`${spawn.sessionId} saiu (pid ${pid})${error ? `: ${error.slice(0, 200)}` : ''}`);

@@ -6,13 +6,13 @@ import { pendingOf } from './resolved';
 import { isFallbackWait, stuckNoCodeOf } from './taskAlerts';
 
 // O selo "precisa de você" dos cartões (tarefa, funcionário, projeto). A fonte é a caixa "precisa de mim", sem regra própria: o que espera
-// o dono é o pendente cujo tom é `action` (INBOX_TONE: plano, permissão, resposta, dúvida, tarefa parada, follow-up). Fica de fora a espera
+// o dono é o pendente cujo tom é `action` (INBOX_TONE: plano, permissão, resposta, dúvida, tarefa parada, follow-up, pedido de descarte). Fica de fora a espera
 // da troca de motor (`stuck` sem `humanAction`): some sozinha e não há o que decidir.
 
 /** O motivo de um item, na ordem em que aparece no rótulo. `noCode` é o `stuck` do card que terminou sem código. */
-export type NeedReason = 'plan' | 'permission' | 'waiting' | 'question' | 'noCode' | 'stuck' | 'followUp' | 'review' | 'resend' | 'blocked';
+export type NeedReason = 'plan' | 'permission' | 'waiting' | 'question' | 'noCode' | 'stuck' | 'followUp' | 'discard' | 'review' | 'resend' | 'blocked';
 
-const ORDER: NeedReason[] = ['plan', 'permission', 'waiting', 'question', 'noCode', 'stuck', 'followUp', 'review', 'resend', 'blocked'];
+const ORDER: NeedReason[] = ['plan', 'permission', 'waiting', 'question', 'noCode', 'stuck', 'followUp', 'discard', 'review', 'resend', 'blocked'];
 
 export interface NeedsYou {
   /** Quantos itens esperam o dono. */

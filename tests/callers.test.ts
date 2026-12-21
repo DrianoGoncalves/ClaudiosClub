@@ -522,7 +522,8 @@ describe('MYCO_TOKEN no ambiente da conversa', () => {
     expect(tc).not.toBe(tl);
     expect(envs.codex!.MYCO_URL).toBe('http://127.0.0.2:4848');
     expect(envs.claude).not.toHaveProperty('MYCO_URL');
-    expect(reg.lookup(tc)).toEqual({ staffId: 'cris', projectId: 'p1', sessionId: 'sess-codex', engine: 'codex' });
+    // A autonomia é a que o servidor registrou ao abrir (Codex: a da ficha selada), não algo que a conversa declare.
+    expect(reg.lookup(tc)).toEqual({ staffId: 'cris', projectId: 'p1', sessionId: 'sess-codex', engine: 'codex', autonomy: 'acceptEdits' });
     expect(reg.lookup(tl)).toEqual({ staffId: 'ana', projectId: 'p1', sessionId: 'sess-claude', engine: 'claude' });
     // Reabre a mesma conversa (a ficha mudou, o processo fechou): o mesmo token.
     manager.stop('sess-claude');

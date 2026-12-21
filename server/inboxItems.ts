@@ -1,4 +1,4 @@
-import type { ChatItem, InboxItem, SecretHint, SecretKind, SecretReason, SecretSource, SecretVerdict } from '../shared/model';
+import type { ChatItem, DiscardRequest, InboxItem, SecretHint, SecretKind, SecretReason, SecretSource, SecretVerdict } from '../shared/model';
 import { leftText } from './autoCommit';
 import { secretFile } from './chat/codeEdits';
 import { ownerGateOf } from './flowPolicy';
@@ -429,5 +429,26 @@ export function questionInboxItem(q: { sessionId: string; text: string; at: stri
     at: q.at,
     ...(q.itemId && { itemId: q.itemId }),
     quote: q.text,
+  };
+}
+
+/**
+ * Pedido de descarte esperando o dono (server/discard/). O resumo só traz fatos do servidor (quantos arquivos e quais): o motivo que o funcionário escreveu fica de fora da caixa (é texto dele, e a
+ * tela o mostra truncado, escapado e marcado como tal, dentro do card).
+ */
+export function discardInboxItem(r: DiscardRequest, projectName: string): InboxItem {
+  const n = r.files.length;
+  const names = r.files.slice(0, 3).map((f) => f.path).join(', ');
+  return {
+    id: `discard:${r.id}`,
+    kind: 'discard',
+    projectId: r.projectId,
+    projectName,
+    sessionId: r.sessionId,
+    staffId: r.staffId,
+    name: r.staffName,
+    summary: `${n} arquivo${n === 1 ? '' : 's'}: ${names}${n > 3 ? '…' : ''}`,
+    at: r.requestedAt,
+    discard: { id: r.id, files: r.files.map((f) => f.path), expiresAt: r.expiresAt ?? '' },
   };
 }

@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import type { Autonomy } from '../shared/model';
 
 // Quem está chamando a API. O servidor não confia no que o pedido declara (`requestedBy`, `reportsTo`, `Origin`): confia no socket por onde
 // ele chegou e no token da sessão.
@@ -24,6 +25,11 @@ export interface TokenOwner {
   projectId: string;
   sessionId: string;
   engine: Engine;
+  /**
+   * A autonomia da conversa, como o SERVIDOR a registrou ao abrir o processo (e como a tela a trocou depois, ver `SessionTokens.setAutonomy`). Nunca vem do pedido nem da ficha relida: o
+   * descarte de funcionário (server/discard/) decide por ela. Ausente = desconhecida, tratada como a mais restrita.
+   */
+  autonomy?: Autonomy;
 }
 
 /** Quem chama a API (o dono do token). `sandbox`: chegou pelo 127.0.0.2, ou seja, de dentro da sandbox do Codex. */
@@ -65,6 +71,13 @@ export class SessionTokens {
     if (!token || !TOKEN_FORMAT.test(token)) return null;
     const owner = this.owners.get(token);
     return owner ? { ...owner } : null;
+  }
+
+  /** A autonomia da conversa mudou (a tela trocou o modo): quem decide por ela passa a ver a nova. Só o servidor chama isto. */
+  setAutonomy(sessionId: string, autonomy: Autonomy): void {
+    const token = this.bySession.get(sessionId);
+    const owner = token ? this.owners.get(token) : undefined;
+    if (owner) owner.autonomy = autonomy;
   }
 
   /** A conversa acabou: o token dela deixa de valer. */

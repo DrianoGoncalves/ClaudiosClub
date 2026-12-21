@@ -61,7 +61,7 @@ Se você não acha **Usar o Codex (GPT)**, mude **Nível de uso** para **Avança
 Em linguagem simples:
 
 - Quando sai uma versão nova, o topo do quadro mostra **Nova versão**. O Club confere ao subir e depois a cada 6 horas.
-- **Atualizar** leva o código até a versão publicada no GitHub (uma tag `vX.Y.Z`). Ele só avança e não apaga nada seu. Se as dependências mudaram, instala. Depois reinicia.
+- **Atualizar** leva o código até a versão publicada no GitHub (uma tag `vX.Y.Z`). Ele só avança. Se as dependências mudaram, instala. Depois reinicia. Arquivo seu que o git não acompanha (novo ou ignorado) nunca é apagado. Mudança sua nos arquivos do Club tem regra própria: veja "Arquivos do Club mudados à mão", abaixo.
 - O Club segue as versões publicadas, não a branch principal. O que foi mesclado na principal só chega quando a versão sai.
 - Com o vigia (o processo que sobe o servidor de novo), o botão é **Atualizar e reiniciar**. A página recarrega sozinha quando o servidor novo responde.
 - Sem o vigia, o botão é **Atualizar**. Depois, reinicie à mão: "pare e rode `npm run daily:start` na pasta dele".
@@ -81,9 +81,26 @@ O botão **Atualizar** fica desligado nestes casos, com o motivo escrito na tela
 
 | Motivo na tela | O que fazer |
 | --- | --- |
-| "há arquivos do Clube dos Claudios mudados à mão: guarde ou desfaça (git stash) para atualizar por aqui" | Guarde (`git stash`) ou desfaça as mudanças nos arquivos do Club, e tente de novo. Arquivo novo que o git ainda não conhece não impede. |
+| "há N arquivo(s) mudado(s) à mão que a {versão} não tem (...)" | São mudanças suas que a versão não traz. Veja a lista (cada arquivo diz se já está na versão ou é seu) e escolha **descartar e atualizar**, ou guarde com `git stash`. Veja "Arquivos do Club mudados à mão", abaixo. |
 | "este código tem commits que a {versão} não tem: atualize pelo terminal (git merge {versão})" | Faça a atualização pelo terminal, com o comando indicado. |
 | "Esta cópia não veio de um git clone do GitHub: para atualizar, baixe de novo" | Baixe o Club de novo, pelo git clone do GitHub. |
+
+## Arquivos do Club mudados à mão
+
+Quando há arquivos do código do Club alterados à mão (o que o `git status` mostra como modificado), o Atualizar não recusa de cara: ele vê cada arquivo contra a versão de destino (a tag que o próprio Club escolhe).
+
+| Tipo | O que é | O que o Atualizar faz |
+| --- | --- | --- |
+| **Já está na versão** | O arquivo daqui é igual a uma versão dele que já está na versão de destino, **ou** a versão já traz a mesma mudança (o merge de 3 vias, com o commit daqui como base, dá exatamente o arquivo da versão, sem conflito). | Guarda uma cópia de segurança, descarta e atualiza sozinho, sem perguntar. O log do servidor lista os arquivos e a pasta da cópia. |
+| **Mudança própria** | Qualquer outro caso: conflito com a versão, mudança que a versão não tem, arquivo apagado que a versão mantém, mudança só de permissão (executável). | Não descarta sozinho: para e devolve a lista, cada arquivo com o tipo e o motivo. **Descartar e atualizar**, que só a tela do dono aciona (funcionário e chamada de fora são recusados), descarta todos, também com a cópia antes. |
+
+- **Na tela:** quando o Atualizar para, abre uma caixa **O Atualizar parou: há arquivos mudados à mão** com a lista (cada arquivo marcado **já está na versão nova** ou **mudança sua**), o aviso de quantas mudanças suas saem da pasta, a pasta da cópia de segurança e o botão vermelho **Descartar e atualizar**. O clique nesse botão é a confirmação. Se algum arquivo só o terminal resolve, o botão fica desligado e a caixa diz qual.
+- **Aviso depois:** quando o Atualizar descarta arquivos (sozinho ou pelo botão), a tela de "Atualizado" lista quais e onde ficou a cópia. Depois do reinício aparece **Descartou N** no topo do quadro, com a mesma lista, até você fechar.
+- **Onde fica a cópia:** `~/.myco/backups/atualizar/<data>-<commit>-<versão>/`, com `patch.diff` (o que estava mudado; para pôr de volta, `git apply patch.diff` na pasta do Club), `files/` (o conteúdo de cada arquivo daqui, como estava) e `meta.json` (o commit daqui, a versão de destino e a lista). A pasta é criada quando o Club sobe, só para você (modo 0700), e a conversa dos funcionários não lê nem grava nela (nem no Claude, nem no Codex).
+- **Cópia falhou:** nada é descartado, e a mensagem diz o motivo.
+- **Nunca apaga arquivo que o git não acompanha** (novo, ignorado). Se a versão trouxer um arquivo com o nome de um seu não rastreado, o git recusa e o seu fica.
+- **Fica para o terminal:** caminho com link simbólico ou fora da pasta do Club, arquivo novo ainda não commitado, renomeado ou em conflito de merge. O Atualizar não copia nem descarta esses (`git stash` resolve).
+- Entre ver a lista e confirmar, se os arquivos mudarem (ou o commit daqui mudar), o descarte é recusado e a lista nova volta; nada é descartado.
 
 ## Problemas comuns
 

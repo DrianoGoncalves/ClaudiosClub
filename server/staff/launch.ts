@@ -219,6 +219,7 @@ export async function prepareRun(profile: StaffProfile, ctx: LaunchContext, sess
     mcpWriteFile: hasPolicy ? mcpWriteFilePath : null,
     skillOverrides: skillOverridesOf(fichaCtx.skillPlan?.off ?? []),
     projectPath: ctx.projectPath,
+    discardUrl: discardUrlOf(ctx.mycoUrl, profile.projectId),
   });
   await writeAtomic(settingsFile, JSON.stringify(settings, null, 2));
   const agents = await ensurePlaybookAgents(profile, {
@@ -692,7 +693,7 @@ export async function prepareCodexRun(profile: StaffProfile, ctx: LaunchContext,
       hook: path.join(hooksDir, 'heavy-guard.mjs'),
       lockDir: heavyLockDir(),
       ownerPid: process.pid,
-      git: { hook: path.join(hooksDir, 'git-guard.mjs'), projectPath: ctx.projectPath },
+      git: { hook: path.join(hooksDir, 'git-guard.mjs'), projectPath: ctx.projectPath, discardUrl: discardUrlOf(ctx.mycoUrl, profile.projectId) },
     }))
     .catch((err) => {
       console.warn(`[staff] ${profile.name}: sem a fila de validação pesada e sem o bloqueio de git destrutivo no Codex (${err instanceof Error ? err.message : String(err)})`);
@@ -740,6 +741,9 @@ const STYLE_HOOK = path.join(HOOKS_DIR, 'style-reminder.mjs');
 const GUARD_HOOK_FILES = ['club-guard.mjs', 'mcp-write-guard.mjs', 'remote-guard.mjs', 'memory-guard.mjs', 'memory-cap.mjs', 'heavy-guard.mjs', 'heavy-lock.mjs', 'git-guard.mjs', 'git-guard-lib.mjs', 'club-origins.mjs'] as const;
 /** O hook da fila de validação pesada e a lib dele (o heavy-guard importa o heavy-lock da mesma pasta). Vão para a pasta do Claude e a do Codex. */
 const HEAVY_HOOK_FILES = ['heavy-guard.mjs', 'heavy-lock.mjs'] as const;
+/** O endereço da rota de descarte (POST) do projeto, que a mensagem do git-guard aponta; sem endereço do Club, sem rota. */
+export const discardUrlOf = (mycoUrl: string | undefined, projectId: string): string | undefined => (mycoUrl ? `${mycoUrl}/api/projects/${projectId}/discard` : undefined);
+
 /** O hook do git destrutivo e a regra dele (o git-guard importa o git-guard-lib da mesma pasta). Também vão para os dois motores. */
 const GIT_HOOK_FILES = ['git-guard.mjs', 'git-guard-lib.mjs'] as const;
 /** Ferramentas de navegador: o Claude in Chrome e os MCPs no padrão `browser_*` (Playwright e afins da biblioteca). */
@@ -772,7 +776,7 @@ const HEAVY_GUARD_TIMEOUT_S = 15 * 60;
 export function staffSettings(
   p?: Pick<StaffProfile, 'personality' | 'engine'>,
   styleFile?: string,
-  o: { clubGuard?: boolean; hooksDir?: string; mcpWriteFile?: string | null; skillOverrides?: Record<string, 'off'>; heavyLockDir?: string; projectPath?: string } = {},
+  o: { clubGuard?: boolean; hooksDir?: string; mcpWriteFile?: string | null; skillOverrides?: Record<string, 'off'>; heavyLockDir?: string; projectPath?: string; discardUrl?: string } = {},
 ) {
   const guards = o.hooksDir ?? HOOKS_DIR;
   const lockDir = o.heavyLockDir ?? heavyLockDir();
@@ -793,7 +797,7 @@ export function staffSettings(
     // Acesso remoto no terminal: sempre, com ou sem servidor na ficha (ver scripts/hooks/remote-guard.mjs).
     ...(stage === 'pre' ? [{ matcher: REMOTE_GUARD_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'remote-guard.mjs')], timeout: 10, onFailure: 'block' }] }] : []),
     // Git que descarta mudança não commitada no checkout principal: sempre, com `onFailure: 'block'` (hook que falha não deixa o reset passar; ver o topo do script).
-    ...(stage === 'pre' && o.projectPath ? [{ matcher: GIT_GUARD_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'git-guard.mjs'), o.projectPath], timeout: 10, onFailure: 'block' }] }] : []),
+    ...(stage === 'pre' && o.projectPath ? [{ matcher: GIT_GUARD_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'git-guard.mjs'), o.projectPath, ...(o.discardUrl ? [o.discardUrl] : [])], timeout: 10, onFailure: 'block' }] }] : []),
     // Teto da memória no Write/Edit (fora do plan, onde o MCP myco-memoria tem o dele): sempre, sem `onFailure`, porque um erro do hook não deve travar a edição (ver o topo do script).
     ...(stage === 'pre' ? [{ matcher: MEMORY_GUARD_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'memory-guard.mjs')], timeout: 10 }] }] : []),
     heavy(stage),

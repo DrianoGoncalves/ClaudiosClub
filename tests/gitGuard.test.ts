@@ -463,13 +463,14 @@ describe('git-guard: ligado nos dois motores', () => {
     const hooks = path.join(root, 'run', 'sess-c', 'hooks');
     for (const f of ['git-guard.mjs', 'git-guard-lib.mjs']) expect(await fs.readFile(path.join(hooks, f), 'utf8')).toBe(await fs.readFile(fileURLToPath(new URL(`../scripts/hooks/${f}`, import.meta.url)), 'utf8'));
     const settings = JSON.parse(await fs.readFile(r.settingsFile, 'utf8'));
-    expect(gitGroup(settings.hooks.PreToolUse)).toMatchObject({ hooks: [{ args: [path.join(hooks, 'git-guard.mjs'), proj], onFailure: 'block' }] });
+    // O terceiro argumento é a rota de descarte do Club (a mensagem da recusa aponta para ela).
+    expect(gitGroup(settings.hooks.PreToolUse)).toMatchObject({ hooks: [{ args: [path.join(hooks, 'git-guard.mjs'), proj, 'http://127.0.0.2:1/api/projects/proj-id/discard'], onFailure: 'block' }] });
   });
 
   it('Codex: o lançamento copia o hook e a regra e devolve o hook e o projeto; os args levam um segundo grupo no PreToolUse (a fila segue sozinha no Post)', async () => {
     const r = await prepareCodexRun({ ...profile, engine: 'codex' } as never, ctx() as never, 'sess-x', proj);
     const hooks = path.join(root, 'run', 'sess-x', 'hooks');
-    expect(r.heavyGuard?.git).toEqual({ hook: path.join(hooks, 'git-guard.mjs'), projectPath: proj });
+    expect(r.heavyGuard?.git).toEqual({ hook: path.join(hooks, 'git-guard.mjs'), projectPath: proj, discardUrl: 'http://127.0.0.2:1/api/projects/proj-id/discard' });
     for (const f of ['git-guard.mjs', 'git-guard-lib.mjs']) await expect(fs.stat(path.join(hooks, f))).resolves.toBeTruthy();
     for (const platform of ['win32', 'linux'] as const) {
       const args = buildCodexArgs({ cwd: proj, sandbox: 'workspace', network: 'loopback', secrets, heavyGuard: r.heavyGuard, platform });
@@ -493,7 +494,7 @@ describe('git-guard: ligado nos dois motores', () => {
     const viaClaude = (command: string, cwd: string) =>
       spawnSync(claudeHook.command!, claudeHook.args!, { input: JSON.stringify({ session_id: 's', hook_event_name: 'PreToolUse', permission_mode: 'default', cwd, tool_name: 'Bash', tool_use_id: 't', tool_input: { command } }), encoding: 'utf8', windowsHide: true }).stdout;
     const viaCodex = (command: string, cwd: string) =>
-      spawnSync(process.execPath, [codexHook.hook, codexHook.projectPath], { input: JSON.stringify({ session_id: 'thr', turn_id: 't1', hook_event_name: 'PreToolUse', cwd, tool_name: 'Bash', tool_use_id: 'e', tool_input: { command } }), encoding: 'utf8', windowsHide: true }).stdout;
+      spawnSync(process.execPath, [codexHook.hook, codexHook.projectPath, ...(codexHook.discardUrl ? [codexHook.discardUrl] : [])], { input: JSON.stringify({ session_id: 'thr', turn_id: 't1', hook_event_name: 'PreToolUse', cwd, tool_name: 'Bash', tool_use_id: 'e', tool_input: { command } }), encoding: 'utf8', windowsHide: true }).stdout;
     for (const [command, cwd, denied] of [
       ['git reset --hard', proj, true],
       ['git checkout -- a.txt', proj, true],
@@ -549,5 +550,29 @@ describe('git-guard: ligado nos dois motores', () => {
     // nenhum cabe: nada
     expect(codexHeavyArgs({ ...withGit, lockDir: '/h/lo"ck', git: { hook: '/h/git`guard.mjs', projectPath: '/p' } })).toEqual([]);
     expect(codexHeavyArgs(null)).toEqual([]);
+  });
+});
+
+describe('git-guard: a recusa aponta para a rota de descarte do Club', () => {
+  const ev = (command: string) => ({ session_id: 's', hook_event_name: 'PreToolUse', cwd: proj, tool_name: 'Bash', tool_use_id: 't', tool_input: { command } });
+  const reasonOf = (args: string[]) => {
+    const r = spawnSync(process.execPath, [hookFile, ...args], { input: JSON.stringify(ev('git reset --hard')), encoding: 'utf8' });
+    return JSON.parse(r.stdout).hookSpecificOutput as { permissionDecision: string; permissionDecisionReason: string };
+  };
+
+  it('com o endereço: a mensagem manda usar a rota (o comando cru segue barrado)', () => {
+    const out = reasonOf([proj, 'http://127.0.0.1:4848/api/projects/p1/discard']);
+    expect(out.permissionDecision).toBe('deny');
+    expect(out.permissionDecisionReason).toContain('POST http://127.0.0.1:4848/api/projects/p1/discard');
+    expect(out.permissionDecisionReason).toContain('x-myco-token: $MYCO_TOKEN');
+    expect(out.permissionDecisionReason).not.toContain('Peça ao usuário para rodar');
+  });
+
+  it('sem o endereço (ou com um que não é http): a mensagem de antes', () => {
+    for (const args of [[proj], [proj, 'javascript:alert(1)'], [proj, 'http://x/ y']]) {
+      const out = reasonOf(args);
+      expect(out.permissionDecision).toBe('deny');
+      expect(out.permissionDecisionReason).toContain('Peça ao usuário para rodar');
+    }
   });
 });
