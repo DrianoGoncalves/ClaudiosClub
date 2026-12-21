@@ -157,7 +157,7 @@ export const updateAvailable = {
   ],
 };
 export const updateChanges = {
-  target: 'v1.7.0', head: '573dc64', allIntegrated: false, backupRoot: '/home/exemplo/.myco/update-backups',
+  target: 'v1.7.0', head: '573dc64', allIntegrated: false, backupRoot: '/home/exemplo/.myco/backups/atualizar',
   files: [
     { path: 'server/chat/manager.ts', state: 'modified', kind: 'integrated', why: 'history', reason: 'A versão v1.7.0 já traz esta mudança.', touched: true },
     { path: 'client/src/board/layout.ts', state: 'modified', kind: 'integrated', why: 'merge', reason: 'O resultado da atualização é igual ao arquivo da versão.', touched: true },
