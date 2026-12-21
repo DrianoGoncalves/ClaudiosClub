@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { DeliveryProof, DeliveryProofs, ProofBaseline, ProofFailure, TestRun } from '../shared/model';
 import { linkDeps, unlinkAll } from './cardWorktree';
 import { HeavyAbortedError, type HeavyWaitFn } from './heavyQueue';
+import { idleSuite } from './idleSuite';
 import { fileKey, putBaseline, readBaseline, suiteKey, tscKey, type BaselineEntry, type BaselineStore } from './proofBaseline';
 import { gitReason, hasWorktree, runGit, type GitRun } from './staff/worktree';
 import { detectTest, formatLimit, testScope } from './taskCode';
@@ -44,9 +45,12 @@ const Command = z.union([
   z.literal(false),
 ]);
 
-/** `typecheck`: o comando de tipos; `tests`: o dos relacionados, com `{files}` no lugar dos arquivos (sem ele, roda como está). `false` desliga. `timeoutSec`: o tempo de cada rodada. */
+/**
+ * `typecheck`: o comando de tipos; `tests`: o dos relacionados, com `{files}` no lugar dos arquivos (sem ele, roda como está). `false` desliga. `timeoutSec`: o tempo de cada rodada. `idleSuite`: a suíte inteira
+ * com o Club ocioso (ver idleSuite.ts): `false` desliga; `true` liga mesmo com CI do GitHub no projeto (sem ele, projeto com CI não roda).
+ */
 const ProofConfigShape = z
-  .object({ typecheck: Command.optional(), tests: Command.optional(), timeoutSec: z.number().int().min(10).max(1800).optional() })
+  .object({ typecheck: Command.optional(), tests: Command.optional(), timeoutSec: z.number().int().min(10).max(1800).optional(), idleSuite: z.boolean().optional() })
   .strict();
 
 export type ProofConfig = z.infer<typeof ProofConfigShape>;
@@ -328,6 +332,16 @@ export function unavailableProofs(reason: string, at = new Date().toISOString(),
  * Gera as provas da entrega. Nunca lança: o que quebra vira prova "indisponível". Devolve também a rodada dos testes relacionados (`Task.tests`: a tela e o resto do quadro a leem como o último teste do card).
  */
 export async function generateProofs(input: ProofInput, deps: ProofDeps): Promise<{ proofs: DeliveryProofs; testRun: TestRun | null }> {
+  // Prova é atividade: a suíte ociosa (ver idleSuite.ts) não roda junto e, se rodava, é encerrada.
+  const done = idleSuite.markBusy();
+  try {
+    return await proofsNow(input, deps);
+  } finally {
+    done();
+  }
+}
+
+async function proofsNow(input: ProofInput, deps: ProofDeps): Promise<{ proofs: DeliveryProofs; testRun: TestRun | null }> {
   const git = deps.git ?? runGit;
   const cfg = await readProofConfig(input.projectDir);
   if (!cfg.ok) return { proofs: unavailableProofs(cfg.reason), testRun: null };

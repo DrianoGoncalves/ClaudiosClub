@@ -36,6 +36,7 @@ import { backupTasks, BoardCorruptError, type BoardFile, boardFilePath, boardRea
 import { writeAtomic } from './staff/store';
 import { cancelWith, impasseWith, limitWith, tarefaMcpOn, tarefaToolName } from './staff/tarefaText';
 import { assertOwner, ownsProject } from './projectOwner';
+import { idleSuite } from './idleSuite';
 import { abortStaleMerge, checkpoint, CodeError, codeTouchedSince, commitsToMerge, detectTest, formatLimit, headOf, integratedSha, locateCode, mergeCode, mergeCollision, readCode, runTests, unresolvedFiles, type CodePlace, type MergeJudge, type MergeResult } from './taskCode';
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
 import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
@@ -3086,6 +3087,7 @@ export class TaskService {
       await this.safely(() => this.clearStaleSlotWaits(projectId, tasks));
       // Saneamento: ajuste guardado em tarefa encerrada (de antes da correção, ou de uma corrida) sai com nota. O quadro lido acima ainda o tem, e o `waiting` abaixo acorda o dono dele à toa: o `takeNext` não o envia (ver `dropClosedHeld`).
       await this.dropClosedHeld(projectId, tasks);
+      await this.safely(() => this.idleCheck(projectId, tasks));
       for (const t of paused ? [] : tasks) {
         if (!t.sessionId || !t.staffId) continue;
         // "Planejando" só no Codex (ver `orphan`): no Claude parado pode ser o plano esperando a sua resposta, e nem pega a vez do funcionário à toa.
@@ -3095,6 +3097,20 @@ export class TaskService {
       const waiting = new Set(tasks.filter((t) => t.staffId && (t.held?.length || (t.queuedAt && !blockers(t, tasks).length))).map((t) => t.staffId!));
       for (const s of waiting) await this.kick(projectId, s);
     }
+  }
+
+  /**
+   * A suíte ociosa (ver idleSuite.ts), com o quadro que o tick já leu: tarefa em Fazendo, prova esperando ou rodando, ou mescla em andamento é atividade (mata a rodada ociosa e reinicia a contagem);
+   * nada disso, ela confere o resto e talvez comece, em segundo plano. Desligada (fora do servidor, nos testes do quadro), `consider` não faz nada.
+   */
+  private async idleCheck(projectId: string, tasks: Task[]): Promise<void> {
+    if (this.proofRuns.size || this.mergeQueued.size || tasks.some((t) => t.status === 'doing' || !!t.proofWait || !!t.autoMerge?.merging)) {
+      idleSuite.activity();
+      return;
+    }
+    if (this.deps.closing?.()) return;
+    const dir = await this.deps.projectPath(projectId);
+    if (dir) void idleSuite.consider(dir).catch(() => {});
   }
 
   private async safely(step: () => Promise<void>): Promise<void> {

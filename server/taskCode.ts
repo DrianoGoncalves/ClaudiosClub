@@ -1,10 +1,12 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { ProofFailure, TaskCode, TaskCodeFile, TestRun } from '../shared/model';
 import { cleanEnv } from './auth';
 import { HEAVY_HELD_ENV, withHeavyLock, type HeavyWaitFn } from './heavyQueue';
+import { idleSuite } from './idleSuite';
 import { recordSuite } from './proofBaseline';
 import { forgetRun, killRunTree, recordRun } from './testRuns';
 import { worktreeFor } from './staff/worktree';
@@ -158,6 +160,16 @@ export async function mergeCode(
   title: string,
   opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number; judge?: MergeJudge } = {},
 ): Promise<MergeResult> {
+  // Mescla é atividade: a suíte ociosa (ver idleSuite.ts) não roda junto e, se rodava, é encerrada.
+  const done = idleSuite.markBusy();
+  try {
+    return await mergeNow(projectPath, place, title, opts);
+  } finally {
+    done();
+  }
+}
+
+async function mergeNow(projectPath: string, place: CodePlace, title: string, opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number; judge?: MergeJudge }): Promise<MergeResult> {
   if (place.where !== 'worktree' || !place.branch) throw new CodeError('só dá para mesclar o trabalho de uma worktree');
   if (place.card) return mergeCard(projectPath, place, title, opts);
   const end = await validEnd(place, opts.upTo);
@@ -541,7 +553,7 @@ export async function testScope(dir: string, files: readonly string[] | null | u
 }
 
 /** O projeto tem CI do GitHub (algum `.github/workflows/*.yml` ou `*.yaml`)? */
-async function hasGithubCi(dir: string): Promise<boolean> {
+export async function hasGithubCi(dir: string): Promise<boolean> {
   const names = await fs.readdir(path.join(dir, '.github', 'workflows')).catch(() => [] as string[]);
   return names.some((n) => /\.ya?ml$/i.test(n));
 }
@@ -665,11 +677,11 @@ export function timeoutNote(limitMs: number): string {
  * no tempo-limite nem no `ms` do resultado. Rodada cortada no tempo-limite volta com `timedOut` (e `ok: false`): é "tempo esgotado", não "falhou".
  * `queueAs`: o comando que decide a fila (padrão: o próprio); a nova rodada só dos arquivos que falharam (ver `isolateFailures`) é leve
  * por si, mas espera a vez como a suíte, para não rodar por cima de outra validação pesada e piorar a carga que causou a falha. `onWait`: avisa quando a suíte começa e quando deixa
- * de esperar a vez (ver `HeavyWaitFn`), para o estado da fila do funcionário mostrar a espera.
+ * de esperar a vez (ver `HeavyWaitFn`), para o estado da fila do funcionário mostrar a espera. `lowPriority`: a rodada roda abaixo do normal (a suíte ociosa, ver idleSuite.ts e `spawnTests`).
  */
-export function runTests(dir: string, command: string, timeoutMs = TEST_TIMEOUT_MS, queueAs = command, onWait?: HeavyWaitFn, signal?: AbortSignal, graceMs = SUMMARY_GRACE_MS): Promise<TestRun> {
+export function runTests(dir: string, command: string, timeoutMs = TEST_TIMEOUT_MS, queueAs = command, onWait?: HeavyWaitFn, signal?: AbortSignal, graceMs = SUMMARY_GRACE_MS, lowPriority = false): Promise<TestRun> {
   // A folga só vale para o comando que é UMA chamada do vitest (ver `singleVitestRun`): em qualquer outro o resumo não é o fim do comando.
-  return withHeavyLock(queueAs, async (held) => spawnTests(dir, command, timeoutMs, held, signal, (await singleVitestRun(dir, command)) ? graceMs : null), {
+  return withHeavyLock(queueAs, async (held) => spawnTests(dir, command, timeoutMs, held, signal, (await singleVitestRun(dir, command)) ? graceMs : null, lowPriority), {
     label: `testes de ${path.basename(dir)}`,
     leaseMs: timeoutMs + LEASE_MARGIN_MS,
     onWait,
@@ -718,8 +730,10 @@ export function summaryNote(graceMs: number): string {
  * `held`: a chave da trava da fila que esta execução segura; vai no ambiente dela (ver `HEAVY_HELD_ENV`). `signal`: abortado com a rodada em andamento, a árvore de processos sai e a rodada volta com
  * `aborted` (e `ok: false`); abortado antes de rodar, não roda (ver `withHeavyLock`). `graceMs`: a folga pós-resumo (null = sem folga); quem decide é `runTests` (`singleVitestRun`).
  * Exportada só para os testes da folga, que precisam de um processo falso que imprime o resumo: nada em produção chama sem passar por `runTests`.
+ * `lowPriority`: o shell da rodada vai para abaixo do normal logo depois de nascer (`os.setPriority`). Os filhos herdam: no Windows a classe de prioridade passa ao processo criado (npm, node, os workers do
+ * vitest), no Unix o `nice`. O que o shell já tivesse aberto no instante entre nascer e a troca fica normal (é a primeira coisa depois do `spawn`, na prática nada). Falha ao trocar não derruba a rodada.
  */
-export function spawnTests(dir: string, command: string, timeoutMs: number, held: string | null, signal?: AbortSignal, graceMs: number | null = SUMMARY_GRACE_MS): Promise<TestRun> {
+export function spawnTests(dir: string, command: string, timeoutMs: number, held: string | null, signal?: AbortSignal, graceMs: number | null = SUMMARY_GRACE_MS, lowPriority = false): Promise<TestRun> {
   const started = Date.now();
   return new Promise((resolve) => {
     let out = '';
@@ -727,6 +741,13 @@ export function spawnTests(dir: string, command: string, timeoutMs: number, held
     // (`killRunTree`, ver `testRuns`): `child.kill()` mataria só o shell, o vitest seguiria e o `close` esperaria o fim dele nos pipes.
     const unix = process.platform !== 'win32';
     const child = spawn(command, { cwd: dir, shell: true, env: { ...cleanEnv(), CI: '1', ...(held && { [HEAVY_HELD_ENV]: held }) }, windowsHide: true, detached: unix });
+    if (lowPriority && child.pid) {
+      try {
+        os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+      } catch {
+        /* sem trocar a prioridade a rodada segue normal */
+      }
+    }
     // Windows: a rodada fica registrada (raiz, data de criação e este servidor) para a recolha achar a árvore se o servidor cair. `born`: o
     // instante a partir do qual um descendente pode ter nascido (o início da rodada, ou a data de criação da raiz quando o registro a conhece).
     let born = started;
@@ -863,6 +884,11 @@ export async function changedFiles(dir: string, from: string, to?: string | null
   const untracked = await git(dir, ['ls-files', '--others', '--exclude-standard', '--', '.', ...NOT_MYCO]).catch(() => '');
   for (const f of untracked.split(/\r?\n/).filter(Boolean)) files.push({ path: f, status: '?', add: 0, del: 0 });
   return files;
+}
+
+/** `dir` sem mudança fora do commit (alterado, no índice ou novo, fora `.myco/`)? Git que falha: false (a suíte ociosa só grava a árvore de um commit, ver idleSuite.ts). */
+export async function cleanTree(dir: string): Promise<boolean> {
+  return git(dir, ['status', '--porcelain', '--', '.', ...NOT_MYCO]).then((out) => !out.trim(), () => false);
 }
 
 async function dirtyCount(dir: string): Promise<number> {

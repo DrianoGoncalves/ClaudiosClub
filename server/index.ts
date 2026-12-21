@@ -53,7 +53,11 @@ import { touchedFiles } from './chatChanges';
 import { uncommittedByConversation } from './uncommitted';
 import { searchConversations } from './chatSearch';
 import { searchFiles } from './fileSearch';
-import { CodeError, detectTest, locateCode, mergeCode, readCode, runTests } from './taskCode';
+import { CodeError, cleanTree, detectTest, hasGithubCi, headOf, locateCode, mergeCode, readCode, runTests, SUMMARY_GRACE_MS, TEST_TIMEOUT_MS } from './taskCode';
+import { idleSuite } from './idleSuite';
+import { readProofConfig } from './deliveryProofs';
+import { heavyLockDir } from './heavyQueue';
+import { currentHolder } from '../scripts/hooks/heavy-lock.mjs';
 import { ChatRegistry } from './chat/registry';
 import { sweepTestRuns } from './testRuns';
 import { AutoContinue } from './chat/autoContinue';
@@ -3882,6 +3886,20 @@ server.listen(PORT, HOST, () => {
         // Fila de tarefas: quem ficou com tarefa ou ajuste esperando. Reiniciando, a fila espera o boot (ver tasks.ts).
         // A coleta de CPU do gate começa aqui (a média vale depois de ~2 min).
       resourceGate.start();
+      // A suíte inteira com o Club ocioso (ver idleSuite.ts): quem decide a hora é o tick do quadro; aqui só o que ela usa.
+      idleSuite.enable({
+        runTests: (dir, command, signal) => runTests(dir, command, TEST_TIMEOUT_MS, command, undefined, signal, SUMMARY_GRACE_MS, true),
+        detectTest,
+        hasGithubCi,
+        readConfig: async (dir) => {
+          const cfg = await readProofConfig(dir);
+          return cfg.ok ? cfg.config : null;
+        },
+        head: headOf,
+        clean: cleanTree,
+        heavyBusy: async () => !!(await currentHolder(heavyLockDir())),
+        log: (line) => console.log(line),
+      });
       // Uma rodada por vez: com o quadro grande e o disco lento a rodada passa de 60 s, e a seguinte começava por cima, dobrando leituras e gravações.
       // Rodada presa (uma promessa que nunca resolve) não desliga a rede de segurança: passado TICK_STALE_MS, a próxima começa assim mesmo, com aviso no log.
       const TICK_STALE_MS = 10 * 60_000;
