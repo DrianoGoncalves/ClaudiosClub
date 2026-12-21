@@ -8,7 +8,7 @@ import { resolveCodexCommand, type CodexEnvStatus } from '../codexEnv';
 import { pickCodexSubstitute, type CodexModelInfo } from '../codexModels';
 import { cleanEnv, withoutMycoToken } from '../auth';
 import { buildCodexArgs, CodexBlockedError, codexModelOrNull, instructionsInArgv, promptWithInstructions, sandboxFor, type CodexAgentRole, type CodexConsultPolicy, type CodexExtraMcp, type CodexHeavyGuard, type CodexMcpServer, type CodexSecrets } from './codexArgs';
-import { codexEditedFiles, codexToolCommand, codexToolFile } from './codeEdits';
+import { codexEditedChanges, codexEditedFiles, codexToolCommand, codexToolFile } from './codeEdits';
 import { codexDeclinedTool, codexRolloutDenial, sandboxDenied } from './denied';
 import { contextUsed, isModelUnavailable, isToolCall, itemFromCodex, parseCodexFailure, type CodexItem, type CodexPhase } from './codexEvents';
 import { isPasswordPolicyFailure } from '../codexPasswordPolicy';
@@ -705,6 +705,14 @@ export class CodexProcess extends ChatProcess {
         this.opts.onEdit?.(edited);
       } catch {
         // o quadro registra o que puder
+      }
+    }
+    const detail = this.opts.onEditDetail ? codexEditedChanges(phase, raw) : [];
+    if (detail.length) {
+      try {
+        this.opts.onEditDetail?.(detail.map((d) => ({ file: d.file, tool: 'codex', change: d.change })));
+      } catch {
+        // o registro de autoria nunca derruba o stream
       }
     }
     const next = itemFromCodex(raw, run.key, new Date().toISOString(), phase);

@@ -43,6 +43,7 @@ function verdictOf(item: InboxItem, task: Task): Verdict | null {
     case 'notStarted':
     case 'followUp':
     case 'denied':
+    case 'discard':
     case 'error':
     case 'secret':
     case 'waiting':

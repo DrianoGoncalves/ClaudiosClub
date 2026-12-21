@@ -119,6 +119,24 @@ export function codexEditedFiles(phase: string, raw: unknown): string[] {
   return changes.map((c) => asRecord(c).path).filter((p): p is string => typeof p === 'string' && p.trim() !== '');
 }
 
+/**
+ * O mesmo que `codexEditedFiles`, com o que o `file_change` disse de cada arquivo (`add`, `update`, `delete`), para o registro de autoria do descarte
+ * (server/discard/ledger.ts): só `add` (arquivo novo) prova de quem é o conteúdo; o `file_change` não traz o conteúdo nem o "antes".
+ */
+export function codexEditedChanges(phase: string, raw: unknown): Array<{ file: string; change: 'add' | 'update' | 'delete' }> {
+  const item = asRecord(raw);
+  if (phase !== 'completed' || item.type !== 'file_change') return [];
+  if (typeof item.status === 'string' && item.status !== 'completed') return [];
+  const changes = Array.isArray(item.changes) ? item.changes : [];
+  const out: Array<{ file: string; change: 'add' | 'update' | 'delete' }> = [];
+  for (const c of changes) {
+    const rec = asRecord(c);
+    const kind = typeof rec.kind === 'string' ? rec.kind : asRecord(rec.kind).type;
+    if (typeof rec.path === 'string' && rec.path.trim()) out.push({ file: rec.path, change: kind === 'add' ? 'add' : kind === 'delete' ? 'delete' : 'update' });
+  }
+  return out;
+}
+
 const MAX_SECRET_FILE = 300;
 
 /**

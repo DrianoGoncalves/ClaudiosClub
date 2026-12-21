@@ -49,6 +49,7 @@ const KIND_LABEL: Record<InboxKind, string> = {
   stuck: t('inbox.kindStuck'),
   followUp: t('inbox.kindFollowUp'),
   denied: t('inbox.kindDenied'),
+  discard: t('inbox.kindDiscard'),
 };
 
 /** O que fazer com quem espera uma tarefa cancelada (item 'blocked'), na ordem dos botões. */

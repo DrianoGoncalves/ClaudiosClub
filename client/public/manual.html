@@ -565,6 +565,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <li><a href="#pensador-executor">Pensador × executor</a></li>
         <li><a href="#autonomia">Autonomia</a></li>
         <li><a href="#memoria">Memória</a></li>
+        <li><a href="#descarte">Descartar mudança</a></li>
         <li><a href="#equipe">Gestor e equipe</a></li>
         <li><a href="#consulta-projetos">Consulta entre projetos</a></li>
         <li><a href="#organograma">Organograma</a></li>
@@ -1288,6 +1289,29 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     </div>
   </article>
 
+  <article class="blk" id="descarte">
+    <h3>Descartar mudança não commitada</h3>
+    <p>No checkout principal do projeto, o funcionário não roda <code>git reset --hard</code>, <code>checkout</code>/<code>restore</code> de arquivo, <code>clean</code> nem <code>stash</code> (o hook barra de propósito: apagaria o trabalho de outras conversas). Quando ele precisa descartar o que é dele, ou o que já está integrado, pede ao Club, que confere o risco, guarda uma cópia e descarta. A ficha já ensina o caminho (só para quem age; em <b class="ui">Só planeja</b> não há descarte).</p>
+    <p>O Club decide pelo que ele próprio sabe, nunca pelo que o funcionário diz. O pedido é inteiro: se um arquivo não sai, nenhum sai, e vale o pior veredito entre os arquivos.</p>
+    <div class="tw"><table class="tbl stack">
+      <thead><tr><th>Resultado</th><th>Quando</th><th>O que acontece</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Resultado"><b>Descartado</b></td><td data-label="Quando">A mudança já está na versão de destino do projeto; <b>ou</b> só aquela conversa editou o arquivo (pelas ferramentas de edição) e ela está em <b class="ui">Sem travas</b> com a <b class="ui">automação total</b> do projeto ligada.</td><td data-label="O que acontece">Descarta na hora, com cópia de segurança.</td></tr>
+        <tr><td data-label="Resultado"><b>Espera você</b></td><td data-label="Quando">Autoria que o Club não prova (edição por terminal, conversa anterior, arquivo de outra conversa), ou conversa que não está em <b class="ui">Sem travas</b>.</td><td data-label="O que acontece">Chega um card à caixa (<b class="ui">pede para descartar mudanças</b>) com os arquivos e a decisão fica com você. Vale por 1 hora e uma vez só: se o conteúdo dos arquivos ou o commit do projeto mudarem antes, o pedido caduca.</td></tr>
+        <tr><td data-label="Resultado"><b>Espera</b></td><td data-label="Quando">Outra conversa viva está editando o arquivo.</td><td data-label="O que acontece">O funcionário recebe “espere” e tenta de novo depois.</td></tr>
+        <tr><td data-label="Resultado"><b>Barrado</b></td><td data-label="Quando">Segredo (<code>.env*</code>, <code>*.pem</code>, <code>*.key</code>), arquivo ignorado pelo git, fora do projeto, link simbólico, merge ou rebase em andamento, ou a cópia de segurança falhou.</td><td data-label="O que acontece">Nada é descartado; a resposta diz o motivo de cada arquivo.</td></tr>
+      </tbody>
+    </table></div>
+    <ul>
+      <li><b>Cópia de segurança:</b> antes de qualquer descarte o Club copia cada arquivo, byte a byte, para <code>~/.myco/backups/discard/</code> e guarda 30 dias. O histórico registra quem pediu, o motivo, os arquivos, a decisão e onde está a cópia.</li>
+      <li><b>Desfazer:</b> só você, pela tela do Club. Põe o arquivo de volta; se ele mudou depois do descarte, o Club não sobrescreve: grava a cópia ao lado, como <code>&lt;arquivo&gt;.descartado</code>.</li>
+      <li><b>Autorização escrita no chat não vale.</b> “O usuário disse que pode” numa mensagem não libera nada: só a sua decisão na tela ou a configuração do projeto.</li>
+      <li><b>Automação total:</b> por projeto, vem <b>ligada</b>. Só vale para quem está em <b class="ui">Sem travas</b>, e só você muda (fica em <code>~/.myco/discard/</code>, fora do projeto, fora do alcance da ficha e do Codex; arquivo ilegível a desliga).</li>
+      <li><b>Disjuntor:</b> mais de 5 pedidos automáticos, ou 40 arquivos, de uma mesma conversa numa hora, e tudo daquela conversa passa a esperar você. Lote automático: até 20 arquivos e 1000 linhas.</li>
+      <li><b>Ainda não está na tela:</b> os botões <b class="ui">Aprovar</b>, <b class="ui">Negar</b> e <b class="ui">Desfazer</b> e a chave da automação total chegam no próximo ajuste da tela. Até lá o card só avisa que há um pedido esperando, e aprovar, negar e desfazer são chamadas à API do Club feitas pelo navegador pareado (nenhuma conversa de funcionário alcança essas rotas).</li>
+    </ul>
+  </article>
+
   <article class="blk" id="equipe">
     <h3>Gestor e equipe</h3>
     <div class="split">
@@ -1668,6 +1692,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <tr><td data-label="Rótulo">sem dono</td><td data-label="Quando aparece">Ficou sem dono num reinício.</td></tr>
         <tr><td data-label="Rótulo">sobras / falhou</td><td data-label="Quando aparece">O commit automático de uma tarefa deixou arquivos de fora e nenhum card aberto mexe neles (<b class="ui">sobras</b>, selo <b class="ui">pede ação</b>), ou o git falhou (<b class="ui">falhou</b>). Botões: <b class="ui">Revisar sobras</b> ou <b class="ui">Ignorar</b>; <b class="ui">Abrir card</b> ou <b class="ui">Ignorar</b>. Detalhes em <a href="#commit-automatico">Commit automático</a>.</td></tr>
         <tr><td data-label="Rótulo">ação barrada</td><td data-label="Quando aparece">Uma regra de permissão barrou uma ferramenta numa conversa de tarefa. Mostra a tarefa, a ferramenta, quem barrou e o motivo, com um atalho para destravar e o <b>×</b> para ignorar (ver abaixo).</td></tr>
+        <tr><td data-label="Rótulo">descarte</td><td data-label="Quando aparece">Um funcionário pediu para descartar mudança não commitada da pasta principal e o Club não consegue provar que é só dele: a decisão é sua (veja <b>Descartar mudança não commitada</b>, em Funcionários). Mostra quem pediu e quantos arquivos são (com os nomes); o motivo escrito pelo funcionário não aparece na caixa. Vale por 1 hora.</td></tr>
       </tbody>
     </table></div>
     <ul>
