@@ -3029,6 +3029,8 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       </tbody>
     </table></div>
     <ul>
+      <li><b>Na tela:</b> quando o Atualizar para, abre uma caixa <b class="ui">O Atualizar parou: há arquivos mudados à mão</b> com a lista (cada arquivo marcado <b class="ui">já está na versão nova</b> ou <b class="ui">mudança sua</b>), o aviso de quantas mudanças suas saem da pasta, a pasta da cópia de segurança e o botão vermelho <b class="ui">Descartar e atualizar</b>. O clique nesse botão é a confirmação. Se algum arquivo só o terminal resolve, o botão fica desligado e a caixa diz qual.</li>
+      <li><b>Aviso depois:</b> quando o Atualizar descarta arquivos (sozinho ou pelo botão), a tela de “Atualizado” lista quais e onde ficou a cópia. Depois do reinício aparece <b class="ui">Descartou N</b> no topo do quadro, com a mesma lista, até você fechar.</li>
       <li><b>Onde fica a cópia:</b> <code>~/.myco/backups/atualizar/&lt;data&gt;-&lt;commit&gt;-&lt;versão&gt;/</code>, com <code>patch.diff</code> (o que estava mudado; para pôr de volta, <code>git apply patch.diff</code> na pasta do Club), <code>files/</code> (o conteúdo de cada arquivo daqui, como estava) e <code>meta.json</code> (o commit daqui, a versão de destino e a lista). A pasta é criada quando o Club sobe, só para você (modo 0700), e a conversa dos funcionários não lê nem grava nela (nem no Claude, nem no Codex).</li>
       <li><b>Cópia falhou:</b> nada é descartado, e a mensagem diz o motivo.</li>
       <li><b>Nunca apaga arquivo que o git não acompanha</b> (novo, ignorado). Se a versão trouxer um arquivo com o nome de um seu não rastreado, o git recusa e o seu fica.</li>

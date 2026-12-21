@@ -2576,11 +2576,29 @@ button.link { background: none; border: none; padding: 0; color: var(--ink-blue)
 .toolbar .restart-pending:hover:not([aria-disabled='true']) { color: var(--ink); }
 .toolbar .restart-pending[aria-disabled='true'] { cursor: help; }
 .toolbar .restart-pending.is-error { border-color: var(--ink-red); }
-.update-menu { position: absolute; top: calc(100% + 8px); left: 0; width: min(420px, calc(100vw - 24px)); max-height: min(70vh, 480px); overflow: auto; display: grid; gap: 8px; padding: 12px 14px; background: var(--panel-glass); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.2); font-size: var(--fs-lg); z-index: 30; }
+.update-menu { position: absolute; top: calc(100% + 8px); left: 0; width: min(420px, calc(100vw - 24px)); max-height: min(85vh, 680px); overflow: auto; display: grid; gap: 8px; padding: 12px 14px; background: var(--panel-glass); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.2); font-size: var(--fs-lg); z-index: 30; }
 .update-menu p { margin: 0; }
 .update-commits { margin: 0; padding-left: 18px; display: grid; gap: 3px; font-size: var(--fs-md); line-height: 1.4; }
 .update-commits code { color: var(--muted); }
 .update-notes { white-space: pre-wrap; line-height: 1.45; }
+.update-changes { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--tone-error); border-radius: 10px; background: var(--card); font-size: var(--fs-md); min-width: 0; }
+.update-changes.is-notice { border-color: var(--line); }
+.update-changes p { margin: 0; line-height: 1.4; }
+.update-change-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.update-change { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; align-items: baseline; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.update-change:last-child { border-bottom: 0; padding-bottom: 0; }
+.update-change code { min-width: 0; overflow-wrap: anywhere; }
+.update-change-kind { font-size: var(--fs-sm); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); white-space: nowrap; }
+.update-change.is-own .update-change-kind { color: var(--tone-error-ink); }
+.update-change-why { grid-column: 1 / -1; }
+.update-warn { color: var(--tone-error-ink); font-weight: 600; }
+.update-backup { overflow-wrap: anywhere; color: var(--muted); }
+/* `.toolbar .btn-primary` (azul) pesa mais que `.update-discard` sozinha: no menu "Nova versão" (dentro da barra) o botão de descartar tem de seguir vermelho. */
+.update-changes .update-discard, .toolbar .update-changes .update-discard { justify-self: start; background: var(--danger); border-color: var(--danger); color: var(--on-danger); min-height: var(--btn-h); }
+.update-changes .update-discard:hover:not(:disabled), .toolbar .update-changes .update-discard:hover:not(:disabled) { background: var(--danger); border-color: var(--danger); filter: brightness(1.08); }
+.update-changes .update-discard:disabled, .toolbar .update-changes .update-discard:disabled { opacity: 0.5; }
+@media (max-width: 640px) { .update-changes .update-discard, .toolbar .update-changes .update-discard { justify-self: stretch; min-height: 36px; } }
+.server-overlay-card .update-changes { text-align: left; max-width: 100%; }
 /* Quadro com 5 colunas (Aguardar entrou na frente): mesmas medidas das 4 de antes, no celular também. */
 .tasks-columns { grid-template-columns: repeat(5, minmax(200px, 1fr)); }
 @media (max-width: 760px) {

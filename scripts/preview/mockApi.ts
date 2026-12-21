@@ -13,6 +13,15 @@ const json = (res: ServerResponse, status: number, body: unknown) => {
 };
 
 export function route(method: string, path: string): { status: number; body: unknown } {
+  // PREVIEW_UPDATE=1: o Atualizar com arquivos mudados à mão (prints da tela de descarte); o POST devolve o 409 com a lista, como o servidor.
+  const update = process.env.PREVIEW_UPDATE === '1';
+  if (update && method === 'POST' && path === '/api/update') {
+    return { status: 409, body: { error: 'o Atualizar parou: há arquivos mudados à mão', code: 'local-changes', changes: fx.updateChanges } };
+  }
+  if (update && method === 'POST' && path === '/api/update/discard') {
+    const files = fx.updateChanges.files;
+    return { status: 200, body: { from: 'v1.6.3', to: 'v1.7.0', installed: false, restarting: false, discarded: { files: files.map((f) => f.path), own: files.filter((f) => f.kind === 'own').map((f) => f.path), backup: `${fx.updateChanges.backupRoot}/2026-12-21T11-30-00` } } };
+  }
   if (method !== 'GET') return { status: 403, body: { error: 'Modo prévia: somente leitura, nada é gravado.' } };
   const p = path.replace(/\/$/, '');
   const exact: Record<string, unknown> = {
@@ -28,7 +37,7 @@ export function route(method: string, path: string): { status: number; body: unk
     '/api/auth': fx.auth,
     '/api/health': { ok: true },
     '/api/extension': { id: 'preview', available: false, pairings: [] },
-    '/api/update': { supported: false, current: 'v1.5.1', latest: 'v1.5.1', behind: 0, diverged: false, dirty: false, notes: null, commits: [], checkedAt: null, error: null },
+    '/api/update': update ? fx.updateAvailable : { supported: false, current: 'v1.5.1', latest: 'v1.5.1', behind: 0, diverged: false, dirty: false, notes: null, commits: [], checkedAt: null, error: null },
     '/api/inbox': fx.discardInbox,
     '/api/turns': [],
     '/api/costs': fx.costs,

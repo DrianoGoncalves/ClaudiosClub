@@ -77,6 +77,7 @@ import type {
   TestRun,
   TaskSummary,
   UsageStop,
+  UpdateDiscarded,
   UpdateStatus,
   UsageStopHit,
   UserScope,
@@ -285,6 +286,15 @@ export const isPairingError = (e: unknown): boolean => (e instanceof ApiError ||
 /** Aviso (modal) com o erro de uma ação; na recusa por pareamento, nada (o aviso do App já explica). */
 export function alertError(e: unknown): void {
   if (!isPairingError(e)) void showAlert((e as Error).message);
+}
+
+/** A resposta do Atualizar; `discarded` quando ele descartou arquivos (sozinho ou pelo botão do dono). */
+export interface UpdateApplied {
+  from: string;
+  to: string;
+  installed: boolean;
+  restarting: boolean;
+  discarded?: UpdateDiscarded;
 }
 
 export class ApiError extends Error {
@@ -685,7 +695,9 @@ export const api = {
   extensionRevoke: (id: string) => post<{ ok: true }>(`/api/extension/pairings/${encodeURIComponent(id)}/revoke`),
   extensionDownload: () => postFile('/api/extension/download'),
   updateStatus: (fresh = false) => get<UpdateStatus>(fresh ? '/api/update?fresh=1' : '/api/update'),
-  applyUpdate: () => post<{ from: string; to: string; installed: boolean; restarting: boolean }>('/api/update'),
+  applyUpdate: () => post<UpdateApplied>('/api/update'),
+  /** "Descartar e atualizar": `paths` é a lista que o dono viu (se mudou, o servidor recusa com 409 e a lista nova). */
+  discardAndUpdate: (paths: string[]) => post<UpdateApplied>('/api/update/discard', { confirm: true, paths }),
   /** `fresh`: relê o login do Codex na hora (a tela pede enquanto espera o login). */
   usage: (fresh = false) => get<AccountUsage>(fresh ? '/api/usage?fresh=1' : '/api/usage', true),
   /** Instala o Codex CLI (npm) pelo Claudio’s Club; se já estiver, não faz nada. `error` é o texto curto para o usuário. */
