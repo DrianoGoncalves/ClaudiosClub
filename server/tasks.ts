@@ -27,7 +27,7 @@ import { isSessionMissingError } from './chat/sessionLost';
 import { BRIEF_RULES, hasPremiseLine, PREMISE_FROM_ROUND, PREMISE_TAG, premiseDemand, REVIEW_RUBRIC } from './deliveryRules';
 import { checkDeliveryPrints, citedPrints, printBlock, touchesScreen } from './printCheck';
 import { failureBlock } from './testFailures';
-import { PROOF_INLINE_WAIT_MS, failureWeight, generateProofs, proofBaseSha, proofsBlock, unavailableProofs } from './deliveryProofs';
+import { PROOF_INLINE_WAIT_MS, failureWeight, generateProofs, proofBaseSha, proofsBlock, readProofConfig, unavailableProofs } from './deliveryProofs';
 import { reviewerApproves, reviewStageOf } from './reviewStage';
 import { dueMerges } from './mergeOrder';
 import type { NowInputs } from './taskNow';
@@ -445,7 +445,7 @@ export interface TaskServiceDeps {
    * Abre uma conversa nova com o funcionário e manda a mensagem; devolve a sessão. `override`: o motor secundário (ver `Switch`).
    * `reviewOnly`: conversa de revisão, que não edita arquivos do projeto (só a memória dele, pelo MCP); ver `requestReview`.
    */
-  send: (projectId: string, staffId: string, text: string, force: boolean, override?: EngineOverride, reviewOnly?: boolean, place?: Worktree, beforeFirstMessage?: (sessionId: string) => Promise<void>) => Promise<string>;
+  send: (projectId: string, staffId: string, text: string, force: boolean, override?: EngineOverride, reviewOnly?: boolean, place?: Worktree, beforeFirstMessage?: (sessionId: string) => Promise<void>, cardProofs?: boolean) => Promise<string>;
   budgets?: TaskBudgets;
   /**
    * O Codex está ligado nas configurações ("Usar o Codex")? Desligado, o revisor que roda nele revisa no Claude (só leitura), no mesmo commit da entrega (ver `requestReview`). Sem esta
@@ -1007,19 +1007,19 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     }
   }
 
-  private async sendTaskConversation(projectId: string, taskId: string, ...args: [staffId: string, text: string, force: boolean, override?: EngineOverride, reviewOnly?: boolean, place?: Worktree]): Promise<string> {
-    if (!this.deps.budgets) return this.deps.send(projectId, ...args);
+  private async sendTaskConversation(projectId: string, taskId: string, ...args: [staffId: string, text: string, force: boolean, override?: EngineOverride, reviewOnly?: boolean, place?: Worktree, cardProofs?: boolean]): Promise<string> {
+    const [staffId, text, force, override, reviewOnly, place, cardProofs] = args;
+    if (!this.deps.budgets) return this.deps.send(projectId, staffId, text, force, override, reviewOnly, place, undefined, cardProofs);
     const reason = await this.checkTaskBudget(projectId, taskId);
     if (reason) throw new TaskBudgetError(reason);
     let opening: string | undefined;
     try {
-      const [staffId, text, force, override, reviewOnly, place] = args;
       return await this.deps.send(projectId, staffId, text, force, override, reviewOnly, place, async (sessionId) => {
         const exhausted = await this.checkTaskBudget(projectId, taskId, 'conversations');
         if (exhausted) throw new TaskBudgetError(exhausted);
         opening = sessionId;
         this.budgetOpening.set(sessionId, { projectId, taskId });
-      });
+      }, cardProofs);
     } finally {
       if (opening) this.budgetOpening.delete(opening);
     }
@@ -2605,12 +2605,14 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     timer?.stage('conversa');
     try {
       if (task.startRetry && await this.checkTaskBudget(projectId, taskId, 'retries')) return (await this.fresh(projectId, taskId)) ?? null;
-      // Sem override, o envio é o de sempre (4 argumentos): só a troca carrega o motor secundário.
+      // Sem override, o envio é o de sempre: só a troca carrega o motor secundário. A decisão de provas vai sempre (o último argumento de `deps.send`, ver sendTaskConversation).
+      // `cardProofs` vai na abertura: o vínculo sessão → tarefa só é gravado depois do envio (ver `start`), e o processo lê a variável ao abrir.
+      const proofs = await this.proofsOn(projectId);
       sessionId = place
-        ? await this.sendTaskConversation(projectId, taskId, profile.id, text, force, s?.override, undefined, place)
+        ? await this.sendTaskConversation(projectId, taskId, profile.id, text, force, s?.override, undefined, place, proofs)
         : s?.override
-          ? await this.sendTaskConversation(projectId, taskId, profile.id, text, force, s.override)
-          : await this.sendTaskConversation(projectId, taskId, profile.id, text, force);
+          ? await this.sendTaskConversation(projectId, taskId, profile.id, text, force, s.override, undefined, undefined, proofs)
+          : await this.sendTaskConversation(projectId, taskId, profile.id, text, force, undefined, undefined, undefined, proofs);
     } catch (err) {
       if (err instanceof TaskBudgetError) return (await this.fresh(projectId, taskId)) ?? null;
       if (!s) throw err;
@@ -2947,7 +2949,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     let sessionId: string;
     try {
       // Sem override: é o motor da ficha, como numa partida. O consumo do principal é conferido no envio (sem `force`).
-      sessionId = await this.sendTaskConversation(projectId, task.id, profile.id, handoff, false);
+      sessionId = await this.sendTaskConversation(projectId, task.id, profile.id, handoff, false, undefined, undefined, undefined, await this.proofsOn(projectId));
     } catch (err) {
       // Reiniciando não é falha do principal: quem chamou tenta a antiga e recebe o mesmo erro. Os outros ficam no histórico (uma vez).
       if (!(err instanceof ChatClosingError)) {
@@ -2997,8 +2999,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   }
 
   /** Abre a conversa de trabalho nova com `text` (a 1ª mensagem), no motor da ficha ou no `override`, na pasta do card (`place`) se ele tem uma. O consumo do motor é conferido no envio (sem `force`). */
-  private openWork(projectId: string, staffId: string, text: string, override: EngineOverride | undefined, place: Worktree | undefined): Promise<string> {
-    return place ? this.deps.send(projectId, staffId, text, false, override, undefined, place) : override ? this.deps.send(projectId, staffId, text, false, override) : this.deps.send(projectId, staffId, text, false);
+  private async openWork(projectId: string, staffId: string, text: string, override: EngineOverride | undefined, place: Worktree | undefined): Promise<string> {
+    // A decisão de provas do card vai sempre (o 9º argumento de `deps.send`, ver sendTaskConversation): a conversa nova é do card, e o processo lê a variável ao abrir.
+    return this.deps.send(projectId, staffId, text, false, override, undefined, place, undefined, await this.proofsOn(projectId));
   }
 
   /**
@@ -9813,6 +9816,22 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (!where || (where.role !== 'work' && where.role !== 'deploy') || where.auto) return null;
     const task = ((await this.list(where.projectId)) ?? []).find((t) => t.id === where.taskId);
     return task ? { taskId: task.id, title: task.title } : null;
+  }
+
+  /**
+   * A conversa executa um card com provas automáticas (`MYCO_CARD_PROOFS`, ver heavy-guard.mjs): de tarefa de trabalho (a automática do quadro conta), com as provas
+   * do projeto ligadas (`.myco/proofs.json` não desliga tsc e testes ao mesmo tempo). Configuração ilegível = não vale (a conversa espera a vez, como antes).
+   */
+  async cardProofs(sessionId: string): Promise<boolean> {
+    const where = await this.where(sessionId);
+    return !!where && where.role === 'work' && (await this.proofsOn(where.projectId));
+  }
+
+  /** O projeto liga as provas (tsc ou testes) no `.myco/proofs.json`: os dois desligados não valem. Configuração ilegível não vale. Ver `cardProofs`. */
+  private async proofsOn(projectId: string): Promise<boolean> {
+    const dir = await this.deps.projectPath(projectId);
+    const proofs = dir ? await readProofConfig(dir) : null;
+    return !!proofs?.ok && !(proofs.config.typecheck === false && proofs.config.tests === false);
   }
 
   /** Conta no card, mesmo se a conversa reabrir entre as negações. O teto reinicia depois da parada. Null: não é conversa de trabalho de tarefa (o chat conta na sessão). */

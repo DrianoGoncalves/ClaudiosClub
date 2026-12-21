@@ -370,7 +370,7 @@ export function waitingSince(dir, session, { alive = pidAlive } = {}) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-// O que é validação pesada: leitura do texto do comando (Bash ou PowerShell), sem rodar nada. Teste de um arquivo não entra.
+// O que é validação pesada: leitura do texto do comando (Bash ou PowerShell), sem rodar nada. Teste de um arquivo também entra.
 // Não é barreira completa: um comando montado por string ou por interpretador escapa, como no remote-guard.mjs.
 // ---------------------------------------------------------------------------------------------------------------------------------
 
@@ -460,7 +460,7 @@ const INFO = new Set(['-v', '--version', '-h', '--help']);
 const hasInfo = (args) => args.some((a) => INFO.has(a));
 
 /**
- * vitest e jest: toda rodada de testes espera a vez, com arquivo ou filtro também (e o `vitest related`). Cada rodada sobe processos de ~350 MB; em 25/11/2026 três
+ * vitest e jest: toda rodada de testes espera a vez, com arquivo ou filtro também (e o `vitest related`); exceção: card com provas (MYCO_CARD_PROOFS=1), ver heavy-guard.mjs. Cada rodada sobe processos de ~350 MB; em 25/11/2026 três
  * funcionários rodavam "só este arquivo" ao mesmo tempo, fora da fila, e a máquina (8 GB, HDD) paginava sem parar. Só o que não roda teste fica de fora: `list`,
  * `init`, versão e ajuda.
  */

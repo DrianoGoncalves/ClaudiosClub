@@ -450,6 +450,7 @@ export class CodexProcess extends ChatProcess {
       ...(o.projectName && { MYCO_PROJECT: o.projectName }),
       ...(o.staffId && { MYCO_STAFF_ID: o.staffId }),
       ...(o.mycoToken && { MYCO_TOKEN: o.mycoToken }),
+      ...(o.cardProofs && { MYCO_CARD_PROOFS: '1' }),
       ...(o.mycoUrl && { MYCO_URL: o.mycoUrl }),
     };
     let args: string[];
