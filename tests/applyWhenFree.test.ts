@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ApplyWhenFree, NewWorkGate, WhenFreeError, type ApplyWhenFreeDeps, type FreeChat } from '../server/applyWhenFree';
+import { ApplyWhenFree, holdOr, NewWorkGate, WhenFreeError, type ApplyWhenFreeDeps, type FreeChat } from '../server/applyWhenFree';
 import { UpdateError } from '../server/selfUpdate';
 import type { UpdateStatus, WhenFreeOperation } from '../shared/model';
 import { removeTemp } from './support/tmp';
@@ -337,18 +337,44 @@ describe('a corrida entre "está livre" e o desligamento', () => {
     const h = harness();
     // Alguém responde uma permissão durante o npm install (o servidor está fechado, mas a resposta não é mensagem nova).
     h.w.onApply = async () => void (h.w.chats = [busyChat('voltou')]);
-    await h.ctl.request({ action: 'update' });
+    await h.ctl.request({ action: 'update', maxMinutes: 5 });
     await h.settle();
     await until(() => h.w.calls.includes('reopen'));
     expect(restarted(h.w)).toBe(false);
-    expect(h.ctl.state().waiting).toMatchObject({ phase: 'waiting', action: 'restart', holding: true });
+    // O código novo já está no disco: o prazo de 5 min cai (vencido, a espera diria "nada foi aplicado", o que já não é verdade).
+    expect(h.ctl.state().waiting).toMatchObject({ phase: 'waiting', action: 'restart', holding: true, deadline: null });
     expect((await h.notice()).done).toMatchObject({ to: 'v1.1.0' });
+    h.w.t += 10 * MIN;
+    await sleep(40);
+    expect(h.ctl.state()).toMatchObject({ waiting: { action: 'restart' }, ended: null });
 
     h.w.chats = [];
     h.w.calls.length = 0;
     await h.settle();
     await until(() => restarted(h.w));
     expect(h.w.calls).toEqual(['close', 'restart:reinício quando todos ficaram livres']);
+  });
+
+  it('quem entra enquanto o aviso "atualização feita" grava também é pego: a última conferência vem depois da gravação', async () => {
+    const h = harness();
+    let open!: () => void;
+    const held = new Promise<void>((resolve) => (open = resolve));
+    const self = h.ctl as unknown as { persist: () => Promise<void> };
+    const realPersist = self.persist.bind(h.ctl);
+    self.persist = async () => {
+      await held;
+      await realPersist();
+    };
+    await h.ctl.request({ action: 'update' });
+    await h.settle();
+    await until(() => h.w.calls.includes('apply:fechado'));
+    await sleep(30); // o `apply` acabou e a gravação do aviso está parada
+    h.w.chats = [busyChat('voltou')];
+    open();
+    await until(() => h.w.calls.includes('reopen'));
+    expect(restarted(h.w)).toBe(false);
+    expect(h.ctl.state().waiting).toMatchObject({ phase: 'waiting', action: 'restart' });
+    expect(h.ctl.state().done).toMatchObject({ to: 'v1.1.0' });
   });
 
   it('o desligamento real já em curso não é desfeito: o reinício de verdade segue fechado', async () => {
@@ -528,8 +554,52 @@ describe('automático: atualizar sozinho quando todos estiverem livres', () => {
     await h.settle();
     await until(() => restarted(h.w));
     expect(h.w.calls).toEqual(['fetch', 'close', 'apply:fechado', 'restart:atualização quando todos ficaram livres']);
-    expect(h.gate.holding()).toBe(false);
+    expect(h.gate.holding()).toBe(true); // fechado e saindo: nada novo começa até o processo sair
     expect(h.ctl.state().done).toEqual({ from: 'v1.0.0', to: 'v1.1.0', at: new Date(h.w.t).toISOString(), mode: 'auto', installed: true, notes: 'Versão 1.1.0\n\nA sala muda de cor.', commits: COMMITS });
+  });
+
+  it('fechado para aplicar, segura o "continue", o despertador e a retomada (o `send` deles levaria ChatClosingError); falhou, reabre e solta', async () => {
+    const h = harness({ auto: true });
+    const paused = holdOr(h.gate, async () => false);
+    let release!: () => void;
+    const npm = new Promise<void>((resolve) => (release = resolve));
+    h.w.onApply = async () => {
+      await npm;
+      throw new UpdateError('o git não conseguiu avançar: x');
+    };
+    await h.ctl.evaluateAuto(status());
+    expect(await paused('proj')).toBe(false); // esperando o momento livre: não segura nada
+    await h.settle();
+    await until(() => h.w.calls.includes('apply:fechado'));
+    expect(h.w.closed).toBe(true);
+    expect(h.ctl.state().waiting).toMatchObject({ mode: 'auto', phase: 'applying', holding: true });
+    expect(await paused('proj')).toBe(true); // a pendência que vencer agora fica no disco
+    release();
+    await until(() => h.ctl.state().failure !== null);
+    expect(h.w.closed).toBe(false);
+    expect(await paused('proj')).toBe(false);
+    expect(h.gate.holding()).toBe(false);
+    expect(h.ctl.state().waiting).toBeNull();
+  });
+
+  it('automático que fechou e achou algo entrando: reabre e para de segurar; a versão nova segue esperando', async () => {
+    const h = harness({ auto: true });
+    h.w.onClose = () => void (h.w.chats = [busyChat('entrou')]);
+    await h.ctl.evaluateAuto(status());
+    await h.settle();
+    await until(() => h.w.calls.includes('reopen'));
+    expect(h.gate.holding()).toBe(false);
+    expect(h.ctl.state().waiting).toMatchObject({ mode: 'auto', phase: 'waiting', holding: false });
+  });
+
+  it('automático: algo volta a trabalhar durante o npm → reabre e solta o que segurava, só falta reiniciar', async () => {
+    const h = harness({ auto: true });
+    h.w.onApply = async () => void (h.w.chats = [busyChat('voltou')]);
+    await h.ctl.evaluateAuto(status());
+    await h.settle();
+    await until(() => h.w.calls.includes('reopen'));
+    expect(h.gate.holding()).toBe(false);
+    expect(h.ctl.state().waiting).toMatchObject({ mode: 'auto', phase: 'waiting', action: 'restart', holding: false });
   });
 
   it('sem vigia não arma; sem versão nova, também não', async () => {

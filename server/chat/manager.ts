@@ -223,6 +223,8 @@ export class ChatError extends Error {}
 
 /** Entrega recusada: o servidor está reiniciando (a rota responde 503). */
 export class ChatClosingError extends ChatError {
+  /** Quem agenda envios (`AutoContinue`) reconhece o erro por aqui, sem importar este módulo (ele já importa aquele). */
+  readonly closing = true;
   constructor() {
     super('o Claudio’s Club está reiniciando; tente de novo em instantes');
   }

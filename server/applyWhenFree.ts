@@ -21,7 +21,7 @@ import { UpdateError } from './selfUpdate';
 // Dois modos, uma máquina de estados (uma espera por vez, só na memória):
 //   - manual: o dono pediu e escolheu esperar. Segura trabalho novo (fila de tarefas, "continue", despertador, retomada por falha: ver `NewWorkGate`), tem prazo (vencido, CANCELA: nada é
 //     aplicado) e "aplicar agora". As mensagens dele e o que as conversas em turno pedem uns aos outros seguem (seguir isso travaria quem trabalha); as rotinas também (segurá-las as perderia).
-//   - auto: a opção `autoUpdateWhenFree` (desligada por padrão; só o dono liga, na tela). Há versão nova publicada? Espera o primeiro momento livre natural: não segura nada e não tem prazo.
+//   - auto: a opção `autoUpdateWhenFree` (desligada por padrão; só o dono liga, na tela). Há versão nova publicada? Espera o primeiro momento livre natural: não segura nada enquanto espera e não tem prazo. Só depois de fechar o Club (a janela do git e do npm) segura a fila e os três agendadores, para a pendência que vencer ali não levar `ChatClosingError`.
 // "Livre" = nenhuma conversa em turno ou com segundo plano (a que só espera uma resposta ou permissão sua NÃO conta: nada roda, e ela volta com o pedido refeito), nenhuma mensagem a caminho
 // (`ChatManager.inFlight`) e nenhuma operação do próprio Club em curso (mescla, testes, fila de commits, versão, despacho de deploy: server/activity.ts), por 15 s seguidos.
 //
@@ -244,7 +244,7 @@ export class ApplyWhenFree {
       target: p.target,
       since: this.iso(p.since),
       deadline: p.deadline === null ? null : this.iso(p.deadline),
-      holding: p.mode === 'manual',
+      holding: this.deps.gate.holding(),
       left: {
         busy: m.blocking.filter((c) => c.busy).length,
         background: m.blocking.filter((c) => !c.busy && c.background).length,
@@ -453,6 +453,8 @@ export class ApplyWhenFree {
       if (this.deps.leaving()) return this.release();
       this.deps.close();
       closed = true;
+      // Fechado: o "continue", o despertador e a retomada que vencerem durante o git e o npm esperam (o `send` deles levaria `ChatClosingError`), e a fila de tarefas também. O manual já segura desde o pedido.
+      this.deps.gate.set(true);
       if (!force && !this.measure().free) {
         this.reopen();
         closed = false;
@@ -470,6 +472,8 @@ export class ApplyWhenFree {
           return await this.failApply(p, err, before!);
         }
       }
+      // O aviso grava ANTES da última conferência: depois dela não há `await` até o `restart` (nada entra no meio).
+      if (result) await this.recordDone(p, result, before);
       // Depois do npm (minutos): alguém respondeu uma permissão e a conversa voltou a trabalhar? Abre de novo e espera, agora só para reiniciar (o código já é o novo).
       if (!force && !this.measure().free) {
         this.reopen();
@@ -477,11 +481,11 @@ export class ApplyWhenFree {
         p.phase = 'waiting';
         p.action = 'restart';
         p.freeSince = null;
+        // O código novo já está no disco: um prazo vencido não pode mais "não aplicar nada". Sem prazo; o dono ainda cancela, ou manda reiniciar já.
+        if (result) p.deadline = null;
         this.log('algo voltou a trabalhar durante a atualização: reinicio quando ficar livre');
-        if (result) await this.recordDone(p, result, before);
         return;
       }
-      if (result) await this.recordDone(p, result, before);
       p.phase = 'restarting';
       this.log(result ? `atualizado ${result.from} → ${result.to}${result.installed ? ' (com npm install)' : ''}: reiniciando` : 'reiniciando');
       await this.deps.restart(result ? 'atualização quando todos ficaram livres' : 'reinício quando todos ficaram livres');
@@ -519,7 +523,10 @@ export class ApplyWhenFree {
 
   /** Abre o servidor de novo, a menos que um Reiniciar ou Parar de verdade já esteja saindo (esse não se desfaz). */
   private reopen(): void {
-    if (!this.deps.leaving()) this.deps.reopen();
+    if (this.deps.leaving()) return;
+    this.deps.reopen();
+    // Aberto de novo: o automático volta a não segurar nada; o manual segue segurando até a espera sair (`release`).
+    this.deps.gate.set(this.p?.mode === 'manual');
   }
 
   /** A atualização não deu: abre o servidor de novo (`closed`: ele estava fechado por esta espera), solta a espera e a trava, grava o aviso e NÃO reinicia. */

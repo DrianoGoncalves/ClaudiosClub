@@ -83,6 +83,56 @@ describe('NewWorkGate e holdOr', () => {
   });
 });
 
+describe('AutoContinue: envio recusado porque o Club fechou não perde a pendência', () => {
+  const T0 = Date.parse('2026-12-21T12:00:00.000Z');
+  const build = (send: (p: Pending) => Promise<void>) => {
+    const events: string[] = [];
+    const file = path.join(root, `fechando-${Math.random().toString(36).slice(2)}.json`);
+    const ac = new AutoContinue({
+      file,
+      enabled: async () => true,
+      stopHit: async () => null,
+      knownResets: async () => [],
+      send,
+      now: () => T0 + MIN,
+      spacingMs: 0,
+      log: quiet,
+    });
+    ac.subscribe((e) => events.push(e.type));
+    return { ac, events, file };
+  };
+
+  it('ChatClosingError (a janela entre o `closing()` e o `reopen()` da atualização): a pendência fica no disco, nada de "failed"; reaberto, sai', async () => {
+    let open = false;
+    const sent: string[] = [];
+    const { ac, events, file } = build(async (p) => {
+      if (!open) throw new ChatClosingError();
+      sent.push(p.sessionId);
+    });
+    await ac.schedule({ projectId: 'proj', sessionId: 's1', staffId: 'ana', resetsAt: T0, at: T0 });
+    await ac.tick();
+    await ac.tick();
+    expect(sent).toEqual([]);
+    expect(events).toEqual([]); // `failed` chamaria `tasks.onTurnDone`, como se o turno tivesse acabado
+    expect(JSON.parse(await fs.readFile(file, 'utf8')).pending).toHaveLength(1);
+    open = true;
+    await ac.tick();
+    expect(sent).toEqual(['s1']);
+    expect(events).toEqual(['sent']);
+    expect(await ac.list()).toEqual([]);
+  });
+
+  it('outro erro de envio segue sendo falha: apaga a pendência e avisa (só o fechamento é exceção)', async () => {
+    const { ac, events } = build(async () => {
+      throw new ChatError('não deu');
+    });
+    await ac.schedule({ projectId: 'proj', sessionId: 's1', staffId: 'ana', resetsAt: T0, at: T0 });
+    await ac.tick();
+    expect(events).toEqual(['failed']);
+    expect(await ac.list()).toEqual([]);
+  });
+});
+
 // ---- a fila de tarefas -------------------------------------------------------------------------------------------------------------------------------
 
 const RULES = {

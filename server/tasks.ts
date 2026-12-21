@@ -754,8 +754,7 @@ export class TaskService {
   private readonly mergeChecked = new Map<string, string>();
   /** O que a conferência do aprovado que já está no principal (inishIntegrated) viu de cada card (projeto:tarefa → HEAD do principal e commit da entrega): sem mudança, nenhum git. Só em memória. */
   private readonly integratedChecked = new Map<string, string>();
-  /** As rodadas de provas repetidas pelo tick (
-etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick não as espera. */
+  /** As rodadas de provas repetidas pelo tick (`retryProofs`) ainda em andamento: levam minutos (fila da máquina), então o tick não as espera. */
   private readonly proofRuns = new Set<Promise<void>>();
   /** Os commits automáticos que ainda não terminaram (`projeto:tarefa`, de `commitSoon` até o fim da tentativa): o card pronto segura a vaga de escrita até o commit dele sair (ver `writeHolder`). */
   private readonly committing = new Set<string>();
