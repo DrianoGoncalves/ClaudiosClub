@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useId, useState } from 'react';
 import type { BoardCommitConfig, BoardConfig, BoardWriterConfig, FlowGates, FlowPolicy, StaffProfile } from '../../../shared/model';
 import { api } from '../api';
+import { DiscardHistory } from '../discard/DiscardHistory';
+import { DiscardAutoView, type DiscardAutoState } from '../discard/DiscardAuto';
 import { t } from '../i18n';
 import { ReviewIcon } from '../icons';
 
@@ -234,6 +236,9 @@ interface Props {
   commit?: BoardCommitState;
   /** "Um card escrevendo por vez", junto do commit automático; mesma regra: sem `config` o controle não aparece. */
   writer?: BoardWriterState;
+  /** A "automação total" do descarte de funcionário e o histórico com Desfazer (client/src/discard/); sem `discard.policy` o controle não aparece. */
+  discard?: DiscardAutoState;
+  projectId?: string;
   /** A conclusão automática (portão `completion` da política de fluxo), junto do revisor; sem `policy` (lendo, ou servidor sem a rota) a linha não aparece. */
   flow?: FlowCompletionState;
   /** Funcionários do projeto, na ordem da hierarquia. */
@@ -242,7 +247,7 @@ interface Props {
   onClose?: () => void;
 }
 
-export function BoardReview({ review, commit, writer, flow, staff, onClose }: Props) {
+export function BoardReview({ review, commit, writer, discard, projectId, flow, staff, onClose }: Props) {
   const { config, missing, error, saving, save: saveReview } = review;
   const labelId = useId();
   const flowLabelId = useId();
@@ -371,6 +376,12 @@ export function BoardReview({ review, commit, writer, flow, staff, onClose }: Pr
                 </button>
               </div>
               <p className="muted small">{t('tasks.boardWriterRule')}</p>
+            </>
+          )}
+          {discard?.policy && (
+            <>
+              <DiscardAutoView state={discard} />
+              {projectId && <DiscardHistory projectId={projectId} />}
             </>
           )}
         </div>

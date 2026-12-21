@@ -29,7 +29,7 @@ export function route(method: string, path: string): { status: number; body: unk
     '/api/health': { ok: true },
     '/api/extension': { id: 'preview', available: false, pairings: [] },
     '/api/update': { supported: false, current: 'v1.5.1', latest: 'v1.5.1', behind: 0, diverged: false, dirty: false, notes: null, commits: [], checkedAt: null, error: null },
-    '/api/inbox': [],
+    '/api/inbox': fx.discardInbox,
     '/api/turns': [],
     '/api/costs': fx.costs,
     '/api/git': Object.fromEntries(fx.projects.map((x) => [x.id, { branch: 'main', dirty: 2, upstream: 'origin/main', ahead: 0, behind: 0 }])),
@@ -45,6 +45,14 @@ export function route(method: string, path: string): { status: number; body: unk
     const project = fx.projects.find((x) => x.id === decodeURIComponent(m![1]!));
     if (!project) return { status: 404, body: { error: 'projeto não existe na prévia' } };
     return { status: 200, body: { ...fx.board.inventories[project.id], project, sessions: fx.board.sessions[project.id] ?? [] } };
+  }
+  m = /^\/api\/projects\/([^/]+)\/(discards|discard-policy|board-writer|board-commit|board-review)$/.exec(p);
+  if (m) {
+    const id = decodeURIComponent(m[1]!);
+    if (m[2] === 'discards') return { status: 200, body: fx.discards[id] ?? [] };
+    if (m[2] === 'discard-policy') return { status: 200, body: fx.discardPolicy };
+    if (m[2] === 'board-review') return { status: 200, body: { autoReview: false, reviewerId: null } };
+    return { status: 200, body: m[2] === 'board-writer' ? { singleWriter: true } : { autoCommit: false } };
   }
   m = /^\/api\/projects\/([^/]+)\/(tasks|mcp|servers|git\/uncommitted|pause)$/.exec(p);
   if (m) {

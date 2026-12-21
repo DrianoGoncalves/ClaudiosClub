@@ -20,6 +20,7 @@ import { isLocalPage } from '../office/folderPick';
 import { sandboxOf } from './codexSandbox';
 import { CARD_TONE, cardTone, inboxTone, toneClass } from './alertTone';
 import { commitAlertOf } from './commitAlert';
+import { DiscardApproval } from '../discard/DiscardApproval';
 import { CommitLeftoverBody } from './CommitLeftover';
 import { deniedAction } from './deniedAlert';
 import { inboxText, inboxWho } from './inboxText';
@@ -294,6 +295,7 @@ export function InboxMenu({
                       {row}
                     </button>
                   )}
+                  {item.kind === 'discard' && item.discard && !isResolved(item) && <DiscardApproval projectId={item.projectId} requestId={item.discard.id} onChanged={inbox.refresh} />}
                   {sandbox && <SandboxFix alert={sandbox} className="inbox-sandbox-fix" />}
                   {commit && !isResolved(item) && (
                     <CommitLeftoverBody
