@@ -133,12 +133,14 @@ export async function readUpdateStatus(root = ROOT, opts: { fetch: boolean } = {
   if (!remote) return unsupported();
 
   const fetched = opts.fetch ? await git(root, ['fetch', '--quiet', '--tags', remote], 60_000) : null;
+  // Só vale a versão que está no branch padrão do remoto: uma tag criada num workflow ou num branch qualquer não chega ao dono como atualização (cadeia de suprimento).
+  const def = (await git(root, ['symbolic-ref', '--short', '-q', `refs/remotes/${remote}/HEAD`])).out;
   const [tags, status, current] = await Promise.all([
-    git(root, ['tag', '--list', 'v*', '--sort=-v:refname']),
+    def.startsWith(`${remote}/`) ? git(root, ['tag', '--list', 'v*', '--merged', `refs/remotes/${def}`, '--sort=-v:refname']) : null,
     git(root, ['status', '--porcelain', '--untracked-files=no']),
     currentVersion(root),
   ]);
-  const latest = tags.out.split(/\r?\n/).find((t) => RELEASE.test(t)) ?? null;
+  const latest = tags?.out.split(/\r?\n/).find((t) => RELEASE.test(t)) ?? null;
   const base = {
     ...unsupported(),
     supported: true,
@@ -146,7 +148,7 @@ export async function readUpdateStatus(root = ROOT, opts: { fetch: boolean } = {
     latest,
     dirty: status.ok && status.out.length > 0,
     checkedAt: new Date().toISOString(),
-    error: fetched && !fetched.ok ? gitMessage(fetched) : null,
+    error: fetched && !fetched.ok ? gitMessage(fetched) : !tags ? `não sei o branch padrão de ${remote} (git remote set-head ${remote} --auto): sem ele nenhuma versão é oferecida` : !tags.ok ? gitMessage(tags) : null,
   };
   if (!latest) return base;
 

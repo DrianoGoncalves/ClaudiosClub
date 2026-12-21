@@ -12,6 +12,7 @@ import {
   assertProjectRepo,
   assertSafeConfig,
   createSafeTools,
+  githubDirChanges,
   githubRepoOf,
   isProtectedBranch,
   validBranchName,
@@ -288,10 +289,23 @@ export function createGitMcp(opts: GitMcpOptions) {
     return repos[0]!.repo!;
   }
 
+  /** Workflow e o que ele chama (`.github/`) roda no GitHub com as permissões do repositório (tag, release…): o agente não faz o que ele mesmo escreveu rodar lá. Sem referência: recusa. */
+  async function assertNoGithubChanges(heads: string[], bases: Array<string | null>, action: string): Promise<void> {
+    const changed = await githubDirChanges(git, root, heads, bases).catch(() => null);
+    if (changed === null) {
+      throw new GitMcpError(`${action} recusado: não achei no remoto (origin/${bases.filter(Boolean).join(' ou origin/')}) uma referência para conferir se isto muda .github/. O que está em .github/ roda no GitHub com as permissões do repositório: confira e empurre à mão.`);
+    }
+    if (changed.length) {
+      const names = changed.slice(0, 3).join(', ');
+      throw new GitMcpError(`${action} recusado: muda ${names}${changed.length > 3 ? ` e mais ${changed.length - 3}` : ''}. O que está em .github/ roda no GitHub com as permissões do repositório: confira e empurre à mão.`);
+    }
+  }
+
   async function push(args: { branch?: unknown }): Promise<string> {
     await begin('all', 'push');
     const branch = await branchOf(args.branch, 'push');
     await originRepo();
+    await assertNoGithubChanges(['HEAD'], [branch, await defaultBranch()], 'push');
     const sha = (await git(root, ['rev-parse', '--short', 'HEAD']).catch(() => '')).trim();
     if (!sha) throw new GitMcpError('o repositório ainda não tem nenhum commit');
     try {
@@ -317,6 +331,8 @@ export function createGitMcp(opts: GitMcpOptions) {
     else if (typeof args.base === 'string' && validBranchName(args.base)) base = args.base;
     else throw new GitMcpError('"base" inválida (nome de branch: letras, números, ".", "_", "-" e "/")');
     if (base === head) throw new GitMcpError('a base e o branch da PR são o mesmo');
+    // A PR leva o que está no remoto (o head empurrado); o local entra também, para não passar o que ainda vai ser empurrado.
+    await assertNoGithubChanges([`refs/remotes/origin/${head}`, `refs/heads/${head}`], [base], 'abrir PR');
     const body = typeof args.corpo === 'string' && args.corpo.trim() ? args.corpo : titulo;
     // O repositório vem do origin (nunca do pedido) e cada opção vai como `--chave=valor`: um valor que começa com "-" não vira opção.
     const ghArgs = ['pr', 'create', '-R', `github.com/${owner}/${repo}`, `--head=${head}`, `--base=${base}`, `--title=${titulo}`, '--body-file=-', ...(args.draft === true ? ['--draft'] : [])];
@@ -423,14 +439,14 @@ export const TOOLS: Array<{ name: ToolName; description: string; inputSchema: Re
   {
     name: 'git_push',
     description:
-      'Envia o HEAD para o `origin` (GitHub) no branch `branch` (padrão: o branch atual), sem force e sem apagar nada. Nunca main/master: se o branch atual for um deles, informe um nome novo. Exige autonomia auto ou sem travas.',
+      'Envia o HEAD para o `origin` (GitHub) no branch `branch` (padrão: o branch atual), sem force e sem apagar nada. Nunca main/master: se o branch atual for um deles, informe um nome novo. Recusa o que muda `.github/` desde o `origin` (roda no GitHub com as permissões do repositório; o dono empurra à mão). Exige autonomia auto ou sem travas.',
     inputSchema: { type: 'object', properties: { branch: { type: 'string', description: 'Nome do branch remoto (novo ou seu); nunca main/master.' } } },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
   {
     name: 'git_pr_criar',
     description:
-      'Abre uma PR no GitHub do `origin` (branch já enviado com git_push) para a `base` (padrão: o branch padrão do repositório). A PR fica aberta: o merge é só do dono. Exige autonomia auto ou sem travas.',
+      'Abre uma PR no GitHub do `origin` (branch já enviado com git_push) para a `base` (padrão: o branch padrão do repositório). A PR fica aberta: o merge é só do dono. Recusa o que muda `.github/` em relação à base. Exige autonomia auto ou sem travas.',
     inputSchema: {
       type: 'object',
       properties: {
