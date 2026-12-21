@@ -212,6 +212,83 @@ describe('ChatProcess', () => {
     expect(chat.stale).toBe(true); // não deu: reabre com a ficha nova
   });
 
+  describe('troca de autonomia com o turno em andamento', () => {
+    /** Processo com um turno aberto (init) no modo `from`; `sets` lista os modos que foram pedidos ao claude. */
+    function openTurn(from: string) {
+      const f = fakeClaude();
+      const applied: string[] = [];
+      const chat = new ChatProcess({ sessionId: 's-mode', cwd: '.', args: [], spawnImpl: f.spawnImpl, onPermissionMode: (m) => applied.push(m) });
+      chat.start();
+      f.emit({ type: 'system', subtype: 'init', permissionMode: from });
+      const sets = () => (f.written as Array<{ request?: { subtype: string; mode?: string } }>).filter((w) => w.request?.subtype === 'set_permission_mode').map((w) => w.request?.mode);
+      return { f, chat, applied, sets };
+    }
+
+    it('subir a autonomia no meio do turno fica pendente e vale no fim dele, com aviso e gitMode só então', async () => {
+      const { f, chat, applied, sets } = openTurn('acceptEdits');
+      chat.send('faz algo longo');
+      await tick();
+      chat.setPermissionMode('bypassPermissions', 'Autonomia agora: sem travas');
+      await tick();
+      expect(sets()).toEqual([]);
+      expect(applied).toEqual([]);
+      expect(chat.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', text: 'Autonomia agora: sem travas. Vale quando o turno atual terminar; até lá a conversa segue no modo anterior.' });
+
+      f.emit({ type: 'result', is_error: false });
+      await tick();
+      expect(sets()).toEqual(['bypassPermissions']);
+      expect(applied).toEqual(['bypassPermissions']);
+      const req = f.written.at(-1) as { request_id: string };
+      f.emit({ type: 'control_response', response: { subtype: 'success', request_id: req.request_id, response: {} } });
+      await tick();
+      expect(chat.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', text: 'Autonomia agora: sem travas (aplicada ao fim do turno)' });
+    });
+
+    it('baixar a autonomia no meio do turno aplica na hora', async () => {
+      const { chat, applied, sets } = openTurn('acceptEdits');
+      chat.send('faz algo longo');
+      await tick();
+      chat.setPermissionMode('default', 'Autonomia agora: pede aprovação');
+      await tick();
+      expect(sets()).toEqual(['default']);
+      expect(applied).toEqual(['default']);
+    });
+
+    it('com a conversa parada, subir a autonomia aplica na hora', async () => {
+      const { f, chat, applied, sets } = openTurn('acceptEdits');
+      f.emit({ type: 'result', is_error: false });
+      await tick();
+      chat.setPermissionMode('auto', 'Autonomia agora: automático');
+      await tick();
+      expect(sets()).toEqual(['auto']);
+      expect(applied).toEqual(['auto']);
+    });
+
+    it('duas trocas no mesmo turno: vale a última; se ela baixa, aplica já e descarta a pendente', async () => {
+      const a = openTurn('acceptEdits');
+      a.chat.send('faz');
+      await tick();
+      a.chat.setPermissionMode('auto', 'Autonomia agora: automático');
+      a.chat.setPermissionMode('bypassPermissions', 'Autonomia agora: sem travas');
+      await tick();
+      a.f.emit({ type: 'result', is_error: false });
+      await tick();
+      expect(a.sets()).toEqual(['bypassPermissions']);
+
+      const b = openTurn('acceptEdits');
+      b.chat.send('faz');
+      await tick();
+      b.chat.setPermissionMode('auto', 'Autonomia agora: automático');
+      b.chat.setPermissionMode('plan', 'Autonomia agora: só planeja');
+      await tick();
+      expect(b.sets()).toEqual(['plan']);
+      b.f.emit({ type: 'result', is_error: false });
+      await tick();
+      expect(b.sets()).toEqual(['plan']);
+      expect(b.applied).toEqual(['plan']);
+    });
+  });
+
   it('fim do modo plano vira cartão com o plano; pendentes ficam listados; negar leva a mensagem', async () => {
     const f = fakeClaude();
     const chat = new ChatProcess({ sessionId: 's8', cwd: '.', args: [], spawnImpl: f.spawnImpl });
@@ -848,6 +925,20 @@ describe('ChatManager: ficha editada com a conversa aberta', () => {
     expect(procs[0]!.written.at(-1)).toMatchObject({ request: { subtype: 'set_permission_mode', mode: 'default' } });
     await m.send('p', 'sx', 'ana', 'e agora?');
     expect(procs).toHaveLength(1);
+  });
+
+  it('ficha mais permissiva no meio do turno: o modo só sobe no fim dele (o subagent que entrega ainda passa)', async () => {
+    const { m, procs } = manager();
+    await m.send('p', 'sx', 'ana', 'faça');
+    const f = procs[0]!;
+    f.emit({ type: 'system', subtype: 'init', permissionMode: 'acceptEdits' });
+    await tick();
+    m.profileChanged(profile(), profile({ autonomy: 'auto', updatedAt: '2' }));
+    await tick();
+    expect(f.written.some((w) => (w as { request?: { subtype?: string } }).request?.subtype === 'set_permission_mode')).toBe(false);
+    f.emit({ type: 'result', is_error: false });
+    await tick();
+    expect(f.written.at(-1)).toMatchObject({ request: { subtype: 'set_permission_mode', mode: 'auto' } });
   });
 
   it('"aprovar e executar": aprova o plano e troca a autonomia; a caixa lista pendentes e erros', async () => {

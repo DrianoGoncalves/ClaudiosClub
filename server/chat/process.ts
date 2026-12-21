@@ -112,6 +112,15 @@ function backgroundTask(t: z.infer<typeof BackgroundTasks>[number]): BackgroundT
   return { id: t.task_id, kind, label };
 }
 
+/** Do menos ao mais permissivo, como o `--permission-mode` do Claude Code (`default` é o "pede aprovação"). */
+const PERMISSIVENESS = ['plan', 'default', 'acceptEdits', 'auto', 'bypassPermissions'];
+
+/** `mode` dá mais autonomia que `than`. Modo desconhecido (ainda sem o `init`) não conta: a troca vale na hora. */
+function isMorePermissive(mode: string, than: string | null): boolean {
+  const current = than ? PERMISSIVENESS.indexOf(than) : -1;
+  return current >= 0 && PERMISSIVENESS.indexOf(mode) > current;
+}
+
 export interface ChatProcessOptions {
   sessionId: string;
   /** De quem é a conversa (null: sessão sem ficha). */
@@ -136,6 +145,8 @@ export interface ChatProcessOptions {
    * manager decide retomar sozinho, e ele precisa registrar a espera de forma síncrona antes de a conversa ser dada como parada.
    */
   onTurnEnd?: (end: TurnEnd) => void;
+  /** O modo de permissão foi pedido ao motor (ou aplicado ao fim do turno): quem guarda a autonomia fora do processo acompanha só esse. */
+  onPermissionMode?: (mode: string) => void;
   /** Medição acumulada da tarefa, usando o relógio ativo do turno. */
   onTurnTime?: (elapsed: () => number) => (ms: number) => void;
   /** O processo saiu (`error` com o motivo, se saiu com erro). */
@@ -242,6 +253,8 @@ export class ChatProcess {
   protected window: number | null = null;
   /** Pedidos de controle nossos esperando resposta (troca de modo, modelo, esforço): o que avisar no fim. */
   private readonly controls = new Map<string, { label: string; onOk?: (response: Record<string, unknown>) => void; mode?: boolean }>();
+  /** Troca de autonomia para o fim do turno (subir a autonomia no meio de um turno espera ele acabar). */
+  private pendingMode: { mode: string; label: string } | null = null;
   /** Pedidos que esperam a resposta (ver `request`). */
   private readonly waiters = new Map<string, { resolve: (r: Record<string, unknown>) => void; reject: (e: Error) => void }>();
   /** O próximo resultado com erro é de um turno que nós paramos (botão Parar ou mensagem `now`). */
@@ -571,11 +584,30 @@ export class ChatProcess {
     return { items: this.snapshot().items, awaitingAnswer: this.awaitingAnswer, background: [...this.state.background] };
   }
 
-  /** Troca o modo de permissão do processo aberto, sem reiniciar (a ficha mudou de autonomia). */
-  setPermissionMode(mode: string, label: string) {
+  /**
+   * Troca o modo de permissão do processo aberto, sem reiniciar (a ficha mudou de autonomia). Subir a autonomia com o turno em andamento
+   * fica para o fim dele: o subagent que ainda entrega o relatório (SubagentHandback) só passa no modo automático, e fora dele a entrega é
+   * negada. Baixar, ou trocar com a conversa parada, vale na hora. `now`: o turno espera justamente esta troca (aprovar o plano).
+   */
+  setPermissionMode(mode: string, label: string, opts: { now?: boolean } = {}) {
     // Consulta: o modo `default` é o que mantém a leitura dentro da pasta do projeto (ver buildClaudeConsultArgs); nenhuma troca vale.
     if (this.opts.denyPermissions) return;
+    if (!opts.now && this.state.busy && isMorePermissive(mode, this.state.permissionMode)) {
+      if (this.pendingMode?.mode === mode) return; // já está pendente (ex.: outra edição da ficha): o aviso já disse
+      this.pendingMode = { mode, label };
+      this.addNotice(`${label}. Vale quando o turno atual terminar; até lá a conversa segue no modo anterior.`);
+      return;
+    }
+    // Vale a última troca: se ela não sobe a autonomia, aplica já e descarta a pendente.
+    this.pendingMode = null;
+    this.opts.onPermissionMode?.(mode);
     this.control({ subtype: 'set_permission_mode', mode }, label, { mode: true });
+  }
+
+  /** Aplica a troca de autonomia que ficou para o fim do turno (ver `setPermissionMode`). */
+  private applyPendingMode() {
+    const pending = this.pendingMode;
+    if (pending) this.setPermissionMode(pending.mode, `${pending.label} (aplicada ao fim do turno)`, { now: true });
   }
 
   /** Troca o modelo desta conversa, na hora (a ficha continua como está). */
@@ -1240,6 +1272,7 @@ export class ChatProcess {
         }
         this.endTurnBudget();
         this.setState({ busy: false, compacting: false });
+        this.applyPendingMode();
         this.idleCheck('turn');
         return;
       }
@@ -1314,6 +1347,7 @@ export class ChatProcess {
     }
     this.pending.clear();
     this.controls.clear();
+    this.pendingMode = null;
     this.unanswered.length = 0;
     this.modelRetried = false;
     for (const w of this.waiters.values()) w.reject(new Error('a conversa fechou'));
