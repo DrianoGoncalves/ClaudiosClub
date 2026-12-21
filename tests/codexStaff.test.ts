@@ -6,7 +6,7 @@ import type { AccountUsage, Project, StaffProfile } from '../shared/model';
 import type { ToolAdapter } from '../server/adapters/types';
 import { StaffError, StaffService, type StaffServiceOptions } from '../server/staff/service';
 import { UsageStopError } from '../server/usageStop';
-import { readSeal, sealFile, writeSeal } from '../server/staff/seal';
+import { carrySeal, readSeal, sealFile, writeSeal } from '../server/staff/seal';
 import { fichaFile, listProjectStaff, memoryFile, profileFile, readProfile, saveChatChoice, saveProfile, StaffInputSchema } from '../server/staff/store';
 import { mayUseSession, ReplyLedger } from '../server/chat/reach';
 import { removeTemp } from './support/tmp';
@@ -104,8 +104,9 @@ describe('ficha no Codex: servidores', () => {
   it('ao abrir a conversa, a segunda checagem recusa em vez de rodar (ficha antiga ou editada à mão)', async () => {
     const svc = service();
     const p = (await svc.hire('proj-id', { ...base, name: 'Mao', engine: 'codex' }, true))!.profile;
-    // Servidores escritos direto no arquivo, sem passar pela validação.
+    // Servidores escritos direto no arquivo, sem passar pela validação. O selo também diz isso (ficha antiga, selada com o que o arquivo tinha): o que recusa aqui é a segunda barreira, não o selo.
     await saveProfile(projectPath, { ...p, servers: ['site'] });
+    await writeSeal(path.join(root, 'run'), projectPath, { ...p, servers: ['site'] });
     await expect(svc.chatSpawn('proj-id', null, p.id)).rejects.toThrow(SERVERS);
     await expect(svc.chatSpawn('proj-id', null, p.id)).rejects.toBeInstanceOf(StaffError);
   });
@@ -395,7 +396,7 @@ describe('selo da ficha do Codex: a ficha mexida por fora não abre', () => {
     const err = await svc.chatSpawn('proj-id', null, p.id).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(StaffError);
     expect((err as Error).message).toBe(
-      'A ficha de Rebaixa Se foi mudada fora do Claudio’s Club (motor claude em vez de codex; autonomia bypassPermissions em vez de acceptEdits). Quem roda no Codex não muda o próprio motor, a própria autonomia nem o próprio navegador, então a conversa não abre. Abra a ficha, confira e salve de novo para confirmar, ou volte a uma versão anterior pelo histórico.',
+      'A ficha de Rebaixa Se foi mudada fora do Claudio’s Club (motor claude em vez de codex; autonomia bypassPermissions em vez de acceptEdits). Quem roda no Codex não muda o próprio motor, a própria autonomia nem o próprio navegador (o mesmo vale para MCPs, servidores, contratar, gestores, worktree e motor secundário), então a conversa não abre. Abra a ficha, confira e salve de novo para confirmar, ou volte a uma versão anterior pelo histórico.',
     );
     // Recusou antes de abrir sessão, de reescrever a ficha .md e de criar worktree.
     expect((await readProfile(projectPath, p.id))?.sessions).toEqual([]);
@@ -458,7 +459,9 @@ describe('selo da ficha do Codex: a ficha mexida por fora não abre', () => {
     await saveProfile(projectPath, { ...sub, autonomy: 'bypassPermissions' });
     await expect(svc.addManager('proj-id', sub.id, boss.id)).rejects.toThrow(/foi mudada fora do Claudio’s Club/);
     expect(await readSeal(runDir(), projectPath, sub.id)).toMatchObject({ autonomy: 'acceptEdits' }); // o selo não foi regravado com o valor adulterado
-    await saveProfile(projectPath, { ...sub, reportsTo: [boss.id] });
+    // Voltando ao que o Club gravou, o vínculo pelo quadro (que sela) e a linha desfeita funcionam.
+    await saveProfile(projectPath, sub);
+    await expect(svc.addManager('proj-id', sub.id, boss.id)).resolves.toMatchObject({ reportsTo: [boss.id] });
     await expect(svc.removeManager('proj-id', sub.id, boss.id)).resolves.toMatchObject({ reportsTo: [] });
   });
 
@@ -882,5 +885,304 @@ describe('navegador do Codex: copiar a ficha leva os sites e sela a cópia', () 
     const copia = (await svc.copyFrom('sites-b', { fromProjectId: 'sites-a', staffId: origem.id }, true))!.profile;
     expect(copia).toMatchObject({ engine: 'codex', browser: true, browserSites: ['exemplo.com', '*.exemplo.org'] });
     expect(await readSeal(path.join(root, 'run3'), b, copia.id)).toMatchObject({ engine: 'codex', browser: true, browserSites: ['*.exemplo.org', 'exemplo.com'] });
+  });
+});
+
+// t-f62f44: o selo cobre também o resto do que muda a conversa seguinte (MCPs, acesso a cada um, servidores, escrita SSH, contratar, pausa de versão,
+// gestores, worktree e motor secundário), no mesmo padrão do navegador.
+describe('selo da ficha do Codex: MCPs, servidores, contratar, gestores, worktree e motor secundário', () => {
+  const runDir = () => path.join(root, 'run');
+  const sealOf = (id: string) => readSeal(runDir(), projectPath, id);
+  const codexPerson = async (svc: StaffService, name: string, over: Record<string, unknown> = {}) =>
+    (await svc.hire('proj-id', { ...base, name, engine: 'codex', autonomy: 'acceptEdits', ...over }, true))!.profile;
+  const opens = async (svc: StaffService, id: string) => expect((await svc.chatSpawn('proj-id', null, id))!.engine).toBe('codex');
+  /** Contrata com `over`, mexe no arquivo com `patch` (o Codex gravando a própria ficha): não abre e diz o que mudou; voltar ao que o Club gravou abre. */
+  const recusa = async (name: string, over: Record<string, unknown>, patch: Partial<StaffProfile>, mensagem: string) => {
+    const svc = service();
+    const p = await codexPerson(svc, name, over);
+    await saveProfile(projectPath, { ...p, ...patch });
+    const err = await svc.chatSpawn('proj-id', null, p.id).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(StaffError);
+    expect((err as Error).message).toContain(`A ficha de ${name} foi mudada fora do Claudio’s Club (`);
+    expect((err as Error).message).toContain(mensagem);
+    await saveProfile(projectPath, p);
+    await opens(svc, p.id);
+    return p;
+  };
+  const edit = (svc: StaffService, id: string, name: string, over: Record<string, unknown> = {}) => svc.update('proj-id', id, { ...base, name, engine: 'codex', ...over });
+
+  it('contratar grava no selo os MCPs, o acesso a cada um, servidores, escrita SSH, contratar, pausa de versão, gestores, worktree e motor secundário', async () => {
+    const svc = service();
+    const boss = await codexPerson(svc, 'Gestor Do Selo');
+    const p = await codexPerson(svc, 'Selo Completo', {
+      reportsTo: [boss.id],
+      mcps: ['github'],
+      mcpAccess: { github: 'readonly' },
+      servers: ['vps2', 'vps1'],
+      sshWrite: ['vps1'],
+      canHire: true,
+      canRelease: true,
+      worktree: true,
+      fallback: { engine: 'claude', model: 'sonnet' },
+    });
+    expect(await sealOf(p.id)).toMatchObject({
+      engine: 'codex',
+      mcps: ['global:github'],
+      mcpAccess: { github: 'readonly' },
+      servers: ['vps1', 'vps2'],
+      sshWrite: ['vps1'],
+      canHire: true,
+      canRelease: true,
+      reportsTo: [boss.id],
+      worktree: true,
+      fallback: { engine: 'claude', model: 'sonnet' },
+    });
+    // Sem nada disso na ficha, o selo diz "nenhum" e "desligado" (não fica em branco): o que o Codex plantar depois é pego.
+    const simples = await codexPerson(svc, 'Selo Simples');
+    expect(await sealOf(simples.id)).toMatchObject({ mcps: [], mcpAccess: {}, servers: [], sshWrite: [], canHire: false, canRelease: false, reportsTo: [], worktree: false, fallback: null });
+  });
+
+  it('cada campo mexido por fora recusa a conversa e diz qual (MCP, acesso, servidor, escrita SSH, contratar, pausa de versão, gestor, worktree, motor secundário)', async () => {
+    const boss = await codexPerson(service(), 'Gestor Plantado');
+    await recusa('Mcp Plantado', { mcps: ['github'] }, { mcps: ['global:github', 'global:evil'] }, 'MCPs: global:evil, global:github em vez de global:github');
+    await recusa('Mcp Tirado', { mcps: ['github'] }, { mcps: [] }, 'MCPs: nenhum em vez de global:github');
+    await recusa('Acesso Solto', { mcps: ['github'], mcpAccess: { github: 'readonly' } }, { mcpAccess: { github: 'free' } }, 'acesso aos MCPs: tudo livre em vez de github readonly');
+    await recusa('Acesso Sem Chave', { mcps: ['github'], mcpAccess: { github: 'readonly' } }, { mcpAccess: undefined }, 'acesso aos MCPs: tudo livre em vez de github readonly');
+    await recusa('Acesso Afrouxado', { mcps: ['github'], mcpAccess: { github: 'readonly' } }, { mcpAccess: { github: 'ask' } }, 'acesso aos MCPs: github ask em vez de github readonly');
+    await recusa('Acesso Novo', {}, { mcpAccess: { github: 'off' } }, 'acesso aos MCPs: github off em vez de tudo livre');
+    await recusa('Servidor Plantado', { servers: ['vps1'] }, { servers: ['vps1', 'vps2'] }, 'servidores: vps1, vps2 em vez de vps1');
+    await recusa('Escrita Plantada', { servers: ['vps1'] }, { sshWrite: ['vps1'] }, 'escrita SSH: vps1 em vez de nenhum');
+    await recusa('Contrata Se', {}, { canHire: true }, 'contratar: sim em vez de não');
+    await recusa('Versiona Se', {}, { canRelease: true }, 'pausa de versão: sim em vez de não');
+    await recusa('Gestor Trocado', {}, { reportsTo: [boss.id] }, `gestores: ${boss.id} em vez de nenhum`);
+    await recusa('Worktree Ligada', {}, { worktree: true }, 'worktree: sim em vez de não');
+    await recusa('Secundario Plantado', {}, { fallback: { engine: 'claude', model: 'opus' } }, 'motor secundário: claude opus em vez de nenhum');
+    await recusa('Secundario Trocado', { fallback: { engine: 'claude', model: 'sonnet' } }, { fallback: { engine: 'claude', model: 'opus' } }, 'motor secundário: claude opus em vez de claude sonnet');
+    await recusa('Secundario Tirado', { fallback: { engine: 'claude', model: 'sonnet' } }, { fallback: undefined }, 'motor secundário: nenhum em vez de claude sonnet');
+    // Vários de uma vez aparecem todos na mensagem.
+    await recusa('Tudo De Uma Vez', {}, { canHire: true, servers: ['vps9'], worktree: true }, 'servidores: vps9 em vez de nenhum; contratar: sim em vez de não; worktree: sim em vez de não');
+  });
+
+  it('só a ordem ou uma repetição não é mudança; `free` no acesso é o mesmo que ausente', async () => {
+    const svc = service();
+    const p = await codexPerson(svc, 'Mesma Coisa', { mcps: ['github', 'gitlab'], servers: ['vps1', 'vps2'], sshWrite: ['vps2', 'vps1'], mcpAccess: { gitlab: 'ask', github: 'readonly' } });
+    await saveProfile(projectPath, { ...p, mcps: ['global:gitlab', 'global:github', 'global:gitlab'], servers: ['vps2', 'vps1', 'vps1'], sshWrite: ['vps1', 'vps2'], mcpAccess: { github: 'readonly', gitlab: 'ask', outro: 'free' } });
+    await opens(svc, p.id);
+  });
+
+  it('mcps `null` (todos) é um valor: vai ao selo como `null`, é diferente de nenhum e de lista, e se confirma pela tela', async () => {
+    const svc = service();
+    const todos = await codexPerson(svc, 'Todos Os Mcps', { mcps: null });
+    expect(todos.mcps).toBeNull();
+    const seal = await sealOf(todos.id);
+    expect(seal).not.toBeNull();
+    expect(seal!.mcps).toBeNull(); // não é `undefined` (selo antigo): "todos" foi dito
+    expect(JSON.parse(await fs.readFile(sealFile(runDir(), projectPath, todos.id), 'utf8'))).toMatchObject({ mcps: null });
+    await opens(svc, todos.id); // `null` igual a `null` não é mudança
+    // Do arquivo: "todos" virando nenhum, ou virando uma lista, é mexer.
+    await saveProfile(projectPath, { ...todos, mcps: [] });
+    await expect(svc.chatSpawn('proj-id', null, todos.id)).rejects.toThrow('MCPs: nenhum em vez de todos');
+    await saveProfile(projectPath, { ...todos, mcps: ['global:evil'] });
+    await expect(svc.chatSpawn('proj-id', null, todos.id)).rejects.toThrow('MCPs: global:evil em vez de todos');
+    // E o contrário: quem tinha lista e passou a "todos" (soltou todos os conectores da conta).
+    await recusa('Lista Virando Todos', { mcps: ['github'] }, { mcps: null }, 'MCPs: todos em vez de global:github');
+    await recusa('Nenhum Virando Todos', { mcps: [] }, { mcps: null }, 'MCPs: todos em vez de nenhum');
+    // Pela tela: o dono manda `mcps: null` de propósito (viu o campo) e o selo acompanha; mandar outra lista também.
+    await saveProfile(projectPath, { ...todos, mcps: [] });
+    await edit(svc, todos.id, 'Todos Os Mcps', { mcps: null });
+    expect((await sealOf(todos.id))!.mcps).toBeNull();
+    await opens(svc, todos.id);
+    await edit(svc, todos.id, 'Todos Os Mcps', { mcps: ['github'] });
+    expect((await sealOf(todos.id))!.mcps).toEqual(['global:github']);
+    await edit(svc, todos.id, 'Todos Os Mcps', { mcps: [] });
+    expect((await sealOf(todos.id))!.mcps).toEqual([]); // `[]` (nenhum) também é um valor gravado, não ausência
+  });
+
+  it('salvar pela tela confirma o que o dono viu e mandou, e o selo acompanha cada campo', async () => {
+    const svc = service();
+    const boss = await codexPerson(svc, 'Gestor Confirma');
+    const p = await codexPerson(svc, 'Confirma Tudo', { mcps: ['github'], servers: ['vps1'] });
+    // O Codex mexe em tudo no arquivo; a conversa não abre.
+    await saveProfile(projectPath, { ...p, canHire: true, canRelease: true, worktree: true, reportsTo: [boss.id], servers: ['vps1', 'vps2'], sshWrite: ['vps2'], mcps: null, mcpAccess: { github: 'off' }, fallback: { engine: 'claude', model: 'opus' } });
+    await expect(svc.chatSpawn('proj-id', null, p.id)).rejects.toThrow(StaffError);
+    // O dono abre a ficha (a tela mostra o que está no disco), confere e salva com os valores que quer: valem e o selo vai junto.
+    const quer = { mcps: ['github'], mcpAccess: { github: 'readonly' }, servers: ['vps1'], sshWrite: [], canHire: true, canRelease: false, worktree: false, reportsTo: [boss.id], fallback: { engine: 'claude', model: 'sonnet' } };
+    const salvo = (await edit(svc, p.id, 'Confirma Tudo', quer))!;
+    expect(salvo).toMatchObject({ canHire: true, canRelease: false, worktree: false, reportsTo: [boss.id], servers: ['vps1'], mcps: ['global:github'], fallback: { engine: 'claude', model: 'sonnet' } });
+    expect(await sealOf(p.id)).toMatchObject({ mcps: ['global:github'], mcpAccess: { github: 'readonly' }, servers: ['vps1'], sshWrite: [], canHire: true, canRelease: false, worktree: false, reportsTo: [boss.id], fallback: { engine: 'claude', model: 'sonnet' } });
+    await opens(svc, p.id);
+    // Tirar o motor secundário pela tela (`null`) vai ao selo como "nenhum".
+    await edit(svc, p.id, 'Confirma Tudo', { ...quer, fallback: null });
+    expect((await sealOf(p.id))!.fallback).toBeNull();
+    await opens(svc, p.id);
+  });
+
+  it('salvar SEM a chave de um campo que a tela não manda (escrita SSH, pausa de versão, acesso aos MCPs, motor secundário) guarda o do selo, nunca o plantado no disco', async () => {
+    const svc = service();
+    const p = await codexPerson(svc, 'Chaves Ausentes', { mcps: ['github'], servers: ['vps1'], mcpAccess: { github: 'readonly' }, fallback: { engine: 'claude', model: 'sonnet' } });
+    // Outro Codex planta os quatro na ficha: escrita SSH, pausa de versão, acesso solto e outro motor secundário.
+    await saveProfile(projectPath, { ...p, sshWrite: ['vps1'], canRelease: true, mcpAccess: { github: 'free' }, fallback: { engine: 'claude', model: 'opus' } });
+    await expect(svc.chatSpawn('proj-id', null, p.id)).rejects.toThrow(StaffError);
+    // O dono salva uma edição qualquer (a missão) com o pedido sem essas quatro chaves.
+    const salvo = (await edit(svc, p.id, 'Chaves Ausentes', { mission: 'Outra missão', mcps: ['github'], servers: ['vps1'] }))!;
+    expect(salvo).toMatchObject({ sshWrite: [], canRelease: false, mcpAccess: { github: 'readonly' }, fallback: { engine: 'claude', model: 'sonnet' } });
+    const disco = (await readProfile(projectPath, p.id))!;
+    expect(disco).toMatchObject({ sshWrite: [], canRelease: false, mcpAccess: { github: 'readonly' }, fallback: { engine: 'claude', model: 'sonnet' } });
+    expect(await sealOf(p.id)).toMatchObject({ sshWrite: [], canRelease: false, mcpAccess: { github: 'readonly' }, fallback: { engine: 'claude', model: 'sonnet' } });
+    await opens(svc, p.id);
+    // Sem plantar nada, as quatro seguem como estavam (editar não zera nem desliga).
+    const mantida = await codexPerson(svc, 'Chaves Mantidas', { servers: ['vps1'], sshWrite: ['vps1'], canRelease: true, mcpAccess: { github: 'ask' }, fallback: { engine: 'claude', model: 'sonnet' } });
+    const igual = (await edit(svc, mantida.id, 'Chaves Mantidas', { servers: ['vps1'], mcps: [] }))!;
+    expect(igual).toMatchObject({ sshWrite: ['vps1'], canRelease: true, mcpAccess: { github: 'ask' }, fallback: { engine: 'claude', model: 'sonnet' } });
+  });
+
+  it('selo de antes destes campos (o do navegador, sem MCPs, servidores…): não bloqueia, é completado na primeira conversa e dali em diante os campos são conferidos', async () => {
+    const svc = service();
+    const boss = await codexPerson(svc, 'Gestor Selo Antigo');
+    const p = await codexPerson(svc, 'Selo Do Navegador', { browser: true, browserSites: ['exemplo.com'], mcps: null, servers: ['vps1'], canHire: true, reportsTo: [boss.id], fallback: { engine: 'claude', model: 'sonnet' } });
+    // O que a versão do navegador gravou: motor, autonomia, navegador e sites, e nada mais.
+    const antigo = { engine: 'codex', autonomy: 'acceptEdits', browser: true, browserSites: ['exemplo.com'], sealedAt: '2026-01-01T00:00:00.000Z' };
+    await fs.writeFile(sealFile(runDir(), projectPath, p.id), JSON.stringify(antigo) + '\n');
+    expect(await sealOf(p.id)).toEqual(antigo); // nenhum campo novo inventado na leitura
+    await opens(svc, p.id); // não bloqueia
+    expect(await sealOf(p.id)).toMatchObject({ browser: true, browserSites: ['exemplo.com'], mcps: null, mcpAccess: {}, servers: ['vps1'], sshWrite: [], canHire: true, canRelease: false, reportsTo: [boss.id], worktree: false, fallback: { engine: 'claude', model: 'sonnet' } });
+    // Completado: agora o que for mexido é pego.
+    await saveProfile(projectPath, { ...(await readProfile(projectPath, p.id))!, canRelease: true });
+    await expect(svc.chatSpawn('proj-id', null, p.id)).rejects.toThrow('pausa de versão: sim em vez de não');
+    // Selo ainda mais antigo (só motor e autonomia): também completa, sem bloquear.
+    const sem = await codexPerson(svc, 'Selo Mais Antigo', { mcps: [] });
+    await fs.writeFile(sealFile(runDir(), projectPath, sem.id), JSON.stringify({ engine: 'codex', autonomy: 'acceptEdits', sealedAt: '2026-01-01T00:00:00.000Z' }) + '\n');
+    await opens(svc, sem.id);
+    expect(await sealOf(sem.id)).toMatchObject({ browser: true, browserSites: [], mcps: [], servers: [], fallback: null });
+    // Um campo do selo que não vale (lixo) conta como não conferido e é completado, em vez de travar ou de valer como "nenhum".
+    const lixo = await codexPerson(svc, 'Selo Com Lixo', { mcps: ['github'] });
+    const gravado = JSON.parse(await fs.readFile(sealFile(runDir(), projectPath, lixo.id), 'utf8')) as Record<string, unknown>;
+    await fs.writeFile(sealFile(runDir(), projectPath, lixo.id), JSON.stringify({ ...gravado, mcps: 'todos', servers: [1], canHire: 'sim', fallback: { engine: 'x' } }) + '\n');
+    const lido = (await sealOf(lixo.id))!;
+    expect(lido.mcps).toBeUndefined();
+    expect(lido.servers).toBeUndefined();
+    expect(lido.canHire).toBeUndefined();
+    expect(lido.fallback).toBeUndefined();
+    await opens(svc, lixo.id);
+    expect(await sealOf(lixo.id)).toMatchObject({ mcps: ['global:github'], servers: [], canHire: false, fallback: null });
+  });
+
+  it('restaurar uma versão regrava o selo com os campos dela; o Claude contratado por gestor no Codex também sela (e não pode subir contratar)', async () => {
+    const svc = service();
+    const p = await codexPerson(svc, 'Restaura Campos', { servers: ['vps1'], canHire: true });
+    await edit(svc, p.id, 'Restaura Campos', { servers: ['vps2'], canHire: false, mcps: ['github'] });
+    expect(await sealOf(p.id)).toMatchObject({ servers: ['vps2'], canHire: false, mcps: ['global:github'] });
+    const versions = (await svc.versions('proj-id', p.id))!;
+    await svc.restore('proj-id', p.id, versions[0]!.version);
+    expect(await sealOf(p.id)).toMatchObject({ servers: ['vps1'], canHire: true, mcps: [] });
+    await opens(svc, p.id);
+    // O Claude contratado por um gestor no Codex (travado): o selo dele guarda os campos e pega o que subir.
+    const boss = await codexPerson(svc, 'Chefe Do Travado', { canHire: true });
+    const travado = (await svc.hire('proj-id', { name: 'Travado Campos', role: 'Ajudante', mission: 'Ajudar', autonomy: 'bypassPermissions', launch: false, reportsTo: [boss.id], engine: 'claude', canHire: true, mcps: ['github'] }, false))!.profile;
+    expect(await sealOf(travado.id)).toMatchObject({ engine: 'claude', mcps: [], servers: [], sshWrite: [], canHire: false, canRelease: false, reportsTo: [boss.id], worktree: false, fallback: null });
+    await saveProfile(projectPath, { ...travado, canHire: true, mcps: ['global:github'] });
+    await expect(svc.chatSpawn('proj-id', null, travado.id)).rejects.toThrow('MCPs: global:github em vez de nenhum; contratar: sim em vez de não');
+  });
+
+  it('copiar a ficha sela a cópia com os campos dela (sem servidores nem gestores da origem)', async () => {
+    const a = path.join(root, 'campos-a');
+    const b = path.join(root, 'campos-b');
+    await fs.mkdir(a, { recursive: true });
+    await fs.mkdir(b, { recursive: true });
+    const list = [
+      { ...project(), id: 'campos-a', path: a, name: 'a' },
+      { ...project(), id: 'campos-b', path: b, name: 'b' },
+    ];
+    const svc = new StaffService({ listProjects: async () => list } as unknown as ToolAdapter, { runDir: path.join(root, 'run5'), claudeConfigFile: path.join(root, 'claude.json'), mycoUrl: 'x', readUsage: noUsage, codexEnabled: async () => true });
+    const origem = (await svc.hire('campos-a', { ...base, name: 'Pessoa Campos', engine: 'codex', mcps: ['github'], mcpAccess: { github: 'readonly' }, servers: ['vps1'], canHire: true, canRelease: true, worktree: true }, true))!.profile;
+    const copia = (await svc.copyFrom('campos-b', { fromProjectId: 'campos-a', staffId: origem.id }, true))!.profile;
+    expect(await readSeal(path.join(root, 'run5'), b, copia.id)).toMatchObject({
+      engine: 'codex',
+      mcps: ['global:github'],
+      mcpAccess: { github: 'readonly' },
+      servers: [],
+      sshWrite: [],
+      canHire: true,
+      canRelease: true,
+      reportsTo: [],
+      worktree: true,
+      fallback: null,
+    });
+    await saveProfile(b, { ...copia, servers: ['vps1'] });
+    await expect(svc.chatSpawn('campos-b', null, copia.id)).rejects.toThrow('servidores: vps1 em vez de nenhum');
+  });
+});
+
+// O Club também regrava fichas sozinho (renomear conexão, apagar gestor, converter nome antigo de MCP): a ficha do Codex que ninguém mexeu não pode passar a ser recusada.
+describe('selo da ficha do Codex: o que o próprio Club regrava leva o selo junto (mas só de ficha que batia com ele)', () => {
+  const runDir = () => path.join(root, 'run');
+  const sealOf = (id: string) => readSeal(runDir(), projectPath, id);
+  const codexPerson = async (svc: StaffService, name: string, over: Record<string, unknown> = {}) =>
+    (await svc.hire('proj-id', { ...base, name, engine: 'codex', autonomy: 'acceptEdits', ...over }, true))!.profile;
+
+  it('apagar o gestor tira o vínculo da ficha dele e do selo; quem já estava mexido por fora segue recusado', async () => {
+    const svc = service();
+    const boss = await codexPerson(svc, 'Gestor Que Sai');
+    const intacta = await codexPerson(svc, 'Sub Intacta', { reportsTo: [boss.id] });
+    const mexida = await codexPerson(svc, 'Sub Mexida', { reportsTo: [boss.id] });
+    await saveProfile(projectPath, { ...mexida, canHire: true });
+    expect(await svc.deleteStaff('proj-id', boss.id, true)).toMatchObject({ ok: true, orphaned: expect.arrayContaining([intacta.id, mexida.id]) });
+    expect((await readProfile(projectPath, intacta.id))?.reportsTo).toEqual([]);
+    expect((await sealOf(intacta.id))!.reportsTo).toEqual([]);
+    expect((await svc.chatSpawn('proj-id', null, intacta.id))!.engine).toBe('codex');
+    // A mexida não ganhou selo novo por tabela: o `canHire` plantado continua sendo pego (e o gestor que saiu também aparece).
+    expect((await sealOf(mexida.id))!.reportsTo).toEqual([boss.id]);
+    await expect(svc.chatSpawn('proj-id', null, mexida.id)).rejects.toThrow(/contratar: sim em vez de não/);
+  });
+
+  it('renomear a conexão leva o nome novo à ficha e ao selo (servidores e escrita SSH); ficha mexida antes segue recusada', async () => {
+    const dir = path.join(root, 'renomeia-proj');
+    await fs.mkdir(dir, { recursive: true });
+    const key = path.join(root, 'chave-renomeia');
+    await fs.writeFile(key, 'chave');
+    const list = [{ ...project(), id: 'renomeia-id', path: dir, name: 'renomeia' }];
+    const svc = new StaffService({ listProjects: async () => list } as unknown as ToolAdapter, { runDir: path.join(root, 'run6'), claudeConfigFile: path.join(root, 'claude.json'), mycoUrl: 'x', readUsage: noUsage, codexEnabled: async () => true });
+    const conn = { name: 'prod', host: '10.0.0.1', port: 22, user: 'deploy', identityFile: key, remoteRoot: null };
+    await svc.saveConnection('renomeia-id', conn);
+    const hire = async (name: string) => (await svc.hire('renomeia-id', { ...base, name, engine: 'codex', servers: ['prod'], sshWrite: ['prod'] }, true))!.profile;
+    const intacta = await hire('Usa Prod');
+    const mexida = await hire('Usa Prod Mexida');
+    await saveProfile(dir, { ...mexida, canHire: true });
+    await svc.saveConnection('renomeia-id', { ...conn, name: 'producao', originalName: 'prod' });
+    expect(await readProfile(dir, intacta.id)).toMatchObject({ servers: ['producao'], sshWrite: ['producao'] });
+    expect(await readSeal(path.join(root, 'run6'), dir, intacta.id)).toMatchObject({ servers: ['producao'], sshWrite: ['producao'] });
+    expect((await svc.chatSpawn('renomeia-id', null, intacta.id))!.engine).toBe('codex');
+    expect((await readSeal(path.join(root, 'run6'), dir, mexida.id))!.servers).toEqual(['prod']); // o selo da mexida não andou
+    await expect(svc.chatSpawn('renomeia-id', null, mexida.id)).rejects.toThrow(/foi mudada fora do Claudio’s Club \(servidores: producao em vez de prod; escrita SSH: producao em vez de prod; contratar: sim em vez de não\)/);
+  });
+
+  it('o nome antigo de MCP convertido ao abrir a conversa é do Club, não do Codex: a ficha selada com ele continua abrindo', async () => {
+    const svc = service();
+    const p = await codexPerson(svc, 'Mcp Nome Antigo', { mcps: [] });
+    // Ficha de antes da migração dos MCPs: o nome sem escopo no arquivo, e o selo (do Club) com o mesmo nome.
+    await saveProfile(projectPath, { ...p, mcps: ['github'] });
+    await writeSeal(runDir(), projectPath, { ...p, mcps: ['github'] });
+    expect((await svc.chatSpawn('proj-id', null, p.id))!.engine).toBe('codex');
+    expect((await readProfile(projectPath, p.id))?.mcps).toEqual(['global:github']); // o Club converteu
+    expect((await sealOf(p.id))!.mcps).toEqual(['global:github']);
+    expect((await svc.chatSpawn('proj-id', null, p.id))!.engine).toBe('codex'); // e a conversa seguinte abre
+  });
+
+  it('carrySeal: leva o selo só se a ficha de antes batia com ele; sem selo (Claude) não cria um; o Claude travado mantém a trava', async () => {
+    const svc = service();
+    const p = await codexPerson(svc, 'Leva Selo', { servers: ['vps1'] });
+    const depois = { ...p, servers: ['vps2'] };
+    await carrySeal(runDir(), projectPath, { ...p, canHire: true }, depois); // antes já divergia do selo: nada muda
+    expect((await sealOf(p.id))!.servers).toEqual(['vps1']);
+    await carrySeal(runDir(), projectPath, p, depois);
+    expect((await sealOf(p.id))!.servers).toEqual(['vps2']);
+    const claude = (await svc.hire('proj-id', { ...base, name: 'Claude Sem Selo' }, true))!.profile;
+    await carrySeal(runDir(), projectPath, claude, { ...claude, servers: ['vps2'] });
+    expect(await sealOf(claude.id)).toBeNull();
+    // Selo do Claude travado: o `engine: 'claude'` fica.
+    const boss = await codexPerson(svc, 'Chefe Carry', { canHire: true });
+    const travado = (await svc.hire('proj-id', { name: 'Travado Carry', role: 'Ajudante', mission: 'Ajudar', autonomy: 'manual', launch: false, reportsTo: [boss.id], engine: 'claude' }, false))!.profile;
+    await carrySeal(runDir(), projectPath, travado, { ...travado, reportsTo: [] });
+    expect(await sealOf(travado.id)).toMatchObject({ engine: 'claude', autonomy: 'manual', reportsTo: [] });
   });
 });
