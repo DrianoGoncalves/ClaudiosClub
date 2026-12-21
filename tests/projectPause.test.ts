@@ -276,13 +276,13 @@ describe.each<Engine>(['claude', 'codex'])('com o projeto pausado (funcionário 
     expect(c.works()[1]!.text).toContain('[Tarefa "B"]');
   });
 
-  it('revisão automática: a entrega que chega pausado abre a revisão (uma vez) e grava o veredito; a próxima da fila segue esperando e começa ao retomar', async () => {
+  it('Pausar: a entrega que chega pausado abre a revisão (uma vez) e grava o veredito; a próxima da fila segue esperando e começa ao retomar', async () => {
     const c = await club(`revisao-${engine}`, { engine });
     const a = await c.add('Tela', { reviewerId: 'rev-1' });
     const b = await c.add('Outra');
     await c.svc.start('p', a.id);
     await c.svc.start('p', b.id); // Ana ocupada com a Tela: a Outra fica na fila
-    await c.svc.setPaused('p', true, true, STOP);
+    await c.svc.setPaused('p', true, true);
     await c.turnEnds((await c.get(a.id)).sessionId!);
 
     expect(c.reviews()).toHaveLength(1);
@@ -307,13 +307,13 @@ describe.each<Engine>(['claude', 'codex'])('com o projeto pausado (funcionário 
     expect(c.reviews()).toHaveLength(1);
   });
 
-  it('revisão automática: reprovação de entrega que chegou pausada grava o veredito, guarda o ajuste e o ajuste só vai ao retomar', async () => {
+  it('revisão automática: a revisão já aberta grava o veredito em Parar agora; a reprovação guarda o ajuste e o ajuste só vai ao retomar', async () => {
     const c = await club(`revisao-reprova-${engine}`, { engine });
     const t = await c.add('Tela', { reviewerId: 'rev-1' });
     await c.svc.start('p', t.id);
-    await c.svc.setPaused('p', true, true, STOP);
     await c.turnEnds((await c.get(t.id)).sessionId!);
     expect(c.reviews()).toHaveLength(1);
+    await c.svc.setPaused('p', true, true, STOP); // a revisão já está aberta: só o veredito sai
 
     c.h.lastText = 'REPROVADO\n🔴 faltou validar a entrada';
     await c.svc.onTurnDone(c.reviews()[0]!.session);
@@ -330,11 +330,11 @@ describe.each<Engine>(['claude', 'codex'])('com o projeto pausado (funcionário 
     expect(c.h.sentTo[0]!.text).toContain('faltou validar a entrada');
   });
 
-  it('entrega que ficou sem pedido de revisão (o servidor caiu no meio): o tick a recupera mesmo pausado', async () => {
+  it('Pausar: a entrega que ficou sem pedido de revisão (o servidor caiu no meio) o tick a recupera mesmo pausado', async () => {
     const c = await club(`revisao-perdida-${engine}`, { engine });
     const t = await c.add('Tela', { reviewerId: 'rev-1' });
     await c.svc.start('p', t.id);
-    await c.svc.setPaused('p', true, true, STOP);
+    await c.svc.setPaused('p', true, true);
     await c.turnEnds((await c.get(t.id)).sessionId!);
     expect(c.reviews()).toHaveLength(1);
     // O estado em que o reinício deixou o cartão: em revisão, entregue, sem pedido (ver `reviewLost`).
@@ -349,11 +349,11 @@ describe.each<Engine>(['claude', 'codex'])('com o projeto pausado (funcionário 
     expect(await c.get(t.id)).toMatchObject({ status: 'review', reviewRounds: 1, review: { staffId: 'rev-1', sessionId: c.reviews()[1]!.session } });
   });
 
-  it('revisão que não começou (limite de uso do revisor): o tick refaz mesmo pausado, e a revisão abre quando o motivo passa', async () => {
+  it('Pausar: a revisão que não começou (limite de uso do revisor) o tick refaz mesmo pausado, e a revisão abre quando o motivo passa', async () => {
     const c = await club(`revisao-retry-${engine}`, { engine });
     const t = await c.add('Tela', { reviewerId: 'rev-1' });
     await c.svc.start('p', t.id);
-    await c.svc.setPaused('p', true, true, STOP);
+    await c.svc.setPaused('p', true, true);
     c.h.failReviews = 1;
     await c.turnEnds((await c.get(t.id)).sessionId!);
     expect(c.reviews()).toHaveLength(0);
@@ -365,11 +365,11 @@ describe.each<Engine>(['claude', 'codex'])('com o projeto pausado (funcionário 
     expect((await c.get(t.id)).reviewRetry).toBeUndefined();
   });
 
-  it('revisor que não deu o veredito: o tick cobra uma vez mesmo pausado', async () => {
+  it('Pausar: o revisor que não deu o veredito, o tick cobra uma vez mesmo pausado', async () => {
     const c = await club(`revisao-cobra-${engine}`, { engine });
     const t = await c.add('Tela', { reviewerId: 'rev-1' });
     await c.svc.start('p', t.id);
-    await c.svc.setPaused('p', true, true, STOP);
+    await c.svc.setPaused('p', true, true);
     await c.turnEnds((await c.get(t.id)).sessionId!);
     const review = c.reviews()[0]!.session;
     expect(c.h.sentTo).toEqual([]);
