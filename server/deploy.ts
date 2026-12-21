@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { DEPLOY_ENVS, isRunning, type DeployEnv, type DeployInfo, type DeployRecord, type DeployState } from '../shared/deploy';
 import type { Task } from '../shared/model';
 import { GitHubError, type GitHubActionsClient, type WorkflowRun } from './adapters/github/client';
+import { activity } from './activity';
 import { writeAtomic } from './atomicWrite';
 
 // Deploy como código (contrato em docs/deploy.md): se o projeto tem `.github/workflows/deploy.yml` e o origin é do GitHub, o "Pedir deploy" do cartão e o deploy da versão
@@ -105,9 +106,12 @@ export class DeployService {
   private log = (line: string) => (this.deps.log ?? ((l) => console.warn(`[deploy] ${l}`)))(line);
 
   private locked<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
+    // O despacho e a leitura do estado do deploy: só estes contam (o deploy rodando no GitHub o reinício não corta; ver server/activity.ts).
+    const end = activity.begin('deploy');
     const prev = this.locks.get(projectId) ?? Promise.resolve();
     const run = prev.catch(() => {}).then(fn);
     this.locks.set(projectId, run.catch(() => {}));
+    run.then(end, end);
     return run;
   }
 

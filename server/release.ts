@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
+import { activity } from './activity';
 import type { CiStatus } from '../shared/ci';
 import type { InboxItem, StaffProfile, Task, TestRun } from '../shared/model';
 import {
@@ -171,9 +172,12 @@ export class ReleaseService {
 
   /** Uma escrita por vez por projeto (abrir, mudar escopo, preparar, publicar, tag, cancelar). */
   private locked<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
+    // Preparar, publicar e criar a tag mexem no git (commit, push): um reinício no meio os cortaria (ver server/activity.ts).
+    const end = activity.begin('release');
     const prev = this.locks.get(projectId) ?? Promise.resolve();
     const run = prev.catch(() => {}).then(fn);
     this.locks.set(projectId, run.catch(() => {}));
+    run.then(end, end);
     return run;
   }
 

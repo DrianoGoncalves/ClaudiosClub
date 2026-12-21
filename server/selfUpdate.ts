@@ -175,6 +175,7 @@ export class SelfUpdater {
   private status: UpdateStatus | null = null;
   private running: Promise<unknown> | null = null;
   private timer: NodeJS.Timeout | null = null;
+  private onFetched: ((status: UpdateStatus) => void) | null = null;
 
   constructor(
     private readonly root = ROOT,
@@ -188,6 +189,11 @@ export class SelfUpdater {
     this.timer.unref();
   }
 
+  /** Avisa `listener` a cada busca no remoto que terminou (ao subir, a cada 6 h e no "procurar agora"): quem decide atualizar sozinho (server/applyWhenFree.ts) reage aqui. Não segura a trava. */
+  onChecked(listener: (status: UpdateStatus) => void): void {
+    this.onFetched = listener;
+  }
+
   async check(fresh = false): Promise<UpdateStatus> {
     const age = this.status?.checkedAt ? Date.now() - Date.parse(this.status.checkedAt) : Infinity;
     const guardado = this.status;
@@ -197,7 +203,13 @@ export class SelfUpdater {
     // no log, GET /api/update em 30 s logo depois de cada reinício). A busca no remoto segue no `start`, e a leitura seguinte já vem com ela. `checkedAt` vazio:
     // ainda não houve busca no remoto.
     if (!guardado && !fresh) return { ...(await readUpdateStatus(this.root, { fetch: false })), checkedAt: null };
-    return this.exclusive(async () => (this.status = await readUpdateStatus(this.root)));
+    const got = await this.exclusive(async () => (this.status = await readUpdateStatus(this.root)));
+    try {
+      this.onFetched?.(got);
+    } catch {
+      /* o ouvinte cuida dos próprios erros */
+    }
+    return got;
   }
 
   async apply(): Promise<UpdateResult> {

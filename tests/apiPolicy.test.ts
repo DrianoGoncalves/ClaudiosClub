@@ -58,6 +58,11 @@ describe('POST de funcionário pela API (lista fechada)', () => {
       '/api/projects/p1/tasks/t1/plan/extra',
       '/api/projects/p1/tasks/t1/plan/',
       '/api/server/restart',
+      // Reiniciar ou atualizar quando todos ficarem livres, e o aviso de "atualização feita": só a tela do dono.
+      '/api/server/when-free',
+      '/api/server/when-free/cancel',
+      '/api/server/when-free/now',
+      '/api/server/when-free/ack',
       '/api/rota-nova',
       // Sem truque de prefixo ou sufixo.
       '/api/projects/p1/tasks/',

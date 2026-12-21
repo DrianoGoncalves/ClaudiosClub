@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { TaskCode, TaskCodeFile, TestRun } from '../shared/model';
+import { activity } from './activity';
 import { cleanEnv } from './auth';
 import { HEAVY_HELD_ENV, withHeavyLock, type HeavyWaitFn } from './heavyQueue';
 import { recordSuite } from './proofBaseline';
@@ -127,11 +128,21 @@ export async function readCode(projectPath: string, place: CodePlace, upTo?: str
  * (confirmado no Claudio’s Club). `testTimeoutMs`: o tempo-limite dos testes da mescla (padrão `TEST_TIMEOUT_MS`; os testes trocam). Testes cortados no tempo-limite não são falha:
  * `CodeError` com `code: 'tests-timeout'`.
  */
-export async function mergeCode(
+export function mergeCode(
   projectPath: string,
   place: CodePlace,
   title: string,
   opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number } = {},
+): Promise<{ sha: string; base: string; branch: string; tests: TestRun | null }> {
+  // Conta como operação do Club em curso (ver server/activity.ts): um reinício no meio deixaria o git no meio da mescla.
+  return activity.track('merge', () => mergeCodeNow(projectPath, place, title, opts));
+}
+
+async function mergeCodeNow(
+  projectPath: string,
+  place: CodePlace,
+  title: string,
+  opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number },
 ): Promise<{ sha: string; base: string; branch: string; tests: TestRun | null }> {
   if (place.where !== 'worktree' || !place.branch) throw new CodeError('só dá para mesclar o trabalho de uma worktree');
   if (place.card) return mergeCard(projectPath, place, title, opts);
@@ -582,12 +593,12 @@ export function timeoutNote(limitMs: number): string {
  */
 export function runTests(dir: string, command: string, timeoutMs = TEST_TIMEOUT_MS, queueAs = command, onWait?: HeavyWaitFn, signal?: AbortSignal, graceMs = SUMMARY_GRACE_MS): Promise<TestRun> {
   // A folga só vale para o comando que é UMA chamada do vitest (ver `singleVitestRun`): em qualquer outro o resumo não é o fim do comando.
-  return withHeavyLock(queueAs, async (held) => spawnTests(dir, command, timeoutMs, held, signal, (await singleVitestRun(dir, command)) ? graceMs : null), {
+  return activity.track('tests', () => withHeavyLock(queueAs, async (held) => spawnTests(dir, command, timeoutMs, held, signal, (await singleVitestRun(dir, command)) ? graceMs : null), {
     label: `testes de ${path.basename(dir)}`,
     leaseMs: timeoutMs + LEASE_MARGIN_MS,
     onWait,
     signal,
-  });
+  }));
 }
 
 /** Encadeamento de shell fora das aspas (`&&`, `||`, `;`, `|`, `&`, quebra de linha, substituição): o comando faz mais de uma coisa. */

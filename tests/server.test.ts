@@ -81,6 +81,7 @@ describe('config', () => {
       clubGuard: true,
       aiTitles: true,
       stopOnTabClose: false,
+      autoUpdateWhenFree: false,
       ...colors,
     });
 
@@ -105,6 +106,7 @@ describe('config', () => {
       clubGuard: true,
       aiTitles: true,
       stopOnTabClose: false,
+      autoUpdateWhenFree: false,
       ...colors,
     });
     expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ futuro: 1, companyName: 'Acme Labs' });
