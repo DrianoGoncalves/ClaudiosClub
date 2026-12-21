@@ -21,12 +21,22 @@ const MAX_DEPTH = 5;
 const GIT_TIMEOUT_MS = 4000;
 const WAY = 'Peça ao usuário para rodar ou use uma worktree própria (git worktree add).';
 
+/**
+ * A saída da mensagem: com o endereço da rota do Club (o servidor o passa ao instalar o hook), o descarte vai por ela: o Club confere o risco, guarda cópia de segurança e descarta sozinho
+ * (o que já está integrado ou é só desta conversa, provado) ou pede o dono. O comando git cru continua barrado.
+ */
+const wayOf = (discardUrl) =>
+  discardUrl
+    ? `Para descartar o que é seu ou já está integrado, peça ao Claudio’s Club (ele confere o risco, guarda cópia de segurança e decide): POST ${discardUrl} com os cabeçalhos x-myco: 1 e x-myco-token: $MYCO_TOKEN e {"paths": ["<arquivo>"], "reason": "<por quê>"} (ver a seção "Descartar" da sua ficha). Ou use uma worktree própria (git worktree add).`
+    : WAY;
+
 const out = (permissionDecision, reason) => ({
   hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason: `[MyCo] ${reason}` },
 });
 
 /** A mensagem da recusa: o que foi barrado, por quê e a saída. */
-function denial(hit) {
+function denial(hit, discardUrl) {
+  const WAY = wayOf(discardUrl);
   const what = `"${hit.label}"`;
   const risk = 'No checkout principal ele descarta o trabalho não commitado de outras conversas.';
   if (hit.where === 'unresolved') return `Barrado: ${what} numa pasta que não deu para resolver (variável ou curinga; use o caminho literal). ${risk} ${WAY}`;
@@ -606,7 +616,7 @@ function scan(text, st, depth) {
  * Decide o evento de uma chamada de ferramenta (o JSON que o Claude Code e o Codex mandam no stdin). Devolve a resposta do hook (`deny`) ou null (não responde).
  * `projectPath`: a pasta do projeto, o checkout principal. Lança só em erro inesperado (quem chama responde deny).
  */
-export function guard(ev, projectPath) {
+export function guard(ev, projectPath, opts = {}) {
   const tool = ev && typeof ev === 'object' ? ev.tool_name : undefined;
   // Sem nome de ferramenta, não dá para provar que não é Bash/PowerShell: bloqueia.
   if (typeof tool !== 'string') return out('deny', 'entrada da ferramenta sem nome: bloqueado por segurança.');
@@ -616,7 +626,7 @@ export function guard(ev, projectPath) {
   if (!MAY_BE_GIT.test(command)) return null;
   const dir = typeof ev.cwd === 'string' && ev.cwd !== '' ? ev.cwd : process.cwd();
   const hit = scan(command, { dir, dirs: [], scopes: [], env: {}, project: projectOf(projectPath) }, 0);
-  return hit ? out('deny', denial(hit)) : null;
+  return hit ? out('deny', denial(hit, opts.discardUrl)) : null;
 }
 
 /** Erro inesperado: se a entrada for de outra ferramenta, não responde; se não der para ler, bloqueia. */

@@ -145,6 +145,8 @@ export function codexDenyPaths(ctx: CodexSecretContext): string[] {
   add(path.join(ctx.mycoHome, 'secrets'));
   add(path.join(ctx.mycoHome, 'run'));
   add(path.join(ctx.mycoHome, 'backups'));
+  // Registro de autoria, histórico e configuração do descarte de funcionário (server/discard/): só o Club grava; a pasta é criada no boot.
+  add(path.join(ctx.mycoHome, 'discard'));
   add(path.join(ctx.home, '.claude', 'backups'));
   for (const root of new Set([ctx.cwd, ctx.projectPath])) add(path.join(root, '.vps'));
   if (ctx.consult) {
@@ -333,7 +335,7 @@ export interface CodexHeavyGuard {
   /** Quem segura a trava enquanto a conversa vive: o servidor do Claudio’s Club. O shell que abre o hook morre a cada chamada (provado: o ppid muda). */
   ownerPid: number;
   /** O bloqueio do git que descarta trabalho não commitado no checkout principal: o git-guard.mjs (cópia, ao lado do git-guard-lib.mjs) e a pasta do projeto. Ausente = sem ele. */
-  git?: { hook: string; projectPath: string };
+  git?: { hook: string; projectPath: string; /** A rota de descarte do Club (o Codex alcança o 127.0.0.2): a mensagem do hook aponta para ela. */ discardUrl?: string };
 }
 
 /** A trava do Codex vale tanto quanto o limite dos testes do servidor (10 min) mais uma folga: a chamada do Codex não traz timeout. */
@@ -384,13 +386,13 @@ export function codexHeavyArgs(g: CodexHeavyGuard | null | undefined, o: { accou
   const exe = `${(o.platform ?? process.platform) === 'win32' ? '& ' : ''}"${node}"`;
   const group = (command: string, timeout: number) => `{matcher=${tomlString('Bash')},hooks=[{type=${tomlString('command')},command=${tomlString(command)},timeout=${timeout}}]}`;
   const heavy = slashes(g.hook, g.lockDir);
-  const git = g.git ? slashes(g.git.hook, g.git.projectPath) : null;
+  const git = g.git ? slashes(g.git.hook, g.git.projectPath, ...(g.git.discardUrl ? [g.git.discardUrl] : [])) : null;
   const heavyOk = fits([node!, ...heavy]);
   const gitOk = !!git && fits([node!, ...git]);
   const run = (stage: 'pre' | 'post') => `${exe} "${heavy[0]}" "${heavy[1]}" ${stage} ${g.ownerPid} ${CODEX_HEAVY_LEASE_S}`;
   const pre = [
     ...(heavyOk ? [group(run('pre'), CODEX_HEAVY_PRE_TIMEOUT_S)] : []),
-    ...(gitOk ? [group(`${exe} "${git![0]}" "${git![1]}"`, CODEX_GIT_PRE_TIMEOUT_S)] : []),
+    ...(gitOk ? [group(`${exe} "${git![0]}" "${git![1]}"${git![2] ? ` "${git![2]}"` : ''}`, CODEX_GIT_PRE_TIMEOUT_S)] : []),
   ];
   if (!pre.length) return [];
   return [

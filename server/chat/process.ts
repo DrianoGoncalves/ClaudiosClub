@@ -6,6 +6,7 @@ import { cleanEnv, withoutMycoToken } from '../auth';
 import { tryJson } from '../adapters/claude/fsutil';
 import { contextWindowFor } from '../adapters/claude/pricing';
 import { cacheTtlOf } from './contextPolicy';
+import type { LedgerEdit } from '../discard/ledger';
 import { claudeEditedFile, claudeToolCommand, claudeToolFile } from './codeEdits';
 import { classifyDenial, denialNotice } from './denial';
 import { claudeDenied, type DeniedInfo } from './denied';
@@ -160,6 +161,8 @@ export interface ChatProcessOptions {
    * shell também não (ver chat/codeEdits.ts). O manager repassa para o quadro (card automático).
    */
   onEdit?: (files: string[]) => void;
+  /** O mesmo evento com o que a ferramenta recebeu (para o registro de autoria do descarte, server/discard/ledger.ts): só edição que deu certo. */
+  onEditDetail?: (edits: LedgerEdit[]) => void;
   /**
    * Uma ferramenta foi barrada por uma regra de permissão (Claude: o aviso de negação do chat, também o dos subagents; Codex: item recusado pela sandbox, ver
    * denied.ts). `turn` identifica o turno (o manager agrupa por ele). Registro, não trava: erro de quem recebe nunca derruba a leitura do stream.
@@ -898,6 +901,8 @@ export class ChatProcess {
 
   /** Chamadas de edição (id da ferramenta → arquivo) que ainda esperam o resultado: só quem deu certo vai para `onEdit`. */
   private readonly editCalls = new Map<string, string>();
+  /** A entrada de cada chamada de edição pendente (para o registro de autoria do descarte). */
+  private readonly editInputs = new Map<string, { tool: string; input: unknown }>();
 
   /** Chamadas com arquivo-alvo (Read e as de edição; id da ferramenta → arquivo) que ainda esperam o resultado: o aviso de segredo no resultado aponta esse arquivo. */
   private readonly toolFiles = new Map<string, string>();
@@ -910,26 +915,36 @@ export class ChatProcess {
    * (`tool_result`) sem `is_error` o libera. Negada, falha ou sem resultado não conta.
    */
   private trackEdits(ev: Record<string, unknown>): void {
-    if (!this.opts.onEdit) return;
+    if (!this.opts.onEdit && !this.opts.onEditDetail) return;
     const content = (ev.message as { content?: unknown } | undefined)?.content;
     if (!Array.isArray(content)) return;
     const done: string[] = [];
+    const detail: LedgerEdit[] = [];
     for (const b of content as Array<Record<string, unknown>>) {
       if (ev.type === 'assistant' && b.type === 'tool_use' && typeof b.id === 'string' && typeof b.name === 'string') {
         const file = claudeEditedFile(b.name, b.input);
         // O teto só protege a memória de um processo longo cujas chamadas nunca voltam.
-        if (file && this.editCalls.size < 1_000) this.editCalls.set(b.id, file);
+        if (file && this.editCalls.size < 1_000) {
+          this.editCalls.set(b.id, file);
+          this.editInputs.set(b.id, { tool: b.name, input: b.input });
+        }
       } else if (ev.type === 'user' && b.type === 'tool_result' && typeof b.tool_use_id === 'string') {
         const file = this.editCalls.get(b.tool_use_id);
         if (file === undefined) continue;
         this.editCalls.delete(b.tool_use_id);
-        if (b.is_error !== true) done.push(file);
+        const call = this.editInputs.get(b.tool_use_id);
+        this.editInputs.delete(b.tool_use_id);
+        if (b.is_error !== true) {
+          done.push(file);
+          if (call) detail.push({ file, tool: call.tool, input: call.input });
+        }
       }
     }
     if (!done.length) return;
     // Registro, não trava: quem recebe nunca derruba a leitura do stream.
     try {
-      this.opts.onEdit(done);
+      this.opts.onEdit?.(done);
+      if (detail.length) this.opts.onEditDetail?.(detail);
     } catch {
       // o quadro registra o que puder
     }

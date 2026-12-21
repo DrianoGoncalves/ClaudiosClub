@@ -29,6 +29,7 @@ const KIND_TITLE: Record<InboxKind, string> = {
   stuck: t('inbox.titleStuck'),
   followUp: t('inbox.titleFollowUp'),
   denied: t('inbox.titleDenied'),
+  discard: t('inbox.titleDiscard'),
 };
 
 export interface InboxView {

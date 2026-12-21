@@ -27,7 +27,7 @@ const MAX_PAIRS = 200_000;
 const MERGE_CONCURRENCY = 4;
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 
-interface Run {
+export interface Run {
   ok: boolean;
   /** Código de saída; -1 quando o processo nem rodou (ou estourou o prazo). */
   code: number;
@@ -39,7 +39,7 @@ interface Run {
  * O git em `root`, com saída em bytes e a entrada pelo stdin. `GIT_LITERAL_PATHSPECS`: caminho é caminho (sem glob nem `:(magic)`): um arquivo
  * chamado `*.ts` não leva os outros junto.
  */
-function gitRun(root: string, args: string[], opts: { input?: string | Buffer; timeout?: number } = {}): Promise<Run> {
+export function gitRun(root: string, args: string[], opts: { input?: string | Buffer; timeout?: number; literal?: boolean } = {}): Promise<Run> {
   return new Promise((resolve) => {
     const child = execFile(
       'git',
@@ -49,7 +49,7 @@ function gitRun(root: string, args: string[], opts: { input?: string | Buffer; t
         windowsHide: true,
         timeout: opts.timeout ?? 30_000,
         maxBuffer: 64 * 1024 * 1024,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1' },
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: opts.literal === false ? '0' : '1' },
       },
       (err, stdout, stderr) => {
         const code = !err ? 0 : typeof (err as { code?: unknown }).code === 'number' ? (err as unknown as { code: number }).code : -1;
@@ -61,14 +61,14 @@ function gitRun(root: string, args: string[], opts: { input?: string | Buffer; t
   });
 }
 
-const firstLine = (r: Run) => (r.err.split(/\r?\n/).find((l) => l.trim()) ?? 'erro desconhecido').replace(/^(fatal|error): /, '');
+export const firstLine = (r: Run) => (r.err.split(/\r?\n/).find((l) => l.trim()) ?? 'erro desconhecido').replace(/^(fatal|error): /, '');
 
-function must(r: Run, what: string): Run {
+export function must(r: Run, what: string): Run {
   if (!r.ok) throw new UpdateError(`${what}: ${firstLine(r)}`);
   return r;
 }
 
-async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length);
   let next = 0;
   const worker = async () => {
@@ -78,7 +78,7 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
   return out;
 }
 
-interface RawEntry {
+export interface RawEntry {
   path: string;
   oldMode: string;
   newMode: string;
@@ -86,7 +86,7 @@ interface RawEntry {
 }
 
 /** `git diff-index --raw -z --no-renames HEAD`: `:<modo antigo> <modo novo> <sha> <sha> <status>\0<caminho>\0`. */
-function parseDiffIndex(out: Buffer): RawEntry[] {
+export function parseDiffIndex(out: Buffer): RawEntry[] {
   const tokens = out.toString('utf8').split('\0');
   const entries: RawEntry[] = [];
   for (let i = 0; i + 1 < tokens.length; i += 2) {
@@ -121,7 +121,7 @@ export async function unsafePathReason(rootReal: string, rel: string): Promise<s
 }
 
 /** Os bytes do arquivo daqui, sem seguir link no último componente. */
-async function readRegular(abs: string): Promise<Buffer> {
+export async function readRegular(abs: string): Promise<Buffer> {
   const fh = await fs.open(abs, fsc.O_RDONLY | (fsc.O_NOFOLLOW ?? 0));
   try {
     const st = await fh.stat();
@@ -134,7 +134,7 @@ async function readRegular(abs: string): Promise<Buffer> {
 }
 
 /** modo e blob de cada caminho pedido, numa árvore (`ls-tree -r` inteiro: um processo, sem limite de argumentos). */
-async function treeEntries(root: string, commit: string, wanted: Set<string>): Promise<Map<string, { mode: string; sha: string }>> {
+export async function treeEntries(root: string, commit: string, wanted: Set<string>): Promise<Map<string, { mode: string; sha: string }>> {
   const r = must(await gitRun(root, ['ls-tree', '-r', '-z', '--full-tree', commit], { timeout: 60_000 }), 'não consegui ler a árvore do git');
   const map = new Map<string, { mode: string; sha: string }>();
   for (const rec of r.out.toString('utf8').split('\0')) {
@@ -149,7 +149,7 @@ async function treeEntries(root: string, commit: string, wanted: Set<string>): P
 }
 
 /** Hash do conteúdo daqui como o git guardaria (com as regras de fim de linha do repositório). Não grava nada no repositório. */
-async function hashLocal(root: string, paths: string[]): Promise<Map<string, string>> {
+export async function hashLocal(root: string, paths: string[]): Promise<Map<string, string>> {
   const map = new Map<string, string>();
   if (!paths.length) return map;
   const r = must(await gitRun(root, ['hash-object', '--stdin-paths'], { input: `${paths.join('\n')}\n`, timeout: 60_000 }), 'não consegui comparar os arquivos');
@@ -228,15 +228,19 @@ export function ensureBackupsDir(home: string): string {
 /** O que `git status` chama de mudado à mão, em relação à versão `target` (uma tag vX.Y.Z; o chamador é o servidor, nunca uma entrada de fora). */
 export async function classifyLocalChanges(root: string, target: string): Promise<Classification> {
   if (!RELEASE.test(target)) throw new UpdateError('versão de destino inválida');
-  const [headR, destR] = await Promise.all([
-    gitRun(root, ['rev-parse', '--verify', 'HEAD^{commit}']),
-    gitRun(root, ['rev-parse', '--verify', `refs/tags/${target}^{commit}`]),
-  ]);
-  const head = must(headR, 'não consegui ler o commit daqui').out.toString('utf8').trim();
-  const targetCommit = must(destR, `não achei a ${target} no git`).out.toString('utf8').trim();
+  const destR = await gitRun(root, ['rev-parse', '--verify', `refs/tags/${target}^{commit}`]);
+  return classifyAgainst(root, must(destR, `não achei a ${target} no git`).out.toString('utf8').trim(), target);
+}
+
+/**
+ * A mesma classificação contra um commit de destino que o CHAMADOR (o servidor) já resolveu; `label` é o nome dele nas frases. `only` limita a
+ * lista aos caminhos dados (pathspec literal): o descarte de funcionário (server/discard/) olha só os arquivos do pedido.
+ */
+export async function classifyAgainst(root: string, targetCommit: string, target: string, only?: string[]): Promise<Classification> {
+  const head = must(await gitRun(root, ['rev-parse', '--verify', 'HEAD^{commit}']), 'não consegui ler o commit daqui').out.toString('utf8').trim();
 
   await gitRun(root, ['update-index', '-q', '--refresh']);
-  const raw = parseDiffIndex(must(await gitRun(root, ['diff-index', '--raw', '-z', '--no-renames', '--no-abbrev', 'HEAD', '--']), 'não consegui listar as mudanças').out).sort((a, b) =>
+  const raw = parseDiffIndex(must(await gitRun(root, ['diff-index', '--raw', '-z', '--no-renames', '--no-abbrev', 'HEAD', '--', ...(only ?? [])]), 'não consegui listar as mudanças').out).sort((a, b) =>
     a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
   );
   if (!raw.length) return { target, head, targetCommit, files: [] };

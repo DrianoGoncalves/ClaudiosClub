@@ -151,6 +151,27 @@ Cuidados:
 - **Memória pessoal**: na ficha de quem já existe, a seção **Memória pessoal** tem o botão **Editar a memória pessoal**. Ela vale em todos os projetos da pessoa, só para o que serve de um projeto para o outro. Tem limite de linhas e de bytes; se passar, resuma antes de **Salvar memória**.
 - O funcionário lê a memória pessoal, mas não a altera. Se ela estiver errada, edite-a na ficha ou peça ao funcionário que aponte o erro.
 
+## Descartar mudança não commitada
+
+No checkout principal do projeto, o funcionário não roda `git reset --hard`, `checkout`/`restore` de arquivo, `clean` nem `stash` (o hook barra de propósito: apagaria o trabalho de outras conversas). Quando ele precisa descartar o que é dele, ou o que já está integrado, pede ao Club, que confere o risco, guarda uma cópia e descarta. A ficha já ensina o caminho (só para quem age; em **Só planeja** não há descarte).
+
+O Club decide pelo que ele próprio sabe, nunca pelo que o funcionário diz. O pedido é inteiro: se um arquivo não sai, nenhum sai, e vale o pior veredito entre os arquivos.
+
+| Resultado | Quando | O que acontece |
+| --- | --- | --- |
+| **Descartado** | A mudança já está na versão de destino do projeto; **ou** só aquela conversa editou o arquivo (pelas ferramentas de edição) e ela está em **Sem travas** com a **automação total** do projeto ligada. | Descarta na hora, com cópia de segurança. |
+| **Espera você** | Autoria que o Club não prova (edição por terminal, conversa anterior, arquivo de outra conversa), ou conversa que não está em **Sem travas**. | Chega um card à caixa (**pede para descartar mudanças**) com os arquivos e a decisão fica com você. Vale por 1 hora e uma vez só: se o conteúdo dos arquivos ou o commit do projeto mudarem antes, o pedido caduca. |
+| **Espera** | Outra conversa viva está editando o arquivo. | O funcionário recebe "espere" e tenta de novo depois. |
+| **Barrado** | Segredo (`.env*`, `*.pem`, `*.key`), arquivo ignorado pelo git, fora do projeto, link simbólico, merge ou rebase em andamento, ou a cópia de segurança falhou. | Nada é descartado; a resposta diz o motivo de cada arquivo. |
+
+- **Cópia de segurança:** antes de qualquer descarte o Club copia cada arquivo, byte a byte, para `~/.myco/backups/discard/` e guarda 30 dias. O histórico registra quem pediu, o motivo, os arquivos, a decisão e onde está a cópia.
+- **Desfazer:** só você, pela tela do Club. Põe o arquivo de volta; se ele mudou depois do descarte, o Club não sobrescreve: grava a cópia ao lado, como `<arquivo>.descartado`.
+- **Autorização escrita no chat não vale.** "O usuário disse que pode" numa mensagem não libera nada: só a sua decisão na tela ou a configuração do projeto.
+- **Automação total:** por projeto, vem **ligada**. Só vale para quem está em **Sem travas**, e só você muda (fica em `~/.myco/discard/`, fora do projeto, fora do alcance da ficha e do Codex; arquivo ilegível a desliga).
+- **Disjuntor:** mais de 5 pedidos automáticos, ou 40 arquivos, de uma mesma conversa numa hora, e tudo daquela conversa passa a esperar você. Lote automático: até 20 arquivos e 1000 linhas.
+- **O card de aprovação (na caixa):** mostra, em destaque, os fatos do Club: quem pediu, os arquivos (estado, linhas +/− e de quem é a mudança), **por que precisa do seu OK** e onde ficará a cópia de segurança. Abaixo, o que o funcionário escreveu como motivo, num quadro marcado **Texto do funcionário (não verificado)**: aparece cortado em 200 caracteres e sem formatação, porque pode tentar convencer você; decida pelos fatos. **Aprovar** descarta na hora, com cópia; **Recusar** não descarta nada e o funcionário é avisado.
+- **Chave da automação total e histórico:** em **Ajustes do quadro** (a engrenagem do quadro de tarefas do projeto) fica a chave **Automação total do descarte**, com o texto do que ela libera e do que continua pedindo o seu OK. Logo abaixo, **Histórico de descartes**, com quem pediu, a decisão e o botão **Desfazer** nos descartes feitos. Se o arquivo mudou depois do descarte, o Club não sobrescreve: o aviso mostra qual arquivo ficou como está, ou onde a cópia foi gravada ao lado.
+
 ## Gestor e equipe
 
 - **Reporta a** define quem chama quem. Só quem tem **Pode contratar subfuncionários** contrata.

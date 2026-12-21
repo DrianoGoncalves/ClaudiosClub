@@ -68,7 +68,7 @@ import { MCP_TOOLS_FILE } from './staff/mcpTools';
 import { CodexPasswordPolicy } from './codexPasswordPolicy';
 import { managerPlanItemIds, withInboxWait } from './inboxWait';
 import { commitInboxAlerts, commitWaitingCount, resolveBy, withCommitLeft } from './commitLeft';
-import { blockedInboxItem, codexSandboxInboxItem, commitInboxItem, deniedInboxItem, followUpInboxItem, heavyGuardOffInboxItem, notStartedInboxItem, permissionInboxItem, questionInboxItem, secretInboxItem, stuckInboxItem, taskQuestionInboxItem, versionPauseEndId, versionPauseItems, withoutSecretHint } from './inboxItems';
+import { blockedInboxItem, codexSandboxInboxItem, commitInboxItem, deniedInboxItem, discardInboxItem, followUpInboxItem, heavyGuardOffInboxItem, notStartedInboxItem, permissionInboxItem, questionInboxItem, secretInboxItem, stuckInboxItem, taskQuestionInboxItem, versionPauseEndId, versionPauseItems, withoutSecretHint } from './inboxItems';
 import { InboxResolver, resolvedLast, settleWithin } from './inboxResolved';
 import { capText } from './chat/turnCap';
 import { TurnRetryLedger } from './chat/turnRetry';
@@ -169,6 +169,9 @@ import { ROOT } from './root';
 import { cleanRunDir } from './runCleanup';
 import { SelfUpdater, UpdateBlockedError, UpdateError } from './selfUpdate';
 import { ensureBackupsDir } from './updateChanges';
+import { DiscardService } from './discard/service';
+import { DiscardError } from './discard/safe';
+import { ensureDiscardDir } from './discard/dirs';
 import { pendingRestartCheck } from './pendingRestart';
 import { conversationScopes, reapChatScopes } from './scopeCommand';
 import { CLUB_PORT, registerClubServer } from './clubAddress';
@@ -243,6 +246,8 @@ async function closeAll(): Promise<void> {
   await Promise.all([chats.stopAll(), showcases.stopAll(), titles.stopAll()]);
   // Só quem ficou com a porta: um segundo servidor que falhou ao subir não encerra as conversas do que está no ar.
   if (listening) await reapChatScopes({ graceMs: 2000, log: (line) => console.log(`[chat] ${line}`) });
+  // O registro de autoria do descarte grava com atraso: o que ainda não foi para o disco vai agora (só quem tem a porta, para não gravar por cima do registro do servidor que está no ar).
+  if (listening) await discard.ledger.flush().catch(() => {});
 }
 
 /** Este servidor ficou com a porta (`listen` deu certo). */
@@ -532,6 +537,27 @@ const turnRetries = new AutoContinue({
 });
 const turnLedger = new TurnRetryLedger(path.join(MYCO_HOME, 'turn-retry.json'));
 
+/**
+ * O descarte de mudança não commitada da pasta principal, a pedido de funcionário (server/discard/): a decisão é do servidor (automático, aprovação do dono, espera, bloqueio), pelo registro de autoria que ele
+ * mesmo faz e pela autonomia que registrou ao abrir a conversa. O dono decide, desfaz e liga a "automação total" só pela tela.
+ */
+const discard = new DiscardService({
+  home: MYCO_HOME,
+  projectPath: (projectId) => projectPathOf(projectId),
+  staffName: async (projectId, staffId) => {
+    const dir = await projectPathOf(projectId);
+    return (dir ? (await readProfile(dir, staffId))?.name : undefined) ?? staffId;
+  },
+  conversationName: async (projectId, sessionId) => {
+    const dir = await projectPathOf(projectId);
+    const staff = dir ? await listProjectStaff(dir, projectId) : [];
+    return staff.find((s) => s.sessions.some((x) => x.id === sessionId))?.name ?? sessionId.slice(0, 8);
+  },
+  isBusy: (sessionId) => chats.isBusy(sessionId),
+  notify: (projectId, sessionId, staffId, text) => chats.sendNotice(projectId, sessionId, staffId, text),
+  log: (line) => console.log(`[descarte] ${line}`),
+});
+
 const chats: ChatManager = new ChatManager({
   // Abrir (ou reabrir) um processo de conversa é do servidor que manda no projeto: a instância que só lê recusa (NotOwnerError, 423 na rota).
   assertOwner: async (projectId) => {
@@ -556,6 +582,8 @@ const chats: ChatManager = new ChatManager({
   onCodexOpen: () => void codexPolicy.check(),
   onCodexPasswordPolicyFailure: () => void codexPolicy.noteFailure(),
   tokens: sessionTokens,
+  // Cada edição que deu certo numa conversa de funcionário alimenta o registro de autoria do descarte (só o servidor escreve ali; ver server/discard/ledger.ts).
+  onEditDetail: (e) => void discard.recordEdits(e.projectId, e.sessionId, e.cwd, e.edits),
   autoContinue,
   wakeups,
   retries: turnRetries,
@@ -1964,6 +1992,26 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     if (policy) await releases.publishModeChanged(id!, publishOf(policy));
     return policy;
   })],
+  // Descartar mudança não commitada da pasta principal (server/discard/): o funcionário pede com o token da conversa (`{ paths, reason }`; quem é, a autonomia e a autoria vêm do servidor, nunca do corpo);
+  // o servidor responde 200 `discarded`, 202 `approval` (card para o dono), 409 `wait` ou 409 `blocked`. O resto é só da tela do dono (o funcionário nem tem estes POSTs em apiPolicy.ts).
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/discard$`),
+    async ({ params: [id], body, caller }) => {
+      const out = await discard.request(caller, id!, body);
+      if (out.decision === 'discarded') return out;
+      if (out.decision === 'approval') return new Accepted(out);
+      throw new DiscardError(409, out.message, out.decision, { decision: out.decision, files: out.files, ...(out.retryAfterSec && { retryAfterSec: out.retryAfterSec }) });
+    },
+  ],
+  ['GET', new RegExp(`^/api/projects/${ID}/discard/${ID}$`), ({ params: [id, rid], caller }) => discard.status(caller, id!, rid!)],
+  ['GET', new RegExp(`^/api/projects/${ID}/discards$`), ({ params: [id], fromBrowser }) => discard.list(id!, fromBrowser)],
+  ['POST', new RegExp(`^/api/projects/${ID}/discards/${ID}/approve$`), ({ params: [id, rid], fromBrowser }) => discard.approve(id!, rid!, fromBrowser)],
+  ['POST', new RegExp(`^/api/projects/${ID}/discards/${ID}/deny$`), ({ params: [id, rid], fromBrowser }) => discard.deny(id!, rid!, fromBrowser)],
+  ['POST', new RegExp(`^/api/projects/${ID}/discards/${ID}/undo$`), ({ params: [id, rid], fromBrowser }) => discard.undo(id!, rid!, fromBrowser)],
+  // A "automação total" do descarte (padrão LIGADA para quem roda em "sem travas"): ler é livre, gravar só pela tela (`{ fullAuto }`).
+  ['GET', new RegExp(`^/api/projects/${ID}/discard-policy$`), ({ params: [id] }) => discard.policy(id!)],
+  ['POST', new RegExp(`^/api/projects/${ID}/discard-policy$`), ({ params: [id], body, fromBrowser }) => discard.setPolicy(id!, body, fromBrowser)],
   // Um escritor por vez no checkout principal: `{ singleWriter }` (ver server/boardConfig.ts e TaskService.writeSlot). Como o commit automático: ler é livre, gravar só pela tela (o serviço
   // responde 403 a quem não é a tela) e o funcionário nem tem este POST na lista de apiPolicy.ts.
   ['GET', new RegExp(`^/api/projects/${ID}/board-writer$`), ({ params: [id] }) => tasks.boardWriter(id!)],
@@ -3217,6 +3265,11 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse) {
         if (err instanceof TaskConflictError) return send(res, 409, { error: err.message });
         if (err instanceof TaskForbiddenError) return send(res, 403, { error: err.message });
         if (err instanceof ReleaseError) return send(res, err.status, { error: err.message });
+        // Descarte: o corpo leva `code` e o que a decisão disse (`decision`, `files`, `retryAfterSec`); `wait` pede `retry-after`.
+        if (err instanceof DiscardError) {
+          const retry = typeof err.extra.retryAfterSec === 'number' ? { 'retry-after': String(err.extra.retryAfterSec) } : undefined;
+          return send(res, err.status, { error: err.message, code: err.code, ...err.extra }, retry);
+        }
         if (err instanceof DeployError) return send(res, err.status, { error: err.message });
         // A vez do funcionário não chegou no prazo da resposta (edição, cancelamento, resposta à dúvida, ajuste guardado, revisão): 503, nada gravado (tentar de novo em instantes é seguro).
         if (err instanceof TaskBusyError) return send(res, 503, { error: err.message }, { 'retry-after': '5' });
@@ -3436,7 +3489,7 @@ async function getBoard(opts: { includeOld?: boolean } = {}): Promise<Board> {
   return { projects: folded, inventories, sessions, staff: staffList, images, user, live };
 }
 
-const INBOX_ORDER: Record<InboxKind, number> = { plan: 0, permission: 1, secret: 2, waiting: 3, question: 4, denied: 5, stuck: 6, followUp: 7, blocked: 8, notStarted: 9, error: 10, routine: 11, usage: 12, orphan: 13 };
+const INBOX_ORDER: Record<InboxKind, number> = { plan: 0, permission: 1, secret: 2, waiting: 3, question: 4, discard: 5, denied: 6, stuck: 7, followUp: 8, blocked: 9, notStarted: 10, error: 11, routine: 12, usage: 13, orphan: 14 };
 /** Avisos de consumo (conta e orçamento de projeto) que a caixa mostra; guardados entre leituras da caixa. */
 const usageWarnings = new UsageWarnings();
 /** Quais avisos de erro da caixa já passaram (`InboxItem.resolvedAt`, ver inboxResolved.ts) e há quanto tempo; só na memória. */
@@ -3548,6 +3601,10 @@ async function getInbox(): Promise<InboxItem[]> {
   // Versão: o pedido de tag de um funcionário e os avisos de publicação e preparação (custo fixo: estado na memória; ver `ReleaseService.inboxItems`).
   for (const item of await releases.inboxItems(projects.map((p) => p.id), (id) => projects.find((p) => p.id === id)?.name ?? id).catch(() => [] as InboxItem[])) {
     if (!hidden({ projectId: item.projectId, staffId: null, sessionId: '' })) out.push(item);
+  }
+  // Pedidos de descarte que esperam o dono (só o que está na memória do serviço; ver server/discard/).
+  for (const r of await discard.pending(projects.map((p) => p.id)).catch(() => [])) {
+    if (!hidden({ projectId: r.projectId, staffId: r.staffId, sessionId: r.sessionId })) out.push(discardInboxItem(r, projects.find((p) => p.id === r.projectId)?.name ?? r.projectId));
   }
   // Rotinas que não rodaram (trava de consumo, funcionário ocupado, sessão aberta em outro lugar).
   for (const a of routines.alerts()) {
@@ -3853,6 +3910,7 @@ server.listen(PORT, HOST, () => {
   // ~/.myco/backups (modo 0700) existe desde a subida: o Codex só nega, na sandbox, a pasta que já existe quando a conversa parte (ver codexDenyPaths), e o Atualizar guarda ali as cópias de segurança.
   try {
     ensureBackupsDir(MYCO_HOME);
+    ensureDiscardDir(MYCO_HOME);
   } catch (err) {
     console.warn('[servidor] não consegui preparar ~/.myco/backups (0700):', err instanceof Error ? err.message : err);
   }
@@ -3966,6 +4024,14 @@ server.listen(PORT, HOST, () => {
       .catch(() => {});
   void cleanRun();
   setInterval(cleanRun, 12 * 60 * 60_000).unref();
+  // Cópias de segurança do descarte de funcionário (~/.myco/backups/discard): ficam 30 dias; na subida e a cada 12 h. O histórico não depende delas (sem a cópia, o Desfazer recusa).
+  const sweepDiscardBackups = () =>
+    discard
+      .sweepBackups(30)
+      .then((n) => n && console.log(`[descarte] ${n} cópia(s) de segurança com mais de 30 dias apagada(s)`))
+      .catch(() => {});
+  void sweepDiscardBackups();
+  setInterval(sweepDiscardBackups, 12 * 60 * 60_000).unref();
   // Retenção: apaga conversas do Club paradas além de deleteAfterDays, só com a exclusão confirmada no navegador. A primeira
   // varredura só ~5 min depois da subida (o resume das conversas abertas acaba antes), depois a cada 12 h.
   const RETENTION_EVERY_MS = 12 * 60 * 60_000;

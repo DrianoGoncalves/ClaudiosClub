@@ -16,6 +16,8 @@ import type {
   CommitWaitingSummary,
   BoardConfig,
   BoardWriterConfig,
+  DiscardPolicy,
+  DiscardRequest,
   BrowserStatus,
   ChatAttachment,
   ChatChanges,
@@ -988,6 +990,14 @@ export const api = {
   /** Um escritor por vez no checkout principal (a chave `singleWriter` do mesmo `.myco/board.json`). Servidor sem a rota = 404; gravar só pela tela (403 fora dela). */
   boardWriter: (projectId: string) => get<BoardWriterConfig>(`/api/projects/${projectId}/board-writer`),
   saveBoardWriter: (projectId: string, config: BoardWriterConfig) => post<BoardWriterConfig>(`/api/projects/${projectId}/board-writer`, config),
+  /** Descartes de funcionário (server/discard/): histórico, aprovar, recusar e desfazer só pela tela do dono (403 fora dela). */
+  discards: (projectId: string) => get<DiscardRequest[]>(`/api/projects/${projectId}/discards`),
+  approveDiscard: (projectId: string, id: string) => post<DiscardRequest>(`/api/projects/${projectId}/discards/${id}/approve`),
+  denyDiscard: (projectId: string, id: string) => post<DiscardRequest>(`/api/projects/${projectId}/discards/${id}/deny`),
+  undoDiscard: (projectId: string, id: string) => post<DiscardRequest>(`/api/projects/${projectId}/discards/${id}/undo`),
+  /** "Automação total" do descarte: ler é livre, gravar só pela tela. */
+  discardPolicy: (projectId: string) => get<DiscardPolicy>(`/api/projects/${projectId}/discard-policy`),
+  saveDiscardPolicy: (projectId: string, fullAuto: boolean) => post<DiscardPolicy>(`/api/projects/${projectId}/discard-policy`, { fullAuto }),
   /** Criar. A resposta é a tarefa gravada, com `warnings` quando há possível duplicata (só aviso: a tarefa foi criada). */
   createTask: (
     projectId: string,

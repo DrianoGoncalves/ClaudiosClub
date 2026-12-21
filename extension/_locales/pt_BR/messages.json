@@ -21,6 +21,7 @@
   "kindStuck": { "message": "tem uma tarefa parada que precisa de você" },
   "kindFollowUp": { "message": "tem um follow-up de revisão esperando você" },
   "kindDenied": { "message": "teve uma ação barrada por uma regra de permissão" },
+  "kindDiscard": { "message": "pediu para descartar mudanças" },
   "notifMany": { "message": "$N$ avisos novos no Claudio’s Club", "placeholders": { "n": { "content": "$1" } } },
   "notifManyBody": { "message": "Abra o Club para ver quem espera você." },
   "loading": { "message": "Carregando…" },

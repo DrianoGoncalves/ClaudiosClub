@@ -23,6 +23,7 @@ export const INBOX_TONE: Record<InboxKind, AlertTone> = {
   question: 'action',
   stuck: 'action',
   followUp: 'action',
+  discard: 'action',
   blocked: 'wait',
   notStarted: 'wait',
   routine: 'info',

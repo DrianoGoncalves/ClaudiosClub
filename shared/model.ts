@@ -2788,7 +2788,7 @@ export type QuestionAnswers = Record<string, string | string[]>;
 export type QuestionAnnotations = Record<string, { preview?: string; notes?: string }>;
 
 /** O que espera você, de todas as salas (a caixa "precisa de mim"). */
-export type InboxKind = 'plan' | 'permission' | 'secret' | 'waiting' | 'error' | 'routine' | 'orphan' | 'usage' | 'blocked' | 'notStarted' | 'question' | 'stuck' | 'followUp' | 'denied';
+export type InboxKind = 'plan' | 'permission' | 'secret' | 'waiting' | 'error' | 'routine' | 'orphan' | 'usage' | 'blocked' | 'notStarted' | 'question' | 'stuck' | 'followUp' | 'denied' | 'discard';
 
 /** Um turno que acabou (trabalhando → parado): vira o aviso "Fulano terminou". */
 export interface TurnNotice {
@@ -2866,6 +2866,8 @@ export interface InboxItem {
   itemId?: string;
   /** Pergunta detectada no texto da resposta: o cliente acha o trecho dentro do balão (ou nos últimos balões, sem `itemId`). */
   quote?: string;
+  /** Pedido de descarte esperando a decisão do dono (kind `discard`, ver server/discard/): a tela abre o card com os fatos do servidor. */
+  discard?: { id: string; files: string[]; expiresAt: string };
   /** Segredo no chat: o cliente monta a frase no idioma da página (sem isso, vale `summary`, em pt-BR). Nunca traz o valor. */
   secret?: {
     kind: SecretKind;
@@ -3296,6 +3298,71 @@ export interface UpdateDiscarded {
   own: string[];
   /** A pasta da cópia de segurança (patch.diff, meta.json e files/). */
   backup: string;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Descartar (server/discard/): o funcionário pede ao Club para descartar mudança não commitada da pasta principal
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+/** O que o servidor respondeu ao pedido: `discarded` (feito), `approval` (card para o dono), `wait` (outra conversa está editando), `blocked` (não faz). */
+export type DiscardDecision = 'discarded' | 'approval' | 'wait' | 'blocked';
+
+/** Veredito de um arquivo: `auto` pode sair sozinho, `approval` precisa do dono, `wait` espera outra conversa, `block` nunca sai por esta rota. */
+export type DiscardVerdict = 'auto' | 'approval' | 'wait' | 'block';
+
+/** O que um arquivo é na pasta principal. */
+export type DiscardFileState = 'modified' | 'deleted' | 'untracked' | 'staged-new' | 'other';
+
+/** Um arquivo do pedido, como o servidor o viu (fatos do servidor, nunca texto do agente). */
+export interface DiscardFile {
+  path: string;
+  state: DiscardFileState;
+  verdict: DiscardVerdict;
+  /** Por que (frase para o agente e para o dono). */
+  reason: string;
+  /** Em que se apoiou o `auto`: `destination` (já está no destino) ou `authorship` (só desta conversa, provado pelo servidor). */
+  basis?: 'destination' | 'authorship';
+  /** Autoria provada pelo registro do servidor: `own` (só desta conversa), `other` (há outra conversa na cadeia), `unknown` (sem prova). */
+  authorship: 'own' | 'other' | 'unknown';
+  /** Nomes das outras conversas que editaram este arquivo. */
+  also: string[];
+  added: number | null;
+  removed: number | null;
+}
+
+export type DiscardStatus = 'pending' | 'executed' | 'denied' | 'invalidated' | 'expired' | 'blocked' | 'undone' | 'failed';
+
+/** Um pedido de descarte, como a API o devolve (ao funcionário que pediu e à tela do dono). */
+export interface DiscardRequest {
+  id: string;
+  projectId: string;
+  sessionId: string;
+  staffId: string;
+  staffName: string;
+  requestedAt: string;
+  /** O que o funcionário escreveu: texto dele, truncado em 300 caracteres. A tela o marca como tal. */
+  reason: string;
+  files: DiscardFile[];
+  status: DiscardStatus;
+  /** Como saiu: `automatic` (o servidor decidiu), `approved` (o dono aprovou), `denied` (o dono recusou); null enquanto pende ou se não saiu. */
+  decidedBy: 'automatic' | 'approved' | 'denied' | null;
+  decidedAt: string | null;
+  /** Só pendente: até quando o card vale. */
+  expiresAt: string | null;
+  /** Onde ficou a cópia de segurança (pasta em ~/.myco/backups/discard/); null sem descarte. */
+  backup: string | null;
+  /** Desfazer: quando foi feito e o que aconteceu com cada arquivo. */
+  undoneAt: string | null;
+  undo: { path: string; result: 'restored' | 'saved-beside' | 'refused'; savedAs?: string; note?: string }[] | null;
+  note: string | null;
+}
+
+/** A configuração "automação total" do projeto (server/discard/policy.ts): vale só para quem roda em "sem travas". */
+export interface DiscardPolicy {
+  fullAuto: boolean;
+  /** `default` (nunca gravada: ligada) ou `owner` (o dono a gravou). */
+  source: 'default' | 'owner';
+  at: string | null;
 }
 
 /**

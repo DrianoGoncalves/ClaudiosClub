@@ -2228,6 +2228,32 @@ span.inbox-dismiss { display: flex; flex-wrap: wrap; justify-content: flex-end; 
 .inbox-commit-diff summary { cursor: pointer; color: var(--muted); width: fit-content; min-height: 24px; }
 .inbox-commit-diff pre { margin: 4px 0 0; max-height: 200px; overflow: auto; padding: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--ink); font-family: ui-monospace, Consolas, monospace; font-size: var(--fs-sm); white-space: pre; tab-size: 2; }
 .inbox-commit-diff pre:focus-visible { outline: 2px solid var(--ink-blue); outline-offset: 1px; }
+.discard-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; margin: 0 10px 8px calc(var(--inbox-kind-w) + 20px); padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); }
+.discard-facts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
+.discard-facts p, .discard-facts ul { margin: 0; overflow-wrap: anywhere; }
+.discard-who { font-weight: 600; }
+.discard-files { padding-left: 16px; font-size: var(--fs-md); }
+.discard-why { padding: 6px 8px; border-left: 3px solid var(--tone-action); background: color-mix(in srgb, var(--tone-action) 10%, transparent); font-size: var(--fs-md); }
+.discard-why ul { padding-left: 16px; }
+.discard-reason { margin: 0; padding: 6px 8px; border: 1px dashed var(--line); border-radius: 6px; background: var(--panel); min-width: 0; }
+.discard-reason blockquote { margin: 4px 0 0; font-style: italic; color: var(--muted); overflow-wrap: anywhere; }
+.discard-note, .discard-loading { margin: 0; overflow-wrap: anywhere; }
+.discard-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.discard-auto { display: grid; gap: 8px; }
+.discard-auto p { margin: 0; overflow-wrap: anywhere; }
+.discard-history-box summary { cursor: pointer; font-size: var(--fs-md); font-weight: 600; min-height: 24px; }
+.discard-history { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 8px; }
+.discard-row { display: grid; gap: 4px; min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+.discard-row p { margin: 0; overflow-wrap: anywhere; }
+.discard-row-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.discard-row-head time { margin-left: auto; }
+.discard-undo-warn { padding: 4px 8px; border-left: 3px solid var(--tone-action); }
+@media (max-width: 640px) {
+  .discard-card { margin-left: 10px; }
+  .discard-actions .btn-secondary { flex: 1 1 0; }
+  .discard-actions .btn-primary { flex: 1 0 100%; }
+  .discard-history-box summary { min-height: 36px; padding: 8px 0; box-sizing: border-box; }
+}
 @media (max-width: 480px) {
   .inbox-commit { padding-left: 10px; }
   .inbox-commit-actions .btn-secondary { flex: 1 1 0; }

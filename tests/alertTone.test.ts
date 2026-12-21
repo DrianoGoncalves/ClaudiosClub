@@ -5,7 +5,7 @@ import { CARD_TONE, INBOX_TONE, toneClass } from '../client/src/inbox/alertTone'
 describe('mapa de tons de alerta', () => {
   it('cobre todos os tipos da caixa', () => {
     expect(Object.keys(INBOX_TONE).sort()).toEqual(
-      ['blocked', 'denied', 'error', 'followUp', 'notStarted', 'orphan', 'permission', 'plan', 'question', 'routine', 'secret', 'stuck', 'usage', 'waiting'],
+      ['blocked', 'denied', 'discard', 'error', 'followUp', 'notStarted', 'orphan', 'permission', 'plan', 'question', 'routine', 'secret', 'stuck', 'usage', 'waiting'],
     );
   });
   it('erro é vermelho, espera por você é amarelo, resolvido é verde', () => {

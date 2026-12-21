@@ -9,6 +9,7 @@ import { BranchIcon, ClockIcon, SlidersIcon, UserIcon } from '../icons';
 import { boardEscapeAction } from './boardEscape';
 import { PrimaryReturnBadge, PrimaryReturnLine, TaskFallbackBadge } from '../staff/FallbackBadge';
 import { AutoBadge, AutoInfo } from './AutoCard';
+import { useDiscardPolicy } from '../discard/DiscardAuto';
 import { BoardReview, useBoardCommit, useBoardReview, useBoardWriter, useFlowCompletion } from './BoardReview';
 import { CommitBadge, CommitBlock } from './TaskCommit';
 import { FallbackWaitBadge, fallbackWaitText } from './FallbackWait';
@@ -207,6 +208,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   const boardCommit = useBoardCommit(projectId);
   const flowCompletion = useFlowCompletion(projectId);
   const boardWriter = useBoardWriter(projectId);
+  const discardPolicy = useDiscardPolicy(projectId);
   const projectPause = useProjectPause(projectId, projectName, onChanged, initialPause);
   /** A versão com escopo (ver ReleaseDialog): a faixa lê de 15 em 15 s; a página abre por cima do quadro. */
   const [release, setRelease] = useRelease(projectId);
@@ -607,7 +609,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
           />
         )}
         {settingsOpen && (
-          <BoardReview review={boardReview} commit={boardCommit} writer={boardWriter} flow={flowCompletion} staff={byHierarchy(staff)} onClose={() => setSettingsOpen(false)} />
+          <BoardReview review={boardReview} commit={boardCommit} writer={boardWriter} discard={discardPolicy} projectId={projectId} flow={flowCompletion} staff={byHierarchy(staff)} onClose={() => setSettingsOpen(false)} />
         )}
         {adding && (
           <TaskForm
