@@ -2,7 +2,8 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { CiStatus } from '../shared/ci';
-import { CiPusher, NO_CI_MS, PUSH_FALLBACK_MS, PUSH_WINDOW_MS, STUCK_MS, UNAVAILABLE_MS, type CiPushDeps, type LocalProofResult } from '../server/ciPush';
+import type { Task } from '../shared/model';
+import { CiPusher, NO_CI_MS, PUSH_FALLBACK_MS, PUSH_WINDOW_MS, STUCK_MS, UNAVAILABLE_MS, withCiState, type CiPushDeps, type LocalProofResult } from '../server/ciPush';
 import { resetBreaker } from '../server/staff/gitSafe';
 import { tempDirs } from './support/tmp';
 
@@ -696,5 +697,121 @@ describe('estado e tela', () => {
     h.flags.remote = false;
     h.flags.enabled = false;
     expect(await h.pusher.view('p')).toMatchObject({ enabled: false, github: false });
+  });
+});
+
+describe('o CI por card no quadro (cardStates e withCiState)', () => {
+  const RUN = 'https://github.com/o/r/actions/runs/7';
+  const task = (id: string): Task => ({ id, title: id }) as Task;
+
+  it('aguardando push: mesclado dentro da janela do push anterior; o card do push anterior está rodando', async () => {
+    const h = await harness();
+    await h.mergeCi('t-1');
+    h.advance(MIN);
+    await h.mergeCi('t-2');
+    expect(h.pushes).toHaveLength(1);
+    const s = await h.pusher.cardStates('p');
+    expect(s.get('t-2')).toEqual({ state: 'queued', at: expect.any(String) });
+    expect(s.get('t-1')).toMatchObject({ state: 'running', sha: SHA });
+  });
+
+  it('rodando: empurrado e sem resultado, com o link da checagem que o acompanhamento já leu', async () => {
+    const h = await harness();
+    await h.mergeCi('t-1');
+    expect((await h.pusher.cardStates('p')).get('t-1')).toEqual({ state: 'running', sha: SHA, at: expect.any(String) }); // o GitHub ainda não mostrou checagem
+    h.ci.status = h.status('pending', [{ name: 'test', state: 'pending', url: RUN }]);
+    await h.pusher.sweep();
+    expect((await h.pusher.cardStates('p')).get('t-1')).toEqual({ state: 'running', sha: SHA, url: RUN, at: expect.any(String) });
+  });
+
+  it('verde: o resultado fica no card depois que o acompanhamento termina', async () => {
+    const h = await harness();
+    await h.mergeCi('t-1');
+    h.ci.status = h.status('success', [{ name: 'test', state: 'success', url: RUN }]);
+    await h.pusher.sweep();
+    expect((await h.pusher.view('p')).watching).toBeNull();
+    expect((await h.pusher.cardStates('p')).get('t-1')).toEqual({ state: 'success', sha: SHA, url: RUN, at: expect.any(String) });
+  });
+
+  it('vermelho por falha de teste: o link é o da checagem que falhou; o CI que não rodou (cancelado) vira infra', async () => {
+    const h = await harness();
+    await h.mergeCi('t-1');
+    h.ci.status = h.status('failure', [
+      { name: 'lint', state: 'success', url: 'https://github.com/o/r/actions/runs/7/job/1' },
+      { name: 'test', state: 'failure', url: 'https://github.com/o/r/actions/runs/7/job/2' },
+    ]);
+    await h.pusher.sweep();
+    expect((await h.pusher.cardStates('p')).get('t-1')).toMatchObject({ state: 'failure', url: 'https://github.com/o/r/actions/runs/7/job/2' });
+
+    h.advance(PUSH_WINDOW_MS + MIN);
+    h.flags.head = SHA2;
+    h.flags.diag = { kind: 'not-run', reason: 'o run foi cancelado' };
+    await h.mergeCi('t-2');
+    h.ci.status = { ...h.status('failure', [{ name: 'test', state: 'failure', url: RUN }]), sha: SHA2 };
+    await h.pusher.sweep();
+    const s = await h.pusher.cardStates('p');
+    expect(s.get('t-2')).toMatchObject({ state: 'infra', sha: SHA2 });
+    expect(s.get('t-1')).toMatchObject({ state: 'failure' }); // o resultado do card anterior não muda
+  });
+
+  it('CI que não respondeu a tempo (sem checagem em 10 min) também vira infra', async () => {
+    const h = await harness();
+    await h.mergeCi('t-1');
+    h.advance(NO_CI_MS);
+    await h.pusher.sweep();
+    expect((await h.pusher.cardStates('p')).get('t-1')).toMatchObject({ state: 'infra' });
+  });
+
+  it('card sem CI (testado na máquina, desconhecido ou lote que caiu na prova local): sem campo; a lista sem estado sai igual', async () => {
+    const h = await harness();
+    await h.merge('t-local');
+    h.ci.status = h.status('success');
+    await h.pusher.sweep();
+    const s = await h.pusher.cardStates('p');
+    expect(s.size).toBe(0);
+    const list = [task('t-local'), task('t-x')];
+    expect(withCiState(list, s)).toBe(list);
+    expect(withCiState(null, s)).toBeNull();
+    // O lote que não vai ao CI (o push foi cancelado) recebe a prova local e não fica com estado.
+    h.flags.enabled = false;
+    await h.mergeCi('t-2');
+    expect((await h.pusher.cardStates('p')).has('t-2')).toBe(false);
+    const withState = withCiState(list, new Map([['t-x', { state: 'queued' as const, at: 'agora' }]]))!;
+    expect(withState[0]).toBe(list[0]);
+    expect(withState[1]).toEqual({ id: 't-x', title: 't-x', ci: { state: 'queued', at: 'agora' } });
+    expect('ci' in list[1]!).toBe(false); // o card lido não é alterado no lugar
+  });
+
+  it('o card mesclado de novo: o resultado do run anterior sai e ele volta a aguardar o push', async () => {
+    const h = await harness();
+    await h.mergeCi('t-1');
+    h.ci.status = h.status('success');
+    await h.pusher.sweep();
+    expect((await h.pusher.cardStates('p')).get('t-1')?.state).toBe('success');
+    h.advance(MIN);
+    await h.mergeCi('t-1');
+    expect((await h.pusher.cardStates('p')).get('t-1')).toEqual({ state: 'queued', at: expect.any(String) });
+  });
+
+  it('o resultado sobrevive ao reinício (o estado vem do arquivo do projeto)', async () => {
+    const h = await harness();
+    await h.mergeCi('t-1');
+    h.ci.status = h.status('failure', [{ name: 'test', state: 'failure', url: RUN }]);
+    await h.pusher.sweep();
+    const again = h.make();
+    expect((await again.cardStates('p')).get('t-1')).toMatchObject({ state: 'failure', sha: SHA, url: RUN });
+  });
+
+  it('ler o estado não chama o GitHub, o git nem o repoOf (só a memória do acompanhamento)', async () => {
+    let repoCalls = 0;
+    const h = await harness({ repoOf: async () => (repoCalls++, { owner: 'o', repo: 'r' }) });
+    await h.mergeCi('t-1');
+    const calls = h.calls.length;
+    const asked = h.ci.asked.length;
+    const repo = repoCalls;
+    for (let i = 0; i < 5; i++) await h.pusher.cardStates('p');
+    expect(h.calls).toHaveLength(calls);
+    expect(h.ci.asked).toHaveLength(asked);
+    expect(repoCalls).toBe(repo);
   });
 });
