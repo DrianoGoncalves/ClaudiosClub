@@ -5,6 +5,8 @@ import type {
   AnyConnection,
   AppServerInfo,
   RestartInterruptions,
+  WhenFreeState,
+  WhenFreeAction,
   AppConfig,
   RetentionPreview,
   AuthStatus,
@@ -671,6 +673,12 @@ export const api = {
   restoreRoles: () => post<RoleEntry[]>('/api/roles/restore'),
   serverInfo: () => get<AppServerInfo>('/api/server'),
   serverInterruptions: () => get<RestartInterruptions>('/api/server/interruptions'),
+  /** Reiniciar/Atualizar quando todos ficarem livres (server/applyWhenFree.ts): estado em memória, pedido, aplicar agora, cancelar, "vi o aviso". */
+  whenFree: () => get<WhenFreeState>('/api/server/when-free'),
+  whenFreeRequest: (action: WhenFreeAction) => post<WhenFreeState>('/api/server/when-free', { action }),
+  whenFreeCancel: () => post<WhenFreeState>('/api/server/when-free/cancel'),
+  whenFreeNow: () => post<WhenFreeState>('/api/server/when-free/now'),
+  whenFreeAck: () => post<WhenFreeState>('/api/server/when-free/ack'),
   /** CPU e RAM da máquina, para o monitor do canto. */
   system: () => get<SystemStats>('/api/system'),
   serverAction: (action: 'stop' | 'restart') => post<{ ok: boolean; daemon: boolean }>(`/api/server/${action}`),
@@ -716,6 +724,8 @@ export const api = {
     aiTitles?: boolean;
     /** Parar o servidor sozinho quando a última aba do Club fechar (padrão desligado; ver AppConfig). */
     stopOnTabClose?: boolean;
+    /** Atualizar sozinho quando todos estiverem livres (padrão desligado; ver AppConfig). */
+    autoUpdateWhenFree?: boolean;
     showUserScope?: boolean;
     codexReview?: boolean;
     /** Modelo do Codex para perguntar ao GPT; vazio = o padrão do Codex. */

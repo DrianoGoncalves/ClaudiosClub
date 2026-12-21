@@ -6,6 +6,8 @@ import { pollVisible } from '../usePoll';
 import { t, type MsgKey } from '../i18n';
 import { askConfirm } from '../lib/dialogStore';
 import { hasWorkInProgress, RestartWarning } from './RestartWarning';
+import { setWhenFreeState } from './whenFree';
+import type { WhenFreeChoiceValue } from './WhenFreeChoice';
 
 // Parar e Reiniciar o servidor do Claudio’s Club: o config e o aviso de "mudanças pendentes" do topo usam o mesmo
 // fluxo (confirmação com quem perde o que faz, tela de espera, recarregar quando o servidor novo responde).
@@ -29,9 +31,19 @@ export function useServerAction(): { state: ServerState; error: string | null; a
     ].filter(Boolean);
     const warn = action === 'stop' && cut.length ? `\n\n${t('toolbar.warnCut', { cut: cut.join(` ${t('toolbar.and')} `) })}` : '';
     const ask = (action === 'stop' ? t('toolbar.askStop') : t('toolbar.askRestart')) + warn;
-    const body = action === 'restart' ? <RestartWarning mode="restart" working={working} list={list} /> : undefined;
+    // Com trabalho em andamento, o dono escolhe esperar todos ficarem livres (padrão) ou reiniciar agora.
+    let choice: WhenFreeChoiceValue = 'wait';
+    const body = action === 'restart' ? <RestartWarning mode="restart" working={working} list={list} onChoose={(v) => (choice = v)} /> : undefined;
     if (!(await askConfirm(ask, undefined, body))) return;
     setError(null);
+    if (action === 'restart' && hasWorkInProgress(working, list) && choice === 'wait') {
+      try {
+        setWhenFreeState(await api.whenFreeRequest('restart'));
+      } catch (e) {
+        setError(t('toolbar.wfError', { error: (e as Error).message }));
+      }
+      return;
+    }
     setState(action === 'stop' ? 'stopping' : 'restarting');
     try {
       await api.serverAction(action);

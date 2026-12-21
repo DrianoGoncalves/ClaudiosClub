@@ -79,7 +79,13 @@ Se há conversa trabalhando ou tarefa em **Fazendo**, o aviso de **Reiniciar** e
 
 ### Reiniciar ou atualizar quando todos ficarem livres
 
-> Ainda sem tela: o servidor já faz tudo abaixo (rotas `/api/server/when-free`, opção `autoUpdateWhenFree` do config); os botões e o aviso entram numa próxima versão da tela.
+Na tela:
+
+- **A escolha.** Com trabalho em andamento, o aviso de **Reiniciar** e o de **Atualizar e reiniciar** trazem **Quando aplicar?**: **Esperar todos ficarem livres (recomendado)**, já marcado, ou **Agora** (corta quem trabalha, como descrito acima). Sem trabalho em andamento não há o que escolher.
+- **A faixa de espera.** Esperando, uma faixa no topo mostra o que falta (quantos em turno, com agents em segundo plano ou operações do Club) e o **tempo restante**, com **Aplicar agora** (pede confirmação, porque corta quem ainda trabalha) e **Cancelar**. Quando todos ficam livres ela avisa que vai aplicar em instantes; já aplicando, some os botões. Se o prazo vence sem aplicar, a faixa avisa que nada foi feito.
+- **O interruptor.** Em **Configurações > Atualizações**, **Atualizar sozinho quando todos estiverem livres** vem **desligado**. Ligado, aplica a versão nova no primeiro momento livre, não corta ninguém e depois avisa.
+- **Atualização feita.** Depois de uma atualização, automática ou manual, uma faixa mostra **Atualizado (de → para)**, as novidades (notas e o que entrou) e fica até você clicar em **Entendi**.
+- **Falha.** Se a automática (ou a manual com espera) não deu, a faixa mostra o motivo e o que fazer, e fica até você ver.
 
 Só com o vigia. Em vez de cortar quem trabalha, o Club espera.
 
