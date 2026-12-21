@@ -117,6 +117,9 @@ describe('começar o card: padrão LIGADO', () => {
     expect(p.sent).toHaveLength(1);
     expect(p.sent[0]!.place).toEqual({ path: wt.path, branch: wt.branch });
     expect(p.sent[0]!.text).toContain(wt.path);
+    // A principal é barrada (hook do Claude, sandbox do Codex): o texto, que vale para os dois motores, dá o caminho equivalente e manda a base velha ao gestor, sem worktree própria.
+    expect(p.sent[0]!.text).toContain(`\`${wt.path}/x\``);
+    expect(p.sent[0]!.text).toContain('Não crie worktree própria');
     expect(p.sent[0]!.text).toMatch(/use a porta 43\d\d\d /);
     expect(t.codeAt?.port).toBeGreaterThanOrEqual(43000);
     expect(p.notes(t).some((x) => x.startsWith('worktree do card em .claude/worktrees/myco-card-'))).toBe(true);

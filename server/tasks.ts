@@ -21,7 +21,7 @@ import { hasGuide } from './projectGuide';
 import type { LimitHit } from './chat/usageLimit';
 import { RESUME_TEXT } from './chat/items';
 import { isSessionMissingError } from './chat/sessionLost';
-import { BRIEF_RULES, REVIEW_RUBRIC } from './deliveryRules';
+import { BRIEF_RULES, NO_OWN_WORKTREE, REVIEW_RUBRIC } from './deliveryRules';
 import { failureBlock } from './testFailures';
 import { failureWeight, generateProofs, proofBaseSha, proofsBlock, unavailableProofs } from './deliveryProofs';
 import { maskSecretQuery } from './chat/secrets';
@@ -38,6 +38,7 @@ import { cancelWith, impasseWith, limitWith, tarefaMcpOn, tarefaToolName } from 
 import { assertOwner, ownsProject } from './projectOwner';
 import { abortStaleMerge, checkpoint, CodeError, codeTouchedSince, commitsToMerge, detectTest, formatLimit, headOf, integratedSha, locateCode, mergeCode, mergeCollision, readCode, runTests, unresolvedFiles, type CodePlace } from './taskCode';
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
+import { addOffCopy, hasOtherCopy, inspectOther, offCopyLines } from './offCopy';
 import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
 import { UsageStopError } from './usageStop';
 import { AUTO_MERGE_MAX_TRIES, BACKGROUND_WAIT_MS, ESCALATE_AFTER_MS, HELD_MAX_FAILS, OUTCOME_HOLD_MAX_MS, PERMISSION_STUCK_MS, PROOF_MAX_TRIES, PermanentError, REASK_AFTER_MS, REVIEW_WAIT_MS, failedRetry, isTransient, nextRetry, retryDue } from './retryPolicy';
@@ -2354,7 +2355,7 @@ export class TaskService {
       const port = task.codeAt?.port ?? (await allocateCardPort(task.id, taken)) ?? undefined;
       const rel = path.relative(dir, wt.path).split(path.sep).join('/');
       const text = [
-        `Você trabalha numa cópia git só deste card: \`${wt.path}\`, no branch \`${wt.branch}\`${wt.base ? ` (saiu do HEAD ${wt.base.slice(0, 7)} do principal)` : ''}. Edite só dentro dela, não troque de branch e não mexa na pasta principal do projeto. Faça commits pequenos quando uma parte ficar pronta; o Claudio’s Club junta o branch no principal quando a entrega for aprovada.`,
+        `Você trabalha numa cópia git só deste card: \`${wt.path}\`, no branch \`${wt.branch}\`${wt.base ? ` (saiu do HEAD ${wt.base.slice(0, 7)} do principal)` : ''}. Edite só dentro dela, não troque de branch e não mexa na pasta principal do projeto: a edição nela é barrada (o arquivo \`<principal>/x\` é o \`${wt.path}/x\`; ler a principal pode). ${NO_OWN_WORKTREE} Faça commits pequenos quando uma parte ficar pronta; o Claudio’s Club junta o branch no principal quando a entrega for aprovada.`,
         wt.linked.length ? `${wt.linked.map((n) => `\`${n}\``).join(' e ')} ${wt.linked.length > 1 ? 'apontam' : 'aponta'} para ${wt.linked.length > 1 ? 'os do' : 'o do'} projeto (sem cópia): não instale nem remova pacotes aqui; se o card precisar de dependência nova, avise quem pediu.` : '',
         port ? `Servidor de tela ou de desenvolvimento deste card: use a porta ${port} (reservada só para ele). Não use a 4848 (o Claudio’s Club) nem a porta de outro card.` : '',
       ]
@@ -4342,6 +4343,8 @@ export class TaskService {
       fresh.length && `Arquivos novos, sem rastreio (o diff não os mostra, leia o arquivo): ${fresh.join(', ')}`,
       quiet.length && `Sem diferença contra o HEAD (já commitados ou desfeitos): ${quiet.join(', ')}. O que entrou, veja com \`git log -p -n 3 -- <arquivo>\`.`,
       scoped && odd > 0 && 'Arquivos com nome fora do comum ficaram fora da lista: veja o resto com `git status`.',
+      // O executor escreveu fora da cópia do card (a principal, ou outra worktree): o diff acima não mostra isso, e a revisão e a mescla olhariam cópias diferentes (ver `settleOffCopy`).
+      ...offCopyLines(task, dir).map((l) => `Aviso do Club: ${l}`),
       // Entrega que o Club não conseguiu provar vazia (ver `holdNoCode`): vai para revisão, mas com a marca. Vale para Claude e Codex (nenhum vê a edição por shell).
       !task.changedFiles?.length && profile?.autonomy !== 'plan' && NO_EDIT_MARK,
       !scoped && code && 'Esta tarefa não tem lista de arquivos (edição só por shell não é detectada): o diff é o do projeto inteiro e pode trazer mudanças de outras tarefas. Avalie só o que for da tarefa.',
@@ -5541,7 +5544,10 @@ export class TaskService {
     if (!files.length) return;
     const where = await this.whereOwned(ev.sessionId);
     // O trabalho de uma tarefa comum: a edição entra na lista dela, que é a prova de "nada editado ainda" da dúvida escalada (ver `releasesStaff`).
-    if (where?.role === 'work' && !where.auto) return this.noteTaskEdit(where.projectId, where.taskId, ev.sessionId, dir, files);
+    if (where?.role === 'work' && !where.auto) {
+      await this.noteOffCopy(where.projectId, where.taskId, ev, dir);
+      return this.noteTaskEdit(where.projectId, where.taskId, ev.sessionId, dir, files);
+    }
     // A conversa já é de uma tarefa (revisão, deploy ou dúvida), ou a troca de motor a deixou para trás: o card é o dela.
     if (where ? !(where.role === 'work' && where.auto) : await this.isTaskConversation(ev.sessionId)) return;
     const board = await readActiveTasks(dir);
@@ -5594,6 +5600,49 @@ export class TaskService {
     if (ok && seen.card) {
       const after = await readActiveTasks(dir);
       await this.noteOverlaps(ev.projectId, after, after.find((t) => t.id === seen.card!.id) ?? seen.card, files);
+    }
+  }
+
+  /**
+   * Registra em `Task.offCopy` a edição que caiu FORA da cópia do card (a pasta principal do projeto, ou outra worktree dele; ver offCopy.ts). Só a conversa de trabalho atual de uma tarefa aberta.
+   * É registro, não trava (o hook do Claude e a sandbox do Codex é que barram): quem lê é a entrega, que avisa a revisão e o executor.
+   */
+  private async noteOffCopy(projectId: string, taskId: string, ev: CodeEdit, dir: string): Promise<void> {
+    if (!addOffCopy(undefined, ev.files, ev.cwd, dir)) return;
+    await this.change(projectId, taskId, (t) => {
+      if (t.sessionId !== ev.sessionId || isClosed(t)) return t;
+      const next = addOffCopy(t.offCopy, ev.files, ev.cwd, dir, t.codeAt?.path);
+      // Achado novo: o aviso ao executor sai de novo na próxima entrega.
+      return next === t.offCopy ? t : { ...t, offCopy: { ...next, told: undefined } };
+    });
+  }
+
+  /**
+   * Na entrega: o que a tarefa escreveu fora da cópia do card (`Task.offCopy`). Lê no git o branch e o HEAD de cada outra worktree e se há commit lá que o branch do card não tem (a prova do
+   * `codeAt` errado), grava o achado e uma nota, e avisa o executor uma vez (aviso da plataforma: não vira "você respondeu"). O pedido de revisão cita o mesmo (ver `requestReview`) e a mescla
+   * automática para (ver `autoMergeOne`). Nunca lança: a entrega não depende dele.
+   */
+  private async settleOffCopy(projectId: string, task: Task, codePath: string | null, dir: string): Promise<void> {
+    if (!task.offCopy) return;
+    try {
+      const other = task.offCopy.other?.length ? await inspectOther(task.offCopy.other, codePath) : undefined;
+      const got: { task?: Task } = {};
+      await this.change(projectId, task.id, (t) => {
+        if (!t.offCopy) return t;
+        const seen = { ...t, offCopy: { ...t.offCopy, ...(other ? { other } : {}) } };
+        got.task = seen;
+        const what = [t.offCopy.main?.length && `${t.offCopy.main.length} arquivo(s) na pasta principal`, other?.length && `${other.length} worktree(s) fora do codeAt`].filter(Boolean).join(' e ');
+        return t.offCopy.told ? seen : noted(seen, `trabalho fora da cópia do card: ${what}`);
+      });
+      const { sendNotice } = this.deps;
+      if (!got.task || got.task.offCopy?.told || !sendNotice || !task.sessionId || !task.staffId) return;
+      const lines = offCopyLines(got.task, dir);
+      if (!lines.length) return;
+      const text = ['[MyCo] Trabalho fora da cópia do card (aviso da plataforma, não precisa responder):', ...lines.map((l) => `- ${l}`), `Leve esse trabalho para a cópia do card e entregue de novo. ${NO_OWN_WORKTREE}`].join('\n');
+      await sendNotice(projectId, task.sessionId, task.staffId, text);
+      await this.change(projectId, task.id, (t) => (t.offCopy ? { ...t, offCopy: { ...t.offCopy, told: new Date().toISOString() } } : t));
+    } catch {
+      // aviso que não saiu: a revisão e a mescla leem o registro, não dependem dele
     }
   }
 
@@ -6261,6 +6310,11 @@ export class TaskService {
     // O pedido do dono ("Aprovar entrega") não depende da política de conclusão: o clique é a aprovação.
     if (!am.byOwner && !(await this.autoMergeOn(projectId))) return () => this.stopMerge(projectId, task, am, 'a política de fluxo do projeto não manda mais a IA concluir: a mescla fica com você');
     if (!am.sha) return () => this.stopMerge(projectId, task, am, 'a entrega não tem commit gravado: a mescla automática foi recusada (não leva o branch inteiro)');
+    // O executor também escreveu em outra worktree (criou uma por conta, ver `settleOffCopy`): a mescla levaria o branch do `codeAt`, que pode não ser o do trabalho. Só o dono decide (mescla pelo card ou "Aprovar entrega").
+    if (!am.byOwner && hasOtherCopy(task)) {
+      const where = task.offCopy!.other!.map((o) => `${untrustedLine(o.path, 200)}${o.branch ? ` (branch ${untrustedLine(o.branch, 80)})` : ''}`).join(', ');
+      return () => this.stopMerge(projectId, task, am, `a tarefa tem trabalho em outra worktree além da do card (${untrustedLine(task.codeAt?.branch ?? 'codeAt', 80)}): ${where}; a mescla automática levaria o branch errado, o dono decide`);
+    }
     const profile = task.staffId ? await this.deps.readProfile(projectId, task.staffId) : null;
     const place = await locateTaskCode(dir, task, !!profile?.worktree).catch(() => null);
     if (place?.where !== 'worktree') return () => this.stopMerge(projectId, task, am, 'o código da tarefa não está numa worktree por mesclar');
@@ -8315,7 +8369,9 @@ export class TaskService {
   private async markDelivery(projectId: string, task: Task): Promise<void> {
     const dir = await this.deps.projectPath(projectId);
     const profile = dir && task.staffId ? await this.deps.readProfile(projectId, task.staffId) : null;
-    if (!dir || (!profile?.worktree && task.codeAt?.where !== 'worktree')) return;
+    if (!dir) return;
+    // Sem worktree o que há para dizer é só o que foi escrito fora do lugar do código (ver `settleOffCopy`).
+    if (!profile?.worktree && task.codeAt?.where !== 'worktree') return this.settleOffCopy(projectId, task, null, dir);
     const place = await locateTaskCode(dir, task, true).catch(() => null);
     const sha = place ? await checkpoint(place, task.title).catch(() => null) : null;
     // Entrega com conflito aberto na worktree (o merge do principal que a junção deixou para o responsável resolver, ver `mergeCard`): o checkpoint não commita marcadores, e o card diz por que está sem commit.
@@ -8325,6 +8381,7 @@ export class TaskService {
     }
     // O `checkpoint` é só o último; a lista guarda todos, para a mescla automática saber de quem é o commit da entrega reprovada que segue no branch (ver `Task.checkpoints`).
     if (sha) await this.change(projectId, task.id, (t) => noted({ ...t, checkpoint: { sha, at: new Date().toISOString() }, checkpoints: [...new Set([...(t.checkpoints ?? []), sha])].slice(-CHECKPOINTS_MAX) }, `entrega no commit ${sha.slice(0, 7)}`));
+    await this.settleOffCopy(projectId, task, place?.path ?? null, dir);
   }
 
   /**

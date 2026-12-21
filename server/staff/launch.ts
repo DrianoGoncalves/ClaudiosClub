@@ -219,6 +219,7 @@ export async function prepareRun(profile: StaffProfile, ctx: LaunchContext, sess
     mcpWriteFile: hasPolicy ? mcpWriteFilePath : null,
     skillOverrides: skillOverridesOf(fichaCtx.skillPlan?.off ?? []),
     projectPath: ctx.projectPath,
+    workCopy: away ? path.resolve(cwd) : undefined,
   });
   await writeAtomic(settingsFile, JSON.stringify(settings, null, 2));
   const agents = await ensurePlaybookAgents(profile, {
@@ -737,7 +738,7 @@ const HOOKS_DIR = path.join(ROOT, 'scripts', 'hooks');
 const DELIVERY_HOOK = path.join(HOOKS_DIR, 'delivery-check.mjs');
 const STYLE_HOOK = path.join(HOOKS_DIR, 'style-reminder.mjs');
 /** Os hooks de guarda que a conversa leva na própria pasta (cópia, ver prepareRun): o agente não edita o que os aplica. */
-const GUARD_HOOK_FILES = ['club-guard.mjs', 'mcp-write-guard.mjs', 'remote-guard.mjs', 'memory-guard.mjs', 'memory-cap.mjs', 'heavy-guard.mjs', 'heavy-lock.mjs', 'git-guard.mjs', 'git-guard-lib.mjs', 'club-origins.mjs'] as const;
+const GUARD_HOOK_FILES = ['club-guard.mjs', 'mcp-write-guard.mjs', 'remote-guard.mjs', 'memory-guard.mjs', 'memory-cap.mjs', 'heavy-guard.mjs', 'heavy-lock.mjs', 'git-guard.mjs', 'git-guard-lib.mjs', 'main-guard.mjs', 'main-guard-lib.mjs', 'club-origins.mjs'] as const;
 /** O hook da fila de validação pesada e a lib dele (o heavy-guard importa o heavy-lock da mesma pasta). Vão para a pasta do Claude e a do Codex. */
 const HEAVY_HOOK_FILES = ['heavy-guard.mjs', 'heavy-lock.mjs'] as const;
 /** O hook do git destrutivo e a regra dele (o git-guard importa o git-guard-lib da mesma pasta). Também vão para os dois motores. */
@@ -754,6 +755,8 @@ export const MEMORY_GUARD_MATCHER = 'Write|Edit|MultiEdit';
 export const HEAVY_GUARD_MATCHER = 'Bash|PowerShell';
 /** Terminal para o git que descarta mudança não commitada no checkout principal do projeto (scripts/hooks/git-guard.mjs). */
 export const GIT_GUARD_MATCHER = 'Bash|PowerShell';
+/** Escrita de arquivo na cópia git do funcionário: o hook que barra edição na pasta principal do projeto (scripts/hooks/main-guard.mjs). */
+export const MAIN_GUARD_MATCHER = 'Write|Edit|MultiEdit|NotebookEdit';
 /** O hook da fila espera a vez aqui dentro, então o prazo dele passa dos 10 s dos outros: abaixo dele, a espera máxima do próprio hook (13 min). */
 const HEAVY_GUARD_TIMEOUT_S = 15 * 60;
 
@@ -772,7 +775,7 @@ const HEAVY_GUARD_TIMEOUT_S = 15 * 60;
 export function staffSettings(
   p?: Pick<StaffProfile, 'personality' | 'engine'>,
   styleFile?: string,
-  o: { clubGuard?: boolean; hooksDir?: string; mcpWriteFile?: string | null; skillOverrides?: Record<string, 'off'>; heavyLockDir?: string; projectPath?: string } = {},
+  o: { clubGuard?: boolean; hooksDir?: string; mcpWriteFile?: string | null; skillOverrides?: Record<string, 'off'>; heavyLockDir?: string; projectPath?: string; workCopy?: string } = {},
 ) {
   const guards = o.hooksDir ?? HOOKS_DIR;
   const lockDir = o.heavyLockDir ?? heavyLockDir();
@@ -794,6 +797,8 @@ export function staffSettings(
     ...(stage === 'pre' ? [{ matcher: REMOTE_GUARD_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'remote-guard.mjs')], timeout: 10, onFailure: 'block' }] }] : []),
     // Git que descarta mudança não commitada no checkout principal: sempre, com `onFailure: 'block'` (hook que falha não deixa o reset passar; ver o topo do script).
     ...(stage === 'pre' && o.projectPath ? [{ matcher: GIT_GUARD_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'git-guard.mjs'), o.projectPath], timeout: 10, onFailure: 'block' }] }] : []),
+    // Conversa que trabalha numa cópia git (worktree do card ou da ficha): edição na pasta principal é barrada, com o caminho equivalente na cópia (ver o topo do script). Não bloqueia se o hook falhar.
+    ...(stage === 'pre' && o.projectPath && o.workCopy ? [{ matcher: MAIN_GUARD_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'main-guard.mjs'), o.projectPath, o.workCopy], timeout: 10 }] }] : []),
     // Teto da memória no Write/Edit (fora do plan, onde o MCP myco-memoria tem o dele): sempre, sem `onFailure`, porque um erro do hook não deve travar a edição (ver o topo do script).
     ...(stage === 'pre' ? [{ matcher: MEMORY_GUARD_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'memory-guard.mjs')], timeout: 10 }] }] : []),
     heavy(stage),
