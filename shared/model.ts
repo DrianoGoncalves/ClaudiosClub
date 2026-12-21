@@ -534,8 +534,8 @@ export interface AuthStatus {
   /** A consulta falhou e não há estado bom anterior: não é deslogado, o selo fica neutro (sem "Entrar"). */
   unknown?: boolean;
   /**
-   * Desde quando uma conversa teve o login recusado (`loggedIn` vem false mesmo com a credencial salva). Some quando um turno do Claude conclui; o novo login pelo
-   * botão não o tira sozinho, porque o CLI ainda vê a credencial antiga. Só o selo e `/api/auth` veem isso; o retomar usa o status cru.
+   * Desde quando uma conversa teve o login recusado (`loggedIn` vem false mesmo com a credencial salva). Some quando um turno do Claude conclui, ou depois do login
+   * pelo botão, quando a credencial do CLI é regravada. Só o selo e `/api/auth` veem isso; o retomar usa o status cru.
    */
   expiredSince?: string;
 }

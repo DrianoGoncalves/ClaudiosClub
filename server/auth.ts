@@ -1,4 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
+import { statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { z } from 'zod';
 import type { AuthStatus } from '../shared/model';
 import { openTerminal } from './terminal';
@@ -79,6 +82,34 @@ export function authExpiredSince(): string | null {
   return expiredSince;
 }
 
+/**
+ * O login pelo botão: a data de modificação da credencial do CLI (`~/.claude/.credentials.json`, só o metadado; o conteúdo nunca é lido) no momento em que o terminal
+ * de login abriu. Quando ela passa dessa, o login foi refeito e o sinal sai na próxima leitura crua. O CLI em si não diz se a sessão é nova (o JSON não tem validade).
+ * Sem o arquivo (outro sistema, p.ex. chaveiro), o login não limpa: sai com um turno concluído.
+ */
+const CREDENTIALS_FILE = join(homedir(), '.claude', '.credentials.json');
+let statCredentials = (): number | null => {
+  try {
+    return statSync(CREDENTIALS_FILE).mtimeMs;
+  } catch {
+    return null;
+  }
+};
+let loginArmed: { mtimeMs: number } | null = null;
+
+/** Teste: troca a leitura da data da credencial (`null` volta à real). */
+export function setCredentialsStatForTest(fn: (() => number | null) | null): void {
+  statCredentials = fn ?? ((): number | null => null);
+}
+
+function noteLoginDone(status: AuthStatus): void {
+  if (!loginArmed || !expiredSince || !status.loggedIn || !status.subscription) return;
+  const mtime = statCredentials();
+  if (mtime === null || mtime <= loginArmed.mtimeMs) return;
+  loginArmed = null;
+  clearAuthExpired();
+}
+
 /** O status que o selo mostra: o do CLI, com a sessão recusada por um turno (`markAuthExpired`) por cima. */
 export async function getAuthStatus(opts: { fresh?: boolean } = {}): Promise<AuthStatus> {
   return withAuthExpired(await getRawAuthStatus(opts));
@@ -114,8 +145,12 @@ export function getRawAuthStatus(opts: { fresh?: boolean } = {}): Promise<AuthSt
         resolve(lastKnown ?? { cliFound: true, loggedIn: false, authMethod: null, subscription: false, error: 'não consegui ler o status do `claude auth status`', checkedAt: new Date().toISOString(), unknown: true });
       });
     });
-  cache = { at: Date.now(), life, status };
-  return status;
+  const seen = status.then((s) => {
+    noteLoginDone(s);
+    return s;
+  });
+  cache = { at: Date.now(), life, status: seen };
+  return seen;
 }
 
 export const LOGIN_COMMAND = 'claude auth login --claudeai';
@@ -123,7 +158,10 @@ export const LOGIN_COMMAND = 'claude auth login --claudeai';
 /** Abre uma janela de terminal com o login pela assinatura. O usuário conclui no navegador. */
 export function openLoginTerminal(): { ok: boolean; command: string; error: string | null } {
   const r = openCliLoginTerminal(LOGIN_COMMAND, 'login no Claude');
-  if (r.ok) cache = null;
+  if (r.ok) {
+    cache = null;
+    loginArmed = { mtimeMs: statCredentials() ?? 0 };
+  }
   return { ...r, command: LOGIN_COMMAND };
 }
 
