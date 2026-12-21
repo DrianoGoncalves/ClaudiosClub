@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { UpdateDoneNotice, UpdateFailureNotice, WhenFreeEnded, WhenFreeWaiting } from '../../../shared/model';
 import { api } from '../api';
 import { t } from '../i18n';
 import { askConfirm } from '../lib/dialogStore';
-import { clearUpdateDone, formatRemaining, leftCount, readUpdateDone, setWhenFreeState, useWhenFree, type LocalUpdateDone } from './whenFree';
+import { clearUpdateDone, formatRemaining, leftCount, readUpdateDone, setWhenFreeState, shouldReload, useWhenFree, type LocalUpdateDone } from './whenFree';
 
 // A faixa do topo de "Reiniciar/Atualizar quando todos ficarem livres": a espera em curso (quantos faltam, tempo restante,
 // "aplicar agora" e "cancelar"), o aviso de "atualização feita" e o de falha, até o dono ver. As vistas são puras (testadas por
@@ -136,6 +136,32 @@ export function WhenFreeBanner() {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [waiting !== null]);
+
+  // Depois de esperar, o vigia reinicia o servidor (e refaz o build do cliente): a página precisa recarregar quando o servidor novo responde,
+  // como nos caminhos "agora" (ServerAction, UpdateNotice). Vale para a espera manual e a automática. Guarda o startedAt do servidor que serviu
+  // esta página e, enquanto há espera (ou ela acabou de aplicar), confere a cada 3 s; recarrega uma vez só.
+  const baseline = useRef<string | null>(null);
+  const reloaded = useRef(false);
+  const armed = waiting !== null;
+  useEffect(() => {
+    if (!armed) return;
+    let alive = true;
+    const tick = async () => {
+      const info = await api.serverInfo().catch(() => null);
+      if (!alive || !info) return;
+      if (baseline.current === null) baseline.current = info.startedAt;
+      if (shouldReload(baseline.current, info.startedAt, reloaded.current)) {
+        reloaded.current = true;
+        window.location.reload();
+      }
+    };
+    void tick();
+    const timer = setInterval(() => void tick(), 3000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [armed]);
 
   const run = (fn: () => Promise<unknown>) => async () => {
     setError(null);

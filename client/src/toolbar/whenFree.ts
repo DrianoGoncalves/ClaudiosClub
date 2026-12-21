@@ -45,6 +45,14 @@ export function useWhenFree(): WhenFreeState | null {
   return state;
 }
 
+/**
+ * Recarregar a página? Só quando o servidor que responde agora (`current`) não é o que serviu esta página (`baseline`): o startedAt mudou.
+ * Sem um dos dois (servidor fora ou ainda sem leitura) não recarrega; `alreadyReloaded` evita recarregar duas vezes na mesma página.
+ */
+export function shouldReload(baseline: string | null, current: string | null, alreadyReloaded = false): boolean {
+  return !alreadyReloaded && !!baseline && !!current && baseline !== current;
+}
+
 /** Quantos ainda impedem (conversas em turno, em segundo plano, pedidos e operações do Club). */
 export function leftCount(left: WhenFreeWaiting['left']): number {
   return left.busy + left.background + left.inFlight + left.operations.length;

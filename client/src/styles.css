@@ -2653,13 +2653,12 @@ button.link { background: none; border: none; padding: 0; color: var(--ink-blue)
 .when-free-actions button { min-height: 40px; }
 .when-free-news summary { cursor: pointer; font-weight: 600; }
 .when-free-news { max-height: 30vh; overflow: auto; }
-.when-free-choice { display: grid; gap: 8px; margin: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+.when-free-choice { text-align: left; display: grid; gap: 8px; margin: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
 .when-free-choice legend { padding: 0 4px; font-weight: 600; }
 .when-free-option { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
 .when-free-option > span { display: grid; gap: 2px; min-width: 0; }
 .when-free-option input { margin-top: 3px; flex: 0 0 auto; }
 .auto-update { display: grid; gap: 4px; margin-top: 6px; }
 .auto-update-toggle { display: flex; gap: 8px; align-items: center; cursor: pointer; }
-.when-free-choice { text-align: left; }
 .when-free-choice .when-free-option { display: flex; flex-direction: row; gap: 8px; text-align: left; font-weight: 400; font-size: var(--fs-md); }
 .when-free-choice .when-free-option input[type="radio"] { width: auto; min-width: 0; padding: 0; margin: 3px 0 0; }

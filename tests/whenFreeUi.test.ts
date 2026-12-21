@@ -5,7 +5,7 @@ import type { UpdateDoneNotice, UpdateFailureNotice, WhenFreeWaiting } from '../
 import { RestartWarning } from '../client/src/toolbar/RestartWarning';
 import { AutoUpdateToggle } from '../client/src/toolbar/UpdateNotice';
 import { DoneView, EndedView, FailureView, WaitingView } from '../client/src/toolbar/WhenFreeBanner';
-import { formatRemaining, leftCount } from '../client/src/toolbar/whenFree';
+import { formatRemaining, leftCount, shouldReload } from '../client/src/toolbar/whenFree';
 
 const noop = () => {};
 const waiting = (over: Partial<WhenFreeWaiting> = {}): WhenFreeWaiting => ({
@@ -79,5 +79,15 @@ describe('Reiniciar/Atualizar quando todos ficarem livres (tela)', () => {
     expect(html).toContain('já está no disco');
     expect(html).toContain('O que fazer: Pare o Club e rode npm run setup.');
     expect(html).toContain('role="alert"');
+  });
+});
+
+describe('recarregar quando o servidor novo sobe (depois da espera)', () => {
+  it('startedAt igual não recarrega; diferente recarrega; só uma vez; sem leitura não recarrega', () => {
+    expect(shouldReload('t1', 't1')).toBe(false);
+    expect(shouldReload('t1', 't2')).toBe(true);
+    expect(shouldReload('t1', 't2', true)).toBe(false); // sem laço
+    expect(shouldReload(null, 't2')).toBe(false);
+    expect(shouldReload('t1', null)).toBe(false);
   });
 });
