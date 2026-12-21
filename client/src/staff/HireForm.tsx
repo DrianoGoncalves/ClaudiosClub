@@ -71,8 +71,6 @@ import {
 } from './codexEngine';
 import { ModelObsoleteNote, obsoleteFor } from './ModelObsoleteNote';
 import { PlaybookRoster } from './PlaybookRoster';
-import { planImpasse } from './planImpasse';
-import { PlanImpasseNote } from './PlanImpasseNote';
 import { AUTONOMY_OPTIONS, EFFORT_OPTIONS, MODEL_OPTIONS, modelLabel, PLAYBOOK_OPTIONS } from './templates';
 
 // Questionário do funcionário: contratar (vira a ficha em <projeto>/.myco/staff/) ou editar
@@ -339,8 +337,6 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
   const [tip, setTip] = useState<string | null>(null);
   const agentFiles = useMemo(() => [...inventory.agents, ...board.user.agents], [inventory, board.user]);
   const modelOf = useMemo(() => new Map(agentFiles.map((a) => [a.name, a.model])), [agentFiles]);
-  // "Só planeja" com agent que edita ou MCP (navegador incluso) "Livre" marcado: avisa o impasse (não impede salvar).
-  const impasse = planImpasse({ autonomy, engine, agents, agentFiles, playbook, mcps, mcpOn, mcpAccess, browser, codexBrowser: !!codexBrowser });
   const roster = useMemo(
     () => (playbook ? rosterRows(playbook, new Map(agentFiles.map((a) => [a.name, { model: a.model, effort: a.effort }])), codex) : []),
     [playbook, agentFiles, codex],
@@ -1082,7 +1078,6 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
             })}
           </div>
           {codex && <p className="muted small">{t('staff.codexSandboxNote')}</p>}
-          {impasse && <PlanImpasseNote impasse={impasse} engine={engine} />}
         </fieldset>
 
         <label className="check">

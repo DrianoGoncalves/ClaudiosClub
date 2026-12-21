@@ -40,6 +40,16 @@ function service(dirName: string, autonomy: StaffProfile['autonomy'] = 'acceptEd
   return { svc, sent, dir };
 }
 
+/** A ficha não tem mais "só planeja": o card chega a "planejando" por um plano recusado (ou card antigo), simulado pelo estado gravado. */
+async function putInPlanning(dir: string, id: string) {
+  const file = path.join(dir, '.myco', 'tasks.json');
+  const all = JSON.parse(await fs.readFile(file, 'utf8')) as Array<Record<string, any>>;
+  const t = all.find((x) => x.id === id)!;
+  t.status = 'planning';
+  t.history.at(-1).status = 'planning';
+  await fs.writeFile(file, JSON.stringify(all, null, 2));
+}
+
 describe('limpeza de ~/.myco/run', () => {
   it('apaga só pastas de sessão antigas; arquivos e pastas com outro nome ficam', async () => {
     const run = path.join(root, 'run');
@@ -126,10 +136,11 @@ describe('tarefas por projeto', () => {
     expect(await fs.readFile(file, 'utf8')).not.toContain('archived');
   });
 
-  it('com a ficha em "só planeja": planejando, e o plano aprovado leva para fazendo', async () => {
-    const { svc } = service('b', 'plan');
+  it('card em "planejando": o plano aprovado leva para fazendo; a ficha comum começa em fazendo', async () => {
+    const { svc, dir } = service('b');
     const t = (await svc.create('p', { title: 'Refatorar o login', staffId: 'ana-1' }))!;
-    expect((await svc.start('p', t.id))!.status).toBe('planning');
+    expect((await svc.start('p', t.id))!.status).toBe('doing');
+    await putInPlanning(dir, t.id);
     await svc.onTurnDone('sess-1'); // terminou o turno com o plano pendente: continua planejando
     expect((await svc.list('p'))![0]!.status).toBe('planning');
     await svc.onPlanApproved('sess-1', '1. Extrair o serviço\n2. Testes');
@@ -1866,7 +1877,7 @@ describe('gestor como revisor (tarefa que ele passou)', () => {
 });
 
 describe('recusar o plano pelo Claudio’s Club', () => {
-  /** Ana (ficha "só planeja") com um claude falso por conversa; o ChatManager de verdade. Sem plano pendente, nada muda. */
+  /** Ana com um claude falso por conversa; o ChatManager de verdade. Os cards dela são postos em "planejando" (`planning`). Sem plano pendente, nada muda. */
   function rejectHarness(dirName: string) {
     const dir = path.join(root, dirName);
     const procs: Array<{ emit: (ev: object) => void; written: string[] }> = [];
@@ -1880,7 +1891,7 @@ describe('recusar o plano pelo Claudio’s Club', () => {
         await Promise.all([...idle, ...rejected]);
       }
     };
-    const ana = { id: 'ana-1', name: 'Ana', autonomy: 'plan', worktree: false } as StaffProfile;
+    const ana = { id: 'ana-1', name: 'Ana', autonomy: 'acceptEdits', worktree: false } as StaffProfile;
     const gio = { id: 'gio-1', name: 'Giovana', role: 'Orquestradora', autonomy: 'acceptEdits', worktree: false } as StaffProfile;
     let svc: TaskService | null = null;
     const chats = new ChatManager({
@@ -1912,14 +1923,20 @@ describe('recusar o plano pelo Claudio’s Club', () => {
       requesterSession: () => 's-gio',
     });
     const task = async (id: string) => (await svc!.list('p'))!.find((t) => t.id === id)!;
-    return { svc, chats, procs, notified, rejected, settle, task };
+    /** Começa o card e o põe em "planejando", com a conversa dele já aberta. */
+    const planning = async (id: string) => {
+      await svc!.start('p', id);
+      await putInPlanning(dir, id);
+    };
+    return { svc, chats, procs, notified, rejected, settle, task, planning };
   }
 
   it('recusa: vai para Aguardar sem executar, o gestor é avisado, a fila anda quando a conversa termina o turno', async () => {
-    const { svc, chats, procs, notified, settle, task } = rejectHarness('rejeita-1');
+    const { svc, chats, procs, notified, settle, task, planning } = rejectHarness('rejeita-1');
     const a = (await svc.create('p', { title: 'A', description: 'refazer o login', staffId: 'ana-1' }, 'gio-1'))!;
     const b = (await svc.create('p', { title: 'B', staffId: 'ana-1' }))!;
-    expect((await svc.start('p', a.id))!).toMatchObject({ status: 'planning', sessionId: 's-1' });
+    await planning(a.id);
+    expect(await task(a.id)).toMatchObject({ status: 'planning', sessionId: 's-1' });
     await svc.start('p', b.id); // fila: A ocupa o funcionário enquanto planeja
     procs[0]!.emit({ type: 'control_request', request_id: 'r1', request: { subtype: 'can_use_tool', tool_name: 'ExitPlanMode', input: { plan: '1. Trocar a senha' } } });
     await settle();
@@ -1940,7 +1957,7 @@ describe('recusar o plano pelo Claudio’s Club', () => {
     procs[0]!.emit({ type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'Entendi, parei.' }] } });
     procs[0]!.emit({ type: 'result', subtype: 'success', is_error: false, num_turns: 2, result: 'Entendi, parei.' });
     await settle();
-    expect(await task(b.id)).toMatchObject({ status: 'planning', sessionId: 's-2' });
+    expect(await task(b.id)).toMatchObject({ status: 'doing', sessionId: 's-2' });
     // O fim do turno (processo e vigia) não move A para revisão nem entrega: ela segue em Aguardar.
     await svc.onTurnDone('s-1');
     await svc.onIdle('s-1', 'p', 'ana-1');
@@ -1950,9 +1967,9 @@ describe('recusar o plano pelo Claudio’s Club', () => {
   });
 
   it('sem plano pendente, recusar é negar normal: a mensagem digitada vai, nada muda na tarefa', async () => {
-    const { svc, chats, procs, rejected, settle, task } = rejectHarness('rejeita-2');
+    const { svc, chats, procs, rejected, settle, task, planning } = rejectHarness('rejeita-2');
     const t = (await svc.create('p', { title: 'C', staffId: 'ana-1' }))!;
-    await svc.start('p', t.id); // s-1, planejando
+    await planning(t.id); // s-1, planejando
     procs[0]!.emit({ type: 'control_request', request_id: 'r1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'ls' } } });
     await settle();
     expect(chats.answer('s-1', 'r1', false, { reject: true, message: 'agora não' })).toBe(true);
@@ -1964,9 +1981,9 @@ describe('recusar o plano pelo Claudio’s Club', () => {
   });
 
   it('pedido de permissão que não é de plano, recusado com reject, não chama a recusa de plano', async () => {
-    const { svc, chats, procs, rejected, settle, task } = rejectHarness('rejeita-3');
+    const { svc, chats, procs, rejected, settle, task, planning } = rejectHarness('rejeita-3');
     const t = (await svc.create('p', { title: 'D', staffId: 'ana-1' }))!;
-    await svc.start('p', t.id); // s-1
+    await planning(t.id); // s-1
     procs[0]!.emit({ type: 'control_request', request_id: 'r9', request: { subtype: 'can_use_tool', tool_name: 'Edit', input: {} } });
     await settle();
     expect(chats.answer('s-1', 'r9', false, { reject: true })).toBe(true);
@@ -2604,10 +2621,11 @@ describe('dependências: aviso ao gestor de quem espera e caixa "blocked"', () =
   });
 
   it('caso 2: plano recusado → Aguardar, e o gestor de quem espera é avisado', async () => {
-    const { svc, notified, make } = warnFlow('w-plano', { autonomy: 'plan' });
+    const { svc, dir, notified, make } = warnFlow('w-plano');
     const b = await make('Plano');
     await make('Depois', { blockedBy: [b.id], by: 'gio-1' });
-    await svc.start('p', b.id); // s-1, planejando
+    await svc.start('p', b.id); // s-1
+    await putInPlanning(dir, b.id);
     expect((await svc.list('p'))!.find((t) => t.id === b.id)).toMatchObject({ status: 'planning' });
     await svc.onPlanRejected('s-1');
     await vi.waitFor(() => expect(notified).toHaveLength(1));

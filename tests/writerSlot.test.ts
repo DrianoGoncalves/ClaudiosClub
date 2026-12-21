@@ -34,7 +34,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const until = (check: () => Promise<void>) => vi.waitFor(check, { timeout: 30_000, interval: 25 });
 
 /**
- * Gio (gestor) pede aos outros. Ana, Rui e Bia escrevem no checkout principal; `wt-1` tem worktree própria; `pla-1` é a ficha "só planeja". `engines` troca o motor de quem quiser (paridade Claude/Codex).
+ * Gio (gestor) pede aos outros. Ana, Rui e Bia escrevem no checkout principal; `wt-1` tem worktree própria. `engines` troca o motor de quem quiser (paridade Claude/Codex).
  * `h` guarda o que cada teste liga: o atraso do envio (para a corrida) e a conversa "de fora" que ocupa o funcionário.
  */
 async function club(dirName: string, opts: { engines?: Record<string, Engine> } = {}) {
@@ -55,7 +55,6 @@ async function club(dirName: string, opts: { engines?: Record<string, Engine> } 
     'rui-1': profile('rui-1', 'Rui', { engine: engineOf('rui-1'), reportsTo: ['gio-1'] }),
     'bia-1': profile('bia-1', 'Bia', { engine: engineOf('bia-1'), reportsTo: ['gio-1'] }),
     'wt-1': profile('wt-1', 'Wil', { engine: engineOf('wt-1'), worktree: true, reportsTo: ['gio-1'] }),
-    'pla-1': profile('pla-1', 'Pla', { engine: engineOf('pla-1'), autonomy: 'plan', reportsTo: ['gio-1'] }),
   };
   const h = {
     sent: [] as Array<{ staffId: string; text: string; reviewOnly: boolean | undefined }>,
@@ -330,19 +329,6 @@ describe('o que não entra na conta', () => {
     const bia = await b.begin('bia-1', 'Implementa');
     expect(bia.work).toBeTruthy();
     expect((await b.get(bia.id)).status).toBe('doing');
-  });
-
-  it('ficha "só planeja" (autonomia plan): começa em planejando com a vaga ocupada e não a ocupa', async () => {
-    const b = await club('so-planeja', { engines: { 'pla-1': 'codex' } });
-    await b.on();
-    const hold = await b.begin('ana-1', 'Dona da vaga');
-    const pla = await b.begin('pla-1', 'Só planejo');
-    expect(pla.work).toBeTruthy();
-    expect((await b.get(pla.id)).status).toBe('planning');
-    const bia = await b.begin('bia-1', 'Implementa');
-    expect((await b.get(bia.id)).resourceWait).toMatchObject({ holder: hold.id });
-    await b.svc.update('p', hold.id, { status: 'done' });
-    await b.started(bia.id);
   });
 
   it('o card de plano primeiro que editou por conta própria (changedFiles) passa a ocupar a vaga', async () => {

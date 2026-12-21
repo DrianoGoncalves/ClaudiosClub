@@ -1090,9 +1090,15 @@ describe('cancelar no meio de outra operação: a cancelada não volta a andar',
   });
 
   it('planejando: cancelada, o cartão do plano é negado e aprovar (ou recusar) o plano depois não grava plano nem muda nada na tarefa', async () => {
-    const b = board('cancela-plano', { ana: { autonomy: 'plan' } });
+    const b = board('cancela-plano');
     const t = await b.make('Planejar');
-    expect((await b.svc.start('p', t.id))!).toMatchObject({ status: 'planning', sessionId: 's-1' });
+    await b.svc.start('p', t.id);
+    b.edit((all) => {
+      const x = all.find((y) => y.id === t.id)!;
+      x.status = 'planning';
+      x.history.at(-1).status = 'planning';
+    });
+    expect(await b.get(t.id)).toMatchObject({ status: 'planning', sessionId: 's-1' });
     await b.svc.cancel('p', t.id, { by: 'user' });
     expect(b.dismissed.map((d) => d.sessionId)).toEqual(['s-1']);
     const before = await b.get(t.id);
