@@ -502,7 +502,8 @@ export function cleanBrowserOf(
         },
         NAVEGADOR_CACHE_DIR,
         undefined,
-        sites,
+        // A configuração do Chrome do filtro vai para a pasta da conversa (`dir`, em <MYCO_HOME>/run, que o Codex não grava), nunca para o /tmp.
+        sites && { list: sites, dir },
       ),
       cwd: dir,
     },

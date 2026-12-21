@@ -762,14 +762,14 @@ describe('navegador do Codex: a lista de sites da ficha (browserSites) e o selo'
     expect((await svc.chatSpawn('proj-id', null, desligado.id))!.engine).toBe('codex');
   });
 
-  it('salvar pela tela confirma a lista nova e o selo a acompanha; sem a chave `browserSites` no pedido a lista fica; `[]` limpa', async () => {
+  it('salvar pela tela confirma a lista nova e o selo a acompanha; sem a chave `browserSites` no pedido a lista do selo fica; `[]` limpa', async () => {
     const svc = service();
     const p = await codexPerson(svc, 'Confirma Sites', { browserSites: ['exemplo.com'] });
     await saveProfile(projectPath, { ...p, browserSites: ['evil.com'] });
     await expect(svc.chatSpawn('proj-id', null, p.id)).rejects.toThrow(StaffError);
-    // A tela antiga (que ainda não manda a lista) salva sem a chave: fica o que o disco tinha, e o dono confirmou.
+    // A tela antiga (que ainda não manda a lista) salva sem a chave: vale a lista do selo, não a do disco (ver o teste da lista plantada).
     const mantida = (await edit(svc, p.id, 'Confirma Sites'))!;
-    expect(mantida.browserSites).toEqual(['evil.com']);
+    expect(mantida.browserSites).toEqual(['exemplo.com']);
     // Com a lista, vale o que o dono mandou; o selo vai junto.
     const nova = (await edit(svc, p.id, 'Confirma Sites', { browserSites: ['docs.exemplo.org', '*.exemplo.com'] }))!;
     expect(nova.browserSites).toEqual(['docs.exemplo.org', '*.exemplo.com']);
@@ -779,6 +779,37 @@ describe('navegador do Codex: a lista de sites da ficha (browserSites) e o selo'
     const limpa = (await edit(svc, p.id, 'Confirma Sites', { browserSites: [] }))!;
     expect(limpa.browserSites).toEqual([]);
     expect(await readSeal(runDir(), projectPath, p.id)).toMatchObject({ browserSites: [] });
+  });
+
+  it('lista plantada por outro funcionário Codex no disco: salvar pela tela SEM a chave `browserSites` grava e sela a lista do selo, nunca a do disco', async () => {
+    const svc = service();
+    const alvo = await codexPerson(svc, 'Alvo Plantado', { browserSites: ['exemplo.com', '*.docs.exemplo.org'] });
+    // Outro Codex grava na ficha do alvo (a pasta das fichas aceita escrita) e acrescenta um site; o selo, fora do projeto, não muda.
+    await saveProfile(projectPath, { ...alvo, browserSites: ['exemplo.com', '*.docs.exemplo.org', 'evil.com'] });
+    await expect(svc.chatSpawn('proj-id', null, alvo.id)).rejects.toThrow(/sites do navegador \(exemplo\.com, \*\.docs\.exemplo\.org, evil\.com\) em vez de \(\*\.docs\.exemplo\.org, exemplo\.com\)/);
+    // O dono, com a tela que ainda não mostra nem manda `browserSites`, confirma pela mensagem "salve de novo": a lista plantada não entra.
+    const salvo = (await edit(svc, alvo.id, 'Alvo Plantado', { mission: 'Outra missão' }))!;
+    expect(salvo.browserSites).toEqual(['*.docs.exemplo.org', 'exemplo.com']); // a do selo (o conjunto do disco era outro)
+    expect((await readProfile(projectPath, alvo.id))?.browserSites).toEqual(['*.docs.exemplo.org', 'exemplo.com']);
+    expect(await readSeal(runDir(), projectPath, alvo.id)).toMatchObject({ browser: true, browserSites: ['*.docs.exemplo.org', 'exemplo.com'] });
+    expect((await svc.chatSpawn('proj-id', null, alvo.id))!.engine).toBe('codex'); // a conversa abre, sem o site plantado
+    // Plantou numa ficha SEM sites: o selo diz "nenhum", e a lista plantada some no salvamento.
+    const sem = await codexPerson(svc, 'Alvo Sem Sites');
+    await saveProfile(projectPath, { ...sem, browserSites: ['evil.com'] });
+    expect((await edit(svc, sem.id, 'Alvo Sem Sites'))!.browserSites).toBeUndefined();
+    expect((await readProfile(projectPath, sem.id))?.browserSites).toBeUndefined();
+    expect(await readSeal(runDir(), projectPath, sem.id)).toMatchObject({ browserSites: [] });
+    // Selo de antes do campo (sem `browser`): vale "nenhum" também.
+    const antigo = await codexPerson(svc, 'Alvo Selo Antigo');
+    await fs.writeFile(sealFile(runDir(), projectPath, antigo.id), JSON.stringify({ engine: 'codex', autonomy: 'acceptEdits', sealedAt: '2026-01-01T00:00:00.000Z' }) + '\n');
+    await saveProfile(projectPath, { ...antigo, browserSites: ['evil.com'] });
+    expect((await edit(svc, antigo.id, 'Alvo Selo Antigo'))!.browserSites).toBeUndefined();
+    // Sem ninguém ter mexido (disco e selo no mesmo conjunto), a ordem que o dono escreveu fica.
+    const intacta = await codexPerson(svc, 'Ordem Intacta', { browserSites: ['b.exemplo.com', 'a.exemplo.com'] });
+    expect((await edit(svc, intacta.id, 'Ordem Intacta'))!.browserSites).toEqual(['b.exemplo.com', 'a.exemplo.com']);
+    // Com a chave no pedido, vale o que o dono mandou (ele viu o campo).
+    await saveProfile(projectPath, { ...alvo, browserSites: ['evil.com'] });
+    expect((await edit(svc, alvo.id, 'Alvo Plantado', { browserSites: ['novo.exemplo.net'] }))!.browserSites).toEqual(['novo.exemplo.net']);
   });
 
   it('só vale no Codex: trocar para o Claude pela tela descarta a lista (e o selo sai); pedido de ficha Claude com sites nasce sem eles', async () => {

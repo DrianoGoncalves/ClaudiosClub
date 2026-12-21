@@ -194,6 +194,8 @@ describe('cleanBrowserOf: o navegador limpo entra sem motivo, com perfil isolado
     const com = cleanBrowserOf(true, ok(), false, d, ['example.com', '*.docs.example.org']);
     const cabeca = com.mcp!.args.slice(0, com.mcp!.args.indexOf('--'));
     expect(cabeca[cabeca.indexOf('--sites') + 1]).toBe('example.com,*.docs.example.org');
+    expect(cabeca[cabeca.indexOf('--gate-dir') + 1]).toBe(d); // a pasta da conversa, onde o filtro grava a configuração do Chrome
+    expect(sem.mcp!.args).not.toContain('--gate-dir');
     expect(proxied(com.mcp!).real).toEqual(proxied(sem.mcp!).real); // o filtro soma `--proxy-server` ao subir; os argumentos de segurança de sempre ficam
     expect(com.info).toEqual({ mcp: true, motivos: [], sites: ['example.com', '*.docs.example.org'] });
   });
@@ -386,6 +388,9 @@ describe('prepareCodexRun: o navegador limpo na conversa e na ficha', () => {
     // No Codex o proxy preguiçoso leva a lista da ficha (`--sites`): é ele quem sobe o filtro de saída antes do Playwright.
     const cabeca = run.cleanMcp!.args.slice(0, run.cleanMcp!.args.indexOf('--'));
     expect(cabeca[cabeca.indexOf('--sites') + 1]).toBe('example.com,*.docs.example.org');
+    // A configuração do Chrome do filtro vai para a pasta da conversa (em <MYCO_HOME>/run, que a sandbox do Codex nega), nunca para o /tmp.
+    expect(cabeca[cabeca.indexOf('--gate-dir') + 1]).toBe(pasta);
+    expect(pasta.startsWith(RUN_DIR())).toBe(true);
     expect(run.chromeMcp).toBeNull();
     expect(existsSync(pasta)).toBe(true);
     expect(pasta.startsWith(proj)).toBe(false);

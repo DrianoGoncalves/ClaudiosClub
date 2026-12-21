@@ -65,8 +65,13 @@ export interface NavegadorProxyOptions {
    * (navegadorSites.ts) e soma `--proxy-server` e `--config` aos argumentos; se o filtro não sobe, o navegador NÃO abre (nunca sem filtro). Sem ela, nada muda.
    */
   sites?: readonly string[];
-  /** DNS e pasta temporária do filtro: os testes trocam. */
-  gate?: { resolver?: Resolver; tmpRoot?: string };
+  /**
+   * A pasta da conversa, onde o filtro grava a configuração do Chrome (fora do alcance do Codex; nunca o `os.tmpdir()`). Obrigatória com `sites`:
+   * sem ela o filtro não abre e o navegador também não.
+   */
+  gateDir?: string;
+  /** DNS do filtro: os testes trocam. */
+  gate?: { resolver?: Resolver };
   /** Cada linha de diagnóstico (os testes leem); o padrão é o stderr. */
   log?: (line: string) => void;
 }
@@ -266,6 +271,8 @@ export async function runNavegadorProxy(o: NavegadorProxyOptions): Promise<void>
   let child: ChildProcess | null = null;
   /** O filtro de saída de cada servidor de verdade aberto (só com `o.sites`): fecha junto com ele. */
   const gates = new WeakMap<ChildProcess, SiteGate>();
+  /** Os filtros ainda abertos: ao encerrar, o proxy espera cada um fechar (porta e pasta da configuração) antes de sair. */
+  const openGates = new Set<SiteGate>();
   let starting: Promise<void> | null = null;
   let lastError = '';
   let seq = 0;
@@ -405,8 +412,9 @@ export async function runNavegadorProxy(o: NavegadorProxyOptions): Promise<void>
     live.add(c);
     if (gate) {
       gates.set(c, gate);
+      openGates.add(gate);
       // O filtro vive o quanto o servidor de verdade vive (a próxima abertura sobe outro, com outra porta).
-      const shut = () => void gate.close();
+      const shut = () => void gate.close().finally(() => openGates.delete(gate));
       c.once('close', shut);
       c.once('error', shut);
     }
@@ -457,7 +465,7 @@ export async function runNavegadorProxy(o: NavegadorProxyOptions): Promise<void>
     let gate: SiteGate | null = null;
     if (o.sites) {
       try {
-        gate = await openSiteGate(o.sites, o.gate);
+        gate = await openSiteGate(o.sites, { dir: o.gateDir ?? '', ...o.gate });
       } catch (err) {
         lastError = `o filtro de sites não abriu (${err instanceof Error ? err.message : 'erro'}); o navegador não abre sem ele`;
         throw new Error(lastError);
@@ -629,6 +637,8 @@ export async function runNavegadorProxy(o: NavegadorProxyOptions): Promise<void>
     });
     signalTree(c, 'SIGKILL'); // sobrou alguém do grupo (o `close` só espera o líder): sem erro se não sobrou. No Windows, não faz nada com o processo que já saiu
   }
+  // O filtro fecha (porta e pasta da configuração) antes de o processo sair: quem chama faz `process.exit` logo depois, e o `rm` ainda estaria no ar.
+  await Promise.all([...openGates].map((g) => g.close()));
   if (o.handleSignals) for (const sig of STOP) process.off(sig, onSignal);
 }
 
@@ -642,28 +652,32 @@ export function navegadorProxyCommand(bundled = !import.meta.url.endsWith('.ts')
 }
 
 /** O comando do MCP do navegador limpo: o proxy, com o cache em `cacheDir` e, depois de `--`, o servidor de verdade (mesmos argumentos, sem tirar nem pôr). */
-export function lazyNavegadorCommand(real: { command: string; args: string[] }, cacheDir: string, bundled?: boolean, sites?: readonly string[]): { command: string; args: string[] } {
+export function lazyNavegadorCommand(real: { command: string; args: string[] }, cacheDir: string, bundled?: boolean, sites?: { list: readonly string[]; dir: string }): { command: string; args: string[] } {
   const proxy = navegadorProxyCommand(bundled);
-  return { command: proxy.command, args: [...proxy.args, '--cache-dir', cacheDir, ...(sites ? ['--sites', sites.join(',')] : []), '--', real.command, ...real.args] };
+  return { command: proxy.command, args: [...proxy.args, '--cache-dir', cacheDir, ...(sites ? ['--sites', sites.list.join(','), '--gate-dir', sites.dir] : []), '--', real.command, ...real.args] };
 }
 
 /**
- * Lê os argumentos da entrada: `[--cache-dir <pasta>] [--sites <a,b,c>] -- <comando> <argumentos…>`. `--sites` é a lista da ficha (conferida aqui: uma
- * entrada inválida ou a lista vazia derrubam a entrada, e o navegador não abre sem filtro).
+ * Lê os argumentos da entrada: `[--cache-dir <pasta>] [--sites <a,b,c> --gate-dir <pasta da conversa>] -- <comando> <argumentos…>`. `--sites` é a lista da
+ * ficha (conferida aqui: uma entrada inválida ou a lista vazia derrubam a entrada) e exige `--gate-dir`, a pasta da conversa onde o filtro grava a
+ * configuração do Chrome (sem ela a entrada também cai: o navegador não abre sem filtro, e o filtro não grava no `os.tmpdir()`).
  */
-export function parseProxyArgs(argv: string[]): { command: string; args: string[]; cacheDir?: string; sites?: string[] } {
+export function parseProxyArgs(argv: string[]): { command: string; args: string[]; cacheDir?: string; sites?: string[]; gateDir?: string } {
   const sep = argv.indexOf('--');
-  if (sep < 0 || !argv[sep + 1]) throw new Error('uso: [--cache-dir <pasta>] [--sites <a,b,c>] -- <comando> [argumentos…]');
+  if (sep < 0 || !argv[sep + 1]) throw new Error('uso: [--cache-dir <pasta>] [--sites <a,b,c> --gate-dir <pasta>] -- <comando> [argumentos…]');
   const head = argv.slice(0, sep);
   const at = head.indexOf('--cache-dir');
   const cacheDir = at >= 0 ? head[at + 1] : undefined;
   const sitesAt = head.indexOf('--sites');
+  const gateAt = head.indexOf('--gate-dir');
+  const gateDir = gateAt >= 0 ? head[gateAt + 1] : undefined;
   let sites: string[] | undefined;
   if (sitesAt >= 0) {
     const norm = normalizeBrowserSites((head[sitesAt + 1] ?? '').split(',').filter(Boolean));
     if (!norm.ok) throw new Error(`--sites inválido: ${norm.error}`);
     if (!norm.sites.length) throw new Error('--sites sem nenhum site: o navegador não abre sem sites liberados');
+    if (!gateDir || !path.isAbsolute(gateDir)) throw new Error('--sites exige --gate-dir com a pasta da conversa (caminho absoluto): a configuração do Chrome não vai para o os.tmpdir()');
     sites = norm.sites;
-  }
-  return { command: argv[sep + 1]!, args: argv.slice(sep + 2), ...(cacheDir && { cacheDir }), ...(sites && { sites }) };
+  } else if (gateAt >= 0) throw new Error('--gate-dir sem --sites');
+  return { command: argv[sep + 1]!, args: argv.slice(sep + 2), ...(cacheDir && { cacheDir }), ...(sites && { sites, gateDir: gateDir! }) };
 }

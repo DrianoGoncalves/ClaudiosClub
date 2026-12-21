@@ -209,6 +209,15 @@ const ApplyToCopiesBody = z.object({ applyToCopies: z.boolean().optional() });
 /** Apagar com tarefas abertas: `force` deixa as tarefas sem responsável (confirmado na tela). Sem corpo = sem force. */
 const DeleteStaffBody = z.object({ force: z.boolean().default(false) });
 const engineOf = (p: Pick<StaffProfile, 'engine'>) => p.engine ?? 'claude';
+/**
+ * A lista de sites que vale num salvamento que não traz `browserSites`: a do selo (ausente = nenhum). Se o disco tem a mesma lista (só em outra ordem),
+ * fica a do disco, para a ordem que o dono escreveu não mudar; `undefined` quando não há nenhum site.
+ */
+function sealedSites(sealed: readonly string[] | undefined, disk: readonly string[] | undefined): string[] | undefined {
+  const key = (l: readonly string[] | undefined) => [...new Set(l ?? [])].sort().join(',');
+  if (key(sealed) === key(disk)) return disk?.length ? [...disk] : undefined;
+  return sealed?.length ? [...sealed] : undefined;
+}
 
 /**
  * A ficha como a conversa do motor secundário a enxerga (ver `chatSpawn`). Claude no lugar de Codex roda fora da sandbox: sem
@@ -814,8 +823,13 @@ export class StaffService {
     else delete fields.roleId;
     // Pedido sem `sshWrite` (a tela ainda não manda o campo): fica o que a ficha já tinha, para editar não zerar a escrita SSH.
     if (!(typeof body === 'object' && body !== null && 'sshWrite' in body)) fields.sshWrite = current.sshWrite ?? [];
-    // E com `browserSites`: a tela ainda não manda a lista, e editar a ficha não pode zerá-la.
-    if (!(typeof body === 'object' && body !== null && 'browserSites' in body)) fields.browserSites = current.browserSites;
+    // E com `browserSites`: a tela ainda não manda a lista, e editar a ficha não pode zerá-la. Parte da lista do SELO (a que o Claudio’s Club
+    // gravou), não da do disco: o Codex grava nas fichas dos colegas, e uma lista plantada no disco não pode ser selada por um salvamento em que o dono
+    // nem vê o campo. Sem selo (ficha que nunca foi do Codex), vale o disco.
+    if (!(typeof body === 'object' && body !== null && 'browserSites' in body)) {
+      const seal = await readSeal(this.opts.runDir, project.path, staffId);
+      fields.browserSites = seal ? sealedSites(seal.browserSites, current.browserSites) : current.browserSites;
+    }
     // Os sites só valem no Codex: quem sai dele (ou nunca foi) fica sem a lista.
     if ((fields.engine ?? current.engine) !== 'codex') fields.browserSites = undefined;
     // O mesmo com `canRelease`: a tela ainda não manda a permissão, e editar a ficha não pode desligá-la (o padrão do schema é desligado).

@@ -32,12 +32,17 @@ describe('lista de sites: a forma de cada entrada', () => {
   });
 
   it('`*.` sobre sufixo de país ou plataforma com um subdomínio por cliente é recusado; o domínio exato da plataforma e o subdomínio do cliente valem', () => {
-    for (const raw of ['*.com.br', '*.co.uk', '*.org.au', '*.gov.br', '*.github.io', '*.blogspot.com', '*.vercel.app', '*.netlify.app', '*.pages.dev', '*.herokuapp.com', '*.amazonaws.com', '*.cloudfront.net']) {
+    for (const raw of [
+      '*.com.br', '*.co.uk', '*.org.au', '*.gov.br', '*.blog.br', '*.me.uk', '*.github.io', '*.blogspot.com', '*.vercel.app', '*.netlify.app', '*.pages.dev', '*.herokuapp.com',
+      '*.amazonaws.com', '*.s3.amazonaws.com', '*.cloudfront.net', '*.blob.core.windows.net', '*.r2.dev', '*.ngrok-free.app', '*.trycloudflare.com', '*.googleusercontent.com', '*.run.app',
+    ]) {
       expect(normalizeBrowserSite(raw).ok, raw).toBe(false);
     }
     expect(normalizeBrowserSite('*.com.br')).toMatchObject({ ok: false, error: expect.stringContaining('todos os sites de um país') });
     expect(normalizeBrowserSite('*.github.io')).toMatchObject({ ok: false, error: expect.stringContaining('hospeda o site de muita gente') });
-    for (const raw of ['github.io', 'blogspot.com', 'meusite.github.io', '*.meusite.github.io', 'exemplo.com.br', '*.exemplo.com.br', 'exemplo.co.uk']) expect(normalizeBrowserSite(raw).ok, raw).toBe(true);
+    for (const raw of ['github.io', 'blogspot.com', 'meusite.github.io', '*.meusite.github.io', 'exemplo.com.br', '*.exemplo.com.br', 'exemplo.co.uk', 'meubucket.s3.amazonaws.com', '*.meuapp.run.app', 'exemplo.me']) {
+      expect(normalizeBrowserSite(raw).ok, raw).toBe(true);
+    }
   });
 
   it('a lista inteira: sem repetidos, e a primeira entrada ruim acusa o erro (nenhuma passa pela metade)', () => {
@@ -202,7 +207,7 @@ describe('o filtro de saída, com o proxy de verdade: tudo o que não está na l
 
   it('site da lista cujo DNS aponta para localhost, 127.0.0.1 ou rede privada: 403, e o servidor local nem é tocado', async () => {
     proxy.takeRefused();
-    for (const host of [`rebind.exemplo.com:${secretPort}`, 'lan.exemplo.com']) {
+    for (const host of ['rebind.exemplo.com', 'lan.exemplo.com']) {
       const r = await viaProxy(`http://${host}/segredo?x=1`);
       expect(r.status, host).toBe(403);
       expect(r.body, host).not.toContain('SEGREDO');
@@ -210,6 +215,25 @@ describe('o filtro de saída, com o proxy de verdade: tudo o que não está na l
     }
     expect(await connect('rebind.exemplo.com:443')).toMatch(/^HTTP\/1\.1 403/);
     expect(hits).toBe(0);
+    expect(proxy.takeRefused().every((l) => l.endsWith('(endereço da máquina ou da rede local)'))).toBe(true);
+  });
+
+  it('um site liberado só vale nas portas da web (80 e 443): qualquer outra porta é recusada, com o motivo, sem nem resolver o nome', async () => {
+    proxy.takeRefused();
+    for (const authority of ['exato.com:22', 'exato.com:25', 'exato.com:8443', 'a.b.curinga.com:6379']) expect(await connect(authority), authority).toMatch(/^HTTP\/1\.1 403/);
+    const r = await viaProxy('http://exato.com:3306/dump');
+    expect(r.status).toBe(403);
+    expect(r.body).toBe('bloqueado: exato.com:3306 (porta que não é a 80 nem a 443)');
+    expect(proxy.takeRefused().sort()).toEqual([
+      'a.b.curinga.com:6379 (porta que não é a 80 nem a 443)',
+      'exato.com:22 (porta que não é a 80 nem a 443)',
+      'exato.com:25 (porta que não é a 80 nem a 443)',
+      'exato.com:3306 (porta que não é a 80 nem a 443)',
+      'exato.com:8443 (porta que não é a 80 nem a 443)',
+    ]);
+    // 80 e 443 seguem para a conferência do IP (aqui o DNS de teste aponta para a rede local: recusado por isso, não pela porta).
+    expect(await connect('exato.com:443')).toMatch(/^HTTP\/1\.1 403/);
+    expect((await viaProxy('http://exato.com/')).body).toBe('bloqueado: exato.com:80 (endereço da máquina ou da rede local)');
     expect(proxy.takeRefused().every((l) => l.endsWith('(endereço da máquina ou da rede local)'))).toBe(true);
   });
 
@@ -294,15 +318,56 @@ describe('openSiteGate: o que sobe antes do navegador', () => {
       c.once('error', () => resolve(true));
     });
 
+  it('sem a pasta da conversa (ausente, vazia ou relativa) nada sobe: a configuração do Chrome não cai no os.tmpdir()', async () => {
+    for (const dir of ['', 'relativa/pasta', undefined]) {
+      await expect(openSiteGate(['exemplo.com'], { dir: dir as string }), String(dir)).rejects.toThrow(/sem a pasta da conversa/);
+    }
+    // Pasta que não existe: falha em vez de criar em outro lugar, e o filtro que já subiu é fechado (nenhuma porta fica aberta).
+    await expect(openSiteGate(['exemplo.com'], { dir: path.join(tmp, 'nao-existe') })).rejects.toThrow();
+    expect(await fs.readdir(tmp)).toEqual([]);
+  });
+
+  it('a configuração do Chrome fica DENTRO da pasta da conversa e fora do os.tmpdir(), numa subpasta nova por abertura, e some ao fechar', async () => {
+    const base = await fs.mkdtemp(path.join(tmp, 'caso-'));
+    const conversa = path.join(base, 'run', 'sessao-1', 'navegador');
+    await fs.mkdir(conversa, { recursive: true });
+    const fakeTmp = path.join(base, 'tmp-do-sistema');
+    await fs.mkdir(fakeTmp);
+    const antes = process.env.TMPDIR;
+    process.env.TMPDIR = fakeTmp; // o os.tmpdir() deste teste vira outra pasta: se o código caísse nele, o arquivo apareceria lá
+    try {
+      expect(os.tmpdir()).toBe(fakeTmp);
+      const a = await openSiteGate(['exemplo.com'], { dir: conversa });
+      const b = await openSiteGate(['exemplo.com'], { dir: conversa });
+      try {
+        const [fa, fb] = [a.args[1]!, b.args[1]!];
+        expect(path.relative(conversa, fa).startsWith('..')).toBe(false);
+        expect(fa.startsWith(`${conversa}${path.sep}filtro-`)).toBe(true);
+        expect(fa.startsWith(os.tmpdir())).toBe(false);
+        expect(fa).not.toBe(fb);
+        expect((await fs.stat(fa)).mode & 0o777).toBe(0o600);
+        expect(await fs.readdir(fakeTmp)).toEqual([]);
+      } finally {
+        await a.close();
+        await b.close();
+      }
+      expect(await fs.readdir(conversa)).toEqual([]);
+    } finally {
+      if (antes === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = antes;
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  });
+
   it('lista vazia ou com entrada inválida: nada sobe (o navegador não abre sem filtro)', async () => {
-    await expect(openSiteGate([], { tmpRoot: tmp })).rejects.toThrow(/lista de sites vazia/);
-    await expect(openSiteGate(['https://exemplo.com'], { tmpRoot: tmp })).rejects.toThrow(/lista de sites inválida/);
-    await expect(openSiteGate(['exemplo.com', '127.0.0.1'], { tmpRoot: tmp })).rejects.toThrow(/lista de sites inválida/);
+    await expect(openSiteGate([], { dir: tmp })).rejects.toThrow(/lista de sites vazia/);
+    await expect(openSiteGate(['https://exemplo.com'], { dir: tmp })).rejects.toThrow(/lista de sites inválida/);
+    await expect(openSiteGate(['exemplo.com', '127.0.0.1'], { dir: tmp })).rejects.toThrow(/lista de sites inválida/);
     expect(await fs.readdir(tmp)).toEqual([]);
   });
 
   it('devolve `--config` e `--proxy-server`; a configuração leva as flags do Chrome; fechar derruba o filtro e apaga a pasta (e pode ser repetido)', async () => {
-    const gate = await openSiteGate(['Exemplo.com'], { tmpRoot: tmp });
+    const gate = await openSiteGate(['Exemplo.com'], { dir: tmp });
     expect(gate.args[0]).toBe('--config');
     expect(gate.args[2]).toBe('--proxy-server');
     const port = Number(new URL(gate.args[3]!).port);
@@ -319,7 +384,7 @@ describe('openSiteGate: o que sobe antes do navegador', () => {
   });
 
   it('o filtro da abertura usa a lista normalizada que recebeu', async () => {
-    const gate = await openSiteGate(['EXATO.com', '*.Curinga.com'], { tmpRoot: tmp, resolver: dnsOf({}) });
+    const gate = await openSiteGate(['EXATO.com', '*.Curinga.com'], { dir: tmp, resolver: dnsOf({}) });
     try {
       const port = Number(new URL(gate.args[3]!).port);
       const linha = await new Promise<string>((resolve, reject) => {

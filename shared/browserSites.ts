@@ -13,8 +13,11 @@ const TLD = /^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/;
 /** Terminações que não são da internet pública: nunca valem como site. */
 const NOT_PUBLIC = new Set(['localhost', 'local', 'localdomain', 'internal', 'intranet', 'lan', 'home', 'corp', 'private', 'arpa', 'test', 'invalid', 'example']);
 /** `com.br`, `co.uk`, `org.au`…: um `*.` sobre o sufixo inteiro liberaria todos os sites do país. */
-const GENERIC_SECOND_LEVEL = new Set(['co', 'com', 'org', 'net', 'gov', 'edu', 'ac', 'or', 'ne', 'go', 'gob', 'mil']);
-/** Plataformas onde cada cliente tem o seu subdomínio: um `*.` sobre elas liberaria o site de qualquer um. Só o domínio exato vale (ou o subdomínio do cliente). */
+const GENERIC_SECOND_LEVEL = new Set(['co', 'com', 'org', 'net', 'gov', 'edu', 'ac', 'or', 'ne', 'go', 'gob', 'mil', 'blog', 'me', 'ltd', 'plc', 'sch', 'nom']);
+/**
+ * Plataformas onde cada cliente tem o seu subdomínio: um `*.` sobre elas liberaria o site de qualquer um. Só o domínio exato vale (ou o subdomínio do
+ * cliente). É uma lista curta e NÃO é exaustiva (não há lista pública de sufixos embutida): `*.` só em domínio do próprio dono.
+ */
 const MULTI_TENANT = new Set([
   'github.io',
   'githubusercontent.com',
@@ -36,6 +39,28 @@ const MULTI_TENANT = new Set([
   'fly.dev',
   'repl.co',
   'glitch.me',
+  's3.amazonaws.com',
+  'blob.core.windows.net',
+  'web.core.windows.net',
+  'azurestaticapps.net',
+  'storage.googleapis.com',
+  'googleusercontent.com',
+  'run.app',
+  'cloudfunctions.net',
+  'r2.dev',
+  'ngrok-free.app',
+  'ngrok.io',
+  'trycloudflare.com',
+  'railway.app',
+  'ondigitalocean.app',
+  'deno.dev',
+  'streamlit.app',
+  'surge.sh',
+  'myshopify.com',
+  'wixsite.com',
+  'weebly.com',
+  'notion.site',
+  'codepen.io',
 ]);
 
 export type BrowserSiteResult = { ok: true; site: string } | { ok: false; error: string };

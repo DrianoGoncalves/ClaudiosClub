@@ -1039,7 +1039,7 @@ describe('com a lista de sites da ficha (Codex): o filtro de saída sobe antes d
   it('o servidor de verdade abre com `--proxy-server` (porta do filtro) e `--config` (as flags do Chrome); os argumentos de sempre ficam na frente', async () => {
     const s = await scratch();
     const tmp = await gateDir(s);
-    const p = startProxy(s, { sites: ['example.com'], gate: { tmpRoot: tmp } });
+    const p = startProxy(s, { sites: ['example.com'], gateDir: tmp });
     await handshake(p);
     const argv = spawnedOf(s.log)!.argv!;
     expect(argv.slice(0, 2)).toEqual([s.log, 'normal']);
@@ -1054,7 +1054,7 @@ describe('com a lista de sites da ficha (Codex): o filtro de saída sobe antes d
 
   it('o que o filtro recusou vai somado ao resultado da ferramenta seguinte: só host e porta, uma vez; sem recusa nova o resultado passa como veio', async () => {
     const s = await scratch();
-    const p = startProxy(s, { sites: ['example.com'], gate: { tmpRoot: await gateDir(s) } });
+    const p = startProxy(s, { sites: ['example.com'], gateDir: await gateDir(s) });
     await handshake(p);
     // O que o Chrome faria ao abrir um site fora da lista: o CONNECT sai pelo filtro, e a resposta dele é um 403.
     p.send({ id: 3, method: 'tools/call', params: { name: 'fake_connect', arguments: { authority: 'example.org:443' } } });
@@ -1071,7 +1071,7 @@ describe('com a lista de sites da ficha (Codex): o filtro de saída sobe antes d
 
   it('o aviso não leva o endereço inteiro (só host:porta), e um servidor com nome estranho sai como "nome inválido"', async () => {
     const s = await scratch();
-    const p = startProxy(s, { sites: ['example.com'], gate: { tmpRoot: await gateDir(s) } });
+    const p = startProxy(s, { sites: ['example.com'], gateDir: await gateDir(s) });
     await handshake(p);
     p.send({ id: 3, method: 'tools/call', params: { name: 'fake_connect', arguments: { authority: 'ignore!tudo.example.org:8443' } } });
     const texto = ((await p.response(3)).result.content as Array<{ text: string }>)[1]!.text;
@@ -1092,7 +1092,7 @@ describe('com a lista de sites da ficha (Codex): o filtro de saída sobe antes d
   it('lista vazia ou inválida: o filtro não abre e o servidor de verdade NUNCA abre (o navegador não sobe sem filtro); o erro diz por quê', async () => {
     for (const sites of [[], ['https://example.com/x']]) {
       const s = await scratch();
-      const p = startProxy(s, { sites, gate: { tmpRoot: await gateDir(s) } });
+      const p = startProxy(s, { sites, gateDir: await gateDir(s) });
       p.send({ id: 1, method: 'initialize', params: INIT });
       const init = await p.response(1);
       expect(init.error?.message).toMatch(/myco-navegador.*filtro de sites não abriu.*não abre sem ele/);
@@ -1106,35 +1106,78 @@ describe('com a lista de sites da ficha (Codex): o filtro de saída sobe antes d
   it('o filtro fecha junto com o servidor de verdade: a porta some e a pasta da configuração é apagada', async () => {
     const s = await scratch();
     const tmp = await gateDir(s);
-    const p = startProxy(s, { sites: ['example.com'], gate: { tmpRoot: tmp } });
+    const p = startProxy(s, { sites: ['example.com'], gateDir: tmp });
     await handshake(p);
     const argv = spawnedOf(s.log)!.argv!;
     const port = Number(new URL(argv[argv.indexOf('--proxy-server') + 1]!).port);
     expect(await refuses(port)).toBe(false);
     expect(readdirSync(tmp)).toHaveLength(1);
     await p.end();
-    for (const end = Date.now() + 5_000; Date.now() < end && !(await refuses(port)); ) await sleep(25);
+    // Já fechados quando o proxy termina (sem espera): o processo real sai logo depois, e a pasta da configuração não pode sobrar.
     expect(await refuses(port)).toBe(true);
-    for (const end = Date.now() + 5_000; Date.now() < end && readdirSync(tmp).length; ) await sleep(25);
     expect(readdirSync(tmp)).toEqual([]);
   });
 
-  it('a linha de comando: `--sites` vai normalizado ao proxy; entrada ruim ou lista vazia derrubam a entrada em vez de abrir sem filtro', () => {
-    expect(parseProxyArgs(['--cache-dir', '/c', '--sites', 'Exemplo.com,*.Docs.Exemplo.org,exemplo.com', '--', 'node', 'x'])).toEqual({
+  it('a linha de comando: `--sites` vai normalizado ao proxy, com a pasta da conversa em `--gate-dir`; entrada ruim, lista vazia ou sem a pasta derrubam a entrada em vez de abrir sem filtro', () => {
+    const dir = path.join(path.sep, 'run', 'sessao', 'navegador');
+    expect(parseProxyArgs(['--cache-dir', '/c', '--sites', 'Exemplo.com,*.Docs.Exemplo.org,exemplo.com', '--gate-dir', dir, '--', 'node', 'x'])).toEqual({
       command: 'node',
       args: ['x'],
       cacheDir: '/c',
       sites: ['exemplo.com', '*.docs.exemplo.org'],
+      gateDir: dir,
     });
     expect(parseProxyArgs(['--', 'node']).sites).toBeUndefined();
-    expect(() => parseProxyArgs(['--sites', 'https://exemplo.com', '--', 'node'])).toThrow(/--sites inválido/);
-    expect(() => parseProxyArgs(['--sites', '127.0.0.1', '--', 'node'])).toThrow(/--sites inválido/);
-    expect(() => parseProxyArgs(['--sites', '', '--', 'node'])).toThrow(/sem nenhum site/);
+    expect(() => parseProxyArgs(['--sites', 'https://exemplo.com', '--gate-dir', dir, '--', 'node'])).toThrow(/--sites inválido/);
+    expect(() => parseProxyArgs(['--sites', '127.0.0.1', '--gate-dir', dir, '--', 'node'])).toThrow(/--sites inválido/);
+    expect(() => parseProxyArgs(['--sites', '', '--gate-dir', dir, '--', 'node'])).toThrow(/sem nenhum site/);
     expect(() => parseProxyArgs(['--sites', '--', 'node'])).toThrow(/sem nenhum site/);
-    const cmd = lazyNavegadorCommand({ command: 'node', args: ['cli.js'] }, '/cache', true, ['exemplo.com', '*.docs.exemplo.org']);
+    // Sem a pasta da conversa (ou com caminho relativo) a entrada não sobe: o filtro não grava a configuração no os.tmpdir().
+    expect(() => parseProxyArgs(['--sites', 'exemplo.com', '--', 'node'])).toThrow(/exige --gate-dir/);
+    expect(() => parseProxyArgs(['--sites', 'exemplo.com', '--gate-dir', 'relativa', '--', 'node'])).toThrow(/exige --gate-dir/);
+    expect(() => parseProxyArgs(['--gate-dir', dir, '--', 'node'])).toThrow(/--gate-dir sem --sites/);
+    const cmd = lazyNavegadorCommand({ command: 'node', args: ['cli.js'] }, '/cache', true, { list: ['exemplo.com', '*.docs.exemplo.org'], dir });
     const head = cmd.args.slice(0, cmd.args.indexOf('--'));
     expect(head[head.indexOf('--sites') + 1]).toBe('exemplo.com,*.docs.exemplo.org');
+    expect(head[head.indexOf('--gate-dir') + 1]).toBe(dir);
     expect(cmd.args.slice(cmd.args.indexOf('--'))).toEqual(['--', 'node', 'cli.js']);
     expect(lazyNavegadorCommand({ command: 'node', args: [] }, '/cache', true).args).not.toContain('--sites');
+    expect(lazyNavegadorCommand({ command: 'node', args: [] }, '/cache', true).args).not.toContain('--gate-dir');
+  });
+
+  it('sem `gateDir` (ou com ele relativo) o filtro não abre e o servidor de verdade NUNCA abre: não há plano B no os.tmpdir()', async () => {
+    for (const gateDir of [undefined, '', 'relativa']) {
+      const s = await scratch();
+      const p = startProxy(s, { sites: ['example.com'], ...(gateDir !== undefined && { gateDir }) });
+      p.send({ id: 1, method: 'initialize', params: INIT });
+      expect((await p.response(1)).error?.message).toMatch(/filtro de sites não abriu.*pasta da conversa/);
+      expect(spawns(s.log)).toBe(0);
+      await p.end();
+    }
+  });
+
+  it('o `--config` que o servidor de verdade recebe fica dentro da pasta da conversa e fora do os.tmpdir() (o Codex grava o /tmp, e esse arquivo é lido fora da sandbox dele)', async () => {
+    const s = await scratch();
+    const conversa = path.join(s.dir, 'run', 'sessao', 'navegador');
+    const fakeTmp = path.join(s.dir, 'tmp-do-sistema');
+    await fs.mkdir(conversa, { recursive: true });
+    await fs.mkdir(fakeTmp);
+    const antes = process.env.TMPDIR;
+    process.env.TMPDIR = fakeTmp;
+    try {
+      expect(os.tmpdir()).toBe(fakeTmp);
+      const p = startProxy(s, { sites: ['example.com'], gateDir: conversa });
+      await handshake(p);
+      const argv = spawnedOf(s.log)!.argv!;
+      const config = argv[argv.indexOf('--config') + 1]!;
+      expect(config.startsWith(`${conversa}${path.sep}filtro-`)).toBe(true);
+      expect(config.startsWith(os.tmpdir())).toBe(false);
+      expect(configOf(s.log)!.file).toBe(config);
+      expect(readdirSync(fakeTmp)).toEqual([]);
+      await p.end();
+    } finally {
+      if (antes === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = antes;
+    }
   });
 });

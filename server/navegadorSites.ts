@@ -2,7 +2,6 @@ import { promises as fs } from 'node:fs';
 import dns from 'node:dns';
 import http from 'node:http';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { hostInSites, normalizeBrowserSites } from '../shared/browserSites';
 
@@ -174,6 +173,9 @@ export interface FilteringProxy {
 
 const OUT_OF_LIST = 'fora da lista de sites';
 const LOCAL = 'endereço da máquina ou da rede local';
+const BAD_PORT = 'porta que não é a 80 nem a 443';
+/** Só as portas da web: um site liberado não serve de túnel para outro serviço (um domínio liberado vale para páginas, não para qualquer porta). */
+const WEB_PORTS = new Set([80, 443]);
 
 /** Sobe o proxy em 127.0.0.1 (porta sorteada), só para os servidores de `sites`. `resolver`: os testes trocam o DNS. */
 export async function startFilteringProxy(o: { sites: readonly string[]; resolver?: Resolver }): Promise<FilteringProxy> {
@@ -192,9 +194,10 @@ export async function startFilteringProxy(o: { sites: readonly string[]; resolve
     return s;
   };
   /** Por que este servidor não passa (null = passa para a conferência do IP). */
-  const verdict = (host: string): string | null => {
+  const verdict = (host: string, port: number): string | null => {
     if (!hostInSites(sites, host)) return isBlockedHost(host) ? LOCAL : OUT_OF_LIST;
-    return isBlockedHost(host) ? LOCAL : null;
+    if (isBlockedHost(host)) return LOCAL;
+    return WEB_PORTS.has(port) ? null : BAD_PORT;
   };
 
   const server = http.createServer((req, res) => {
@@ -210,7 +213,7 @@ export async function startFilteringProxy(o: { sites: readonly string[]; resolve
       return;
     }
     const port = url.port || '80';
-    const why = verdict(url.hostname);
+    const why = verdict(url.hostname, Number(port));
     if (why) {
       note(url.hostname, port, why);
       res.writeHead(403, TEXT).end(`bloqueado: ${refusedLabel(url.hostname, port)} (${why})`);
@@ -241,7 +244,7 @@ export async function startFilteringProxy(o: { sites: readonly string[]; resolve
     const port = Number(m?.[3]);
     const deny = (code: number, text: string) => client.end(`HTTP/1.1 ${code} ${text}\r\nConnection: close\r\n\r\n`);
     if (!host || !(port >= 1 && port <= 65535)) return void deny(400, 'Bad Request');
-    const why = verdict(host);
+    const why = verdict(host, port);
     if (why) {
       note(host, port, why);
       return void deny(403, 'Forbidden');
@@ -306,30 +309,36 @@ export interface SiteGate {
 
 /**
  * Prepara uma abertura do navegador limitada a `sites`: confere a lista (uma entrada ruim, ou nenhuma, recusa: o navegador nunca abre sem
- * filtro), sobe o proxy e grava a configuração do Chrome numa pasta privada do sistema.
+ * filtro), sobe o proxy e grava a configuração do Chrome em `dir`, a pasta da conversa (`<MYCO_HOME>/run/<sessão>/navegador`).
+ *
+ * `dir` é obrigatório e NUNCA cai no `os.tmpdir()`: o Playwright MCP lê este arquivo FORA da área protegida do Codex (executável do Chrome, flags,
+ * `allowUnrestrictedFileAccess`, `initScript`), então ele só pode ficar onde a área protegida não grava. O `/tmp` ela grava (provado com
+ * `codex sandbox` no perfil `:workspace`); a pasta `run/` do Club ela nega (`codexDenyPaths`, server/chat/codexArgs.ts). Sem `dir`, nada abre.
  */
-export async function openSiteGate(sites: readonly string[], o: { resolver?: Resolver; tmpRoot?: string } = {}): Promise<SiteGate> {
+export async function openSiteGate(sites: readonly string[], o: { dir: string; resolver?: Resolver }): Promise<SiteGate> {
+  if (!o.dir || !path.isAbsolute(o.dir)) throw new Error('sem a pasta da conversa para a configuração do Chrome (ela não é gravada em pasta que o Codex alcance)');
   const norm = normalizeBrowserSites(sites);
   if (!norm.ok) throw new Error(`lista de sites inválida: ${norm.error}`);
   if (!norm.sites.length) throw new Error('lista de sites vazia: o navegador não abre sem sites liberados');
   const proxy = await startFilteringProxy({ sites: norm.sites, ...(o.resolver && { resolver: o.resolver }) });
-  let dir: string | null = null;
+  let made: string | null = null;
   try {
-    dir = await fs.mkdtemp(path.join(o.tmpRoot ?? os.tmpdir(), 'myco-navegador-'));
-    const file = path.join(dir, 'playwright.json');
-    await fs.writeFile(file, JSON.stringify({ browser: { launchOptions: { args: CHROME_FILTER_ARGS } } }), { mode: 0o600 });
+    // Uma pasta nova por abertura dentro da pasta da conversa; o arquivo nasce com `wx` (nunca sobre um que já exista).
+    made = await fs.mkdtemp(path.join(o.dir, 'filtro-'));
+    const file = path.join(made, 'playwright.json');
+    await fs.writeFile(file, JSON.stringify({ browser: { launchOptions: { args: CHROME_FILTER_ARGS } } }), { mode: 0o600, flag: 'wx' });
     let closing: Promise<void> | null = null;
     return {
       args: ['--config', file, '--proxy-server', `http://127.0.0.1:${proxy.port}`],
       takeRefused: () => proxy.takeRefused(),
       close: () => (closing ??= (async () => {
         await proxy.close().catch(() => {});
-        if (dir) await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+        if (made) await fs.rm(made, { recursive: true, force: true }).catch(() => {});
       })()),
     };
   } catch (err) {
     await proxy.close().catch(() => {});
-    if (dir) await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+    if (made) await fs.rm(made, { recursive: true, force: true }).catch(() => {});
     throw err;
   }
 }
