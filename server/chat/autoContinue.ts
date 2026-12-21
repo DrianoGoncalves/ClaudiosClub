@@ -243,16 +243,19 @@ export class AutoContinue {
         if (this.halted) return;
         this.lastSentAt = now();
         let error: string | null = null;
+        let closing = false;
         try {
           await this.opts.send(p);
         } catch (err) {
           error = err instanceof Error ? err.message : String(err);
+          closing = (err as { closing?: unknown } | null)?.closing === true;
           this.log(`${p.sessionId}: não consegui mandar a mensagem: ${error}`);
         }
         // Durante o envio, mensagem sua (ou outro estouro) já tirou ou trocou a pendência, e quem fez isso já
         // avisou: não apaga de novo nem repete o aviso.
         // Reiniciando (`stop`): o envio que falhou porque o servidor está saindo não perde a pendência; ela volta no boot.
-        if (error !== null && this.halted) return;
+        // Fechado para trabalho novo (reinício ou atualização em curso, `ChatClosingError`): idem. A pendência fica no disco e na memória; sai quando o Club reabrir (falha da atualização) ou no boot.
+        if (error !== null && (this.halted || closing)) return;
         if (this.items.get(p.sessionId) === p) {
           this.items.delete(p.sessionId);
           await this.save();

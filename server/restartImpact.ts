@@ -12,6 +12,8 @@ export interface LiveChat {
   staffId: string | null;
   busy: boolean;
   background: boolean;
+  /** Só esperando você (permissão ou pergunta), sem segundo plano (ver `ChatManager.interruptible`). */
+  waiting?: boolean;
 }
 
 export interface RestartImpactDeps {
@@ -106,7 +108,7 @@ export async function restartInterruptions(d: RestartImpactDeps): Promise<Restar
     live.map(async (c): Promise<RestartChat> => {
       const found = c.projectId ? taskOf(await boardOf(c.projectId), c.sessionId) : null;
       const task: RestartChat['task'] = found && { id: found.task.id, title: clip(found.task.title), role: found.role };
-      return { sessionId: c.sessionId, staff: await staffOf(c.projectId, c.staffId), project: c.projectId ? projectOf(c.projectId) : null, task, busy: c.busy, background: c.background };
+      return { sessionId: c.sessionId, staff: await staffOf(c.projectId, c.staffId), project: c.projectId ? projectOf(c.projectId) : null, task, busy: c.busy, background: c.background, ...(c.waiting && { waitingOwner: true }) };
     }),
   );
   // Em turno primeiro (é o que se perde no meio); dentro de cada grupo, por projeto e funcionário, para a lista não pular de um lado a outro.

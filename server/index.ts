@@ -136,7 +136,7 @@ import { ConsultStore } from './consult/store';
 import { NotOwnerError, ProjectOwnership, assertOwner, assertProjectRoute, claimKnownProjects, installOwnership, ownedByOther, ownsProject } from './projectOwner';
 import { RoutineScheduler, ownedRoutineStaff, routineKey, type RoutineOutcome } from './routines';
 import { buildSchedules, routineSchedule, ScheduleWindowError, scheduleWindow } from './scheduleView';
-import type { AppServerInfo, EngineOverride, RestartInterruptions, Routine, SchedulesResponse, StaffProfile, SystemStats } from '../shared/model';
+import type { AppServerInfo, EngineOverride, RestartInterruptions, Routine, SchedulesResponse, StaffProfile, SystemStats, WhenFreeState } from '../shared/model';
 import { systemStats } from './systemStats';
 import { PresenceBody, TabPresence } from './tabPresence';
 import { ResourceGate } from './resourceGate';
@@ -168,6 +168,8 @@ import { listRoles, removeRole, restoreBuiltins, RoleError, saveRole, setDefault
 import { ROOT } from './root';
 import { cleanRunDir } from './runCleanup';
 import { SelfUpdater, UpdateBlockedError, UpdateError } from './selfUpdate';
+import { activity } from './activity';
+import { ApplyWhenFree, NewWorkGate, WhenFreeError, holdOr } from './applyWhenFree';
 import { ensureBackupsDir } from './updateChanges';
 import { DiscardService } from './discard/service';
 import { DiscardError } from './discard/safe';
@@ -302,6 +304,38 @@ for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
     void Promise.race([closeAll(), new Promise((r) => setTimeout(r, 5000))]).then(() => process.exit(0));
   });
 }
+/**
+ * "Reiniciar ou atualizar quando todos ficarem livres" (modo manual) segura trabalho novo enquanto espera: a fila de tarefas e os três agendadores de "continue" perguntam a este gate, junto da pausa do
+ * projeto. As rotinas NÃO (lá `paused` descarta a ocorrência). Ver server/applyWhenFree.ts.
+ */
+const newWork = new NewWorkGate();
+/**
+ * Reiniciar ou atualizar quando todos ficarem livres, e a atualização automática (opção `autoUpdateWhenFree`): espera ninguém estar trabalhando, fecha para trabalho novo, atualiza e reinicia pelo
+ * `shutdown` de sempre. O estado e os avisos ("atualização feita", falha) saem em `/api/server/when-free`. Ver server/applyWhenFree.ts.
+ */
+const whenFree = new ApplyWhenFree({
+  daemon: UNDER_DAEMON,
+  file: path.join(MYCO_HOME, 'update-notice.json'),
+  chats: () => chats.interruptible(),
+  inFlight: () => chats.inFlight(),
+  operations: () => activity.kinds(),
+  gate: newWork,
+  close: () => chats.closing(),
+  reopen: () => chats.reopen(),
+  leaving: () => leaving,
+  localStatus: () => updater.check(false),
+  fetchStatus: () => updater.check(true),
+  apply: () => updater.apply(),
+  restart: (why) => shutdown(false, why),
+  autoEnabled: async () => (await readConfig()).autoUpdateWhenFree,
+});
+// A cada busca de versões (ao subir, a cada 6 h, "procurar agora"): com a opção ligada e versão nova, arma a espera automática.
+updater.onChecked((status) => void whenFree.evaluateAuto(status));
+// Só a tela, e só se o servidor não está no meio de aplicar (cortar o npm install no meio estragaria o node_modules).
+function assertNotApplying(): void {
+  if (whenFree.applying()) throw new WhenFreeError(409, 'o Claudio’s Club está atualizando e reinicia sozinho: espere');
+}
+
 // Só local: o Claudio’s Club lê transcripts e configurações do usuário.
 const HOST = '127.0.0.1';
 /**
@@ -488,6 +522,8 @@ const projectPauses = new ProjectPauses(path.join(MYCO_HOME, 'paused-projects.js
   if (end.reason === 'expired') tasks.resumeAfterExpiry(projectId);
 });
 const projectPaused = (projectId: string) => projectPauses.isPaused(projectId);
+/** A pausa do projeto OU a espera de "Reiniciar quando livre" (`newWork`): o `paused` dos agendadores de "continue". As rotinas NÃO usam: lá `paused` descarta a ocorrência. */
+const pausedOrHeld = holdOr(newWork, projectPaused);
 /** Dispensa o aviso de saída da pausa de versão (id `vpause:<projeto>:end:<ms>`). O aviso "ligada" não se dispensa (sai com a pausa): false. */
 async function dismissVersionPause(id: string): Promise<boolean> {
   const end = versionPauseEndId(id);
@@ -504,7 +540,7 @@ const autoContinue = new AutoContinue({
   stopHit: usageStopHit,
   knownResets: async () => (await readUsage()).limits,
   send: (p) => chats.continueChat(p.projectId, p.sessionId, p.staffId),
-  paused: projectPaused,
+  paused: pausedOrHeld,
 });
 /**
  * Despertador: o funcionário pede para ser chamado de novo na conversa dele daqui a N segundos (ver chat/wake.ts). É o
@@ -517,7 +553,7 @@ const wakeups = new AutoContinue({
   stopHit: usageStopHit,
   knownResets: async () => (await readUsage()).limits,
   send: (p) => chats.wakeChat(p),
-  paused: projectPaused,
+  paused: pausedOrHeld,
   tickMs: 2_000,
   spacingMs: 2_000,
   log: (line) => console.log(`[despertador] ${line}`),
@@ -533,7 +569,7 @@ const turnRetries = new AutoContinue({
   stopHit: usageStopHit,
   knownResets: async () => (await readUsage()).limits,
   send: (p) => chats.retryChat(p),
-  paused: projectPaused,
+  paused: pausedOrHeld,
   log: (line) => console.log(`[retomada] ${line}`),
 });
 const turnLedger = new TurnRetryLedger(path.join(MYCO_HOME, 'turn-retry.json'));
@@ -783,6 +819,8 @@ const tasks = new TaskService({
   resourceGate: () => resourceGate.reserve(),
   // Reiniciando: fim de turno não conclui tarefa (ver tasks.ts `closing`).
   closing: () => chats.isClosing(),
+  // Esperando todos ficarem livres para reiniciar: a fila não abre conversa nova (ver `newWork`).
+  holdNewWork: () => newWork.holding(),
   // O gestor que pediu recebe a entrega na conversa em que pediu (ou, sem ela, na mais recente dele),
   // depois que o turno dele acabar.
   notify: async (projectId, staffId, text, sessionId) => {
@@ -1341,6 +1379,7 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       port: PORT,
       startedAt: STARTED_AT,
       working: chats.working(),
+      whenFree: whenFree.summary(),
       ...pendingRestart(),
     }),
   ],
@@ -1377,10 +1416,41 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     async ({ params: [action], fromBrowser, userAgent }) => {
       if (!fromBrowser) throw new BadRequest('só pelo Claudio’s Club');
       if (action === 'restart' && !UNDER_DAEMON) throw new BadRequest('reiniciar precisa do Claudio’s Club em segundo plano (npm run daily:start)');
+      assertNotApplying();
+      whenFree.abandon();
       // Responde primeiro; fecha as conversas e sai logo depois. Parando com o vigia, o arquivo de
       // parada impede que ele religue; reiniciando, ele sobe o servidor de novo em poucos segundos.
       setTimeout(() => void shutdown(action === 'stop', userAgent), 300);
       return { ok: true, daemon: UNDER_DAEMON };
+    },
+  ],
+  // ---- reiniciar ou atualizar quando todos ficarem livres (server/applyWhenFree.ts) ----
+  // O estado (esperando, quantos faltam, o prazo, o aviso de "atualização feita" ou de falha): só memória, pode ser lido em polling. Só a tela.
+  [
+    'GET',
+    /^\/api\/server\/when-free$/,
+    async ({ paired }): Promise<WhenFreeState> => {
+      if (!paired) throw new BadRequest('só pelo Claudio’s Club');
+      return whenFree.state();
+    },
+  ],
+  // Os pedidos do dono (nunca de funcionário nem da sandbox do Codex: `fromBrowser`, e fora de `STAFF_POSTS`).
+  [
+    'POST',
+    /^\/api\/server\/when-free$/,
+    async ({ body, fromBrowser }): Promise<WhenFreeState> => {
+      if (!fromBrowser) throw new BadRequest('só pelo Claudio’s Club');
+      return whenFree.request(body);
+    },
+  ],
+  [
+    'POST',
+    /^\/api\/server\/when-free\/(cancel|now|ack)$/,
+    async ({ params: [action], fromBrowser }): Promise<WhenFreeState> => {
+      if (!fromBrowser) throw new BadRequest('só pelo Claudio’s Club');
+      if (action === 'cancel') return whenFree.cancel();
+      if (action === 'now') return whenFree.applyNow();
+      return whenFree.ack();
     },
   ],
   // ---- atualizar o Claudio’s Club pelo GitHub: novidades no remoto e, com o vigia, atualizar e reiniciar ----
@@ -1392,6 +1462,9 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     /^\/api\/update$/,
     async ({ fromBrowser, userAgent }) => {
       if (!fromBrowser) throw new BadRequest('só pelo Claudio’s Club');
+      // Durante a aplicação (npm install) nada interrompe; fora dela, o Atualizar manual substitui a espera de "quando livres".
+      assertNotApplying();
+      whenFree.abandon();
       // Só mudança que a versão já tem é descartada sozinha (com cópia de segurança); mudança própria volta como 409 com a lista (UpdateBlockedError).
       return finishUpdate(await updater.apply(), userAgent);
     },
@@ -1402,7 +1475,10 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     /^\/api\/update\/discard$/,
     async ({ body, fromBrowser, userAgent }) => {
       if (!fromBrowser) throw new BadRequest('só pelo Claudio’s Club');
+      assertNotApplying();
       const { paths } = parse(UpdateDiscardBody, body);
+      // Só abandona a espera depois de validar o corpo: um pedido malformado (400) não pode cancelar o "quando livres" do dono.
+      whenFree.abandon();
       return finishUpdate(await updater.discardAndApply(fromBrowser, paths), userAgent);
     },
   ],
@@ -3178,7 +3254,10 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       if (!fromBrowser) throw new BadRequest('só pelo Claudio’s Club');
       const patch = ConfigPatch.safeParse(body);
       if (!patch.success) throw new BadRequest(patch.error.issues[0]?.message ?? 'configuração inválida');
-      return updateConfig(patch.data);
+      const saved = await updateConfig(patch.data);
+      // "Atualizar sozinho quando todos estiverem livres": ligada, confere já se há versão nova (sem rede: vale o que a última busca trouxe); desligada, desiste da espera automática.
+      if (patch.data.autoUpdateWhenFree !== undefined) void updater.check(false).then((status) => whenFree.configChanged(saved.autoUpdateWhenFree, status)).catch(() => {});
+      return saved;
     },
   ],
   // Retenção (etapa 2): a prévia só lê; ligar a exclusão exige o navegador (ver retentionSweep.ts); desligar é sempre permitido.
@@ -3299,6 +3378,7 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse) {
           return send(res, err.status, { error: err.message, code: err.code, ...err.extra }, retry);
         }
         if (err instanceof DeployError) return send(res, err.status, { error: err.message });
+        if (err instanceof WhenFreeError) return send(res, err.status, { error: err.message });
         // A vez do funcionário não chegou no prazo da resposta (edição, cancelamento, resposta à dúvida, ajuste guardado, revisão): 503, nada gravado (tentar de novo em instantes é seguro).
         if (err instanceof TaskBusyError) return send(res, 503, { error: err.message }, { 'retry-after': '5' });
         // Arquivo de estado (tasks.json, config.json…) seguiu preso por outro processo depois de todas as tentativas do rename: 503, nada gravado (tentar de novo é seguro).
@@ -4072,6 +4152,8 @@ server.listen(PORT, HOST, () => {
   void lastRetentionRun(retentionLastRun).then((last) =>
     setTimeout(retentionRound, nextRetentionDelay(last, Date.now(), RETENTION_EVERY_MS, 5 * 60_000)).unref(),
   );
+  // Os avisos que o reinício anterior deixou ("atualização feita", falha) voltam para a tela. Antes da primeira busca (15 s depois da subida), que pode armar a atualização automática.
+  void whenFree.load().catch((err) => console.warn('[atualizar] não consegui ler os avisos:', err instanceof Error ? err.message : err));
   // Novidades do Claudio’s Club no GitHub: na subida e a cada 6 h.
   updater.start();
 });

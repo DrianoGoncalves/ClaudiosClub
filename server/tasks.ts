@@ -31,6 +31,7 @@ import type { Caller } from './callers';
 import type { Reservation } from './resourceGate';
 import { VERSION_PAUSE_DEFAULT_MINUTES, VERSION_PAUSE_MAX_MINUTES, clockOf, type PauseBy, type ProjectPauses } from './projectPause';
 import { CapabilityError } from './engineCapability';
+import { activity } from './activity';
 import { StateBusyError } from './atomicWrite';
 import { backupTasks, BoardCorruptError, type BoardFile, boardFilePath, boardReadOk, hasBackups, isBoardCorrupt, knownCorruptVersion, recoverTasks } from './boardGuard';
 import { writeAtomic } from './staff/store';
@@ -441,6 +442,11 @@ export interface TaskServiceDeps {
   /** O servidor está fechando para reiniciar: fim de turno não conclui tarefa (a órfã do boot retoma). */
   closing?: () => boolean;
   /**
+   * "Reiniciar ou atualizar quando todos ficarem livres" (server/applyWhenFree.ts, modo manual) está esperando e segura trabalho novo: vale como projeto pausado em todo ponto de partida automática
+   * (ver `paused`). Só segura; nada é cortado nem perdido: a fila, o ajuste automático e a troca de motor esperam, e seguem quando a espera acaba (aplicada, cancelada ou vencida).
+   */
+  holdNewWork?: () => boolean;
+  /**
    * Gate de recursos da fila (ver resourceGate.ts): só a partida automática da próxima tarefa passa por ele (começar à mão não).
    * Ok, devolve o `release`, chamado ao fim da partida (sempre). Segurada, a tarefa fica na fila com o motivo.
    */
@@ -748,7 +754,7 @@ export class TaskService {
   private readonly mergeChecked = new Map<string, string>();
   /** O que a conferência do aprovado que já está no principal (inishIntegrated) viu de cada card (projeto:tarefa → HEAD do principal e commit da entrega): sem mudança, nenhum git. Só em memória. */
   private readonly integratedChecked = new Map<string, string>();
-  /** As rodadas de provas repetidas pelo tick (etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick não as espera. */
+  /** As rodadas de provas repetidas pelo tick (`retryProofs`) ainda em andamento: levam minutos (fila da máquina), então o tick não as espera. */
   private readonly proofRuns = new Set<Promise<void>>();
   /** Os commits automáticos que ainda não terminaram (`projeto:tarefa`, de `commitSoon` até o fim da tentativa): o card pronto segura a vaga de escrita até o commit dele sair (ver `writeHolder`). */
   private readonly committing = new Set<string>();
@@ -2303,7 +2309,10 @@ export class TaskService {
       if (open.length) return this.change(projectId, taskId, (t) => enqueue(t));
       // Projeto pausado: só o seu "Começar" abre conversa. Um gestor pela API, o cartão arrastado para "a fazer" e as ações do guia entram na fila e esperam o projeto ser retomado.
       if (!byOwner && (await this.paused(projectId))) {
-        const version = (await this.deps.pauses?.get(projectId).catch(() => null))?.mode === 'version';
+        const pause = await this.deps.pauses?.get(projectId).catch(() => null);
+        // Só a espera de "Reiniciar quando livre" (sem pausa do projeto): o motivo é outro e a volta também.
+        if (!pause && this.deps.holdNewWork?.()) return this.change(projectId, taskId, (t) => enqueue(t, `na fila de ${profile.name}: o Claudio’s Club vai reiniciar quando todos ficarem livres, começa depois`));
+        const version = pause?.mode === 'version';
         return this.change(projectId, taskId, (t) => enqueue(t, `na fila de ${profile.name}: o projeto está ${version ? 'em pausa de versão' : 'pausado'}, começa quando for retomado`));
       }
       // Versão aberta (ver server/release.ts): tarefa de fora só começa pelo dono; a dos outros entra na fila e espera a versão ser preparada.
@@ -3613,6 +3622,7 @@ export class TaskService {
 
   /** O projeto está pausado? Um lugar só (`deps.pauses`); sem ele, nunca. Se o arquivo não dá para ler, o erro sobe: quem pergunta não começa nada nesta rodada e tenta na próxima. */
   private async paused(projectId: string): Promise<boolean> {
+    if (this.deps.holdNewWork?.()) return true;
     return (await this.deps.pauses?.isPaused(projectId)) ?? false;
   }
 
@@ -5281,8 +5291,11 @@ export class TaskService {
    * (a mescla deixa o principal sujo até os testes passarem). Só em memória: o que vale sai do `tasks.json` (ver `Task.autoMerge`). Quem falha não trava quem vem depois.
    */
   private inProjectQueue<T>(dir: string, job: () => Promise<T>): Promise<T> {
+    // Do pedido até o fim, na vez ou esperando por ela: um reinício no meio cortaria a mescla ou o commit (ver server/activity.ts).
+    const end = activity.begin('queue');
     const run = (this.commitQueues.get(dir) ?? Promise.resolve()).then(job);
     this.commitQueues.set(dir, run.then(() => {}, () => {}));
+    run.then(end, end);
     return run;
   }
 

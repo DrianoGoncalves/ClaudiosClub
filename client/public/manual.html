@@ -3018,6 +3018,16 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li><b>No Atualizar:</b> se a instalação de dependências falhar, o código novo já fica no lugar e o Club segue no ar, sem reiniciar. Pare o Club (<b class="ui">Parar</b> ou <code>npm run daily:stop</code>) e rode <code>npm run setup</code> na pasta dele: o setup instala e sobe o Club de novo.</li>
     </ul>
 
+    <h4>Reiniciar ou atualizar quando todos ficarem livres</h4>
+    <p>Só com o vigia. Em vez de cortar quem trabalha, o Club espera ninguém estar trabalhando e só então aplica.</p>
+    <ul>
+      <li><b>A escolha.</b> Com trabalho em andamento, o aviso de <b class="ui">Reiniciar</b> e o de <b class="ui">Atualizar e reiniciar</b> trazem <b class="ui">Quando aplicar?</b>: <b class="ui">Esperar todos ficarem livres (recomendado)</b>, já marcado, ou <b class="ui">Agora</b> (corta quem trabalha, como descrito acima).</li>
+      <li><b>A faixa de espera.</b> No topo, mostra o que falta (quantos em turno, com agents em segundo plano ou operações do Club) e o <b>tempo restante</b>, com <b class="ui">Aplicar agora</b> (pede confirmação, pois corta quem ainda trabalha) e <b class="ui">Cancelar</b>. Se o prazo (30 minutos) vence, nada é aplicado e a faixa avisa.</li>
+      <li><b>Atualizar sozinho.</b> Em <b class="ui">Configurações &gt; Atualizações</b>, <b class="ui">Atualizar sozinho quando todos estiverem livres</b> vem <b>desligado</b>. Ligado, aplica a versão nova no primeiro momento livre, não corta ninguém e depois avisa.</li>
+      <li><b>Atualização feita.</b> Depois de uma atualização, automática ou manual, uma faixa mostra <b class="ui">Atualizado (de → para)</b> e as novidades, até você clicar em <b class="ui">Entendi</b>.</li>
+      <li><b>Falha.</b> Se a atualização não deu, a faixa mostra o motivo e o que fazer, e fica até você ver. O Club não reinicia nesse caso.</li>
+    </ul>
+
     <h4>Quando o botão Atualizar fica desligado</h4>
     <p>O motivo aparece escrito na tela:</p>
     <div class="tw"><table class="tbl stack">

@@ -395,6 +395,11 @@ export interface AppConfig {
   aiTitles: boolean;
   /** Parar o Claudio’s Club sozinho quando a última aba dele fechar (mesmo caminho do botão Parar), depois de uma carência sem nenhuma aba. Desligado por padrão: fechar o navegador deixa o servidor em segundo plano. Lido a cada checagem (server/tabPresence.ts). */
   stopOnTabClose: boolean;
+  /**
+   * Atualizar o Claudio’s Club sozinho (só com o vigia) no primeiro momento em que ninguém está trabalhando, quando há versão nova publicada. Desligado por padrão: reiniciar ou atualizar é do dono (SPEC,
+   * "Nunca sozinho"), que liga esta opção uma vez, na tela. Quem aplica e deixa o aviso "atualização feita" é server/applyWhenFree.ts.
+   */
+  autoUpdateWhenFree: boolean;
 }
 
 export const CONTEXT_SWITCHES = ['auto', 'suggest', 'off'] as const;
@@ -3398,6 +3403,8 @@ export interface AppServerInfo extends PendingRestart {
   startedAt: string;
   /** Conversas trabalhando agora (o reinício as corta). Só as contagens; quem são está em `GET /api/server/interruptions` (`RestartInterruptions`), que o aviso chama ao abrir. */
   working: { busy: number; background: number };
+  /** Só os sinais de "Reiniciar/Atualizar quando livre" (o detalhe, em `GET /api/server/when-free`): há espera em curso, e há aviso de atualização feita ou falha a mostrar. Em memória. */
+  whenFree?: WhenFreeSummary;
 }
 
 /** O papel da conversa dentro de uma tarefa (ver `RestartChat.task`). */
@@ -3419,6 +3426,8 @@ export interface RestartChat {
   busy: boolean;
   /** Tem agents ou comandos em segundo plano: morrem com o reinício e, sem turno ativo (`busy` falso), a conversa NÃO é retomada pelo reinício (só a de tarefa, pela rede de segurança do quadro). */
   background: boolean;
+  /** Só esperando uma resposta ou permissão sua (nada rodando nem em segundo plano): o reinício a corta, mas ela volta sozinha com o pedido refeito, e "Reiniciar quando livre" não a espera. */
+  waitingOwner?: boolean;
 }
 
 /** Uma tarefa do quadro que o reinício toca: em "Fazendo", ou com a revisão pedida e ainda sem veredito. */
@@ -3439,4 +3448,95 @@ export interface RestartInterruptions {
   chats: RestartChat[];
   /** Tarefas em "Fazendo" e revisões em andamento, as com conversa ativa primeiro. */
   tasks: RestartTask[];
+}
+
+// ---- Reiniciar ou atualizar quando todos ficarem livres (server/applyWhenFree.ts) ----
+
+/** O que se espera aplicar: só reiniciar, ou atualizar (busca a versão nova, instala se precisar) e reiniciar. */
+export type WhenFreeAction = 'restart' | 'update';
+/** `manual`: o dono pediu e escolheu esperar (segura trabalho novo, tem prazo). `auto`: a opção `autoUpdateWhenFree` (não segura nada, sem prazo). */
+export type WhenFreeMode = 'manual' | 'auto';
+/** `waiting`: esperando ficar livre. `applying`: já fechado para trabalho novo, atualizando (git e npm). `restarting`: saindo. */
+export type WhenFreePhase = 'waiting' | 'applying' | 'restarting';
+/** Que tipo de operação do próprio Club ainda roda (e o reinício cortaria): mesclar, testes de entrega ou revisão, fila de commits, versão, deploy. */
+export type WhenFreeOperation = 'merge' | 'tests' | 'queue' | 'release' | 'deploy';
+
+/** A espera em curso. Tudo da memória: pode ser lida em polling. */
+export interface WhenFreeWaiting {
+  mode: WhenFreeMode;
+  action: WhenFreeAction;
+  phase: WhenFreePhase;
+  /** A versão que será instalada (`update`), quando já se sabe. */
+  target: string | null;
+  /** Desde quando espera (ISO). */
+  since: string;
+  /** Manual: até quando espera (ISO); passou, a espera é cancelada (nada é aplicado). `null` no automático, que não tem prazo. */
+  deadline: string | null;
+  /** Segura trabalho novo (fila de tarefas, "continue" automático, despertador, retomada por falha): só no manual. */
+  holding: boolean;
+  /** O que ainda impede. Livre = tudo zero por 15 s seguidos. */
+  left: { busy: number; background: number; inFlight: number; operations: WhenFreeOperation[] };
+  /** As conversas que impedem (cruze com `GET /api/server/interruptions` para os nomes). */
+  sessionIds: string[];
+  /** Conversas só esperando você (permissão, pergunta): não impedem; voltam sozinhas com o pedido refeito. */
+  waitingOwner: number;
+  /** Desde quando está tudo livre (ISO), ou `null`. Com 15 s seguidos, aplica. */
+  freeSince: string | null;
+}
+
+/** A atualização que o Club aplicou sozinho ou depois de esperar: fica até o dono ver (`POST /api/server/when-free/ack`). */
+export interface UpdateDoneNotice {
+  from: string;
+  to: string;
+  at: string;
+  mode: WhenFreeMode;
+  /** Rodou o npm install (as dependências mudaram). */
+  installed: boolean;
+  /** As notas da versão (texto da tag), se houver. */
+  notes: string | null;
+  /** O que entrou, do mais novo para o mais velho (até 20). */
+  commits: UpdateCommit[];
+}
+
+/** `local-changes`: o Atualizar parou por mudança própria do dono (nada descartado); o `UpdateFailureNotice.hint` manda ao Atualizar, que mostra a lista. */
+export type UpdateFailureKind = 'unsupported' | 'fetch' | 'uptodate' | 'diverged' | 'apply' | 'local-changes' | 'install' | 'unexpected';
+
+/** A atualização que não deu: o Club não reiniciou. Fica até o dono ver; o automático não tenta de novo a mesma versão (salvo falha de rede, na próxima busca). */
+export interface UpdateFailureNotice {
+  at: string;
+  mode: WhenFreeMode;
+  action: WhenFreeAction;
+  /** A versão que se tentava instalar. */
+  target: string | null;
+  kind: UpdateFailureKind;
+  /** O que o git ou o npm disseram, já em português. */
+  error: string;
+  /** O código já foi trocado (o `merge` deu certo e o `npm install` falhou): o disco está na versão nova e o Club no ar, na antiga. */
+  changedCode: boolean;
+  /** O que fazer agora. */
+  hint: string;
+}
+
+/** Como a espera acabou sem aplicar. Só na memória: some no próximo pedido ou no reinício. */
+export interface WhenFreeEnded {
+  kind: 'cancelled' | 'timeout';
+  mode: WhenFreeMode;
+  action: WhenFreeAction;
+  at: string;
+}
+
+/** `GET /api/server/when-free` (só a tela): tudo em memória, sem disco nem git. */
+export interface WhenFreeState {
+  /** Há o vigia (sem ele, não há reinício e nada disto arma). */
+  supported: boolean;
+  waiting: WhenFreeWaiting | null;
+  ended: WhenFreeEnded | null;
+  done: UpdateDoneNotice | null;
+  failure: UpdateFailureNotice | null;
+}
+
+/** O que `GET /api/server` leva da espera (o resto está em `WhenFreeState`). */
+export interface WhenFreeSummary {
+  waiting: boolean;
+  notice: 'done' | 'failed' | null;
 }

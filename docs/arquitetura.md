@@ -32,6 +32,7 @@ Testes ficam em `tests/` (vitest, sem DOM). Manual do usuário em `docs/uso/`; o
 | `server/auth.ts`, `server/pairing.ts`, `server/apiPolicy.ts`, `server/callers.ts` | Pareamento, quem chama a API e o que pode. |
 | `server/heavyQueue.ts` | Fila de validação pesada (testes) por máquina. |
 | `server/atomicWrite.ts` | Gravação atômica usada por quem grava estado. |
+| `server/applyWhenFree.ts`, `server/activity.ts`, `server/selfUpdate.ts` | Reiniciar e atualizar o próprio Club: a espera "quando todos ficarem livres" e a atualização automática (`applyWhenFree`), o registro do que o Club está fazendo fora das conversas (`activity`), a busca e o `git`/`npm` da versão (`selfUpdate`). |
 | `server/config.ts` | `MYCO_HOME` e a configuração do Club. |
 
 ### `client/src/`

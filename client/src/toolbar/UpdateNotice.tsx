@@ -7,6 +7,8 @@ import { t } from '../i18n';
 import { askConfirm, isInsideDialog } from '../lib/dialogStore';
 import { hasWorkInProgress, RestartWarning } from './RestartWarning';
 import { UpdateBlockedPanel, UpdateDiscardedNotice } from './UpdateChanges';
+import { rememberUpdateDone, setWhenFreeState } from './whenFree';
+import type { WhenFreeChoiceValue } from './WhenFreeChoice';
 
 // Versões do Claudio’s Club publicadas no GitHub (tags vX.Y.Z): "Nova versão" no topo do quadro quando há uma mais
 // nova que a daqui, e o item "Atualizações" nas configurações. Atualizar avança o código até ela (só fast-forward,
@@ -82,6 +84,8 @@ function UpdateButton({ status }: { status: UpdateStatus }) {
       setState('updated');
       return;
     }
+    // O recarregamento apaga a tela: guarda o "atualização feita" para a faixa do topo mostrar até o dono ver.
+    rememberUpdateDone({ from: result.from, to: result.to, at: new Date().toISOString(), notes: status.notes, commits: status.commits });
     // Espera o servidor novo (outro startedAt): o vigia ainda refaz o build do cliente antes de subir.
     for (let i = 0; i < 120; i++) {
       await new Promise((r) => setTimeout(r, 1500));
@@ -97,8 +101,19 @@ function UpdateButton({ status }: { status: UpdateStatus }) {
     const working = info?.working;
     // Sem o vigia o servidor não reinicia: nada é cortado, então não há aviso de corte nem chamada da lista.
     const list = daemon && hasWorkInProgress(working, null) ? await api.serverInterruptions().catch(() => null) : null;
-    const body = daemon ? <RestartWarning mode="update" working={working} list={list} /> : undefined;
+    // Com trabalho em andamento, o dono escolhe esperar todos ficarem livres (padrão) ou atualizar agora.
+    let choice: WhenFreeChoiceValue = 'wait';
+    const body = daemon ? <RestartWarning mode="update" working={working} list={list} onChoose={(v) => (choice = v)} /> : undefined;
     if (!(await askConfirm(daemon ? t('toolbar.askUpdate') : t('toolbar.askUpdateNoDaemon'), undefined, body))) return;
+    setError(null);
+    if (daemon && hasWorkInProgress(working, list) && choice === 'wait') {
+      try {
+        setWhenFreeState(await api.whenFreeRequest('update'));
+      } catch (e) {
+        setError(t('toolbar.wfError', { error: (e as Error).message }));
+      }
+      return;
+    }
     await perform(() => api.applyUpdate(), info?.startedAt);
   };
 
@@ -271,6 +286,36 @@ export function UpdateControls() {
       </span>
       {status.error && <span className="error small">{t('toolbar.updateFetchError', { error: status.error })}</span>}
       {status.behind > 0 && <UpdateDetails status={status} />}
+      <AutoUpdateToggle daemon={!!status.daemon} />
     </>
+  );
+}
+
+/** "Atualizar sozinho quando todos estiverem livres": desligado por padrão (server/applyWhenFree.ts aplica e deixa o aviso). */
+export function AutoUpdateToggle({ daemon, initial = null }: { daemon: boolean; initial?: boolean | null }) {
+  const [on, setOn] = useState<boolean | null>(initial);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (initial === null) void api.config().then((c) => setOn(!!c.autoUpdateWhenFree), () => {});
+  }, [initial]);
+  if (on === null) return null;
+  return (
+    <div className="auto-update">
+      <label className="auto-update-toggle">
+        <input
+          type="checkbox"
+          checked={on}
+          onChange={(e) => {
+            const next = e.target.checked;
+            setError(null);
+            api.saveConfig({ autoUpdateWhenFree: next }).then((c) => setOn(!!c.autoUpdateWhenFree), (err: Error) => setError(err.message));
+          }}
+        />
+        <strong>{t('toolbar.wfAutoTitle')}</strong>
+      </label>
+      <span className="muted small">{t('toolbar.wfAutoDesc')}</span>
+      {!daemon && <span className="muted small">{t('toolbar.wfAutoNoDaemon')}</span>}
+      {error && <span className="error small">{error}</span>}
+    </div>
   );
 }

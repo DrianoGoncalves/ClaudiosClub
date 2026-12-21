@@ -217,8 +217,11 @@ describe('rotas: só o dono, pelo navegador', () => {
     expect(index).toMatch(/\['GET', new RegExp\(`\^\/api\/projects\/\$\{ID\}\/pause\$`\)/);
     expect(index).toMatch(/deadlineMs: START_DEADLINE_MS, byOwner: true/); // o "Começar" da tela
     expect(index).toMatch(/startTask: \(projectId, taskId\) => tasks\.start\(projectId, taskId, false, \{ byOwner: true \}\)/); // o da extensão
-    // Cada ponto de partida automática pergunta à MESMA pausa: o "continue", o despertador, a retomada de turno, as rotinas e a retomada do reinício.
-    expect(index.match(/paused: projectPaused/g)).toHaveLength(5);
+    // Cada ponto de partida automática pergunta à MESMA pausa: o "continue", o despertador, a retomada de turno, as rotinas e a retomada do reinício. Os três agendadores perguntam também à
+    // espera de "Reiniciar quando livre" (`pausedOrHeld` = a pausa OU a trava); as rotinas e a retomada do reinício NÃO (lá a trava descartaria a ocorrência, ou nem existe ainda).
+    expect(index.match(/paused: projectPaused/g)).toHaveLength(2);
+    expect(index.match(/paused: pausedOrHeld/g)).toHaveLength(3);
+    expect(index).toMatch(/const pausedOrHeld = holdOr\(newWork, projectPaused\);/);
     expect(index).toMatch(/pauses: projectPauses,/);
   });
 });

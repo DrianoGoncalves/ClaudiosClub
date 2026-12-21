@@ -595,7 +595,8 @@ describe('o resto do servidor segue barrado (um só lugar responde "pausado?")',
     expect(index).toMatch(/versionPauseItems\(await projectPauses\.notices\(\)/);
     expect(index).toMatch(/b\.id\.startsWith\('vpause:'\)\) return \{ ok: await dismissVersionPause\(b\.id\) \}/);
     // A pausa comum e a pergunta de todo ponto de partida seguem como eram.
-    expect(index.match(/paused: projectPaused/g)).toHaveLength(5);
+    expect(index.match(/paused: projectPaused/g)).toHaveLength(2); // as rotinas e a retomada do reinício
+    expect(index.match(/paused: pausedOrHeld/g)).toHaveLength(3); // os três agendadores: a mesma pausa, mais a espera de "Reiniciar quando livre" (ver tests/applyWhenFreeHold.test.ts)
   });
 
   it('o aviso da caixa: ligada (quem e até quando) e a saída de cada motivo, kind routine (informativo), com id que a dispensa entende', () => {

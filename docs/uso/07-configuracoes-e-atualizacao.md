@@ -77,6 +77,25 @@ Se há conversa trabalhando ou tarefa em **Fazendo**, o aviso de **Reiniciar** e
 - **O que não volta sozinho:** agents em segundo plano morrem e recomeçam do zero; uma ação com efeito fora do projeto cortada no meio (push, deploy) não é refeita e vai para a **Inbox**; nada é retomado se o projeto está pausado, se o limite de uso acabou ou se o Club ficar fora por mais de 30 minutos.
 - **No Atualizar:** se a instalação de dependências falhar, o código novo já fica no lugar e o Club segue no ar, sem reiniciar. Pare o Club (**Parar** ou `npm run daily:stop`) e rode `npm run setup` na pasta dele: o setup instala e sobe o Club de novo.
 
+### Reiniciar ou atualizar quando todos ficarem livres
+
+Na tela:
+
+- **A escolha.** Com trabalho em andamento, o aviso de **Reiniciar** e o de **Atualizar e reiniciar** trazem **Quando aplicar?**: **Esperar todos ficarem livres (recomendado)**, já marcado, ou **Agora** (corta quem trabalha, como descrito acima). Sem trabalho em andamento não há o que escolher.
+- **A faixa de espera.** Esperando, uma faixa no topo mostra o que falta (quantos em turno, com agents em segundo plano ou operações do Club) e o **tempo restante**, com **Aplicar agora** (pede confirmação, porque corta quem ainda trabalha) e **Cancelar**. Quando todos ficam livres ela avisa que vai aplicar em instantes; já aplicando, some os botões. Se o prazo vence sem aplicar, a faixa avisa que nada foi feito.
+- **O interruptor.** Em **Configurações > Atualizações**, **Atualizar sozinho quando todos estiverem livres** vem **desligado**. Ligado, aplica a versão nova no primeiro momento livre, não corta ninguém e depois avisa.
+- **Atualização feita.** Depois de uma atualização, automática ou manual, uma faixa mostra **Atualizado (de → para)**, as novidades (notas e o que entrou) e fica até você clicar em **Entendi**.
+- **Falha.** Se a automática (ou a manual com espera) não deu, a faixa mostra o motivo e o que fazer, e fica até você ver.
+
+Só com o vigia. Em vez de cortar quem trabalha, o Club espera.
+
+- **Manual.** Você pede **Reiniciar** ou **Atualizar e reiniciar** e escolhe esperar. O Club segura trabalho novo (a fila de tarefas, o "continue" do limite, o despertador e a retomada por falha esperam; nada se perde), espera todos ficarem livres e aplica sozinho. As suas mensagens seguem, e o que já está em turno termina. Tem prazo (30 minutos, até 240): vencido, a espera é cancelada e **nada é aplicado**. **Aplicar agora** não espera (corta o que estiver rodando, como o Reiniciar de hoje) e **Cancelar** solta tudo.
+- **Automático.** A opção **Atualizar sozinho quando todos estiverem livres** vem desligada. Ligada, quando sai uma versão nova o Club a aplica no primeiro momento livre. Enquanto espera, ele não segura o seu trabalho nem tem prazo. Só na hora de aplicar (de segundos a poucos minutos, com o Club fechado) a fila de tarefas, o "continue", o despertador e a retomada esperam, e saem depois. Depois mostra **atualização feita** (de qual versão para qual, e as novidades) até você ver.
+- **Livre** quer dizer: nenhuma conversa em turno nem com agents ou comandos em segundo plano, nenhuma mensagem a caminho e nenhuma mescla, teste, fila de commits, versão ou despacho de deploy do próprio Club em curso, por 15 segundos seguidos. Conversa que só espera a sua permissão ou resposta não conta: ela volta sozinha com o pedido refeito.
+- Na hora de aplicar, o Club fecha para trabalho novo e confere de novo. Se algo entrou nesse instante, abre outra vez e segue esperando. Só então atualiza (git e instalação de dependências) e reinicia. Nessa janela (de alguns segundos a poucos minutos) uma mensagem nova recebe "o Claudio’s Club está reiniciando; tente de novo em instantes".
+- Rotinas não são seguradas. Uma ocorrência que cai com o Club fechado aparece como "pulada" no histórico, com alerta; a rotina em modo tarefa cria o cartão e ele começa depois do reinício.
+- **Se falhar** (pasta com mudança local, sem rede, versão que não dá só para avançar, merge ou instalação), o Club reabre, **não reinicia** e deixa um aviso com o que fazer. O automático não tenta de novo a mesma versão (falha de rede é a exceção: a próxima busca, em até 6 horas, tenta de novo).
+
 O botão **Atualizar** fica desligado nestes casos, com o motivo escrito na tela:
 
 | Motivo na tela | O que fazer |

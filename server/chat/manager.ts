@@ -226,6 +226,8 @@ export class ChatError extends Error {}
 
 /** Entrega recusada: o servidor está reiniciando (a rota responde 503). */
 export class ChatClosingError extends ChatError {
+  /** Quem agenda envios (`AutoContinue`) reconhece o erro por aqui, sem importar este módulo (ele já importa aquele). */
+  readonly closing = true;
   constructor() {
     super('o Claudio’s Club está reiniciando; tente de novo em instantes');
   }
@@ -473,6 +475,8 @@ export class ChatManager {
   private readonly retryLedger: TurnRetryLedger;
   /** O servidor está reiniciando: nenhuma entrega nova entra (ver `closing`). */
   private shuttingDown = false;
+  /** Mensagens que entraram e ainda não chegaram à conversa (ver `entering` e `inFlight`). */
+  private inbound = 0;
   private readonly timer: NodeJS.Timeout;
   private readonly runDir: string;
 
@@ -850,15 +854,31 @@ export class ChatManager {
    * Manda a mensagem (ver `deliverNow`) e, enquanto ela está a caminho, conta a conversa como viva (`turnAlive`): abrir o processo leva segundos, e nesse meio tempo a conversa ainda
    * não aparece como aberta nem trabalhando. Sem isso, a conferência de "parou no meio" (`restartCut`) lê um transcript com a ação sem resultado e segura uma conversa que está voltando.
    */
-  private async deliver(projectId: string, sessionId: string | null, ...rest: DeliverRest): Promise<string> {
-    if (!sessionId) return this.deliverNow(projectId, sessionId, ...rest);
-    this.sending.set(sessionId, (this.sending.get(sessionId) ?? 0) + 1);
+  private deliver(projectId: string, sessionId: string | null, ...rest: DeliverRest): Promise<string> {
+    return this.entering(async () => {
+      if (!sessionId) return this.deliverNow(projectId, sessionId, ...rest);
+      this.sending.set(sessionId, (this.sending.get(sessionId) ?? 0) + 1);
+      try {
+        return await this.deliverNow(projectId, sessionId, ...rest);
+      } finally {
+        const left = (this.sending.get(sessionId) ?? 1) - 1;
+        if (left > 0) this.sending.set(sessionId, left);
+        else this.sending.delete(sessionId);
+      }
+    });
+  }
+
+  /**
+   * Uma mensagem a caminho da conversa: conta de forma síncrona, na primeira linha da entrada (antes de qualquer `await`, e até do `assertOpen`), e sai quando ela chegou (o turno já marcado
+   * como em andamento, `ChatProcess.send`) ou falhou. É o que "Reiniciar quando livre" conta como trabalho que já começou (ver `inFlight`): sem isto, a mensagem que passou do `assertOpen` e
+   * ainda espera o processo abrir seria cortada pelo reinício que a conferência de "livre" não viu.
+   */
+  private async entering<T>(run: () => Promise<T>): Promise<T> {
+    this.inbound++;
     try {
-      return await this.deliverNow(projectId, sessionId, ...rest);
+      return await run();
     } finally {
-      const left = (this.sending.get(sessionId) ?? 1) - 1;
-      if (left > 0) this.sending.set(sessionId, left);
-      else this.sending.delete(sessionId);
+      this.inbound--;
     }
   }
 
@@ -978,7 +998,7 @@ export class ChatManager {
    * conversa grande, ou o cache já esfriou, ela segue numa conversa nova: lê só a ficha e a memória,
    * em vez de reler tudo. A anterior continua na lista, e um aviso conta o que aconteceu.
    */
-  async sendFromUser(
+  sendFromUser(
     projectId: string,
     sessionId: string | null,
     staffId: string | null,
@@ -986,6 +1006,18 @@ export class ChatManager {
     priority?: SendPriority,
     images: string[] = [],
     files: ChatAttachment[] = [],
+  ): Promise<string> {
+    return this.entering(() => this.sendFromUserNow(projectId, sessionId, staffId, text, priority, images, files));
+  }
+
+  private async sendFromUserNow(
+    projectId: string,
+    sessionId: string | null,
+    staffId: string | null,
+    text: string,
+    priority: SendPriority | undefined,
+    images: string[],
+    files: ChatAttachment[],
   ): Promise<string> {
     this.assertOpen();
     const info = sessionId ? this.turns.get(sessionId) : undefined;
@@ -1016,7 +1048,11 @@ export class ChatManager {
    * segue numa conversa nova. Desfechos seguintes que caem numa conversa desviada vão para a mesma nova
    * (`requesterRedirects`, seguindo a cadeia). A anterior continua na lista; não cancela nada nela.
    */
-  async sendToRequester(projectId: string, sessionId: string | null, staffId: string | null, text: string): Promise<string> {
+  sendToRequester(projectId: string, sessionId: string | null, staffId: string | null, text: string): Promise<string> {
+    return this.entering(() => this.sendToRequesterNow(projectId, sessionId, staffId, text));
+  }
+
+  private async sendToRequesterNow(projectId: string, sessionId: string | null, staffId: string | null, text: string): Promise<string> {
     this.assertOpen();
     let target = sessionId;
     while (target && this.requesterRedirects.has(target)) target = this.requesterRedirects.get(target)!;
@@ -1642,15 +1678,26 @@ export class ChatManager {
    * As mesmas conversas que `working()` conta, uma a uma e só da memória (nada de disco): quem o reinício interrompe. `busy` conta em `working().busy`; só `background`
    * (sem turno), em `working().background`. Ids, nunca o conteúdo da conversa.
    */
-  interruptible(): Array<{ sessionId: string; projectId: string | null; staffId: string | null; busy: boolean; background: boolean }> {
-    const out: Array<{ sessionId: string; projectId: string | null; staffId: string | null; busy: boolean; background: boolean }> = [];
+  interruptible(): Array<{ sessionId: string; projectId: string | null; staffId: string | null; busy: boolean; background: boolean; waiting: boolean }> {
+    const out: Array<{ sessionId: string; projectId: string | null; staffId: string | null; busy: boolean; background: boolean; waiting: boolean }> = [];
     for (const c of this.chats.values()) {
       if (!c.running) continue;
       const busy = c.busy;
+      // O segundo plano é conferido sempre, com turno ou sem ele: conversa esperando você com um agent ou comando rodando ainda tem o que perder.
       const background = c.background.length > 0;
-      if (busy || background) out.push({ sessionId: c.sessionId, projectId: c.projectId, staffId: c.staffId, busy, background });
+      // Só esperando você (permissão ou pergunta), nada rodando: o reinício a corta, mas o pedido volta refeito (ver `busySessions` e resume.ts). "Reiniciar quando livre" não a espera.
+      const waiting = c.awaitingAnswer && !background;
+      if (busy || background) out.push({ sessionId: c.sessionId, projectId: c.projectId, staffId: c.staffId, busy, background, waiting });
     }
     return out;
+  }
+
+  /**
+   * Mensagens e aberturas de conversa a caminho: desde a entrada (a primeira linha de `send`, `sendFromUser`, `continueChat` e os demais, ver `entering`) até a conversa estar em turno, mais os processos
+   * ainda abrindo. Ainda não aparecem em `interruptible`, mas já são trabalho começando: "Reiniciar quando livre" não fecha com isto diferente de zero.
+   */
+  inFlight(): number {
+    return this.inbound + this.opening.size;
   }
 
   /**
@@ -1659,6 +1706,14 @@ export class ChatManager {
    */
   closing(): void {
     this.shuttingDown = true;
+  }
+
+  /**
+   * Desfaz `closing()`: a conferência de "livre" antes de reiniciar achou trabalho que entrou no último instante, ou a atualização falhou (ver server/applyWhenFree.ts). Só vale se o servidor
+   * ainda não começou a sair: quem chama confere (`leaving`) antes.
+   */
+  reopen(): void {
+    this.shuttingDown = false;
   }
 
   /** O servidor já está fechando para reiniciar (ver `closing`). */

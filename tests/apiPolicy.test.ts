@@ -60,6 +60,11 @@ describe('POST de funcionário pela API (lista fechada)', () => {
       '/api/projects/p1/tasks/t1/plan/extra',
       '/api/projects/p1/tasks/t1/plan/',
       '/api/server/restart',
+      // Reiniciar ou atualizar quando todos ficarem livres, e o aviso de "atualização feita": só a tela do dono.
+      '/api/server/when-free',
+      '/api/server/when-free/cancel',
+      '/api/server/when-free/now',
+      '/api/server/when-free/ack',
       '/api/rota-nova',
       // Aprovar, negar, desfazer e a configuração "automação total" do descarte são só da tela do dono.
       '/api/projects/p1/discards/d-1/approve',

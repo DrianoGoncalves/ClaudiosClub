@@ -149,4 +149,27 @@ describe('atualizar o Claudio’s Club pela versão publicada no GitHub', () => 
     git(app, 'checkout', '-q', '--', 'README.md');
     expect(await u.check()).toMatchObject({ dirty: false, checkedAt: first.checkedAt });
   });
+
+  it('avisa o ouvinte a cada busca no remoto (a atualização automática reage a ela), e só a elas; ouvinte que lança não derruba a busca', async () => {
+    commit(dev, 'a.txt', 'a\n', 'novidade');
+    git(dev, 'push', '-q');
+    release('v0.2.0', 'Versão 0.2.0\n\nnovidades');
+    const u = new SelfUpdater(app);
+    const seen: Array<[string | null, number]> = [];
+    u.onChecked((s) => void seen.push([s.latest, s.behind]));
+
+    await u.check(); // leitura local da tela: não é busca
+    expect(seen).toEqual([]);
+    const fresh = await u.check(true);
+    expect(seen).toEqual([['v0.2.0', 1]]);
+    expect(fresh.latest).toBe('v0.2.0');
+    await u.check();
+    expect(seen).toHaveLength(1);
+
+    const broken = new SelfUpdater(app);
+    broken.onChecked(() => {
+      throw new Error('ouvinte com defeito');
+    });
+    await expect(broken.check(true)).resolves.toMatchObject({ latest: 'v0.2.0' });
+  });
 });

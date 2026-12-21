@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ChatManager } from '../server/chat/manager';
+import { ChatClosingError, ChatError, ChatManager } from '../server/chat/manager';
 import { restartInterruptions, type RestartImpactDeps } from '../server/restartImpact';
 import type { Task } from '../shared/model';
 import { removeTemp } from './support/tmp';
@@ -50,7 +50,12 @@ function manager() {
     await m.send(projectId, sessionId, staffId, text);
     return spawns.get(sessionId)!;
   };
-  return { m, open };
+  /** Começa a mensagem sem esperar (a conversa ainda não abriu): devolve a promessa e o processo falso, que só existe depois do `spawn`. */
+  const start = (projectId: string, sessionId: string, staffId: string | null, text = 'faça') => {
+    next = sessionId;
+    return { sent: m.send(projectId, sessionId, staffId, text), proc: () => spawns.get(sessionId)! };
+  };
+  return { m, open, start };
 }
 
 const AGENT = { task_id: 'a1', task_type: 'local_agent', subagent_type: 'executor', description: 'Servidor: cor da sala' };
@@ -190,5 +195,107 @@ describe('restartInterruptions: quem o reinício corta', () => {
     expect(out.chats[0]).toMatchObject({ staff: { id: 'ana', name: 'ana' }, project: { id: 'p', name: 'p' } });
     expect(out.chats[0]!.task!.title.length).toBeLessThanOrEqual(120);
     expect(JSON.stringify(out)).not.toMatch(/MYCO_TOKEN|\/home\/|cwd/);
+  });
+});
+
+// ---- o que "Reiniciar/Atualizar quando todos ficarem livres" confere (t-2a3fad) ----------------------------------------------------------------------------
+
+const toolUse = (id: string, name: string, input: object) => ({ type: 'assistant', message: { id: `m-${id}`, model: 'claude', content: [{ type: 'tool_use', id, name, input }] } });
+const askPermission = (f: ReturnType<typeof fakeClaude>) => {
+  f.emit(toolUse('t1', 'Bash', { command: 'git push' }));
+  f.emit({ type: 'control_request', request_id: 'r1', request: { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 't1', input: { command: 'git push' } } });
+};
+
+describe('ChatManager: o que a espera por "livre" confere', () => {
+  it('em turno impede; esperando só a sua permissão (nada rodando) não impede, mas segue na lista do aviso', async () => {
+    const { m, open } = manager();
+    await open('p', 'trabalha', 'ana');
+    const f = await open('p', 'espera', 'bia');
+    askPermission(f);
+    await settle();
+
+    const byId = Object.fromEntries(m.interruptible().map((c) => [c.sessionId, c]));
+    expect(byId.trabalha).toMatchObject({ busy: true, background: false, waiting: false });
+    expect(byId.espera).toMatchObject({ busy: true, background: false, waiting: true });
+    // As contagens do `/api/server` seguem as mesmas: as duas continuam sendo cortadas pelo reinício.
+    expect(m.working()).toEqual({ busy: 2, background: 0 });
+
+    const out = await restartInterruptions(deps(m, {}));
+    expect(out.chats.find((c) => c.sessionId === 'espera')).toMatchObject({ waitingOwner: true });
+    expect(out.chats.find((c) => c.sessionId === 'trabalha')?.waitingOwner).toBeUndefined();
+  });
+
+  it('esperando a sua permissão COM agent ou comando em segundo plano: o segundo plano é conferido sempre, e a conversa impede', async () => {
+    const { m, open } = manager();
+    const f = await open('p', 'sx', 'ana');
+    f.emit({ type: 'system', subtype: 'background_tasks_changed', tasks: [AGENT] });
+    askPermission(f);
+    await settle();
+
+    expect(m.interruptible()).toMatchObject([{ sessionId: 'sx', busy: true, background: true, waiting: false }]);
+  });
+
+  it('a conversa que já terminou o turno e deixou só segundo plano impede; parada e vazia não aparece', async () => {
+    const { m, open } = manager();
+    const f = await open('p', 'sy', 'bia');
+    f.emit({ type: 'system', subtype: 'background_tasks_changed', tasks: [AGENT] });
+    endTurn(f);
+    endTurn(await open('p', 'sz', 'ana'));
+    await settle();
+
+    expect(m.interruptible()).toMatchObject([{ sessionId: 'sy', busy: false, background: true, waiting: false }]);
+  });
+
+  it('a mensagem conta como a caminho desde a primeira linha da entrada (antes de qualquer await) até a conversa estar em turno', async () => {
+    const { m, start } = manager();
+    expect(m.inFlight()).toBe(0);
+    const { sent, proc } = start('p', 'sn', 'ana');
+    // Síncrono: a chamada ainda nem passou do primeiro await, a conversa não abriu, `interruptible` não vê nada — e já é trabalho começando.
+    expect(m.inFlight()).toBeGreaterThan(0);
+    expect(m.interruptible()).toEqual([]);
+
+    await sent;
+    expect(m.inFlight()).toBe(0);
+    expect(m.interruptible()).toMatchObject([{ sessionId: 'sn', busy: true }]);
+    endTurn(proc());
+  });
+
+  it('a mensagem do dono (sendFromUser) e a de aviso ao gestor (sendToRequester) também contam desde a entrada', async () => {
+    const { m } = manager();
+    const a = m.sendFromUser('p', null, 'ana', 'oi').catch(() => {});
+    expect(m.inFlight()).toBeGreaterThan(0);
+    await a;
+    expect(m.inFlight()).toBe(0);
+    const b = m.sendToRequester('p', null, 'ana', 'entregue').catch(() => {});
+    expect(m.inFlight()).toBeGreaterThan(0);
+    await b;
+    expect(m.inFlight()).toBe(0);
+  });
+
+  it('a corrida: a mensagem que passou do assertOpen e o `closing()` — a conferência síncrona logo depois do closing() a vê; reopen() devolve as entregas', async () => {
+    const { m, start, open } = manager();
+    // Amostra: tudo livre.
+    expect(m.interruptible()).toEqual([]);
+    expect(m.inFlight()).toBe(0);
+    // A mensagem chega entre a amostra e o fechamento…
+    const { sent } = start('p', 'sc', 'ana');
+    // …o servidor fecha (`close`) e confere NA MESMA rodada síncrona: a mensagem a caminho aparece.
+    m.closing();
+    expect(m.isClosing()).toBe(true);
+    expect(m.inFlight()).toBeGreaterThan(0);
+    // Conferiu e achou: abre de novo. A mensagem que já tinha passado do assertOpen segue e vira turno (nada foi cortado).
+    m.reopen();
+    expect(m.isClosing()).toBe(false);
+    await sent;
+    expect(m.interruptible()).toMatchObject([{ sessionId: 'sc', busy: true }]);
+
+    // Depois de fechar, a entrega nova é recusada, e a contagem volta a zero (não vaza).
+    m.closing();
+    await expect(open('p', 'sd', 'ana')).rejects.toBeInstanceOf(ChatClosingError);
+    await expect(m.sendFromUser('p', null, 'ana', 'oi')).rejects.toBeInstanceOf(ChatError);
+    expect(m.inFlight()).toBe(0);
+    m.reopen();
+    await open('p', 'se', 'ana');
+    expect(m.interruptible().map((c) => c.sessionId).sort()).toEqual(['sc', 'se']);
   });
 });

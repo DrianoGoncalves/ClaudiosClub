@@ -154,6 +154,34 @@ export const costs = {
   agents: {}, models: {}, unpricedModels: [],
 } as unknown as import('../../shared/model').CostReport;
 
+// "Reiniciar/Atualizar quando todos ficarem livres": a prévia é só leitura, então o estado vem da variável PREVIEW_WHEN_FREE
+// (waiting | done | failed; vazio = nada em curso). Ex.: PREVIEW_WHEN_FREE=waiting npm run preview:ui
+const wfBase = { supported: true, waiting: null, ended: null, done: null, failure: null };
+const wfStates: Record<string, unknown> = {
+  waiting: {
+    ...wfBase,
+    waiting: {
+      mode: 'manual', action: 'update', phase: 'waiting', target: 'v1.7.0', since: ago(5), deadline: ago(-25), holding: true,
+      left: { busy: 1, background: 1, inFlight: 0, operations: [] }, sessionIds: ['s-ana', 's-voce'], waitingOwner: 0, freeSince: null,
+    },
+  },
+  done: {
+    ...wfBase,
+    done: {
+      from: 'v1.6.5', to: 'v1.7.0', at: ago(1), mode: 'auto', installed: false, notes: 'Atualizar e reiniciar esperam todos ficarem livres.',
+      commits: [{ hash: 'a1b2c3d', subject: 'Reiniciar quando todos ficarem livres', at: ago(2) }, { hash: 'e4f5a6b', subject: 'Atualização automática', at: ago(3) }],
+    },
+  },
+  failed: {
+    ...wfBase,
+    failure: {
+      at: ago(1), mode: 'auto', action: 'update', target: 'v1.7.0', kind: 'install', error: 'o npm install falhou (sem rede)', changedCode: true,
+      hint: 'Pare o Club (botão Parar ou npm run daily:stop) e rode npm run setup na pasta dele.',
+    },
+  },
+};
+export const whenFree = wfStates[process.env.PREVIEW_WHEN_FREE ?? ''] ?? wfBase;
+
 // Descarte de funcionário (client/src/discard/): um pedido esperando o dono, com motivo que tenta convencer e traz HTML, e um já descartado.
 const dfile = (path: string, over: Partial<import('../../shared/model').DiscardFile> = {}): import('../../shared/model').DiscardFile => ({
   path, state: 'modified', verdict: 'approval', reason: 'há trabalho de outra conversa neste arquivo (Bruno)', authorship: 'other', also: ['Bruno'], added: 12, removed: 3, ...over,

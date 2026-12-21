@@ -1,5 +1,6 @@
 import type { AppServerInfo, RestartInterruptions } from '../../../shared/model';
 import { t } from '../i18n';
+import { WhenFreeChoice, type WhenFreeChoiceValue } from './WhenFreeChoice';
 
 // O aviso de Reiniciar e de Atualizar (com vigia) quando há trabalho em andamento: o que não se perde, quando pode gastar mais,
 // quem é cortado e o que não volta sozinho. O essencial fica em poucas linhas; as listas ficam em "Ver detalhes" (cabe em 360 px).
@@ -68,7 +69,18 @@ function TaskLine({ task }: { task: RestartInterruptions['tasks'][number] }) {
   );
 }
 
-export function RestartWarning({ mode, working, list }: { mode: RestartWarningMode; working: AppServerInfo['working'] | undefined; list: RestartInterruptions | null }) {
+export function RestartWarning({
+  mode,
+  working,
+  list,
+  onChoose,
+}: {
+  mode: RestartWarningMode;
+  working: AppServerInfo['working'] | undefined;
+  list: RestartInterruptions | null;
+  /** Com ele, o aviso oferece "esperar todos ficarem livres" ou "agora" (só com o vigia: sem ele não há reinício para esperar). */
+  onChoose?: (v: WhenFreeChoiceValue) => void;
+}) {
   if (!hasWorkInProgress(working, list)) return null;
   const update = mode === 'update';
   return (
@@ -87,6 +99,7 @@ export function RestartWarning({ mode, working, list }: { mode: RestartWarningMo
         </ul>
         {update && <p className="restart-warn-install">{t('toolbar.cutInstallFail')}</p>}
       </details>
+      {onChoose && <WhenFreeChoice mode={mode} onChoose={onChoose} />}
     </div>
   );
 }
