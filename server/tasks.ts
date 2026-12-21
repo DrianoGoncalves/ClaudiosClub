@@ -63,7 +63,7 @@ import { appendRun, newRunId, readRuns, type RunOutcome, type RunTrigger, type T
 import { hashSkillFolders } from './skillLibrary';
 import { convertSkills, knownNamesOf, planSkills, type SkillSource } from './skillAccess';
 import { StageTimer } from './stageTimer';
-import { ReviewerDrop, claudeForCodexReviewer, doubtClock } from './reviewerDrop';
+import { ReviewerDrop, claudeForCodexReviewer, doubtClock, retryExhausted } from './reviewerDrop';
 import { ReviewerWaits, liveReviewerWait, reviewerWaitText } from './reviewerWait';
 
 // Tarefas por projeto: `<projeto>/.myco/tasks.json`, ao lado das fichas. Cada tarefa vai para um
@@ -902,7 +902,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const reviewer = again && review.ranOn ? await this.deps.readProfile(projectId, reviewerId).catch(() => null) : null;
       const override = reviewer && claudeForCodexReviewer(reviewer);
       try {
-        await this.requestReview(projectId, task.id, reviewerId, false, { delivery: { at: task.delivery?.at ?? null }, ...(again ? override && { drop: { override, fromSession: review.sessionId } } : { assign: true }) });
+        await this.requestReview(projectId, task.id, reviewerId, false, { delivery: { at: task.delivery?.at ?? null }, ...(again ? override && { drop: { override, fromSession: review.sessionId, renew: true } } : { assign: true }) });
       } catch (err) {
         if (err instanceof TaskConflictError) return 'stale';
         throw err;
@@ -3363,7 +3363,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (where) await this.safely(async () => void (dropped = await this.drop.onEnded(where, sessionId)));
     }
     if (reason === 'turn' && engine === 'codex' && !dropped) {
-      await this.safely(() => this.onReviewTurn(sessionId));
+      // Retomada esgotada = a conversa caiu, mesmo que a troca para o Claude não tenha aberto (o tick a refaz): o turno que caiu não vira "respondeu sem veredito".
+      if (!retryExhausted(this.deps.turnCap?.(sessionId))) await this.safely(() => this.onReviewTurn(sessionId));
       await this.safely(() => this.onPlanTurn(sessionId));
       await this.safely(() => this.onContestTurn(sessionId));
     }
@@ -4770,13 +4771,14 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * O diff do pedido é só dos arquivos da tarefa (`changedFiles`), com a marca dos que outra tarefa aberta também alterou: no projeto
    * compartilhado o `git diff HEAD` inteiro traria hunks alheios. Sem `changedFiles`, o diff é o inteiro e o pedido avisa. Não há baseline
    * por tarefa: mudança sem commit que já estava no arquivo antes de a tarefa começar não é separada.
-   * `drop` (só `ReviewerDrop`): a revisão do Codex que caiu (`fromSession`) passa ao mesmo revisor no Claude (`override`), na MESMA entrega: só vale se ela ainda é a revisão atual e sem veredito, e o pedido não conta rodada.
+   * `drop` (só `ReviewerDrop` e a devolução de `ReviewerWait`): a revisão do Codex que caiu (`fromSession`) passa ao mesmo revisor no Claude (`override`), na MESMA entrega: só vale se ela ainda é a revisão atual e sem veredito, e o pedido não conta rodada.
+   * `renew`: quem não respondeu foi a revisão que já rodava no Claude (devolução de quem pediu): o motivo gravado (`ranOn.why`) segue o dela, e a nota diz isso, não que a conversa do Codex caiu (o mesmo vale para `recover` de uma revisão `codex-dropped`).
    * `delivery` (só o caminho automático, ver `autoReview`): `at` da entrega que motivou o pedido. Ao gravar, a tarefa tem de continuar em
    * "revisão" e nessa entrega; se mudou enquanto a conversa do revisor abria (cancelada, aprovada, nova entrega), é conflito e nada é gravado.
    * `recover` (ver `recoverReview` e `reask`): a revisão que não conseguiu revisar (sem veredito, ou REPROVADO sem o bloco de bloqueadores) é pedida DE NOVO, em conversa nova e com o pacote completo, dizendo no topo o
    * que faltou. Vale só se a conversa `from` ainda é a revisão da tarefa; a nova nasce `reasked` (uma recuperação por entrega), a antiga deixa de valer (`liveReview`) e a rodada não conta (quem conta é `autoReview`).
    */
-  async requestReview(projectId: string, taskId: string, reviewerId: string, force = false, opts: { assign?: boolean; delivery?: { at: string | null }; drop?: { override: EngineOverride; fromSession: string }; recover?: ReviewRecovery } = {}): Promise<Task | null> {
+  async requestReview(projectId: string, taskId: string, reviewerId: string, force = false, opts: { assign?: boolean; delivery?: { at: string | null }; drop?: { override: EngineOverride; fromSession: string; renew?: boolean }; recover?: ReviewRecovery } = {}): Promise<Task | null> {
     const { dir, task, profile } = await this.context(projectId, taskId);
     if (task.status === 'cancelled') throw new TaskConflictError('a tarefa foi cancelada: reabra antes de pedir revisão');
     if (task.proofWait) throw new TaskConflictError(`a entrega está aguardando as provas (tsc e testes relacionados): ${task.proofWait.reason}. A revisão só é pedida com as provas rodadas; o Claudio’s Club as repete sozinho`);
@@ -4911,8 +4913,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         const base = prevName !== null && reviewCapped(t) ? withReviewHandoff(t, prevName, reviewer.name, 1) : t;
         // O motor usado fica no card (a sessão e `review.ranOn`, com o commit da entrega) e no histórico: a revisão no Claude é de quem é do Codex, e não pode passar por revisão do Codex.
         const sha = deliveredAt(t);
-        const ranOn = onClaude ? { ranOn: { engine: 'claude' as const, why: dropped ? ('codex-dropped' as const) : ('codex-off' as const), sha, ...(dropped?.from && { fromSession: dropped.from, at }) } } : {};
-        const why = dropped ? 'a conversa dele no Codex caiu e a retomada se esgotou' : 'o Codex está desligado nas configurações';
+        const renewed = opts.drop?.renew ? liveReview(t)?.ranOn : undefined;
+        const ranOn = onClaude ? { ranOn: { engine: 'claude' as const, why: renewed?.why ?? (dropped ? ('codex-dropped' as const) : ('codex-off' as const)), sha, ...(dropped?.from && { fromSession: dropped.from, at }) } } : {};
+        const why = opts.drop?.renew ? 'a revisão dele no Claude ficou sem veredito' : opts.recover && prior?.why === 'codex-dropped' ? 'a revisão anterior dele no Claude não valeu' : dropped ? 'a conversa dele no Codex caiu e a retomada se esgotou' : 'o Codex está desligado nas configurações';
         const onEngine = onClaude ? ` no Claude (${why})${sha ? `, entrega ${sha.slice(0, 7)}` : ''}` : '';
         const note = opts.recover
           ? opts.recover.kind === 'no-verdict'
