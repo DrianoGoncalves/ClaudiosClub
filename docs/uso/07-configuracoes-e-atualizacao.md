@@ -67,6 +67,16 @@ Em linguagem simples:
 - Sem o vigia, o botão é **Atualizar**. Depois, reinicie à mão: "pare e rode `npm run daily:start` na pasta dele".
 - **Procurar agora** busca no GitHub. Só busca de novo uma vez por minuto.
 
+### Reiniciar ou Atualizar com trabalho em andamento
+
+Se há conversa trabalhando ou tarefa em **Fazendo**, o aviso de **Reiniciar** e de **Atualizar e reiniciar** (com o vigia) explica o que acontece. Sem trabalho em andamento, o aviso continua curto. **Atualizar** sem o vigia não reinicia o servidor e não mostra esse aviso.
+
+- **Você não perde o trabalho.** As conversas ficam salvas e os arquivos já editados ficam no disco. Quem estava no meio de um turno volta sozinho, de onde parou, e as tarefas em **Fazendo** são retomadas uma vez. O que você digitou e não enviou na caixa do chat também fica: o rascunho é guardado na aba e volta quando a página recarrega.
+- **Pode gastar mais do limite de uso.** O passo que estava rodando é cortado e refeito. No **Reiniciar** o gasto extra costuma ser pequeno. No **Atualizar** pode ser bem maior: se a versão nova mudar a ficha ou as ferramentas, cada conversa retomada relê o histórico inteiro sem desconto, e conversas longas custam mais.
+- **Quem é cortado** fica em **Ver detalhes**: as conversas (com o funcionário e o projeto), as tarefas em **Fazendo** e as revisões em andamento.
+- **O que não volta sozinho:** agents em segundo plano morrem e recomeçam do zero; uma ação com efeito fora do projeto cortada no meio (push, deploy) não é refeita e vai para a **Inbox**; nada é retomado se o projeto está pausado, se o limite de uso acabou ou se o Club ficar fora por mais de 30 minutos.
+- **No Atualizar:** se a instalação de dependências falhar, o código novo já fica no lugar e o Club segue no ar, sem reiniciar. Pare o Club (**Parar** ou `npm run daily:stop`) e rode `npm run setup` na pasta dele: o setup instala e sobe o Club de novo.
+
 O botão **Atualizar** fica desligado nestes casos, com o motivo escrito na tela:
 
 | Motivo na tela | O que fazer |
@@ -98,7 +108,7 @@ Quando há arquivos do código do Club alterados à mão (o que o `git status` m
 | --- | --- |
 | "Não consegui buscar no GitHub: {erro}" | Sem rede, ou o GitHub está fora. Tente **Procurar agora** depois. |
 | "o Clube dos Claudios não voltou em 3 min: veja o log com npm run daily:status" | Rode `npm run daily:status` para ver o log. |
-| "o código foi atualizado (...), mas o npm install falhou" | Rode `npm run setup` no terminal. |
+| "o código foi atualizado (...), mas o npm install falhou" | Pare o Club (**Parar** ou `npm run daily:stop`) e rode `npm run setup` na pasta dele; o setup instala e sobe o Club de novo. |
 | "consumo: instale o myco-tap" | Rode `npm run mod:install`. |
 | "consumo: abra uma sessão nova no app" | Abra uma sessão nova no app e mande uma mensagem. |
 | "`claude` não encontrado no PATH" ou **CLI não encontrado** | O comando `claude` precisa estar acessível no terminal do computador. |

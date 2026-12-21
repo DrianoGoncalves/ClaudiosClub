@@ -9665,7 +9665,7 @@ function outcomeLine(t: Task): string {
  * rodadas (ver `stuckState`), mas veredito, cobrança e re-pedido só valem para a que passa por aqui: a conversa velha segue viva e responde, e o que ela
  * diz é da entrega que ela já julgou.
  */
-function liveReview(t: Task): TaskHandoff | undefined {
+export function liveReview(t: Task): TaskHandoff | undefined {
   const r = t.review;
   return r && !r.superseded && !(t.delivery && r.at < t.delivery.at) ? r : undefined;
 }

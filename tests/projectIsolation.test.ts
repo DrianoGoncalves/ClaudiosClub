@@ -217,6 +217,7 @@ describe('GET sem token e sem cookie: a leitura é da tela pareada ou do token d
     '/api/chat/s1/stream',
     '/api/projects/p2/staff/x/portrait',
     '/api/server',
+    '/api/server/interruptions',
     '/api/config',
     '/api/projects',
   ];

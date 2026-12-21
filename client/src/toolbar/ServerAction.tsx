@@ -5,6 +5,7 @@ import { api } from '../api';
 import { pollVisible } from '../usePoll';
 import { t, type MsgKey } from '../i18n';
 import { askConfirm } from '../lib/dialogStore';
+import { hasWorkInProgress, RestartWarning } from './RestartWarning';
 
 // Parar e Reiniciar o servidor do Claudio’s Club: o config e o aviso de "mudanças pendentes" do topo usam o mesmo
 // fluxo (confirmação com quem perde o que faz, tela de espera, recarregar quando o servidor novo responde).
@@ -20,15 +21,16 @@ export function useServerAction(): { state: ServerState; error: string | null; a
     const current = await api.serverInfo().catch(() => null);
     const working = current?.working;
     const startedAt = current?.startedAt;
+    // Parar não volta: o aviso rico é só do Reiniciar (a lista com nomes vem só quando há o que cortar).
+    const list = action === 'restart' && hasWorkInProgress(working, null) ? await api.serverInterruptions().catch(() => null) : null;
     const cut = [
       working?.busy ? t('toolbar.cutBusy', { n: working.busy }) : '',
       working?.background ? t('toolbar.cutBackground', { n: working.background }) : '',
     ].filter(Boolean);
-    const warn = cut.length ? `\n\n${t('toolbar.warnCut', { cut: cut.join(` ${t('toolbar.and')} `) })}` : '';
-    // Reiniciando, quem está no meio do turno volta sozinho (ver server/chat/resume.ts): o aviso diz isso.
-    const back = action === 'restart' && working?.busy ? `\n\n${t('toolbar.resumeAfterRestart')}` : '';
-    const ask = (action === 'stop' ? t('toolbar.askStop') : t('toolbar.askRestart')) + warn + back;
-    if (!(await askConfirm(ask))) return;
+    const warn = action === 'stop' && cut.length ? `\n\n${t('toolbar.warnCut', { cut: cut.join(` ${t('toolbar.and')} `) })}` : '';
+    const ask = (action === 'stop' ? t('toolbar.askStop') : t('toolbar.askRestart')) + warn;
+    const body = action === 'restart' ? <RestartWarning mode="restart" working={working} list={list} /> : undefined;
+    if (!(await askConfirm(ask, undefined, body))) return;
     setError(null);
     setState(action === 'stop' ? 'stopping' : 'restarting');
     try {

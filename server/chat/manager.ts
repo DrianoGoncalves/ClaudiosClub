@@ -1639,6 +1639,21 @@ export class ChatManager {
   }
 
   /**
+   * As mesmas conversas que `working()` conta, uma a uma e só da memória (nada de disco): quem o reinício interrompe. `busy` conta em `working().busy`; só `background`
+   * (sem turno), em `working().background`. Ids, nunca o conteúdo da conversa.
+   */
+  interruptible(): Array<{ sessionId: string; projectId: string | null; staffId: string | null; busy: boolean; background: boolean }> {
+    const out: Array<{ sessionId: string; projectId: string | null; staffId: string | null; busy: boolean; background: boolean }> = [];
+    for (const c of this.chats.values()) {
+      if (!c.running) continue;
+      const busy = c.busy;
+      const background = c.background.length > 0;
+      if (busy || background) out.push({ sessionId: c.sessionId, projectId: c.projectId, staffId: c.staffId, busy, background });
+    }
+    return out;
+  }
+
+  /**
    * O servidor vai sair para reiniciar: nenhuma entrega nova entra (mensagem sua, de outro funcionário, "continue",
    * despertador, tarefa). As que já estão no meio do turno seguem até o snapshot (ver `busySessions`).
    */

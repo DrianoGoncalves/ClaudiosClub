@@ -3396,6 +3396,47 @@ export interface AppServerInfo extends PendingRestart {
   pid: number;
   port: number;
   startedAt: string;
-  /** Conversas trabalhando agora (o reinício as corta). */
+  /** Conversas trabalhando agora (o reinício as corta). Só as contagens; quem são está em `GET /api/server/interruptions` (`RestartInterruptions`), que o aviso chama ao abrir. */
   working: { busy: number; background: number };
+}
+
+/** O papel da conversa dentro de uma tarefa (ver `RestartChat.task`). */
+export type RestartTaskRole = 'work' | 'review' | 'deploy' | 'question' | 'plan' | 'contest';
+
+/**
+ * Uma conversa aberta que um reinício (ou atualização) interrompe: no meio de um turno e/ou com agents ou comandos em segundo plano. Só nomes, títulos e ids: sem pasta,
+ * token nem conteúdo da conversa. Cada uma conta em `AppServerInfo.working` (`busy` conta em `working.busy`; só `background`, em `working.background`).
+ */
+export interface RestartChat {
+  sessionId: string;
+  /** Quem conversa: o funcionário. `null` = você (conversa direta, sem funcionário). */
+  staff: { id: string; name: string } | null;
+  /** O projeto da conversa; `null` se a conversa não tem projeto. */
+  project: { id: string; name: string } | null;
+  /** A conversa é de uma tarefa do quadro (trabalho, revisão, deploy…); `null` = conversa livre ou de card automático (que é conversa direta). */
+  task: { id: string; title: string; role: RestartTaskRole } | null;
+  /** No meio de um turno (ou parada num pedido de permissão ou pergunta sem resposta). Volta sozinha quando o servidor sobe (salvo limite de uso, projeto pausado ou ação cortada no meio com efeito fora do projeto). */
+  busy: boolean;
+  /** Tem agents ou comandos em segundo plano: morrem com o reinício e, sem turno ativo (`busy` falso), a conversa NÃO é retomada pelo reinício (só a de tarefa, pela rede de segurança do quadro). */
+  background: boolean;
+}
+
+/** Uma tarefa do quadro que o reinício toca: em "Fazendo", ou com a revisão pedida e ainda sem veredito. */
+export interface RestartTask {
+  id: string;
+  title: string;
+  project: { id: string; name: string };
+  kind: 'doing' | 'review';
+  /** Quem faz a tarefa (`doing`) ou quem revisa (`review`); `null` = sem responsável. */
+  staff: { id: string; name: string } | null;
+  /** A conversa dela está num turno ou com algo em segundo plano agora (e aparece em `chats`): é esta que o reinício corta. Falso: a tarefa só está na coluna (espera, parada no limite ou numa pergunta). */
+  live: boolean;
+}
+
+/** `GET /api/server/interruptions`: quem o reinício ou a atualização interrompe. Chamada só quando o aviso abre (monta com leituras do quadro e das fichas: fora do polling de `/api/server`). */
+export interface RestartInterruptions {
+  /** Conversas em turno ou com segundo plano, as em turno primeiro. */
+  chats: RestartChat[];
+  /** Tarefas em "Fazendo" e revisões em andamento, as com conversa ativa primeiro. */
+  tasks: RestartTask[];
 }

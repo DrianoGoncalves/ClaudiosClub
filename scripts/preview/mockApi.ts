@@ -32,6 +32,7 @@ export function route(method: string, path: string): { status: number; body: unk
     '/api/roles': fx.roles,
     '/api/config': fx.config,
     '/api/server': fx.server,
+    '/api/server/interruptions': fx.interruptions,
     '/api/system': fx.system,
     '/api/usage': fx.usage,
     '/api/auth': fx.auth,
