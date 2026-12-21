@@ -41,7 +41,11 @@ describe('aviso de Reiniciar / Atualizar', () => {
     expect(html).toContain('bem mais');
     expect(html).toContain('conversas longas custam mais');
     expect(html).toContain('is-update');
+    // Com o Club no ar o npm install não roda (trava do AGENTS.md): primeiro parar, depois o setup, sem "reinicie".
+    expect(html).toContain('npm run daily:stop');
     expect(html).toContain('npm run setup');
+    expect(html.indexOf('npm run daily:stop')).toBeLessThan(html.indexOf('npm run setup'));
+    expect(html).not.toContain('e reinicie');
   });
 
   it('sem trabalho em andamento não renderiza nada (aviso curto, sem lista vazia)', () => {
@@ -63,6 +67,9 @@ describe('aviso de Reiniciar / Atualizar', () => {
     for (const lang of ['pt-BR', 'en', 'es'] as const) {
       const m = toolbar[lang] as Record<string, string>;
       for (const k of cut) expect(m[k], `${lang} ${k}`).toBeTruthy();
+      const fail = m['toolbar.cutInstallFail']!;
+      expect(fail.indexOf('daily:stop'), lang).toBeGreaterThan(-1);
+      expect(fail.indexOf('daily:stop'), lang).toBeLessThan(fail.indexOf('npm run setup'));
     }
   });
 });

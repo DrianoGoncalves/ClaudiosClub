@@ -75,7 +75,7 @@ Se há conversa trabalhando ou tarefa em **Fazendo**, o aviso de **Reiniciar** e
 - **Pode gastar mais do limite de uso.** O passo que estava rodando é cortado e refeito. No **Reiniciar** o gasto extra costuma ser pequeno. No **Atualizar** pode ser bem maior: se a versão nova mudar a ficha ou as ferramentas, cada conversa retomada relê o histórico inteiro sem desconto, e conversas longas custam mais.
 - **Quem é cortado** fica em **Ver detalhes**: as conversas (com o funcionário e o projeto), as tarefas em **Fazendo** e as revisões em andamento.
 - **O que não volta sozinho:** agents em segundo plano morrem e recomeçam do zero; uma ação com efeito fora do projeto cortada no meio (push, deploy) não é refeita e vai para a **Inbox**; nada é retomado se o projeto está pausado, se o limite de uso acabou ou se o Club ficar fora por mais de 30 minutos.
-- **No Atualizar:** se a instalação de dependências falhar, o código novo já fica no lugar e o Club não reinicia. Rode `npm run setup` no terminal, na pasta do Club, e reinicie.
+- **No Atualizar:** se a instalação de dependências falhar, o código novo já fica no lugar e o Club segue no ar, sem reiniciar. Pare o Club (**Parar** ou `npm run daily:stop`) e rode `npm run setup` na pasta dele: o setup instala e sobe o Club de novo.
 
 O botão **Atualizar** fica desligado nestes casos, com o motivo escrito na tela:
 
@@ -91,7 +91,7 @@ O botão **Atualizar** fica desligado nestes casos, com o motivo escrito na tela
 | --- | --- |
 | "Não consegui buscar no GitHub: {erro}" | Sem rede, ou o GitHub está fora. Tente **Procurar agora** depois. |
 | "o Clube dos Claudios não voltou em 3 min: veja o log com npm run daily:status" | Rode `npm run daily:status` para ver o log. |
-| "o código foi atualizado (...), mas o npm install falhou" | Rode `npm run setup` no terminal. |
+| "o código foi atualizado (...), mas o npm install falhou" | Pare o Club (**Parar** ou `npm run daily:stop`) e rode `npm run setup` na pasta dele; o setup instala e sobe o Club de novo. |
 | "consumo: instale o myco-tap" | Rode `npm run mod:install`. |
 | "consumo: abra uma sessão nova no app" | Abra uma sessão nova no app e mande uma mensagem. |
 | "`claude` não encontrado no PATH" ou **CLI não encontrado** | O comando `claude` precisa estar acessível no terminal do computador. |

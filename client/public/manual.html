@@ -2989,7 +2989,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li><b>Pode gastar mais do limite de uso.</b> O passo que estava rodando é cortado e refeito. No <b class="ui">Reiniciar</b> o gasto extra costuma ser pequeno; no <b class="ui">Atualizar</b> pode ser bem maior: se a versão nova mudar a ficha ou as ferramentas, cada conversa retomada relê o histórico inteiro sem desconto, e conversas longas custam mais.</li>
       <li><b>Quem é cortado</b> fica em <b class="ui">Ver detalhes</b>: conversas, tarefas em <b class="ui">Fazendo</b> e revisões em andamento.</li>
       <li><b>O que não volta sozinho:</b> agents em segundo plano recomeçam do zero; ação com efeito fora do projeto cortada no meio (push, deploy) não é refeita e vai para a <b class="ui">Inbox</b>; nada é retomado se o projeto está pausado, se o limite de uso acabou ou se o Club ficar fora por mais de 30 minutos.</li>
-      <li><b>No Atualizar:</b> se a instalação de dependências falhar, o código novo já fica no lugar e o Club não reinicia. Rode <code>npm run setup</code> no terminal, na pasta do Club, e reinicie.</li>
+      <li><b>No Atualizar:</b> se a instalação de dependências falhar, o código novo já fica no lugar e o Club segue no ar, sem reiniciar. Pare o Club (<b class="ui">Parar</b> ou <code>npm run daily:stop</code>) e rode <code>npm run setup</code> na pasta dele: o setup instala e sobe o Club de novo.</li>
     </ul>
 
     <h4>Quando o botão Atualizar fica desligado</h4>
@@ -3011,7 +3011,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <tbody>
         <tr><td data-label="Sintoma ou mensagem">“Não consegui buscar no GitHub: {erro}”</td><td data-label="O que fazer">Sem rede, ou o GitHub está fora. Tente <b class="ui">Procurar agora</b> depois.</td></tr>
         <tr><td data-label="Sintoma ou mensagem">“o Clube dos Claudios não voltou em 3 min: veja o log com npm run daily:status”</td><td data-label="O que fazer">Rode <code>npm run daily:status</code> para ver o log.</td></tr>
-        <tr><td data-label="Sintoma ou mensagem">“o código foi atualizado (…), mas o npm install falhou”</td><td data-label="O que fazer">Rode <code>npm run setup</code> no terminal.</td></tr>
+        <tr><td data-label="Sintoma ou mensagem">“o código foi atualizado (…), mas o npm install falhou”</td><td data-label="O que fazer">Pare o Club (<b class="ui">Parar</b> ou <code>npm run daily:stop</code>) e rode <code>npm run setup</code> na pasta dele; o setup instala e sobe o Club de novo.</td></tr>
         <tr><td data-label="Sintoma ou mensagem">“consumo: instale o myco-tap”</td><td data-label="O que fazer">Rode <code>npm run mod:install</code>.</td></tr>
         <tr><td data-label="Sintoma ou mensagem">“consumo: abra uma sessão nova no app”</td><td data-label="O que fazer">Abra uma sessão nova no app e mande uma mensagem.</td></tr>
         <tr><td data-label="Sintoma ou mensagem">“<code>claude</code> não encontrado no PATH” ou <b class="ui">CLI não encontrado</b></td><td data-label="O que fazer">O comando <code>claude</code> precisa estar acessível no terminal do computador.</td></tr>
