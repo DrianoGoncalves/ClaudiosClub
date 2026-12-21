@@ -45,17 +45,17 @@ Se você não acha **Usar o Codex (GPT)**, mude **Nível de uso** para **Avança
 1. Ligue **Usar o Codex (GPT)** em Geral. O Club instala o Codex se faltar.
 2. Na linha **Codex**, no topo do quadro (ou nas configurações):
    - **Instalar o Codex**, se o CLI não está instalado. Enquanto instala, aparece "Instalando Codex…".
-   - **Entrar no Codex**, se está sem login. O login abre no navegador. A tela espera até 3 minutos ("aguardando login…").
-3. Conectado, o ícone mostra "Codex conectado" com a versão.
+   - **Codex desconectado - Entrar** (botão vermelho), se está sem login. O login abre no navegador. A tela espera até 3 minutos ("Codex · aguardando login…").
+3. Conectado, a linha mostra só o texto verde **Codex Conectado** (sem ícone nem botão); a versão fica na dica ao passar o mouse. No celular, os textos encurtam: "Codex ✓" e "Codex · Entrar" (o texto completo continua na dica e na leitura de tela).
 4. Com o Codex ligado, o GPT é usado em três casos: funcionário que roda no motor Codex, pergunta ao GPT e segunda opinião nas tarefas. A segunda opinião envia o diff para a OpenAI.
 5. Com o Codex desligado, as conversas de quem roda no Codex não abrem. Numa conversa direta de ficha que já é do Claude, a mensagem segue numa conversa nova no Claude (ver 06).
 
 ## Claude
 
-- Na linha **Claude**, no topo: "CLI logado pela assinatura" é o estado normal.
-- **Entrar no Claude** aparece quando o CLI está deslogado.
-- **Sessão expirada: entrar de novo** aparece quando uma conversa do Claude recusou o login (o OAuth expirou), mesmo com o CLI ainda mostrando a credencial salva. O selo sai do verde na hora, e volta ao normal quando uma conversa do Claude conclui um turno, ou depois de você entrar de novo e mandar uma mensagem.
-- **Entrar pela assinatura** aparece quando o CLI está logado pela API, e não pela assinatura.
+- Na linha **Claude**, no topo, o status é um elemento só: **Claude Conectado** (texto verde, sem botão) é o estado normal, com o CLI logado pela assinatura. A dica ao passar o mouse traz o detalhe ("CLI logado pela assinatura").
+- **Claude desconectado - Entrar** (botão vermelho) aparece quando o CLI está deslogado. Sem o `claude` no computador, o texto vermelho diz "Claude desconectado - CLI não encontrado".
+- **Claude sessão expirada - Entrar** (botão vermelho) aparece quando uma conversa do Claude recusou o login (o OAuth expirou), mesmo com o CLI ainda mostrando a credencial salva. Sai do verde na hora, e volta ao normal quando uma conversa do Claude conclui um turno, ou depois de você entrar de novo e mandar uma mensagem.
+- **Claude via API - Entrar pela assinatura** (botão com borda âmbar) aparece quando o CLI está logado pela API, e não pela assinatura.
 
 ## Atualizar o Club
 
@@ -73,8 +73,31 @@ O botão **Atualizar** fica desligado nestes casos, com o motivo escrito na tela
 | Motivo na tela | O que fazer |
 | --- | --- |
 | "há arquivos do Clube dos Claudios mudados à mão: guarde ou desfaça (git stash) para atualizar por aqui" | Guarde (`git stash`) ou desfaça as mudanças nos arquivos do Club, e tente de novo. Arquivo novo que o git ainda não conhece não impede. |
-| "este código tem commits que a {versão} não tem: atualize pelo terminal (git merge {versão})" | Faça a atualização pelo terminal, com o comando indicado. |
+| "este código tem commits que a {versão} não tem: atualize pelo terminal (git merge {versão})" | O Club simulou a mescla e ela sai limpa (ou o Git é anterior ao 2.38 e não deu para simular). Faça a atualização pelo terminal, com o comando indicado. |
+| "Este código tem commits que a {versão} não tem, e mesclá-la aqui vai dar conflito em {N} arquivos. Com conflito sem resolver, o Clube dos Claudios nem sobe. …" | **Não** rode o `git merge` na pasta do Club. O aviso lista os primeiros arquivos que dariam conflito. Mescle numa pasta separada (ver "Mesclar a versão numa pasta separada", abaixo). |
 | "Esta cópia não veio de um git clone do GitHub: para atualizar, baixe de novo" | Baixe o Club de novo, pelo git clone do GitHub. |
+
+### Mesclar a versão numa pasta separada
+
+Quando a sua branch tem commits que a versão não tem, o Club simula o `git merge` antes de avisar (Git 2.38 ou mais novo). A simulação não mexe na pasta. Se ela acusa conflito, a mescla na pasta do Club deixa os arquivos com as marcas `<<<<<<<` e o servidor não sobe até resolver.
+
+Faça a mescla numa worktree (outra pasta do mesmo repositório). O Club segue no ar enquanto você resolve. Troque `v1.6.3` pela versão do aviso:
+
+```
+git worktree add -b mescla-v1.6.3 ../claudios-mescla
+cd ../claudios-mescla
+git merge v1.6.3
+```
+
+Resolva os conflitos lá, rode `git add` nos arquivos e `git commit`. Depois, na pasta do Club:
+
+```
+git merge --ff-only mescla-v1.6.3
+git worktree remove ../claudios-mescla
+git branch -d mescla-v1.6.3
+```
+
+O código novo só entra no ar pelo **Reiniciar** das configurações. Se o `package-lock.json` mudou, pare o Club (`npm run daily:stop`), rode `npm install` e suba de novo (`npm run daily:start`). Nunca rode `npm install` com o Club no ar. Já rodou o `git merge` na pasta do Club e deu conflito? `git merge --abort` desfaz.
 
 ## Problemas comuns
 
@@ -82,12 +105,13 @@ O botão **Atualizar** fica desligado nestes casos, com o motivo escrito na tela
 | --- | --- |
 | "Não consegui buscar no GitHub: {erro}" | Sem rede, ou o GitHub está fora. Tente **Procurar agora** depois. |
 | "o Clube dos Claudios não voltou em 3 min: veja o log com npm run daily:status" | Rode `npm run daily:status` para ver o log. |
+| "mescla com conflito em andamento ({N} arquivos: ...): o servidor não sobe com as marcas de conflito no código" (log e página de início) | Você rodou `git merge` na pasta do Club e deu conflito. O vigia não fica religando o servidor: escreve o motivo e espera. Na pasta do Club, `git status` mostra os arquivos. Resolva e faça o commit, ou desfaça com `git merge --abort`. Quando a mescla acabar, o vigia sobe o Club sozinho, em até 10 segundos, com o código que estiver na pasta. Para mesclar sem derrubar o Club, use uma pasta separada (`git worktree add`). |
 | "o código foi atualizado (...), mas o npm install falhou" | Rode `npm run setup` no terminal. |
 | "consumo: instale o myco-tap" | Rode `npm run mod:install`. |
 | "consumo: abra uma sessão nova no app" | Abra uma sessão nova no app e mande uma mensagem. |
-| "`claude` não encontrado no PATH" ou **CLI não encontrado** | O comando `claude` precisa estar acessível no terminal do computador. |
+| "`claude` não encontrado no PATH" ou **Claude desconectado - CLI não encontrado** | O comando `claude` precisa estar acessível no terminal do computador. |
 | **Codex CLI não instalado** | Clique em **Instalar o Codex**. |
-| **Codex sem login** | Clique em **Entrar no Codex**. |
+| **Codex desconectado - Entrar** (ou **Codex sem login**, na dica) | Clique no botão. |
 | "Codex: sem leitura" ou "Não deu para ler os limites do Codex" | Tente de novo. Se continuar, confira o login do Codex. |
 | "atualize: {comando}" (Codex) | Rode o comando mostrado. Há uma versão nova do Codex CLI. |
 | "O terminal dos funcionários no Codex não funciona nesta máquina" (Windows) | A política de senha do Windows trava a sandbox do Codex. Abra o PowerShell como administrador e rode `net accounts /minpwage:0` (o aviso tem o botão **Copiar**). Ver `06-consumo-e-motores.md`, "Codex no Windows". |

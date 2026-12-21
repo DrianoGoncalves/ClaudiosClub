@@ -316,6 +316,8 @@ export class CodexUsageReader {
     const upgradeCommand = upgradeCommandFor(inst.binPaths);
     const status = await this.deps.check(fresh);
     if (!status.available) {
+      // Consulta do login que falhou sem estado bom antes: 'loading' (neutro, sem botão e sem texto novo), não 'sem login'.
+      if (status.unknown) return failure('loading', null, version, upgradeCommand);
       const reason = /não está instalado/.test(status.reason ?? '') ? 'not_installed' : 'not_logged_in';
       return failure(reason, status.reason, version, upgradeCommand);
     }

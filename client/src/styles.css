@@ -13,6 +13,8 @@
   --btn-lh: 16px;
   --btn-pad: 4px 12px;
   --btn-h: 28px;
+  /* Respiro da tela: o do header ao topo (margem do Panel do React Flow, 15px). O editor de arquivo e o quadro de tarefas ocupam o resto da tela com esta mesma folga nos quatro lados. */
+  --screen-gap: 15px;
   /* Camadas acima de tudo: o modal de pergunta/aviso (lib/DialogHost) cobre menus (30), avisos (40) e a tela de espera (100). */
   --z-dialog: 200;
   /* Papel de fábrica (`-base`): o fundo escolhido (geral/aba) troca só `--board`, `--board-dot` e
@@ -383,6 +385,9 @@ details.collapse > summary.has-sum { padding: 6px 0; }
 .msg-time { display: block; margin-top: 3px; font-size: var(--fs-xs); line-height: 1; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .msg-user .msg-time { color: inherit; opacity: 0.75; }
 .msg-user .msg-time, .msg-staff .msg-time { text-align: end; }
+/* Balão de outro funcionário: o nome de quem enviou vem antes do horário; nome longo quebra em vez de estourar o balão. */
+.msg-staff .msg-time { white-space: normal; line-height: 1.3; overflow-wrap: anywhere; }
+.msg-sender { font-weight: 600; }
 /* Markdown (GFM) das respostas: compacto, títulos pouco maiores que o texto, tabela e código com rolagem própria. */
 .md { min-width: 0; }
 .md > :first-child { margin-top: 0; }
@@ -535,6 +540,7 @@ textarea.q-field { resize: vertical; }
 /* Aviso de negação com botão (dica do servidor): o texto e, embaixo, o botão com alvo de toque de 36px. */
 .chat-notice.has-action { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; }
 .chat-notice.has-action .chat-notice-btn { min-height: var(--btn-h); }
+.chat-notice-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
 /* O balão que o aviso da caixa "precisa de mim" apontou: pisca de leve e volta ao normal (2,5 s, ver useChatFocus.ts). */
 .chat-list .is-flash { outline: 2px solid transparent; outline-offset: 2px; animation: msg-flash 2.5s ease-out; }
 @keyframes msg-flash {
@@ -552,12 +558,12 @@ textarea.q-field { resize: vertical; }
 .chat-elsewhere { border: 1px dashed var(--ink-blue); border-radius: 10px; padding: 8px 12px; font-size: var(--fs-md); }
 .chat-elsewhere p { margin: 0 0 6px; }
 /* "Assumir aqui" ao lado do "Trazer": secundário, mas do mesmo tamanho do primário. */
-.chat-elsewhere .btn-secondary { font-size: var(--fs-md); padding: 5px 12px; margin-left: 8px; }
+.chat-elsewhere .btn-secondary { font-size: var(--fs-md);  margin-left: 8px; }
 /* Caixa do chat: um campo só (texto em cima; anexar à esquerda, Parar e Enviar à direita, embaixo). */
 .chat-input { position: relative; display: flex; flex-direction: column; gap: 2px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
 .chat-input:focus-within { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40%, transparent); border-color: var(--ink-blue); }
 .chat-input textarea { font: inherit; font-size: var(--fs-md); line-height: 1.2; color: var(--ink); background: transparent; border: 0; outline: 0; padding: 4px 4px; resize: none; field-sizing: content; min-height: calc(2 * 1.4em + 8px); max-height: 40vh; overflow-y: auto; }
-.chat-actions { display: flex; align-items: center; gap: 6px; }
+.chat-actions { display: flex; align-items: center; gap: 8px; padding: 0 4px 4px; }
 .chat-actions .chat-attach { margin-right: auto; border-color: transparent; }
 .chat-actions .chat-attach:focus-within { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40%, transparent); }
 .chat-actions :is(.chat-attach, .chat-stop, .chat-send) { width: var(--btn-h); height: var(--btn-h); padding: 0; display: inline-grid; place-items: center; }
@@ -620,7 +626,7 @@ textarea.q-field { resize: vertical; }
 .bn-progress { height: 4px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, var(--muted) 28%, transparent); }
 .bn-progress-fill { display: block; height: 100%; border-radius: 2px; background: var(--ink-green); }
 /* Quadro de tarefas. */
-.modal.tasks-modal { width: min(100%); height: min(820px, calc(100vh - 32px)); display: flex; flex-direction: column; position: relative; overflow: hidden; }
+.modal.tasks-modal { width: 100%; height: 100%; max-height: none; display: flex; flex-direction: column; position: relative; overflow: hidden; }
 .tasks-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .tasks-head-actions { display: inline-flex; gap: 8px; }
 /* Título + Pausar/Retomar projeto: o controle do projeto fica junto do nome dele, e as ações do quadro (Agendamentos, Nova tarefa, ×) não perdem espaço no celular. */
@@ -798,7 +804,9 @@ textarea.q-field { resize: vertical; }
 }
 @media (min-width: 1280px) { .sched-body { grid-template-columns: minmax(360px, 440px) minmax(0, 1fr); } }
 /* ---- arquivos do projeto: árvore | editor; no celular, um de cada vez ---- */
-.modal.files-modal { width: min(1280px, 100%); height: min(820px, calc(100vh - 32px)); display: flex; flex-direction: column; overflow: hidden; }
+/* Quadro e editor de arquivo: tela cheia menos o respiro do header (`--screen-gap`). */
+.modal-backdrop.is-screen { padding: var(--screen-gap); }
+.modal.files-modal { width: 100%; height: 100%; max-height: none; display: flex; flex-direction: column; overflow: hidden; }
 .files-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(200px, 280px) minmax(0, 1fr); gap: 10px; }
 .files-tree { min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: 10px; padding: 6px 0; background: var(--card); }
 .files-list { list-style: none; margin: 0; padding: 0; }
@@ -913,6 +921,36 @@ textarea.q-field { resize: vertical; }
 .files-locked .link { min-height: 32px; padding: 0 2px; }
 .files-locked .link:disabled { opacity: .6; cursor: progress; }
 .files-locked p.small { font-size: var(--fs-md); }
+/* Cofre do .env: lista de nomes com o estado (definida/vazia); o valor só aparece no campo de baixo, de uma variável por vez. */
+.env-vault { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.env-vault p { margin: 0; }
+.env-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.btn-secondary.env-add { display: inline-flex; align-items: center; gap: 4px; }
+.btn-secondary.env-outside { margin-left: auto; }
+.env-notice { padding: 6px 10px; border: 1px solid var(--waiting); border-radius: 10px; background: color-mix(in srgb, var(--waiting) 12%, transparent); font-size: var(--fs-md); }
+.env-list { list-style: none; margin: 0; padding: 0; flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+.env-row { display: grid; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.env-row:last-child { border-bottom: none; }
+.env-row-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.env-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; word-break: normal; }
+.env-dups { flex: none; font-size: var(--fs-md); color: var(--waiting); }
+.env-state { flex: none; font-size: var(--fs-md); color: var(--muted); }
+.env-state.is-set { color: var(--ink-green); }
+.env-acts { flex: none; display: flex; gap: 4px; }
+/* .env-vault na frente: o .btn-icon (28px) vem depois no CSS. */
+.env-vault .btn-secondary.env-act { flex: none; width: var(--btn-h); height: var(--btn-h); padding: 0; display: inline-grid; place-items: center; }
+.env-vault .btn-secondary.env-act[aria-pressed='true'] { border-color: var(--ink-blue); color: var(--ink-blue); }
+.env-vault .btn-secondary.env-act.is-danger:hover:not(:disabled) { border-color: var(--danger); }
+.modal .env-vault textarea.env-value { width: 100%; box-sizing: border-box; resize: vertical; font-family: ui-monospace, Consolas, monospace; font-size: var(--fs-md); word-break: break-all; }
+.env-form { display: grid; gap: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--board); }
+.env-vault > .env-form { background: var(--card); }
+.env-field { display: grid; gap: 4px; min-width: 0; }
+.env-field label { font-size: var(--fs-md); font-weight: 600; }
+.env-pass { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.modal .env-vault :is(.env-pass input, .env-field > input) { flex: 1; min-width: 0; width: 100%; box-sizing: border-box; font-family: ui-monospace, Consolas, monospace; font-size: var(--fs-md); padding: 5px 8px; }
+.env-form-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.env-confirm { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border: 1px solid var(--danger); border-radius: 8px; font-size: var(--fs-md); }
+.env-confirm-actions { display: flex; gap: 6px; }
 .files-image { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
 .files-image-view { flex: 1; min-height: 0; display: grid; place-items: center; overflow: auto; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
 .files-image-view img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
@@ -929,6 +967,21 @@ textarea.q-field { resize: vertical; }
 .guide-hints { margin: 8px 0 0; padding-left: 16px; display: grid; gap: 4px; }
 /* "N arquivos mudaram desde …" (ou o aviso de que nada mudou), logo abaixo dos botões. */
 .guide-since { margin: 8px 0 0; }
+/* Bloco "Guias do projeto": cabeça (nome, estado, caminho) igual para o SPEC e para ADR, Arquitetura e Design system. */
+.guide-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 0 0 6px; }
+.guide-name { font-size: var(--fs-md); }
+.guide-path { min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
+.guide-switch { margin-left: auto; }
+.guide-docs { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 12px; }
+.guide-doc { border-top: 1px solid var(--line); padding-top: 10px; }
+.guide-doc.is-off .guide-name { opacity: 0.6; }
+.guide-doc p { margin: 4px 0 0; }
+.guide-path-form { display: flex; align-items: center; gap: 6px; }
+.guide-path-input { flex: 1 1 auto; min-width: 0; box-sizing: border-box; min-height: var(--btn-h); font: inherit; font-size: var(--fs-md); color: var(--ink); background: var(--board); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+.guide-path-input:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40%, transparent); border-color: var(--ink-blue); }
+.guide-path-input[aria-invalid='true'] { border-color: var(--danger); }
+.btn-secondary.guide-icon-btn { flex: none; width: var(--btn-h); height: var(--btn-h); padding: 0; display: inline-grid; place-items: center; }
+.guide-doc .guide-doc-error { color: var(--danger); font-size: var(--fs-md); }
 @media (max-width: 640px) {
   .files-body { grid-template-columns: minmax(0, 1fr); }
   .files-body.is-editing .files-tree, .files-body:not(.is-editing) .files-editor { display: none; }
@@ -1036,6 +1089,30 @@ textarea.q-field { resize: vertical; }
 .board-review-row > span { font-size: var(--fs-md); font-weight: 600; }
 .board-review .btn-toggle { min-width: 96px; }
 @media (max-width: 640px) { .board-review .btn-toggle { min-height: var(--btn-h); } }
+/* Permissões liberadas, prazo e tetos por tarefa (FlowPermissions): na área do portão da conclusão, mesma grade do diálogo. */
+.flow-perm { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
+.flow-perm p { margin: 0; overflow-wrap: anywhere; }
+.flow-note { display: flex; align-items: flex-start; gap: 6px; border: 1px solid var(--tone-action); border-radius: 8px; padding: 6px 8px; background: color-mix(in srgb, var(--tone-action) 12%, transparent); color: var(--ink); }
+.flow-note svg { flex: none; margin-top: 2px; color: var(--tone-action-ink); }
+.flow-rules { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.flow-rules li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 8px; padding: 2px 4px 2px 8px; min-width: 0; }
+.flow-rules li.is-wide { border-color: var(--tone-action); }
+.flow-rules code { flex: 1 1 8em; min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-md); }
+.flow-wide { display: inline-flex; align-items: center; gap: 4px; color: var(--tone-action-ink); }
+.flow-add, .flow-field { display: flex; align-items: center; gap: 6px; max-width: 420px; }
+.flow-add input { flex: 1 1 auto; min-width: 0; }
+.flow-field label { flex: 1 1 10em; min-width: 0; font-size: var(--fs-md); }
+.flow-field input { flex: 0 0 6.5em; width: 6.5em; min-width: 0; font: inherit; font-size: var(--fs-lg); color: var(--ink); background: var(--board); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; }
+.flow-field input[aria-invalid='true'] { border-color: var(--danger); }
+.flow-add input[aria-invalid='true'] { border-color: var(--danger); }
+.flow-limits { display: grid; gap: 6px; max-width: 420px; }
+.flow-limits .flow-limits-save { justify-self: end; }
+.flow-perm .btn-secondary.btn-icon { flex: none; width: var(--btn-h); height: var(--btn-h); }
+.flow-rules .btn-secondary.btn-icon { width: 28px; height: 28px; }
+@media (max-width: 640px) { .flow-rules .btn-secondary.btn-icon { width: var(--btn-h); height: var(--btn-h); } }
+/* Cartão em Aguardar por limite acumulado: aviso fixo no lugar do campo do motivo. */
+.task-budget { display: flex; align-items: flex-start; gap: 4px; margin: 0; border: 1px solid var(--tone-action); border-radius: 8px; padding: 3px 8px; background: color-mix(in srgb, var(--tone-action) 14%, transparent); color: var(--ink); overflow-wrap: anywhere; }
+.task-budget svg { flex: none; margin-top: 2px; color: var(--tone-action-ink); }
 /* Cai para o dono aprovar ou reprovar: amarelo do "precisa de mim", como a dúvida escalada. */
 .task-owner-box, .task-dup { display: grid; gap: 4px; border: 1px solid var(--waiting); border-radius: 10px; padding: 8px 12px; background: color-mix(in srgb, var(--waiting) 12%, transparent); min-width: 0; }
 .task-owner-box p, .task-dup p, .task-dup ul { margin: 0; overflow-wrap: anywhere; }
@@ -1132,12 +1209,36 @@ textarea.q-field { resize: vertical; }
 .action-bar-item { width: 100%; text-align: left; }
 .action-bar-item:not(.is-danger) { border-color: transparent; background: none; }
 .action-bar-panel .task-review select { max-width: 100%; font-size: var(--fs-md); min-height: var(--btn-h); }
+/* Resumo antes de aprovar (tasks/ApproveSummary.tsx): três linhas acima da barra, o tom no ícone e no texto. */
+.approve-summary { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 2px; font-size: var(--fs-md); }
+.approve-sum-line { display: grid; grid-template-columns: 14px minmax(0, 1fr); column-gap: 6px; align-items: start; line-height: 1.35; overflow-wrap: anywhere; }
+.approve-sum-icon { display: inline-grid; place-items: center; height: 1.35em; }
+.approve-sum-line.is-ok { color: var(--ink-green); }
+.approve-sum-line.is-warn { color: var(--warn); }
+.approve-sum-line.is-fail { color: var(--danger); }
+.approve-sum-items { grid-column: 2; list-style: none; margin: 0; padding: 0; color: var(--ink); }
+.approve-sum-items li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.approve-sum-items li.muted { color: var(--muted); }
+/* "Reprovar" do dono (tasks/OwnerRejectForm.tsx): só o ícone na barra; o formulário abre acima, na largura da barra. */
+.action-bar .owner-reject > summary.is-reject, .owner-reject-form .btn-secondary.is-reject:not(:disabled) { color: var(--danger); border-color: var(--danger); }
+.owner-reject-form { display: grid; gap: 8px; min-width: 0; }
+.owner-reject-field { display: grid; gap: 4px; }
+.owner-reject-form :is(textarea, input) { width: 100%; box-sizing: border-box; min-width: 0; font: inherit; font-size: var(--fs-md); color: var(--ink); background: var(--board); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+.owner-reject-form textarea { resize: vertical; }
+.owner-reject-form :is(.error, .muted) { margin: 0; font-size: var(--fs-md); }
+.owner-reject-item { display: grid; gap: 6px; margin: 0; padding: 6px 8px 8px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+.owner-reject-where { display: flex; gap: 6px; align-items: center; }
+.owner-reject-where input { flex: 1 1 auto; min-width: 0; }
+.owner-reject-btns { display: flex; gap: 8px; justify-content: space-between; align-items: center; }
+.owner-reject-form .btn-icon { flex: none; min-width: 44px; display: inline-grid; place-items: center; }
 @media (max-width: 640px) {
   .action-bar > .btn-primary { flex: 1 0 100%; }
   /* As secundárias dividem a linha com o "⋯" (o texto quebra em duas linhas, sem estourar o rodapé). */
   .action-bar > .btn-secondary, .action-bar > .action-bar-pop:not(.action-bar-more) { flex: 1 1 0; min-width: 0; }
   .action-bar > .btn-secondary, .action-bar > .action-bar-pop:not(.action-bar-more) > summary { line-height: 1.2; padding: 4px 8px; font-size: var(--fs-md); text-align: center; }
   .action-bar-why { flex: 1 1 100%; text-align: left; }
+  /* O ícone do Reprovar não estica como as secundárias de texto. */
+  .action-bar > .owner-reject { flex: 0 0 auto; }
 }
 @media (max-width: 640px) {
   .task-detail-body :is(input:not([type='checkbox']), textarea, select) { font-size: var(--fs-lg); }
@@ -1173,8 +1274,10 @@ textarea.q-field { resize: vertical; }
 .task-code .ok { color: var(--ink-green); }
 .task-code .fail { color: var(--ink-red); font-weight: 600; }
 /* Delegar a revisão, nas ações do detalhe: mesma caixa tracejada do .task-form (reusa .task-code-row para as linhas). */
-.task-review { display: grid; gap: 6px; border: 1px dashed var(--line); border-radius: 10px; padding: 8px 12px; }
+.task-review { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; border: 1px dashed var(--line); border-radius: 10px; padding: 8px 12px; }
 .task-review p { margin: 0; }
+/* Seletor de revisor: nunca passa da largura do bloco (cargo longo vem cortado do helper; o resto do texto fica no title). */
+.reviewer-select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
 /* Dúvida do funcionário: selo de uma linha no cartão (nome longo corta; o title tem o texto inteiro) e bloco no detalhe (amarelo quando é com você, como o .files-conflict). */
 .task-badge:is(.task-doubt, .task-cancelreq, .task-followup, .task-commit, .task-nocode) { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Commit automático da tarefa pronta: neutro com o SHA; amarelo (.is-waiting) em "commit parcial" e "sem commit" até você ignorar o aviso da caixa. Texto --ink, como o follow-up. */
@@ -1258,6 +1361,10 @@ textarea.q-field { resize: vertical; }
 .task-fu-list { list-style: none; padding: 0; display: grid; gap: 10px; min-width: 0; }
 .task-fu { display: grid; gap: 6px; min-width: 0; }
 .task-fu + .task-fu { border-top: 1px solid var(--line); padding-top: 10px; }
+/* Follow-up pendente (ainda sem decisão): texto e borda no azul do tema (--ink-blue: 7,2:1 sobre o painel no claro, azul claro no escuro), para o dono distinguir de relance o que pede decisão. Decidido (virou card, descartado, concluído) fica neutro. As frases secundárias (.muted) seguem cinza. */
+.task-fu.is-open { border: 1px solid var(--ink-blue); border-radius: 8px; padding: 8px 10px; color: var(--ink-blue); }
+.task-fu.is-open + .task-fu:not(.is-open) { border-top: 0; padding-top: 0; }
+.task-fu.is-open :is(.fu-text, .fu-details summary) { color: var(--ink-blue); }
 /* O achado pode ter até 4000 caracteres: tamanho de leitura (não o de título da dúvida) e mais altura antes de rolar. */
 .task-fu .task-doubt-text { font-size: var(--fs-lg); max-height: 260px; }
 /* "Virou card" / "Descartar" (detalhe e caixa): botões em linha, o formulário embaixo com a confirmação (decidido uma vez, não se desfaz). */
@@ -1372,6 +1479,17 @@ textarea.q-field { resize: vertical; }
 .task-contest-box { display: grid; gap: 6px; border: 1px dashed var(--line); border-radius: 10px; padding: 8px 12px; min-width: 0; }
 .task-contest-box :is(p, details, ul) { margin: 0; overflow-wrap: anywhere; }
 .task-contest-items { list-style: none; padding: 0; display: grid; gap: 6px; }
+/* Conferência do dono no card aprovado (OwnerChecks.tsx): selo neutro no cartão (ícone + quantos faltam) e lista com caixa de marcar no painel. */
+.task-badge.task-owner-check { display: inline-flex; align-items: center; gap: 4px; }
+.task-owner-checks { display: grid; gap: 6px; border: 1px dashed var(--line); border-radius: 10px; padding: 8px 12px; min-width: 0; }
+.task-owner-checks :is(p, ul) { margin: 0; overflow-wrap: anywhere; }
+.task-owner-checks-list { list-style: none; padding: 0; display: grid; gap: 6px; }
+.task-owner-checks-list label { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; min-height: var(--btn-h); }
+.task-owner-checks-list input[type="checkbox"] { flex: none; width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--ink-green); }
+.task-owner-checks-list li.is-done label span { color: var(--muted); text-decoration: line-through; }
+.task-owner-checks-list li > p { padding-left: 26px; }
+.task-owner-checks-actions { display: flex; justify-content: flex-end; }
+@media (min-width: 641px) { .task-owner-checks-list label { min-height: 0; } }
 /* Formulário de criar com os opcionais abertos: rola por dentro; sem teto ele empurra o quadro (altura 0 no celular). */
 .tasks-modal .task-form { max-height: 60%; overflow-y: auto; }
 .tasks-modal .task-form > .actions { position: sticky; bottom: -10px; z-index: 1; margin-bottom: -10px; padding: 6px 0 10px; background: var(--panel); }
@@ -1448,6 +1566,22 @@ textarea.q-field { resize: vertical; }
 .team-file-result p { margin: 0 0 6px; }
 .team-file-result .person-note ul { margin: 4px 0 0; padding-left: 18px; display: grid; gap: 2px; }
 @media (max-width: 640px) { .team-file-pick .check { min-height: 36px; } .team-file .actions :is(.btn-secondary) { min-height: var(--btn-h); } }
+/* Projeto em arquivo (aba Projeto): exportar/importar com prévia. Botões só de ícone; o texto fica no title. */
+.proj-file > p { margin: 0 0 6px; }
+.proj-file .actions { flex-wrap: wrap; }
+.proj-file .btn-secondary.proj-icon-btn { flex: none; width: var(--btn-h); height: var(--btn-h); padding: 0; display: inline-grid; place-items: center; }
+.proj-preview { display: grid; gap: 8px; margin-top: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); min-width: 0; }
+.proj-preview > p, .proj-done > p { margin: 0; }
+.proj-preview > .actions { margin-top: 2px !important; }
+.proj-preview-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.proj-preview-file { overflow-wrap: anywhere; }
+.proj-items { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; max-height: 280px; overflow-y: auto; }
+.proj-item { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 4px 0; border-bottom: 1px solid var(--line); min-width: 0; }
+.proj-item:last-child { border-bottom: 0; }
+.proj-key { overflow-wrap: anywhere; }
+.proj-why { flex-basis: 100%; overflow-wrap: anywhere; }
+.proj-done { display: grid; gap: 6px; margin-top: 8px; }
+.proj-done .person-note { overflow-wrap: anywhere; }
 /* Prints colados, antes de enviar: miniaturas com × para tirar. */
 .chat-images { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 6px; }
 .chat-image { position: relative; width: 64px; height: 64px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--card); }
@@ -1770,7 +1904,17 @@ button.link.review-task-link { font-family: ui-monospace, Consolas, monospace; f
 .copy-confirm .check { flex-wrap: wrap; }
 /* Pessoa em mais de um projeto: onde a ficha vale (topo da aba Ficha) e o que o salvar vai trocar nas outras (rodapé,
    em qualquer aba). Aviso com borda de aviso: não é erro, mas pede olho antes de salvar. */
-.person-scope { margin: 0; color: var(--muted); }
+/* Ficha de quem está em mais de um projeto: alerta do topo (fora das abas), marca de cada campo e dica de Conhecimento. Texto sempre --ink: o --warn só serve de borda. */
+.person-alert { display: grid; gap: 6px; flex: none; margin: 0; padding: 8px 10px; border: 1px solid var(--warn); border-radius: 8px; background: color-mix(in srgb, var(--warn) 10%, transparent); color: var(--ink); line-height: 1.4; overflow-wrap: anywhere; }
+.person-alert-projects { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.person-alert-projects li { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--board); font-size: var(--fs-sm); }
+.person-alert-projects li.is-current { border-color: var(--ink-blue); font-weight: 600; }
+.scope-tag { display: inline-block; padding: 0 6px; border: 1px solid var(--line); border-radius: 999px; background: var(--board); color: var(--ink); font-size: var(--fs-sm); font-weight: 600; line-height: 1.5; white-space: nowrap; cursor: help; }
+.scope-tag.scope-person { border-color: var(--ink-blue); background: color-mix(in srgb, var(--ink-blue) 12%, transparent); }
+.field-name { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; }
+.field-hint { font-weight: 400; }
+legend .field-name { display: inline; }
+.person-note ul { margin: 4px 0 0; padding-left: 18px; display: grid; gap: 2px; }
 .person-note { margin: 0; padding: 8px 10px; border: 1px solid var(--warn); border-radius: 8px; color: var(--ink); line-height: 1.4; overflow-wrap: anywhere; }
 .modal-footer .person-note { max-height: 6.5em; overflow-y: auto; }
 /* Impasse "Só planeja" × agent que edita / MCP Livre (ficha): o aviso da borda `--warn`, com os parágrafos juntos e o texto em `--ink`. */
@@ -1779,6 +1923,22 @@ button.link.review-task-link { font-family: ui-monospace, Consolas, monospace; f
 /* Memória pessoal (aba Ficha): campo próprio, gravado à parte da ficha. */
 .person-memory { display: grid; gap: 8px; }
 .person-memory textarea { font: inherit; font-size: var(--fs-md); width: 100%; box-sizing: border-box; resize: vertical; }
+/* Sugestões do avaliador de memória (aba Ficha): seção que abre sob demanda; gravidade pelos tokens (alta = --danger, média = --warn, baixa = --muted). */
+.memory-review { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: grid; gap: 8px; }
+.memory-review > summary { cursor: pointer; font-weight: 600; }
+.memory-review > p { margin: 0; }
+.memrev-list { display: grid; gap: 10px; }
+.memrev-empty { display: flex; align-items: center; gap: 6px; margin: 0; }
+.memrev-file ul { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 6px; }
+.memrev-path { display: flex; align-items: center; gap: 6px; margin: 0; font-size: var(--fs-md); overflow-wrap: anywhere; }
+.memrev-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: start; font-size: var(--fs-md); }
+.memrev-text { overflow-wrap: anywhere; line-height: 1.4; }
+.memrev-item .btn-icon { flex: none; width: var(--btn-h); height: var(--btn-h); padding: 0; display: inline-grid; place-items: center; }
+.memrev-sev { font-size: var(--fs-sm); white-space: nowrap; }
+.memrev-sev.is-alta { border-color: var(--danger); color: var(--danger); }
+.memrev-sev.is-media { border-color: var(--warn); color: var(--warn); }
+.memrev-sev.is-baixa { color: var(--muted); }
+@media (max-width: 640px) { .memrev-item { grid-template-columns: minmax(0, 1fr) auto; } .memrev-item .memrev-sev { grid-column: 1 / -1; justify-self: start; } }
 
 /* ---- RH: todas as fichas da empresa (painel lateral) ---- */
 .hr-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
@@ -1888,6 +2048,8 @@ button.link.review-task-link { font-family: ui-monospace, Consolas, monospace; f
 .stats div { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
 .stats dt { font-size: var(--fs-md); color: var(--muted); }
 .stats dd { margin: 2px 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+/* Métricas do projeto: as caixas quebram em quantas couberem (2 no celular, mais no desktop). */
+.metrics-stats { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
 .small { font-size: var(--fs-sm); }
 .row.row-inline { flex-direction: row; justify-content: space-between; align-items: center; }
 /* O véu vai sobre o papel do cartão, não no lugar dele: as linhas do quadro continuam por trás. */
@@ -1958,7 +2120,7 @@ a.usage:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40
 /* O fundo da barra tem a cor do serviço (Claude/Codex); o preenchimento é o semáforo (verde <70%, amarelo <90%, vermelho depois). */
 .meter-track { position: relative; width: 64px; height: 8px; border: 1.5px solid var(--ink); border-radius: 3px 5px 3px 4px; overflow: hidden; background: var(--meter-brand); }
 .meter-fill { position: absolute; inset: 0 auto 0 0; background: var(--meter); }
-/* Barra de 7d: o que resta (fundo da trilha) ganha listra no semáforo do ritmo, a 50%; o usado fica sólido por cima. >14%/dia sobra (verde), 7–14 no ritmo (amarelo), <7 apertado (vermelho). */
+/* Barra de 7d: o que resta (fundo da trilha) ganha listra no semáforo do ritmo, a 50%; o usado fica sólido por cima. >=0,58%/h sobra (verde), 0,29–0,58 no ritmo (amarelo), <0,29 apertado (vermelho). */
 .meter { --pace-slack: var(--ink-green); --pace-even: var(--waiting); --pace-tight: var(--ink-red); }
 .meter-track[class*='pace-'] { background-image: repeating-linear-gradient(135deg, color-mix(in srgb, var(--stripe) 50%, transparent) 0 3px, transparent 3px 6px); }
 .meter-track.pace-slack { --stripe: var(--pace-slack); }
@@ -1973,23 +2135,35 @@ a.usage:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40
 .meter-value { font-variant-numeric: tabular-nums; min-width: 3ch; }
 .meter-reset { color: var(--muted); font-variant-numeric: tabular-nums; }
 
-/* Login do CLI: ícone >_ em semáforo (verde ok, amarelo API/aguardando, vermelho sem sessão). */
-.auth-light { position: relative; display: inline-flex; align-items: center; cursor: default; }
-/* Folga de cota ligada: "+" no canto de cima do ícone, com um anel na cor do topo para destacar do traço. */
+/* Folga de cota ligada: "+" no canto de cima do texto "Claude Conectado", com um anel na cor do topo para destacar. */
 .auth-plus {
   position: absolute; top: -5px; right: -6px; width: 11px; height: 11px; border-radius: 50%;
   display: grid; place-items: center; font: 700 var(--fs-sm)/1 system-ui, sans-serif;
   color: var(--boost-ink); background: var(--boost-bg); box-shadow: 0 0 0 1.5px var(--panel);
 }
-.auth-ok { color: var(--ink-green); }
-.auth-api { color: var(--waiting-ink); }
-.auth-off { color: var(--danger); }
-.auth-wait { color: var(--idle); }
+/* Esforço máximo: "++" não cabe na bolinha, então vira pílula. */
+.auth-plus-max { width: auto; min-width: 11px; padding: 0 2px; border-radius: 6px; letter-spacing: -1px; }
 .auth-warn { display: inline-flex; align-items: center; gap: 6px; }
-/* Nome do serviço ao lado do ícone: texto neutro (o semáforo fica no ícone; o amarelo/vermelho como texto não passa em contraste). */
-.auth-conn { display: inline-flex; align-items: center; gap: 4px; }
-.auth-name { font-family: var(--hand); font-weight: 700; font-size: var(--fs-lg); line-height: 1; color: var(--ink); white-space: nowrap; }
-@media (max-width: 640px) { .auth-name { display: none; } }
+/* Status de login do provedor (Claude/Codex) num elemento só: texto verde (conectado) ou botão vermelho (desconectado).
+   Até 640 px vale a forma curta (.conn-short); a completa fica no aria-label/title. Cores só por tokens (texto, nunca âmbar: não passa em contraste). */
+.conn-status { position: relative; display: inline-flex; align-items: center; font-family: var(--hand); font-weight: 700; font-size: var(--fs-lg); line-height: 1; white-space: nowrap; cursor: default; }
+.conn-short { display: none; }
+@media (max-width: 640px) { .conn-long { display: none; } .conn-short { display: inline; } }
+.conn-ok { color: var(--ink-green); }
+.conn-ok:has(.auth-plus) { padding-right: 8px; }
+.conn-wait { color: var(--muted); }
+.conn-off { color: var(--danger); }
+.conn-api { color: var(--ink); }
+/* `.toolbar button` (mais abaixo) define a cor do botão: a cor do estado precisa de peso igual. */
+.toolbar button.conn-ok { color: var(--ink-green); }
+.toolbar button.conn-wait { color: var(--muted); }
+.toolbar button.conn-off { color: var(--danger); }
+.toolbar button.conn-api { color: var(--ink); }
+.toolbar button.conn-status { font-family: inherit; font-size: var(--fs-md); font-weight: 600; background: transparent; border: 1.5px solid currentColor; cursor: pointer; }
+.toolbar button.conn-api { border-color: var(--waiting-ink); }
+.toolbar button.conn-status:hover:not(:disabled) { background: color-mix(in srgb, currentColor 12%, transparent); }
+.toolbar button.conn-status:disabled { cursor: default; opacity: 0.8; }
+.toolbar button.conn-status:focus-visible { outline: 2px solid color-mix(in srgb, currentColor 50%, transparent); outline-offset: 2px; }
 .toolbar .btn-login { color: #fff; background: var(--ink-red); border-color: var(--ink-red); font-weight: 600; }
 .toolbar .btn-login:hover:not(:disabled) { filter: brightness(1.08); border-color: var(--ink-red); }
 .toolbar-check { display: flex; align-items: center; gap: 4px; font-size: var(--fs-md); }
@@ -2157,6 +2331,26 @@ a.usage:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40
 .conn-form { display: grid; gap: 8px; }
 /* Aviso de FTP sem criptografia: texto, não pílula (quebra em duas linhas). */
 .conn-warn { margin: 0; padding: 4px 0 4px 10px; border-left: 3px solid var(--warn); color: var(--warn); font-size: var(--fs-md); }
+
+/* ---- execução remota: comandos locais proibidos e staging ---- */
+.remote-exec h4 { margin: 16px 0 4px; font-size: var(--fs-md); }
+.remote-row strong { font-size: var(--fs-md); }
+.remote-policy { display: grid; gap: 6px; }
+.remote-policy.is-off .remote-cmds { opacity: 0.6; }
+.remote-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.remote-cmds { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.remote-cmds li { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--board); }
+.remote-cmd-form { display: flex; align-items: center; gap: 6px; }
+.btn-secondary.remote-icon-btn, .btn-primary.remote-icon-btn { flex: none; width: var(--btn-h); height: var(--btn-h); padding: 0; display: inline-grid; place-items: center; }
+.remote-cmds .btn-secondary.remote-icon-btn { width: 24px; height: 24px; }
+@media (max-width: 640px) { .remote-cmds .btn-secondary.remote-icon-btn { width: var(--btn-h); height: var(--btn-h); } }
+/* Os campos herdam o desenho do .conn-form (rótulo e entrada); aqui só a largura e o estado de erro. */
+.remote-staging :is(input, select) { box-sizing: border-box; width: 100%; min-height: var(--btn-h); }
+.remote-staging .error { font-size: var(--fs-md); font-weight: 400; }
+.remote-staging [aria-invalid='true'] { border-color: var(--danger); }
+.remote-health { display: grid; gap: 6px; }
+.remote-staging .actions { display: flex; align-items: center; gap: 8px; margin: 0; }
+@media (max-width: 640px) { .remote-staging .grid2 { grid-template-columns: 1fr; } }
 .ok { color: var(--ink-green); }
 
 /* ---- MCPs (Configurações › MCPs): grupos por origem, pares chave/valor ---- */
@@ -2206,6 +2400,11 @@ a.usage:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40
 .inbox-list li { position: relative; }
 span.inbox-dismiss { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 12px; padding: 0 10px 6px calc(var(--inbox-kind-w) + 20px); }
 .toolbar span.inbox-dismiss button { padding: 0; }
+/* "Continuar" do aviso do teto de minutos (inbox/capContinue.ts): botão de ícone com o tamanho do design system; o motivo do desligado vai numa linha antes, para quem não tem mouse. */
+.toolbar span.inbox-cap .btn-icon { flex: none; width: var(--btn-h); height: var(--btn-h); display: inline-grid; place-items: center; }
+.inbox-cap .inbox-cap-spent { flex: 1 1 100%; text-align: right; }
+/* O × do item fica centrado à direita (e o item cresce com esta linha): a linha deixa a coluna dele livre. */
+span.inbox-cap { padding-right: 36px; }
 /* Itens que só se dispensam: X do padrão .drawer-close, centrado à direita; o item reserva o espaço dele. */
 .toolbar .inbox-has-x .inbox-item { padding-right: 36px; }
 .toolbar .inbox-x { top: 50%; right: 6px; transform: translateY(-50%); width: 26px; height: 26px; padding: 0; border: none; display: grid; place-items: center; font-size: var(--fs-xl); color: var(--muted); }
@@ -2226,7 +2425,7 @@ span.inbox-dismiss { display: flex; flex-wrap: wrap; justify-content: flex-end; 
 .inbox-question .inbox-summary { -webkit-line-clamp: 4; line-clamp: 4; }
 .inbox-dismiss :is(.error, .inbox-fix-ok) { flex: 1 1 100%; text-align: right; }
 /* "Delegar revisão" na revisão parada (inbox/ReviewShortcut.tsx): o seletor do painel do card embaixo do item, na largura toda do menu (a coluna do texto é estreita no celular). */
-.inbox-review-pick { display: grid; gap: 4px; margin: 0; padding: 0 10px 8px; }
+.inbox-review-pick { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin: 0; padding: 0 10px 8px; }
 .inbox-review-pick p { margin: 0; overflow-wrap: anywhere; }
 .inbox-review-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .inbox-review-row select { flex: 1 1 200px; min-width: 0; font: inherit; font-size: var(--fs-md); font-weight: 400; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
@@ -2580,6 +2779,8 @@ button.link { background: none; border: none; padding: 0; color: var(--ink-blue)
 .update-commits { margin: 0; padding-left: 18px; display: grid; gap: 3px; font-size: var(--fs-md); line-height: 1.4; }
 .update-commits code { color: var(--muted); }
 .update-notes { white-space: pre-wrap; line-height: 1.45; }
+.update-conflicts { display: grid; gap: 4px; }
+.update-conflicts .update-commits { overflow-wrap: anywhere; }
 /* Quadro com 5 colunas (Aguardar entrou na frente): mesmas medidas das 4 de antes, no celular também. */
 .tasks-columns { grid-template-columns: repeat(5, minmax(200px, 1fr)); }
 @media (max-width: 760px) {
@@ -2618,7 +2819,7 @@ button.link { background: none; border: none; padding: 0; color: var(--ink-blue)
    Contraste medido (tests/buttonContrast.test.ts): primária --on-ink-blue sobre --ink-blue 7,2:1 claro / 9,9:1 escuro; destrutiva --danger sobre card/panel/board ≥ 4,9:1. */
 :is(.btn-primary, .btn-secondary):focus-visible { outline: 2px solid var(--ink-blue); outline-offset: 2px; }
 /* Tamanho único (o do "Salvar ficha"), em qualquer tela; a primária se destaca só pela cor de fundo. */
-:is(.btn-primary, .btn-secondary):not(.btn-icon, .chat-icon-btn, .chat-more-btn, .hr-more, .mcp-pair-remove, .json-more) { font-size: var(--btn-font); line-height: var(--btn-lh); padding: var(--btn-pad); min-height: var(--btn-h); box-sizing: border-box; }
+:is(.btn-primary, .btn-secondary):not(.btn-icon, .chat-icon-btn, .chat-more-btn, .chat-attach, .chat-stop, .chat-send, .hr-more, .mcp-pair-remove, .json-more) { font-size: var(--btn-font); line-height: var(--btn-lh); padding: var(--btn-pad); min-height: var(--btn-h); box-sizing: border-box; }
 /* Ícones animados no hover/foco do botão pai (só transform, sem dependência). Respeita "animações off" e prefers-reduced-motion. */
 .ico-send, .ico-plus, .ico-trash { transition: transform 0.2s ease-out; transform-origin: center; }
 :is(button, a):is(:hover, :focus-visible) > .ico-send { transform: translate(2px, -2px); }
@@ -2641,6 +2842,19 @@ button.link { background: none; border: none; padding: 0; color: var(--ink-blue)
 .roles-card:hover { border-color: var(--ink-blue); }
 .roles-card-open { display: grid; gap: 3px; text-align: left; background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; min-width: 0; }
 .roles-card-open:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40%, transparent); outline-offset: 2px; }
+.roles-card.is-default { border-color: color-mix(in srgb, var(--ink-blue) 50%, var(--line)); }
+.roles-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.roles-card-head b { flex: 1 1 auto; min-width: 0; font-size: var(--fs-lg); overflow-wrap: anywhere; }
+.role-seal { flex: none; display: inline-grid; place-items: center; width: var(--btn-h); height: var(--btn-h); border-radius: 8px; color: var(--ink-blue); background: color-mix(in srgb, var(--ink-blue) 14%, transparent); }
+.roles-card:hover .role-seal, .roles-card.is-on .role-seal { color: var(--on-ink-blue); background: var(--ink-blue); }
+.role-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.role-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 1px 6px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--ink); font-size: var(--fs-sm); font-weight: 500; white-space: nowrap; }
+.role-chip svg { flex: none; }
+.role-chip.is-dim, .role-chip.is-origin { color: var(--muted); }
+.role-chip.is-engine { color: var(--ink-blue); border-color: color-mix(in srgb, var(--ink-blue) 40%, var(--line)); }
+.role-chip.is-default { flex: none; color: var(--on-ink-blue); background: var(--ink-blue); border-color: var(--ink-blue); }
+.role-chip.is-changed { color: var(--tone-action-ink); border-color: var(--tone-action); background: color-mix(in srgb, var(--tone-action) 14%, transparent); font-weight: 600; }
+.roles-card .roles-actions { padding-top: 6px; border-top: 1px dashed var(--line); }
 @media (min-width: 640px) { .roles-screen { padding: 16px 24px; } .roles-cards { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); } }
 .roles-edit-backdrop { position: absolute; inset: 0; display: grid; place-items: center; background: var(--scrim); padding: 8px; }
 .roles-edit { width: min(640px, 100%); max-height: 100%; overflow-y: auto; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 4px; }

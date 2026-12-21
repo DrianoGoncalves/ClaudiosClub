@@ -67,6 +67,7 @@ async function proj(name: string, opts: { git?: boolean; ownWorktree?: boolean; 
   const people: Record<string, StaffProfile> = { 'ana-1': person('ana-1', 'Ana', own), 'bia-1': person('bia-1', 'Bia', own), 'rev-1': person('rev-1', 'Rui') };
   const policies = new FlowPolicies(path.join(root, `${name}-flow.json`), () => {});
   const sent: Sent[] = [];
+  const told: Array<{ to: string; text: string }> = [];
   let n = 0;
   const mk = () =>
     new TaskService({
@@ -82,7 +83,9 @@ async function proj(name: string, opts: { git?: boolean; ownWorktree?: boolean; 
       sendTo: async (_p, session) => session,
       branchFor: async (_d, p) => `myco/${p.id}`,
       lastText: () => null,
-      notify: async () => {},
+      notify: async (_p, to, text) => {
+        told.push({ to, text });
+      },
       flow: policies,
       ...(opts.budgets && { budgets: new TaskBudgets(path.join(root, `${name}-budgets`)) }),
       ...(opts.free && { cardFree: opts.free }),
@@ -101,7 +104,7 @@ async function proj(name: string, opts: { git?: boolean; ownWorktree?: boolean; 
     return get(t.id);
   };
   const notes = (t: Task) => t.history.map((h) => h.note ?? '');
-  return { dir, svc, mk, sent, get, patch, start, notes };
+  return { dir, svc, mk, sent, told, get, patch, start, notes };
 }
 
 describe('começar o card: padrão LIGADO', () => {
@@ -187,12 +190,45 @@ describe('quando a worktree não dá: edita no principal e MOSTRA o motivo', () 
     expect(t.codeAt?.why).toBe('o repositório ainda não tem nenhum commit');
   });
 
-  it('pouco espaço em disco', async () => {
+  it('o card NÃO cai no principal quando o projeto usa worktree por card e ela não nasce: pouco espaço em disco → Aguardar com a causa, o que fazer, e quem pediu avisado', async () => {
     const p = await proj('sem-disco', { free: async () => MIN_FREE_BYTES - 1 });
-    const t = await p.start('ana-1', 'Sem disco');
-    expect(t.codeAt?.why).toMatch(/pouco espaço em disco/);
-    expect(p.sent[0]!.place).toBeUndefined();
+    const made = (await p.svc.create('p', { title: 'Sem disco', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
+    await p.patch(made.id, { requestedBy: 'rev-1' });
+    await p.svc.start('p', made.id);
+    const t = await p.get(made.id);
+    expect(t.status).toBe('waiting');
+    expect(t.waitReason).toMatch(/pouco espaço em disco \(.+ livres, a worktree pede .+\)/);
+    expect(t.waitReason).toContain('libere espaço em disco e mova o card para A fazer');
+    expect(t.waitReason!.length).toBeLessThanOrEqual(200);
+    expect(t.sessionId).toBeFalsy();
+    expect(t.codeAt).toBeUndefined();
+    expect(p.sent).toHaveLength(0); // nenhuma conversa aberta, nada escrito no principal
     expect(existsSync(path.join(p.dir, '.claude', 'worktrees'))).toBe(false);
+    expect(p.told.filter((x) => x.to === 'rev-1' && x.text.includes('pouco espaço em disco'))).toHaveLength(1);
+  });
+
+  it('a criação da worktree que falha (git worktree add / pasta que não dá para criar) também deixa o card em Aguardar, com a causa, sem editar o principal', async () => {
+    const p = await proj('falha-ao-criar');
+    await fs.writeFile(path.join(p.dir, '.claude'), 'arquivo no lugar da pasta\n'); // o mkdir de `.claude/worktrees` falha
+    const t = await p.start('ana-1', 'Falha ao criar');
+    expect(t.status).toBe('waiting');
+    expect(t.waitReason).toMatch(/^não começou: .+; corrija o erro do git e mova o card para A fazer$/);
+    expect(t.sessionId).toBeFalsy();
+    expect(t.codeAt).toBeUndefined();
+    expect(p.sent).toHaveLength(0);
+  });
+
+  it('o card em Aguardar por worktree volta a começar na worktree quando o dono resolve e o move para "A fazer"', async () => {
+    let free = MIN_FREE_BYTES - 1;
+    const p = await proj('aguardar-e-voltar', { free: async () => free });
+    const t = await p.start('ana-1', 'Volta');
+    expect(t.status).toBe('waiting');
+    free = MIN_FREE_BYTES * 8;
+    await p.svc.update('p', t.id, { status: 'todo' }, true);
+    const again = await p.get(t.id);
+    expect(again.status).toBe('doing');
+    expect(again.codeAt).toMatchObject({ card: true });
+    expect(p.sent.at(-1)!.place?.path).toBe(again.codeAt!.path);
   });
 
   it('o card que já começou fora de worktree de card não muda de lugar no meio do trabalho', async () => {
@@ -242,6 +278,77 @@ describe('cancelar', () => {
     expect(git(p.dir, 'show', `${rescueRefFor(t.id)}:meio.txt`)).toBe('sem commit');
     expect((await p.get(t.id)).status).toBe('cancelled');
     expect((await p.get(t.id)).codeAt?.cleanup).toBeUndefined();
+  });
+
+  it('resgate que falha: a pasta e o branch ficam com o trabalho, o card guarda o motivo, quem pediu é avisado uma vez, e o tick apaga quando o resgate passa', async () => {
+    const p = await proj('cancelado-sem-resgate');
+    const made = (await p.svc.create('p', { title: 'Vai cancelar', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
+    await p.patch(made.id, { requestedBy: 'rev-1' });
+    await p.svc.start('p', made.id);
+    const t = await p.get(made.id);
+    const wt = cardWorktreeFor(p.dir, t.id);
+    await fs.writeFile(path.join(wt.path, 'meio.txt'), 'sem commit\n');
+    // O ref do resgate travado (lock de outro processo): o `update-ref` falha.
+    const lock = path.join(p.dir, '.git', 'refs', 'myco', 'cancelled', `${t.id}.lock`);
+    await fs.mkdir(path.dirname(lock), { recursive: true });
+    await fs.writeFile(lock, '');
+
+    await p.svc.cancel('p', t.id, { by: 'user', reason: 'desistiu' });
+    await until(async () => (await p.get(t.id)).codeAt?.cleanup);
+    expect((await p.get(t.id)).codeAt!.cleanup!.reason).toMatch(/não deu para guardar o trabalho do card/);
+    expect(existsSync(wt.path)).toBe(true);
+    expect(await fs.readFile(path.join(wt.path, 'meio.txt'), 'utf8')).toBe('sem commit\n');
+    expect(git(p.dir, 'branch', '--list', wt.branch)).toContain(wt.branch);
+    expect(p.told.filter((x) => x.to === 'rev-1' && x.text.includes('não deu para guardar o trabalho do card'))).toHaveLength(1);
+
+    await fs.rm(lock);
+    await p.svc.tick(new Date(Date.now() + 120_000), 'p');
+    await until(async () => !existsSync(wt.path) && !(await p.get(t.id)).codeAt?.cleanup);
+    expect(git(p.dir, 'show', `${rescueRefFor(t.id)}:meio.txt`)).toBe('sem commit');
+    expect(p.told.filter((x) => x.text.includes('não deu para guardar o trabalho do card'))).toHaveLength(1);
+  });
+});
+
+describe('varredura de worktrees órfãs no boot', () => {
+  const mkOrphan = async (p: Awaited<ReturnType<typeof proj>>, title: string, fields: Record<string, unknown> = {}, staff = 'ana-1') => {
+    const t = await p.start(staff, title);
+    await p.patch(t.id, fields);
+    return t;
+  };
+
+  it('cancelado e pronto-mesclado com a pasta sobrando saem no primeiro tick (o cancelado guarda o resgate); aberto, pronto sem junção com código e pasta sem card ficam', async () => {
+    const p = await proj('orfas');
+    const cancelled = await mkOrphan(p, 'Cancelado', { status: 'cancelled' });
+    await fs.writeFile(path.join(cardWorktreeFor(p.dir, cancelled.id).path, 'meio.txt'), 'sem commit\n');
+    const joined = await mkOrphan(p, 'Mesclado', { status: 'done', merged: { at: new Date().toISOString(), sha: 'abc1234', branch: 'x', base: 'main' } });
+    const open = await mkOrphan(p, 'Aberto');
+    const unjoined = await mkOrphan(p, 'Pronto sem junção', { status: 'done' }, 'bia-1');
+    await fs.writeFile(path.join(cardWorktreeFor(p.dir, unjoined.id).path, 'codigo.txt'), 'codigo\n');
+    git(cardWorktreeFor(p.dir, unjoined.id).path, 'add', 'codigo.txt');
+    git(cardWorktreeFor(p.dir, unjoined.id).path, 'commit', '-qm', 'trabalho do card');
+    const stranger = path.join(p.dir, '.claude', 'worktrees', 'myco-card-t-semcard');
+    git(p.dir, 'worktree', 'add', '-q', '-b', 'myco-card/t-semcard', stranger, 'HEAD');
+
+    await p.svc.tick(new Date(Date.now() + 120_000), 'p');
+    await until(async () => !existsSync(cardWorktreeFor(p.dir, cancelled.id).path) && !existsSync(cardWorktreeFor(p.dir, joined.id).path));
+
+    expect(git(p.dir, 'show', `${rescueRefFor(cancelled.id)}:meio.txt`)).toBe('sem commit');
+    expect(existsSync(cardWorktreeFor(p.dir, open.id).path)).toBe(true);
+    expect(existsSync(cardWorktreeFor(p.dir, unjoined.id).path)).toBe(true);
+    expect(git(p.dir, 'branch', '--list', cardWorktreeFor(p.dir, unjoined.id).branch)).toContain('myco-card/');
+    expect(p.notes(await p.get(unjoined.id)).some((x) => x.includes('ficou depois de pronto sem a junção'))).toBe(true);
+    expect(existsSync(stranger)).toBe(true);
+
+    // Só uma vez por processo: a pasta que reaparece não é varrida no tick seguinte (o `retryCleanups` cuida do que tem marca).
+    await p.svc.tick(new Date(Date.now() + 240_000), 'p');
+    expect(p.notes(await p.get(unjoined.id)).filter((x) => x.includes('ficou depois de pronto sem a junção'))).toHaveLength(1);
+  });
+
+  it('pronto sem junção e SEM código (análise): a pasta sai', async () => {
+    const p = await proj('orfa-vazia');
+    const t = await mkOrphan(p, 'Só análise', { status: 'done' });
+    await p.svc.tick(new Date(Date.now() + 120_000), 'p');
+    await until(async () => !existsSync(cardWorktreeFor(p.dir, t.id).path));
   });
 });
 

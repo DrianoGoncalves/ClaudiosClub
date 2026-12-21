@@ -10,6 +10,7 @@ import { RoutineScheduler } from '../server/routines';
 import { TaskConflictError, TaskError, TaskForbiddenError, TaskService } from '../server/tasks';
 import type { Engine, StaffProfile } from '../shared/model';
 import { removeTemp } from './support/tmp';
+import { BLOCK } from './support/reviewText';
 
 // Pausa de versão (t-4bd86a): o mesmo mecanismo da pausa de projeto, com prazo. Nada novo começa (fila, início de tarefa, rotinas, despertador, troca de motor, órfãs); o que já está em voo
 // termina (turno, revisão da entrega e o ajuste de um card em fazendo, planejando ou revisão, como a reprovação). Sai sozinha no prazo ou quando quem ligou encerra. Quem liga pela API é o
@@ -433,7 +434,7 @@ describe.each<Engine>(['claude', 'codex'])('com a pausa de versão ligada (funci
     const reviewSession = c.reviews()[0]!.session;
     const work = (await c.get(t.id)).sessionId!;
     await c.owner();
-    c.h.lastText = 'REPROVADO\n🔴 faltou validar a entrada';
+    c.h.lastText = 'REPROVADO\n🔴 faltou validar a entrada' + BLOCK;
     await c.svc.onTurnDone(reviewSession);
     const after = await c.get(t.id);
     expect(after.status).toBe('doing');
@@ -448,7 +449,7 @@ describe.each<Engine>(['claude', 'codex'])('com a pausa de versão ligada (funci
     await d.svc.start('p', u.id);
     await d.turnEnds((await d.get(u.id)).sessionId!);
     await d.svc.setPaused('p', true, true);
-    d.h.lastText = 'REPROVADO\n🔴 faltou validar a entrada';
+    d.h.lastText = 'REPROVADO\n🔴 faltou validar a entrada' + BLOCK;
     await d.svc.onTurnDone(d.reviews()[0]!.session);
     expect(await d.get(u.id)).toMatchObject({ status: 'review', held: [expect.objectContaining({ auto: true, reason: 'espera o projeto ser retomado' })] });
     expect(d.h.sentTo).toEqual([]);

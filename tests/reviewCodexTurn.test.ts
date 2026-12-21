@@ -8,6 +8,7 @@ import { ChatManager } from '../server/chat/manager';
 import { TaskService } from '../server/tasks';
 import type { StaffProfile } from '../shared/model';
 import { removeTemp } from './support/tmp';
+import { BLOCK } from './support/reviewText';
 
 // O veredito de um revisor que roda no Codex é lido (t-e2a019, achado na t-6270da): o `TurnWatcher` só vê o status das sessões do Claude, então o fim
 // de turno do Codex (`turn.completed` → `onIdle('turn')`) é o único aviso. No Claude o vigia já chama `onTurnDone`: o veredito entra uma vez só por turno.
@@ -77,7 +78,7 @@ describe('revisor no Codex, aviso de ocioso do processo (sem o vigia)', () => {
   it('REPROVADO no fim do turno do Codex: a tarefa sai da revisão, o ajuste volta à conversa de trabalho, uma vez', async () => {
     const b = await board('reprovado');
     const { id, work, review } = await round1(b);
-    b.h.said.set(review, 'REPROVADO\n🔴 a.ts:1 quebrou');
+    b.h.said.set(review, 'REPROVADO\n🔴 a.ts:1 quebrou' + BLOCK);
     await b.svc.onIdle(review, 'p', 'rev-1', 'turn', 'codex');
     expect(await b.get(id)).toMatchObject({ status: 'doing', review: { sessionId: review, verdict: 'rejected' } });
     expect(b.h.sentTo.filter((m) => m.session === work && /reprovou/.test(m.text))).toHaveLength(1);
@@ -112,7 +113,7 @@ describe('revisor no Codex, aviso de ocioso do processo (sem o vigia)', () => {
   it('conversa de revisão de uma rodada anterior não vale (liveReview): o turno dela no Codex não vira veredito', async () => {
     const b = await board('rodada-velha');
     const { id, work, review: first } = await round1(b);
-    b.h.said.set(first, 'REPROVADO\n🔴 a.ts:1 quebrou');
+    b.h.said.set(first, 'REPROVADO\n🔴 a.ts:1 quebrou' + BLOCK);
     await b.svc.onIdle(first, 'p', 'rev-1', 'turn', 'codex');
     expect((await b.get(id)).status).toBe('doing');
     // A Ana entrega de novo e o pedido da rodada 2 demora a sair: a conversa velha ainda tem o REPROVADO antigo como última resposta.

@@ -8,12 +8,23 @@
 // Tirar uma órfã confere o conteúdo logo antes de apagar; sobra uma janela mínima em que duas esperas apagam a trava uma da outra
 // (o pior caso é rodar duas validações juntas, como era sem a fila).
 
-import { promises as fs } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { promises as fs, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 export const LOCK_FILE = 'heavy.lock';
+/** Pasta, dentro da pasta da trava, das esperas em fila: um arquivo por espera (quem é, de que processo, com que prioridade e desde quando). */
+const WAIT_DIR = 'espera';
+/** A prioridade na fila (menor pega antes): a mescla de card aprovado, a prova da entrega (para pedir a revisão), o terminal dos funcionários (padrão). */
+export const RANK = Object.freeze({ merge: 0, proof: 1, terminal: 2 });
 /** Trava que não dá para ler (ainda sendo escrita): vale por tanto tempo, depois é lixo. */
 const UNREADABLE_MS = 5_000;
+/** O pedido negado no teto guarda a vez este tempo: a mesma conversa, pedindo o mesmo comando de novo, volta com a vez de quando chegou (ponytail: 2 min de vaga parada no pior caso, quando a conversa não repete; a fila nunca fica presa além disso). */
+export const REPEAT_MS = 120_000;
+/** Pedido que espera isto (2 prazos do hook, 13 min cada) sobe para a classe 0 (a da mescla): dentro dela, a ordem é a de chegada, então quem envelheceu passa à frente das chegadas novas. */
+export const AGING_MS = 2 * 13 * 60_000;
+/** A reserva de uma prova que espera o teto de repetições (`reserve`) vale este tempo sem renovação: o tick a renova; quem não a usa, some sozinha. ponytail: 5 min sem renovar, depende de o tick rodar sempre; a espera de um card que o tick não alcança some antes da vez. */
+export const RESERVE_MS = 5 * 60_000;
 
 /** Espera `ms`; com `signal`, acaba antes se ele abortar (o timer sai junto, sem segurar o processo). */
 const sleep = (ms, signal) =>
@@ -29,6 +40,23 @@ const sleep = (ms, signal) =>
   });
 
 /** O processo existe (o mesmo critério de server/chat/registry.ts). */
+/**
+ * Quem espera a vez na máquina (todos os projetos), na ordem da fila: só projeto, card, título, funcionário, tipo e desde quando (nada de comando, caminho nem pid).
+ * Espera de processo morto e negada sem repetir a tempo não conta (a mesma regra de `blocker`).
+ */
+export async function waitingOrder(dir, { now = Date.now(), alive = pidAlive } = {}) {
+  const names = await fs.readdir(path.join(dir, WAIT_DIR)).catch(() => []);
+  const recs = [];
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    const rec = await fs.readFile(path.join(dir, WAIT_DIR, name), 'utf8').then((raw) => JSON.parse(raw), () => null);
+    if (!rec || typeof rec !== 'object' || !Number.isFinite(Number(rec.since)) || (rec.kept ? !fresh(rec, now, alive) : !alive(rec.pid))) continue;
+    recs.push(rec);
+  }
+  recs.sort((a, b) => order(a, b, now));
+  return recs.map((rec) => ({ ...(rec.info ?? {}), since: new Date(Number(rec.since)).toISOString() }));
+}
+
 export function pidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
@@ -73,17 +101,45 @@ async function staleness(file, lock, now, alive) {
   return !(typeof expiresAt === 'number' && expiresAt > now) || !alive(pid);
 }
 
+const INFO_KINDS = new Set(['prova', 'revisão', 'mescla', 'terminal', 'cartão']);
+
+/**
+ * Quem pede e o quê, só o que se conhece (projeto, funcionário, card, título, tipo): o resto (comando, caminho, variável de ambiente) não entra no registro, que a fila mostra.
+ * Vazio = `undefined` (o registro não leva o campo).
+ */
+export function infoOf(info) {
+  if (!info || typeof info !== 'object') return undefined;
+  const text = (v, max) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
+  const out = {
+    project: text(info.project, 80),
+    staffId: text(info.staffId, 60),
+    taskId: text(info.taskId, 40),
+    title: text(info.title, 120),
+    kind: INFO_KINDS.has(info.kind) ? info.kind : undefined,
+  };
+  const kept = Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined));
+  return Object.keys(kept).length ? kept : undefined;
+}
+
 /**
  * Tenta pegar a trava. Devolve `null` quando pegou, ou o registro de quem a segura. `undefined`: tirou uma órfã, tente de novo já.
  * `owner` igual ao do registro (com outra `key`): a chamada anterior do mesmo dono já acabou (negada ou interrompida, sem hook de saída):
  * a trava é dele, e é reaproveitada.
+ * EPERM/EBUSY (Windows: o arquivo acabou de ser apagado por outro processo, ou o antivírus o segura) tenta de novo logo; persistindo, erra como disco quebrado.
  */
 async function attempt(file, rec, now, alive) {
-  try {
-    await fs.writeFile(file, JSON.stringify(rec), { flag: 'wx' });
-    return null;
-  } catch (err) {
-    if (err?.code !== 'EEXIST') throw err;
+  for (let tries = 0; ; tries++) {
+    try {
+      await fs.writeFile(file, JSON.stringify(rec), { flag: 'wx' });
+      return null;
+    } catch (err) {
+      if (err?.code === 'EEXIST') break;
+      if ((err?.code === 'EPERM' || err?.code === 'EBUSY') && tries < 20) {
+        await sleep(50);
+        continue;
+      }
+      throw err;
+    }
   }
   const lock = await readLock(file);
   if (!lock) return undefined; // saiu entre o `wx` e a leitura
@@ -101,31 +157,181 @@ async function attempt(file, rec, now, alive) {
  * Espera a vez e pega a trava. `acquired: false` = passou de `maxWaitMs` (quem chama decide: o hook nega e o agente repete a chamada, nunca segue sem trava; o servidor espera sem teto). `onWait`: ao começar a esperar e a cada vez que quem segura muda.
  * `key` identifica a chamada (quem pega solta com a mesma); `owner`, quem a pediu (uma conversa); `pid`, o processo que a segura
  * enquanto vale (morreu = órfã); `leaseMs`, o prazo. `signal`: quem pediu desistiu da vez; a espera acaba na hora com `acquired: false, aborted: true`
- * (e a trava não é pega: quem chama não deve rodar nada).
+ * (e a trava não é pega: quem chama não deve rodar nada). `stillWanted`: checado a cada volta da espera; `false` desiste como o `signal` (sem pegar a trava). Não deve lançar.
+ * Fila: quem espera entra num registro em `espera/`. A vaga livre é pega só pelo primeiro da fila: menor `rank` (ver `RANK`), empate por `arrivedAt`
+ * (quando a espera começou; padrão, a chegada a esta chamada). Sem `rank` (todos iguais), é a ordem de chegada. `waiterPid`: o processo que espera (morto = sai da fila).
  */
-export async function acquire({ dir, key, owner = null, pid, label = '', leaseMs, maxWaitMs, pollMs = 1_000, onWait, signal, now = () => Date.now(), alive = pidAlive }) {
+export async function acquire({
+  dir,
+  key,
+  owner = null,
+  pid,
+  label = '',
+  leaseMs,
+  maxWaitMs,
+  pollMs = 1_000,
+  onWait,
+  signal,
+  stillWanted,
+  rank = RANK.terminal,
+  arrivedAt,
+  info,
+  waiterPid = process.pid,
+  now = () => Date.now(),
+  alive = pidAlive,
+}) {
   await fs.mkdir(dir, { recursive: true });
   const file = path.join(dir, LOCK_FILE);
   const started = now();
+  const me = { key, owner, rank, since: arrivedAt ?? started, pid: waiterPid, label: String(label).slice(0, 120), info: infoOf(info) }; // owner: a conversa (o relógio do turno a lê, ver waitingSince)
   let notified = null; // a chave de quem segura a vez que `onWait` já ouviu: avisa de novo só quando a trava muda de mãos
-  for (;;) {
-    if (signal?.aborted) return { acquired: false, aborted: true, waitedMs: now() - started, holder: null };
-    const at = now();
-    const rec = { key, owner, pid, label: String(label).slice(0, 120), since: at, expiresAt: at + leaseMs };
-    const holder = await attempt(file, rec, at, alive);
-    if (holder === null) return { acquired: true, waitedMs: now() - started, holder: null };
-    if (holder === undefined) {
-      await sleep(25); // tirou uma órfã (ou a trava saiu sozinha): tenta já, sem girar à toa se o disco recusar
+  let keep = false; // negada no teto: a vez fica guardada para a repetição da mesma conversa (ver `repeatOf`)
+  // Com folga aleatória (as esperas não batem juntas na trava), sem passar do limite de espera.
+  const pause = () => sleep(Math.max(10, Math.min(pollMs + Math.random() * pollMs * 0.5, maxWaitMs - (now() - started))), signal);
+  // A vez guardada (repetição ou reserva) é tirada só DEPOIS de entrar na fila: sem essa ordem, a vaga ficaria livre entre as duas e um terminal a pegaria.
+  const adopted = owner ? await repeatOf(dir, me, started, alive) : { since: Infinity, files: [] };
+  me.since = Math.min(me.since, adopted.since);
+  await enlist(dir, me);
+  await Promise.all(adopted.files.map((file) => fs.unlink(file).catch(() => {})));
+  try {
+    for (;;) {
+      if (signal?.aborted) return { acquired: false, aborted: true, waitedMs: now() - started, holder: null };
+      if (stillWanted && !(await stillWanted())) return { acquired: false, aborted: true, waitedMs: now() - started, holder: null };
+      const at = now();
+      const lock = await readLock(file);
+      // Trava da mesma conversa (chamada anterior negada ou interrompida, sem hook de saída): é reaproveitada, não se espera a si mesmo (ver `attempt`).
+      const again = !!owner && lock?.rec?.owner === owner;
+      if (lock && !again && !(await staleness(file, lock, at, alive))) {
+        const holder = lock.rec ?? { key: '', owner: null, pid: 0, label: '', since: at, expiresAt: at + UNREADABLE_MS };
+        if (now() - started >= maxWaitMs) {
+          keep = !!owner;
+          return { acquired: false, waitedMs: now() - started, holder };
+        }
+        if (notified !== holder.key) {
+          notified = holder.key;
+          onWait?.(holder);
+        }
+        await pause();
+        continue;
+      }
+      // Vaga livre, órfã ou da mesma conversa: só pega quem está na frente da fila (a própria conversa não espera a fila).
+      const first = again ? null : await blocker(dir, me, alive, at);
+      if (first) {
+        if (now() - started >= maxWaitMs) {
+          keep = !!owner;
+          return { acquired: false, waitedMs: now() - started, holder: first };
+        }
+        await pause();
+        continue;
+      }
+      const rec = { key, owner, pid, label: me.label, since: at, expiresAt: at + leaseMs, ...(me.info && { info: me.info }) };
+      const holder = await attempt(file, rec, at, alive);
+      if (holder === null) return { acquired: true, waitedMs: now() - started, holder: null };
+      if (holder === undefined) {
+        await sleep(25); // tirou uma órfã (ou a trava saiu sozinha): tenta já, sem girar à toa se o disco recusar
+        continue;
+      }
+      // Outro pegou entre a leitura e o `wx`: a próxima volta o vê como ocupada.
+      await pause();
+    }
+  } finally {
+    // Negada no teto: o registro fica para a repetição; qualquer outro fim sai da fila. Ao contrário da espera normal (`pid` = o processo que espera, que morre
+    // com o hook), o `pid` do registro negado é o DONO da trava (`pid` do acquire, vivo enquanto a conversa vive): `fresh` testa esse dono, não o processo do hook.
+    if (keep) await fs.writeFile(waitFile(dir, me.key), JSON.stringify({ ...me, pid, kept: true, seen: now() })).catch(() => {});
+    else await delist(dir, key);
+  }
+}
+
+/** Entra na fila de espera (o arquivo é o que as outras esperas leem). */
+async function enlist(dir, me) {
+  await fs.mkdir(path.join(dir, WAIT_DIR), { recursive: true });
+  await fs.writeFile(waitFile(dir, me.key), JSON.stringify(me));
+}
+
+/** Sai da fila de espera. */
+const delist = (dir, key) => fs.unlink(waitFile(dir, key)).catch(() => {});
+
+const waitFile = (dir, key) => path.join(dir, WAIT_DIR, `${createHash('sha256').update(String(key)).digest('hex').slice(0, 32)}.json`);
+
+/** O registro negado ainda guarda a vez: o dono vivo e visto há menos de `REPEAT_MS`. Os de espera normal valem pelo processo que espera (ver `blocker`). */
+const fresh = (rec, at, alive) => alive(rec.pid) && at - rec.seen <= (rec.reserve ? RESERVE_MS : REPEAT_MS);
+
+/**
+ * Reserva a vez de uma prova que espera o teto de repetições (ver `retryProofs`): entra na fila com a hora em que foi pedida (`since`), na classe da prova,
+ * e some sem renovação (`RESERVE_MS`). A prova, quando roda, leva a vez com o mesmo `owner` (ver `repeatOf`); quem chega depois fica atrás dela.
+ */
+export async function reserve(dir, { owner, since, info, pid, now = Date.now() }) {
+  await fs.mkdir(path.join(dir, WAIT_DIR), { recursive: true });
+  const key = `reserva:${owner}`;
+  await fs.writeFile(waitFile(dir, key), JSON.stringify({ key, owner, rank: RANK.proof, since, pid, label: '', info: infoOf(info), kept: true, reserve: true, seen: now }));
+}
+
+/**
+ * A vez guardada de um pedido negado da mesma conversa, com o mesmo comando: tira o registro e devolve quando chegou (`Infinity`: nenhum).
+ */
+async function repeatOf(dir, me, at, alive) {
+  let since = Infinity;
+  const files = [];
+  for (const name of await fs.readdir(path.join(dir, WAIT_DIR)).catch(() => [])) {
+    if (!name.endsWith('.json')) continue;
+    const file = path.join(dir, WAIT_DIR, name);
+    const rec = await fs.readFile(file, 'utf8').then((raw) => JSON.parse(raw), () => null);
+    if (!rec?.kept || rec.owner !== me.owner || rec.key === me.key || !fresh(rec, at, alive)) continue;
+    if (!rec.reserve && rec.label !== me.label) continue; // a reserva é da prova (o mesmo `owner`), não depende do comando
+    since = Math.min(since, Number(rec.since));
+    files.push(file);
+  }
+  return { since, files };
+}
+
+/** A classe de um registro agora: quem espera `AGING_MS` vira a 0 (a da mescla). */
+// A reserva (`rec.reserve`) nunca envelhece: quem envelhece é espera de pedido, e a reserva só barra o terminal (ver `blocker`).
+const rankAt = (rec, at) => (!rec.reserve && Number(rec.rank) > 0 && at - Number(rec.since) >= AGING_MS ? 0 : Number(rec.rank));
+
+/** Ordem da fila: menor classe (`rankAt`), depois quem chegou antes (`since`), e a chave como último desempate. Negativo: `a` vem antes de `b`. */
+const order = (a, b, at) => rankAt(a, at) - rankAt(b, at) || Number(a.since) - Number(b.since) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+
+/**
+ * Quem está na frente de `me` na fila e ainda espera (null: `me` é o primeiro). Espera de processo morto (ou negada sem repetir a tempo) é tirada aqui; arquivo ilegível (gravação em curso) não conta.
+ */
+async function blocker(dir, me, alive, at) {
+  const names = await fs.readdir(path.join(dir, WAIT_DIR)).catch(() => []);
+  let first = null;
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    const file = path.join(dir, WAIT_DIR, name);
+    const rec = await fs.readFile(file, 'utf8').then((raw) => JSON.parse(raw), () => null);
+    if (!rec || typeof rec !== 'object' || rec.key === me.key) continue;
+    if (rec.kept ? !fresh(rec, at, alive) : !alive(rec.pid)) {
+      await fs.unlink(file).catch(() => {});
       continue;
     }
-    if (now() - started >= maxWaitMs) return { acquired: false, waitedMs: now() - started, holder };
-    if (notified !== holder.key) {
-      notified = holder.key;
-      onWait?.(holder);
-    }
-    // Com folga aleatória (as esperas não batem juntas na trava), sem passar do limite de espera.
-    await sleep(Math.max(10, Math.min(pollMs + Math.random() * pollMs * 0.5, maxWaitMs - (now() - started))), signal);
+    // A reserva da prova retida barra só o pedido de terminal: a prova em voo e a mescla passam por ela (ela só roda quando o teto libera, e as que estão em voo a liberam; barrá-las trava a fila).
+    if (rec.reserve && Number(me.rank) !== RANK.terminal) continue;
+    if (order(rec, me, at) < 0 && (!first || order(rec, first, at) < 0)) first = rec;
   }
+  return first;
+}
+
+/**
+ * A conversa fechou: tira o que ela deixou na fila da máquina. Só o pedido de terminal (`info.kind === 'terminal'`) com a sessão como dono: a vez que ela segura
+ * e as esperas dela. Devolve o que segurava (`{ pid, since, key }`: o pid é o dono da trava, a árvore dele é que o chamador encerra) ou null. Prova, revisão e
+ * mescla do Club não entram (o dono delas não é uma sessão), nem o terminal sem sessão.
+ */
+export async function dropSession(dir, session) {
+  if (!session) return null;
+  const mine = (owner) => typeof owner === 'string' && (owner === session || owner.startsWith(`${session}:`));
+  const lock = await readLock(path.join(dir, LOCK_FILE));
+  const held = lock?.rec && mine(lock.rec.owner) && lock.rec.info?.kind === 'terminal' ? lock.rec : null;
+  for (const name of await fs.readdir(path.join(dir, WAIT_DIR)).catch(() => [])) {
+    if (!name.endsWith('.json')) continue;
+    const file = path.join(dir, WAIT_DIR, name);
+    const rec = await fs.readFile(file, 'utf8').then((raw) => JSON.parse(raw), () => null);
+    if (rec && mine(rec.owner) && rec.info?.kind === 'terminal') await fs.unlink(file).catch(() => {});
+  }
+  if (!held) return null;
+  await release(dir, held.key);
+  return { pid: held.pid, since: held.since, key: held.key };
 }
 
 /** Solta a trava, só se ainda for a desta chamada (o prazo pode tê-la passado a outra). */
@@ -133,6 +339,34 @@ export async function release(dir, key) {
   const file = path.join(dir, LOCK_FILE);
   const lock = await readLock(file);
   if (lock?.rec?.key === key) await fs.unlink(file).catch(() => {});
+}
+
+/**
+ * Desde quando (ms) a conversa `session` espera a vez: a espera registrada em `espera/` (ver acquire) de quem tem essa conversa como `owner`
+ * (ou um subagent dela), com o processo do hook vivo. null = não espera. Para o relógio do turno (server/chat/turnCap.ts). Nunca lança.
+ */
+export function waitingSince(dir, session, { alive = pidAlive } = {}) {
+  if (!session) return null;
+  let names;
+  try {
+    names = readdirSync(path.join(dir, WAIT_DIR));
+  } catch {
+    return null;
+  }
+  let since = null;
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    try {
+      const rec = JSON.parse(readFileSync(path.join(dir, WAIT_DIR, name), 'utf8'));
+      const mine = rec?.owner === session || (typeof rec?.owner === 'string' && rec.owner.startsWith(`${session}:`));
+      // Negada no teto (`kept`): a conversa já não espera (o hook devolveu a negativa); a vez guardada não conta no relógio do turno.
+      if (!mine || rec.kept || !alive(rec.pid) || typeof rec.since !== 'number') continue;
+      since = since === null ? rec.since : Math.min(since, rec.since);
+    } catch {
+      // arquivo sumiu ou está sendo escrito: passa
+    }
+  }
+  return since;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------

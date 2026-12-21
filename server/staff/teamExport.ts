@@ -35,7 +35,7 @@ const MAX_FILES_PER_SKILL = 50;
 const REF = /^[A-Za-z0-9]{1,12}$/;
 // A mesma regra do ModelSchema do store (o modelo vai para a linha de comando).
 const MODEL = /^[\w.[\]-]{1,60}$/;
-const PLAYBOOKS = ['plan-big-execute-small', 'scout-then-build', 'review-gate'] as const;
+const PLAYBOOKS = ['plan-big-execute-small', 'scout-then-build', 'review-gate', 'ponytail', 'shift-left-testing'] as const;
 // Ordem do AUTONOMY (store.ts): plan, manual, acceptEdits, auto, bypassPermissions. Acima de acceptEdits não entra na importação.
 const AUTONOMIA_ACIMA_DO_ACCEPT_EDITS = new Set<string>(['auto', 'bypassPermissions']);
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
@@ -60,7 +60,7 @@ const RoutineFile = z
   })
   .transform(({ schedule, recurrence, catchUpHours, ...r }) => ({ ...r, ...routineWhen({ schedule, recurrence }), ...(catchUpHours ? { catchUpHours } : {}) }));
 
-const StaffFile = z.object({
+export const StaffFile = z.object({
   ref: z.string().regex(REF, 'referência de ficha inválida'),
   name: text(60).min(1, 'informe o nome'),
   role: text(60).min(1, 'informe o cargo'),
@@ -127,7 +127,7 @@ function firstIssue(err: z.ZodError): string {
 }
 
 /** Lê a pasta de uma skill (texto só; link, binário ou grande demais recusam a exportação inteira). */
-async function readSkillDir(root: string, skill: string, rel: string, out: SkillText['files']): Promise<void> {
+export async function readSkillDir(root: string, skill: string, rel: string, out: SkillText['files']): Promise<void> {
   const entries = await fs.readdir(path.join(root, rel), { withFileTypes: true });
   for (const e of entries) {
     const p = rel ? `${rel}/${e.name}` : e.name;

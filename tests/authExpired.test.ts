@@ -7,7 +7,7 @@ vi.mock('node:child_process', async (importOriginal) => ({
   execFile: (_cmd: string, _args: string[], _opts: unknown, cb: (err: unknown, stdout: string) => void) => cb(null, cli.stdout),
 }));
 
-import { authExpiredSince, clearAuthExpired, getAuthStatus, markAuthExpired } from '../server/auth';
+import { authExpiredSince, clearAuthExpired, getAuthStatus, getRawAuthStatus, markAuthExpired } from '../server/auth';
 
 const LOGGED_IN = '{"loggedIn":true,"authMethod":"claude.ai"}';
 
@@ -29,6 +29,14 @@ describe('sessão expirada no status do login', () => {
     const status = await getAuthStatus();
     expect(status).toMatchObject({ cliFound: true, loggedIn: false, subscription: false, expiredSince: '2026-12-18T10:00:00.000Z' });
     expect(authExpiredSince()).toBe('2026-12-18T10:00:00.000Z');
+  });
+
+  it('o retomar lê o status cru: com a sessão marcada como expirada e a CLI logada, `getRawAuthStatus` diz logado (é o que `claudeAuthOk` e o gatilho de `authRecovered` usam)', async () => {
+    markAuthExpired();
+    expect((await getAuthStatus()).loggedIn).toBe(false);
+    const raw = await getRawAuthStatus();
+    expect(raw).toMatchObject({ loggedIn: true, subscription: true });
+    expect(raw.expiredSince).toBeUndefined();
   });
 
   it('a data é a da primeira recusa: outra recusa depois não a empurra', () => {
