@@ -3238,7 +3238,10 @@ export interface UpdateStatus {
   behind: number;
   /** Este código tem commits que a versão não tem (impede o fast-forward). */
   diverged: boolean;
-  /** Arquivos do Claudio’s Club mudados à mão (impedem atualizar). */
+  /**
+   * Arquivos rastreados do Claudio’s Club mudados à mão. Não impede mais o Atualizar por si: o que a versão já tem é descartado com cópia de
+   * segurança; o resto pede o "descartar e atualizar" do dono (a lista classificada vem em GET /api/update/changes).
+   */
   dirty: boolean;
   /** As notas da versão (texto da tag anotada). */
   notes: string | null;
@@ -3249,6 +3252,50 @@ export interface UpdateStatus {
   error: string | null;
   /** Rodando com o vigia: atualizar já reinicia sozinho (só na resposta da API). */
   daemon?: boolean;
+}
+
+/**
+ * Um arquivo do Claudio’s Club mudado à mão, visto da versão de destino do Atualizar (server/updateChanges.ts).
+ * `integrated`: a versão já tem essa mudança (descartar não perde nada que ela não traga); `own`: mudança que só existe aqui.
+ */
+export interface UpdateLocalChange {
+  /** Caminho relativo à raiz do Club, com `/`. */
+  path: string;
+  state: 'modified' | 'deleted' | 'other';
+  kind: 'integrated' | 'own';
+  /**
+   * O que decidiu: `history` (o conteúdo daqui é igual a uma versão do arquivo entre este código e a versão de destino), `merge` (o merge de 3 vias
+   * dá exatamente o arquivo da versão), `conflict` (o merge conflita), `differs` (outra coisa), `unsupported` (tipo de mudança que o Atualizar não
+   * descarta: arquivo novo, link, renomeado, em conflito de merge, caminho com link simbólico).
+   */
+  why: 'history' | 'merge' | 'conflict' | 'differs' | 'unsupported';
+  /** A frase para a tela. */
+  reason: string;
+  /** A versão de destino mexe neste arquivo (o conteúdo dela difere do de agora no HEAD). */
+  touched: boolean;
+}
+
+/** As mudanças locais classificadas contra a versão de destino (GET /api/update/changes e o 409 de POST /api/update). */
+export interface UpdateLocalChanges {
+  /** A versão de destino (tag vX.Y.Z), escolhida pelo servidor; null sem versão publicada. */
+  target: string | null;
+  /** O commit daqui, abreviado. */
+  head: string | null;
+  files: UpdateLocalChange[];
+  /** Há arquivos e todos já estão na versão de destino: o Atualizar descarta sozinho, com cópia de segurança. */
+  allIntegrated: boolean;
+  /** Onde ficam as cópias de segurança (pasta que a conversa de funcionário não lê nem grava). */
+  backupRoot: string;
+}
+
+/** Resposta do "descartar e atualizar" e do Atualizar que descartou sozinho: o que saiu e onde ficou a cópia. */
+export interface UpdateDiscarded {
+  /** Os arquivos descartados. */
+  files: string[];
+  /** Desses, os que eram mudança própria (só no "descartar e atualizar" do dono). */
+  own: string[];
+  /** A pasta da cópia de segurança (patch.diff, meta.json e files/). */
+  backup: string;
 }
 
 /**

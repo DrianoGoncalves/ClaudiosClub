@@ -2963,7 +2963,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <h3>Atualizar o Club</h3>
     <ol class="flow">
       <li><b>Sai uma versão nova</b><p>O topo do quadro mostra <b class="ui">Nova versão</b>. O Club confere ao subir e depois a cada 6 horas.</p></li>
-      <li><b>Você clica em Atualizar</b><p>Leva o código até a versão publicada no GitHub (uma tag <code>vX.Y.Z</code>). Só avança e <b>não apaga nada seu</b>. Se as dependências mudaram, instala.</p></li>
+      <li><b>Você clica em Atualizar</b><p>Leva o código até a versão publicada no GitHub (uma tag <code>vX.Y.Z</code>). Só avança. Se as dependências mudaram, instala. Arquivo seu que o git não acompanha (novo ou ignorado) <b>nunca é apagado</b>; mudança sua nos arquivos do Club tem regra própria (veja abaixo).</p></li>
       <li><b>Reinicia</b><p>Depois a página recarrega sozinha quando o servidor novo responde (com o vigia).</p></li>
     </ol>
     <div class="note"><svg class="i ico"><use href="#i-info"/></svg><div><p>O Club segue as <b>versões publicadas</b>, não a branch principal. O que foi mesclado na principal só chega quando a versão sai.</p></div></div>
@@ -2987,11 +2987,30 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <div class="tw"><table class="tbl stack">
       <thead><tr><th>Motivo na tela</th><th>O que fazer</th></tr></thead>
       <tbody>
-        <tr><td data-label="Motivo na tela">“há arquivos do Clube dos Claudios mudados à mão: guarde ou desfaça (git stash) para atualizar por aqui”</td><td data-label="O que fazer">Guarde (<code>git stash</code>) ou desfaça as mudanças nos arquivos do Club, e tente de novo. Arquivo novo que o git ainda não conhece não impede.</td></tr>
+        <tr><td data-label="Motivo na tela">“há N arquivo(s) mudado(s) à mão que a {versão} não tem (...)”</td><td data-label="O que fazer">São mudanças suas que a versão não traz. Veja a lista (cada arquivo diz se já está na versão ou é seu) e escolha <b class="ui">descartar e atualizar</b>, ou guarde com <code>git stash</code>. Veja “Arquivos do Club mudados à mão”, abaixo.</td></tr>
         <tr><td data-label="Motivo na tela">“este código tem commits que a {versão} não tem: atualize pelo terminal (git merge {versão})”</td><td data-label="O que fazer">Faça a atualização pelo terminal, com o comando indicado.</td></tr>
         <tr><td data-label="Motivo na tela">“Esta cópia não veio de um git clone do GitHub: para atualizar, baixe de novo”</td><td data-label="O que fazer">Baixe o Club de novo, pelo <code>git clone</code> do GitHub.</td></tr>
       </tbody>
     </table></div>
+
+    <h4 id="atualizar-mudados">Arquivos do Club mudados à mão</h4>
+    <p>Quando há arquivos do código do Club alterados à mão (o que o <code>git status</code> mostra como modificado), o <b class="ui">Atualizar</b> não recusa de cara: ele vê cada arquivo contra a versão de destino (a tag que o próprio Club escolhe).</p>
+    <div class="tw"><table class="tbl stack">
+      <thead><tr><th>Tipo</th><th>O que é</th><th>O que o Atualizar faz</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Tipo"><b>Já está na versão</b></td><td data-label="O que é">O arquivo daqui é igual a uma versão dele que já está na versão de destino, <b>ou</b> a versão já traz a mesma mudança (o merge de 3 vias, com o commit daqui como base, dá exatamente o arquivo da versão, sem conflito).</td><td data-label="O que o Atualizar faz">Guarda uma cópia de segurança, descarta e atualiza sozinho, sem perguntar. O log do servidor lista os arquivos e a pasta da cópia.</td></tr>
+        <tr><td data-label="Tipo"><b>Mudança própria</b></td><td data-label="O que é">Qualquer outro caso: conflito com a versão, mudança que a versão não tem, arquivo apagado que a versão mantém, mudança só de permissão (executável).</td><td data-label="O que o Atualizar faz">Não descarta sozinho: para e devolve a lista, cada arquivo com o tipo e o motivo. <b class="ui">Descartar e atualizar</b>, que só a tela do dono aciona (funcionário e chamada de fora são recusados), descarta todos, também com a cópia antes.</td></tr>
+      </tbody>
+    </table></div>
+    <ul>
+      <li><b>Na tela:</b> quando o Atualizar para, abre uma caixa <b class="ui">O Atualizar parou: há arquivos mudados à mão</b> com a lista (cada arquivo marcado <b class="ui">já está na versão nova</b> ou <b class="ui">mudança sua</b>), o aviso de quantas mudanças suas saem da pasta, a pasta da cópia de segurança e o botão vermelho <b class="ui">Descartar e atualizar</b>. O clique nesse botão é a confirmação. Se algum arquivo só o terminal resolve, o botão fica desligado e a caixa diz qual.</li>
+      <li><b>Aviso depois:</b> quando o Atualizar descarta arquivos (sozinho ou pelo botão), a tela de “Atualizado” lista quais e onde ficou a cópia. Depois do reinício aparece <b class="ui">Descartou N</b> no topo do quadro, com a mesma lista, até você fechar.</li>
+      <li><b>Onde fica a cópia:</b> <code>~/.myco/backups/atualizar/&lt;data&gt;-&lt;commit&gt;-&lt;versão&gt;/</code>, com <code>patch.diff</code> (o que estava mudado; para pôr de volta, <code>git apply patch.diff</code> na pasta do Club), <code>files/</code> (o conteúdo de cada arquivo daqui, como estava) e <code>meta.json</code> (o commit daqui, a versão de destino e a lista). A pasta é criada quando o Club sobe, só para você (modo 0700), e a conversa dos funcionários não lê nem grava nela (nem no Claude, nem no Codex).</li>
+      <li><b>Cópia falhou:</b> nada é descartado, e a mensagem diz o motivo.</li>
+      <li><b>Nunca apaga arquivo que o git não acompanha</b> (novo, ignorado). Se a versão trouxer um arquivo com o nome de um seu não rastreado, o git recusa e o seu fica.</li>
+      <li><b>Fica para o terminal:</b> caminho com link simbólico ou fora da pasta do Club, arquivo novo ainda não commitado, renomeado ou em conflito de merge. O Atualizar não copia nem descarta esses (<code>git stash</code> resolve).</li>
+      <li>Entre ver a lista e confirmar, se os arquivos mudarem (ou o commit daqui mudar), o descarte é recusado e a lista nova volta; nada é descartado.</li>
+    </ul>
   </article>
 
   <article class="blk" id="problemas-config">
@@ -3363,7 +3382,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>Autonomia mínima: comece com <b class="ui">Só planeja</b> ou <b class="ui">Edita sozinho</b>. <b class="ui">Sem travas</b> só para quem você confia, em projeto com git.</span></li>
       <li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>Projeto sem git não tem worktree, diff nem <b class="ui">Mesclar</b>: crie o repositório na hora de criar o projeto.</span></li>
       <li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>Confira <b class="ui">O que mudou</b> e rode <b class="ui">Rodar testes</b> antes de <b class="ui">Mesclar em {base}</b>.</span></li>
-      <li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>Antes de <b class="ui">Atualizar</b> o Club, deixe a árvore limpa (commit ou <code>git stash</code>).</span></li>
+      <li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>Mudança sua nos arquivos do Club: o <b class="ui">Atualizar</b> descarta sozinho o que a versão já tem (com cópia em <code>~/.myco/backups/atualizar/</code>); o que é só seu, ele lista, e você escolhe. Para guardar o que é seu, faça commit ou <code>git stash</code>.</span></li>
       <li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>Mensagem durante o trabalho: <b class="ui">Pôr na fila</b> espera; <b class="ui">Enviar agora</b> interrompe.</span></li>
       <li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>Antes de tentar outro caminho, use <b class="ui">Duplicar</b>: a conversa original fica.</span></li>
       <li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span><b class="ui">Voltar até aqui</b> desfaz arquivos, não comandos (instalar, banco, git).</span></li>
@@ -3394,8 +3413,8 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <p class="fx"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>O limite são 3 revisões automáticas (o cartão mostra <code>n/3</code>). Use <b class="ui">Delegar revisão</b> para o resto.</span></p>
       </li>
       <li>
-        <p class="pb"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span><b class="ui">Atualizar</b> está desligado</span></p>
-        <p class="fx"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>Há arquivos do Club mudados à mão. Guarde-os com <code>git stash</code> e tente de novo.</span></p>
+        <p class="pb"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span><b class="ui">Atualizar</b> não avança por “arquivos mudados à mão”</span></p>
+        <p class="fx"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>São mudanças suas que a versão não traz. Veja a lista e escolha <b class="ui">descartar e atualizar</b> (a cópia fica em <code>~/.myco/backups/atualizar/</code>), ou guarde com <code>git stash</code>.</span></p>
       </li>
       <li>
         <p class="pb"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span>Ações dizem que o navegador não está pareado</span></p>

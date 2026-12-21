@@ -142,3 +142,26 @@ export const costs = {
   projects: { [P1]: { ...cost, sessions: { 's-ana': 0.8 } }, [P2]: { ...cost, sessions: {} } },
   agents: {}, models: {}, unpricedModels: [],
 } as unknown as import('../../shared/model').CostReport;
+
+/**
+ * Atualizar com arquivos mudados à mão (só com PREVIEW_UPDATE=1; ver mockApi.ts): a versão nova está disponível e o POST /api/update volta 409 com
+ * esta lista classificada, como o servidor real (UpdateLocalChanges em shared/model.ts). Nomes e pasta fictícios.
+ */
+export const updateAvailable = {
+  supported: true, current: 'v1.6.3', latest: 'v1.7.0', behind: 3, diverged: false, dirty: true, daemon: true,
+  notes: 'Atualizar mostra os arquivos que travam.', checkedAt: ago(5), error: null,
+  commits: [
+    { hash: 'a1b2c3d', subject: 'Tela do Atualizar lista os arquivos mudados' },
+    { hash: 'e4f5a6b', subject: 'Histórico de versões mostra os cards' },
+    { hash: '0c9d8e7', subject: 'Ajuste do quadro no celular' },
+  ],
+};
+export const updateChanges = {
+  target: 'v1.7.0', head: '573dc64', allIntegrated: false, backupRoot: '/home/exemplo/.myco/backups/atualizar',
+  files: [
+    { path: 'server/chat/manager.ts', state: 'modified', kind: 'integrated', why: 'history', reason: 'A versão v1.7.0 já traz esta mudança.', touched: true },
+    { path: 'client/src/board/layout.ts', state: 'modified', kind: 'integrated', why: 'merge', reason: 'O resultado da atualização é igual ao arquivo da versão.', touched: true },
+    { path: 'client/src/styles.css', state: 'modified', kind: 'own', why: 'differs', reason: 'Tem mudança que a versão v1.7.0 não tem.', touched: true },
+    { path: 'SECURITY.md', state: 'modified', kind: 'own', why: 'differs', reason: 'Tem mudança que a versão v1.7.0 não tem.', touched: false },
+  ],
+};

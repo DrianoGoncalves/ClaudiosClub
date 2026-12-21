@@ -167,7 +167,8 @@ import { retainedSessionIds } from './retention';
 import { listRoles, removeRole, restoreBuiltins, RoleError, saveRole, setDefaultRole } from './roles';
 import { ROOT } from './root';
 import { cleanRunDir } from './runCleanup';
-import { SelfUpdater, UpdateError } from './selfUpdate';
+import { SelfUpdater, UpdateBlockedError, UpdateError } from './selfUpdate';
+import { ensureBackupsDir } from './updateChanges';
 import { pendingRestartCheck } from './pendingRestart';
 import { conversationScopes, reapChatScopes } from './scopeCommand';
 import { CLUB_PORT, registerClubServer } from './clubAddress';
@@ -1187,6 +1188,19 @@ class Accepted {
 }
 
 class BadRequest extends Error {}
+
+/** Corpo do "descartar e atualizar": a confirmação e os arquivos que o dono viu na lista (se a lista mudou depois, nada é descartado). */
+const UpdateDiscardBody = z.object({ confirm: z.literal(true), paths: z.array(z.string().min(1).max(1024)).min(1).max(5000) }).strict();
+
+/** Depois de atualizar: o log (com o que foi descartado e onde ficou a cópia) e, com o vigia, o reinício já na versão nova (ele refaz o build do cliente); sem ele, quem reinicia é você. */
+function finishUpdate(result: Awaited<ReturnType<SelfUpdater['apply']>>, userAgent: string) {
+  console.log(
+    `[servidor] atualizado pelo config: ${result.from} → ${result.to}${result.installed ? ' (com npm install)' : ''}${result.discarded ? `; descartou ${result.discarded.files.length} arquivo(s) mudado(s) à mão (cópia de segurança em ${result.discarded.backup})` : ''}`,
+  );
+  if (UNDER_DAEMON) setTimeout(() => void shutdown(false, userAgent), 300);
+  return { ...result, restarting: UNDER_DAEMON };
+}
+
 /** O pedido é de quem não pode (403). */
 class Forbidden extends Error {}
 class RateLimited extends Error {}
@@ -1315,16 +1329,25 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   ],
   // ---- atualizar o Claudio’s Club pelo GitHub: novidades no remoto e, com o vigia, atualizar e reiniciar ----
   ['GET', /^\/api\/update$/, async ({ url }) => ({ ...(await updater.check(url.searchParams.has('fresh'))), daemon: UNDER_DAEMON })],
+  // Os arquivos mudados à mão, classificados contra a versão de destino ("já está na versão" × "mudança própria"). Sob demanda da tela, não é polling.
+  ['GET', /^\/api\/update\/changes$/, () => updater.changes()],
   [
     'POST',
     /^\/api\/update$/,
     async ({ fromBrowser, userAgent }) => {
       if (!fromBrowser) throw new BadRequest('só pelo Claudio’s Club');
-      const result = await updater.apply();
-      console.log(`[servidor] atualizado pelo config: ${result.from} → ${result.to}${result.installed ? ' (com npm install)' : ''}`);
-      // Com o vigia, reinicia já na versão nova (ele refaz o build do cliente); sem ele, quem reinicia é você.
-      if (UNDER_DAEMON) setTimeout(() => void shutdown(false, userAgent), 300);
-      return { ...result, restarting: UNDER_DAEMON };
+      // Só mudança que a versão já tem é descartada sozinha (com cópia de segurança); mudança própria volta como 409 com a lista (UpdateBlockedError).
+      return finishUpdate(await updater.apply(), userAgent);
+    },
+  ],
+  // "Descartar e atualizar": descarta também as mudanças próprias (com a mesma cópia de segurança). Só a tela do dono; `paths` = a lista que ele viu.
+  [
+    'POST',
+    /^\/api\/update\/discard$/,
+    async ({ body, fromBrowser, userAgent }) => {
+      if (!fromBrowser) throw new BadRequest('só pelo Claudio’s Club');
+      const { paths } = parse(UpdateDiscardBody, body);
+      return finishUpdate(await updater.discardAndApply(fromBrowser, paths), userAgent);
     },
   ],
   ['GET', /^\/api\/projects$/, () => adapter.listProjects()],
@@ -3208,6 +3231,8 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse) {
         if (err instanceof GuideExistsError) return send(res, 409, { error: 'exists' });
         // Teto de títulos manuais: só criar outro recusa (409); editar ou apagar um que existe segue.
         if (err instanceof ConversationTitlesFullError) return send(res, 409, { error: err.message });
+        // O Atualizar parou por mudança própria que não descarta sozinho: 409 com a lista classificada (a tela oferece o "descartar e atualizar"). Nada foi descartado.
+        if (err instanceof UpdateBlockedError) return send(res, 409, { error: err.message, code: 'local-changes', changes: err.changes });
         if (err instanceof Forbidden) return send(res, 403, { error: err.message });
         if (err instanceof RateLimited) return send(res, 429, { error: err.message });
         // GitHub: limite de consultas (429, com quando volta); prévia que mudou ou skill mexida sem confirmação (409 com code).
@@ -3825,6 +3850,12 @@ server.listen(PORT, HOST, () => {
   if (!registerClubServer()) console.warn('[servidor] não consegui gravar a origem no registro (<MYCO_HOME>/run/origins): o bloqueio do navegador segue pela porta do servidor');
   // Só quem ficou com a porta confere as abas (um segundo servidor que falhou não pode parar o do outro).
   tabs.start();
+  // ~/.myco/backups (modo 0700) existe desde a subida: o Codex só nega, na sandbox, a pasta que já existe quando a conversa parte (ver codexDenyPaths), e o Atualizar guarda ali as cópias de segurança.
+  try {
+    ensureBackupsDir(MYCO_HOME);
+  } catch (err) {
+    console.warn('[servidor] não consegui preparar ~/.myco/backups (0700):', err instanceof Error ? err.message : err);
+  }
   // Só com a porta na mão a instância pode tomar projetos (ver server/projectOwner.ts); o registro vem antes de tudo que age sobre eles.
   ownership.open();
   listening = true;
