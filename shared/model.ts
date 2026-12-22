@@ -1,5 +1,6 @@
 // Modelo de dados exposto pela API, preenchido a partir do Claude Code (via adaptador).
 
+import type { TaskCi } from './ci';
 import type { Personality } from './personality';
 
 export type LinkKind = 'file' | 'symlink' | 'hardlink';
@@ -1073,8 +1074,14 @@ export interface Task {
    * `by` + `key` com o mesmo `hash` devolve esta tarefa em vez de criar outra; com outro `hash`, 409. Só o servidor grava.
    */
   createKey?: { by: string; key: string; hash: string };
-  /** Mudanças de coluna, a mais recente por último (no máximo 30). */
-  history: Array<{ at: string; status: TaskStatus; by: 'you' | 'auto'; note?: string }>;
+  /** Mudanças de coluna, a mais recente por último (no máximo 30). `staffId`: o funcionário que fez a mudança, quando foi um (quem pediu o card movendo-o, ver `TaskService.moveFrom`); `by` segue 'auto'. */
+  history: Array<{ at: string; status: TaskStatus; by: 'you' | 'auto'; note?: string; staffId?: string }>;
+  /**
+   * Quem parou o card em Aguardar, quando foi o próprio solicitante: o gestor que o criou com `start: false` ou que o moveu para lá (`TaskService.moveFrom`). É o que o deixa
+   * mover o card de volta; parado pelo sistema (impasse, ação cortada, consumo, recusa de plano…) ou pelo dono, a marca não existe e só o dono move. Some ao sair de Aguardar.
+   * Só o servidor grava: nenhuma edição (tela ou API) aceita este campo.
+   */
+  parkedBy?: string;
   /** Revisão pedida a outro funcionário (a conversa dele). */
   review?: TaskHandoff | null;
   /** Revisor automático: quando a tarefa é entregue, ele revisa sozinho; null/ausente = sem revisão automática. */
@@ -1113,6 +1120,8 @@ export interface Task {
   deploy?: TaskHandoff | null;
   /** A worktree foi mesclada no projeto. */
   merged?: { at: string; sha: string; branch: string; base: string } | null;
+  /** Só na listagem do quadro (derivado, não gravado): o CI do GitHub do commit que levou este card ao GitHub, no modo CI. Ausente = sem CI (ver `TaskCi`). */
+  ci?: TaskCi;
   /**
    * Onde o código DESTE card é escrito, gravado quando a conversa de trabalho abre (ver `TaskService.startNow`): `project` = o checkout principal; `worktree` = a do funcionário,
    * no `branch`. A mescla e a aprovação decidem por isto, não pela worktree que o funcionário tem agora (ela pode ter sido criada depois, para outro card). Ausente (card
@@ -2749,6 +2758,11 @@ export interface StaffProfile {
   sshWrite?: string[];
   /** Usa o seu Chrome pela extensão Claude in Chrome (`--chrome`). */
   browser: boolean;
+  /**
+   * Só no Codex: os sites que o navegador limpo pode abrir (shared/browserSites.ts: `exemplo.com` exato, `*.exemplo.com` com subdomínios). Ausente ou
+   * vazio = o Codex fica sem navegador limpo. No Claude não vale (a ficha não guarda). Entra no selo da ficha (server/staff/seal.ts).
+   */
+  browserSites?: string[];
   /** Rotinas agendadas (o Claudio’s Club manda a mensagem no horário). Só pelo Claudio’s Club; fichas antigas não têm. */
   routines?: Routine[];
   /** Quem contratou pela API (id do funcionário); ausente = você, pelo Claudio’s Club. */

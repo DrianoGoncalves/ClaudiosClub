@@ -212,9 +212,12 @@ async function main(): Promise<void> {
   fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
   fs.mkdirSync(RUN_DIR, { recursive: true });
 
-  // Um vigia por vez: se o registrado ainda está vivo, este sai quieto.
+  // Um vigia por vez: se o registrado ainda está vivo, este sai, deixando no log por quê (sem a linha, um vigia que não subiu no login não deixava rastro).
   const other = runningDaemon();
-  if (other && other !== process.pid) process.exit(0);
+  if (other && other !== process.pid) {
+    appendLog('vigia', `já há um vigia registrado (pid ${other}); este não sobe`);
+    process.exit(0);
+  }
   // Antes de qualquer registro: se se pôr no escopo, o processo é trocado aqui mesmo e esta função recomeça (já dentro dele).
   enterOwnScope();
   scopesOn = process.platform === 'linux' && process.env.MYCO_SCOPES !== '0' && inClubScope();
