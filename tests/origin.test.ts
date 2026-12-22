@@ -5,7 +5,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Caller } from '../server/callers';
-import { hasStaffNotice, STAFF_NOTICE } from '../server/chat/items';
+import { hasStaffNotice, STAFF_NOTICE, staffSenderName } from '../server/chat/items';
 import { ChatManager } from '../server/chat/manager';
 import { type OriginDeps, staffOrigin, staffOriginNotice } from '../server/chat/origin';
 import type { StaffProfile } from '../shared/model';
@@ -76,6 +76,16 @@ describe('carimbo de quem mandou', () => {
     expect(hasStaffNotice(block(UNVERIFIED))).toBe(true);
     expect(hasStaffNotice(block(staffOriginNotice({ name: 'Tupac', role: 'AppSec', staffId: 'tupac-91e7', sessionId: 's-tupac', task: null, api: 'http://x' })))).toBe(true);
     expect(hasStaffNotice(block('[MyCo] Folga de cota'))).toBe(false);
+  });
+
+  it('o nome de quem mandou sai do carimbo (cargo com parênteses inclusive); a marca genérica não tem nome', () => {
+    const stamp = (name: string, role: string) => staffOriginNotice({ name, role, staffId: 'x-1', sessionId: 's-1', task: { id: 't-1', title: 'T' }, api: 'http://x' });
+    expect(staffSenderName(stamp('Tupac', 'AppSec'))).toBe('Tupac');
+    expect(staffSenderName(stamp('Leonardo', 'Dev front-end do app novo (ai-webapp)'))).toBe('Leonardo');
+    expect(staffSenderName(staffOriginNotice({ name: 'Tupac', role: 'AppSec', staffId: 'x-1', sessionId: 's-1', task: null, api: 'http://x' }))).toBe('Tupac');
+    expect(staffSenderName(STAFF_NOTICE)).toBeUndefined();
+    expect(staffSenderName(UNVERIFIED)).toBeUndefined();
+    expect(staffSenderName(undefined)).toBeUndefined();
   });
 });
 

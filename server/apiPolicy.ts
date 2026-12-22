@@ -42,6 +42,9 @@ const STAFF_POSTS: RegExp[] = [
   // Decidir o limite de revisões automáticas do card que ele pediu (`capWait`: aceitar com trade-off, reabrir com instrução ou cancelar; quem pediu o card, com o token; `decideCap` confere que é ele e que o card espera
   // a decisão; o responsável, o revisor e o resto levam 403).
   new RegExp(`^/api/projects/${ID}/tasks/${ID}/review-limit$`),
+  // Encaminhar o revisor sem resposta (`reviewerWait`: devolver ao revisor, pedir a outro ou passar ao usuário; quem pediu o card, com o token; `forwardReviewer` confere que é ele e que o card espera o encaminhamento;
+  // o responsável, o revisor e o resto levam 403).
+  new RegExp(`^/api/projects/${ID}/tasks/${ID}/reviewer-forward$`),
   // Decidir o impasse de revisão do card que ele pediu (`Task.impasse`, em Aguardar: o responsável tem razão e o card volta aprovado, ou o revisor tem razão e os itens voltam ao responsável; quem pediu o card, com o
   // token; `decideImpasse` confere que é ele e que o card está em impasse; o responsável, o revisor e o resto levam 403).
   new RegExp(`^/api/projects/${ID}/tasks/${ID}/impasse$`),

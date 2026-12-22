@@ -169,6 +169,23 @@ async function writeVps(projectPath: string, file: VpsFile): Promise<void> {
   await refreshStaffSshConfigs(projectPath);
 }
 
+/** O arquivo de conexões SSH do projeto (para a cópia de segurança da importação). */
+export const vpsConfigFile = (projectPath: string) => configFile(projectPath);
+
+/**
+ * Importação de projeto: grava as conexões SSH dadas SEM chave (`identityFile` sai; o caminho é da máquina de origem). Nome que já existia
+ * é trocado por esta entrada. Sem chave, a conexão fica incompleta: é o estado de "recadastrar" que a tela já mostra.
+ */
+export async function setConnectionsWithoutKey(
+  projectPath: string,
+  list: Array<{ name: string; host: string; port: number; user: string | null; remoteRoot: string | null }>,
+): Promise<void> {
+  const file = await readFile(projectPath);
+  const conns = { ...(file.connections ?? {}) };
+  for (const c of list) conns[c.name] = { host: c.host, port: c.port, user: c.user, remoteRoot: c.remoteRoot };
+  await writeVps(projectPath, { ...file, connections: conns });
+}
+
 /** `.vps/` fora do git, como a skill vps deixa. */
 export async function ensureVpsGitignore(projectPath: string): Promise<void> {
   const file = path.join(vpsDir(projectPath), '.gitignore');

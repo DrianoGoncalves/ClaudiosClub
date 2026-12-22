@@ -2,7 +2,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { diagnoseExit, journalOomEvidence, memorySample, readSession, saveLastExit, writeSession } from '../server/exitReason';
+import { diagnoseExit, journalOomEvidence, memorySample, mergeConflictCheck, mergeConflictReport, readSession, saveLastExit, writeSession } from '../server/exitReason';
 import { currentScope, inClubScope, scopeCommand, splitScopeMarker } from '../server/scopeCommand';
 import { DAEMON_BUNDLE, FTP_MCP_BUNDLE, GIT_MCP_BUNDLE, GPT_MCP_BUNDLE, GPT_MCP_CORE_BUNDLE, MEMORIA_MCP_BUNDLE, NAVEGADOR_MCP_BUNDLE, SERVER_BUNDLE, SSH_MCP_BUNDLE, TAREFA_MCP_BUNDLE, bundle, bundleStale } from './bundle';
 import {
@@ -197,6 +197,11 @@ async function runServer(args: string[]): Promise<number | null> {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/** O motivo vai para run/last-exit.json (a página de início mostra); null apaga. Falhar ao gravar não impede nada além do aviso. */
+function reportBlocked(message: string | null): void {
+  saveLastExit(LAST_EXIT_FILE, message ? mergeConflictReport(message) : null);
+}
+
 async function main(): Promise<void> {
   // O servidor sabe que tem vigia: o config mostra "Reiniciar" (sair e voltar) além de "Parar".
   process.env.MYCO_PORT = String(port);
@@ -207,9 +212,12 @@ async function main(): Promise<void> {
   fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
   fs.mkdirSync(RUN_DIR, { recursive: true });
 
-  // Um vigia por vez: se o registrado ainda está vivo, este sai quieto.
+  // Um vigia por vez: se o registrado ainda está vivo, este sai, deixando no log por quê (sem a linha, um vigia que não subiu no login não deixava rastro).
   const other = runningDaemon();
-  if (other && other !== process.pid) process.exit(0);
+  if (other && other !== process.pid) {
+    appendLog('vigia', `já há um vigia registrado (pid ${other}); este não sobe`);
+    process.exit(0);
+  }
   // Antes de qualquer registro: se se pôr no escopo, o processo é trocado aqui mesmo e esta função recomeça (já dentro dele).
   enterOwnScope();
   scopesOn = process.platform === 'linux' && process.env.MYCO_SCOPES !== '0' && inClubScope();
@@ -267,6 +275,8 @@ async function main(): Promise<void> {
     },
     log,
     sleep,
+    mergeConflict: mergeConflictCheck(ROOT),
+    reportBlocked,
   });
 
   // Parada de verdade (Parar, daily stop, sinal de término): o marcador diz "limpo", a próxima subida não estranha e o aviso "Por que parou" some (foi o usuário
