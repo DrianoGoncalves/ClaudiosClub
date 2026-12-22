@@ -198,7 +198,7 @@ describe('mescla automática na aprovação', () => {
   it('impasse de revisão decidido por quem pediu ("accept"): o card volta a Revisão aprovado, pede a mescla automática (testes obrigatórios) e vai a Finalizado, sem o dono', async () => {
     const p = await proj('impasse-aceito', { policy: 'auto' });
     const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
-    p.texts.set(a.review, ['REPROVADO', '', '🔴 a.txt:1 falta', '', '[BLOQUEADORES]', 'R1 | a.txt:1 | falta | conferir a.txt', '[/BLOQUEADORES]'].join('\n'));
+    p.texts.set(a.review, ['REPROVADO', '', '🔴 a.txt:1 falta', '', '[BLOQUEADORES]', 'R1 | a.txt:1 | falta | conferir a.txt | bug', '[/BLOQUEADORES]'].join('\n'));
     await p.svc.onTurnDone(a.review);
     const rejected = await p.get(a.id);
     expect(rejected).toMatchObject({ status: 'doing', rejections: [{ round: 1 }] });
@@ -1050,6 +1050,74 @@ describe('aprovados que ficaram parados voltam sozinhos (t-9bcd2c)', () => {
     // A outra parou por causa que esperar não resolve: continua parada, para o dono.
     expect(await p.get(b.id)).toMatchObject({ status: 'review', autoMerge: { stopped: { detail: expect.stringMatching(/testes ficaram vermelhos/) } } });
     expect(probe.calls).toBe(calls + 1);
+  });
+
+  // t-f616e9 (t-4ce360: a suíte inteira cortada em 30 min, 5 vezes seguidas).
+  const timedOut = (command: string) =>
+    new CodeError('os testes passaram do tempo-limite de 30 min no worktree do card: nada foi mesclado (não é falha de teste)', 'tests-timeout', {
+      command,
+      ok: false,
+      output: '',
+      ms: 1,
+      at: new Date().toISOString(),
+      timedOut: true,
+      limitMs: 1_800_000,
+    });
+
+  it('suíte inteira cortada no tempo: para na hora, com o motivo, e nenhuma nova tentativa', async () => {
+    const p = await proj('tempo-suite', { policy: 'auto' });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
+    const before = p.head();
+    const calls = probe.calls;
+    try {
+      probe.fail = timedOut('npm test');
+      await p.approve(a);
+      await p.settle();
+      for (let i = 1; i <= 3; i++) await p.sweep(new Date(Date.now() + i * 3_600_000));
+    } finally {
+      probe.fail = null;
+    }
+    const card = await p.get(a.id);
+    expect(card).toMatchObject({ status: 'review', autoMerge: { stopped: { detail: expect.stringMatching(/suíte inteira \(`npm test`\) passou do tempo-limite de 30 min: tentar de novo sairia igual/) } } });
+    expect(card.autoMerge?.retry).toBeUndefined();
+    expect(probe.calls).toBe(calls + 1);
+    expect(p.head()).toBe(before);
+  });
+
+  it('testes escopados cortados no tempo: uma nova tentativa, só uma, e para dizendo por quê', async () => {
+    const p = await proj('tempo-escopo', { policy: 'auto' });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
+    const calls = probe.calls;
+    try {
+      probe.fail = timedOut('npx vitest run tests/a.test.ts --passWithNoTests --maxWorkers=2');
+      await p.approve(a);
+      await p.settle();
+      let card = await p.get(a.id);
+      expect(card.autoMerge).toMatchObject({ retry: { attempts: 1 }, wait: { why: 'retry' } });
+      expect(card.autoMerge?.stopped).toBeUndefined();
+
+      for (let i = 1; i <= 4; i++) await p.sweep(new Date(Date.now() + i * 3_600_000));
+      card = await p.get(a.id);
+      expect(card.autoMerge).toMatchObject({ retry: { attempts: 2 }, stopped: { detail: expect.stringMatching(/passaram do tempo-limite de 30 min em 2 tentativas seguidas, então não tento mais/) } });
+      expect(probe.calls).toBe(calls + 2);
+    } finally {
+      probe.fail = null;
+    }
+  });
+
+  it('a mescla que parou com 5 tentativas de tempo esgotado (t-4ce360) é reaberta no tick e entra', async () => {
+    const { p, a } = await approvedBefore('parada-tempo');
+    const card = await p.get(a.id);
+    const at = new Date().toISOString();
+    const detail = 'desisti depois de 5 tentativas: os testes passaram do tempo-limite de 30 min no worktree do card: nada foi mesclado (não é falha de teste: confira se a máquina está cheia e tente de novo)';
+    await p.patch(a.id, { autoMerge: { verdict: { sessionId: card.review!.sessionId, deliveryAt: card.delivery!.at }, sha: card.checkpoint!.sha, by: 'Rui', since: at, retry: { attempts: 5, nextAt: at, firstAt: at, lastError: detail }, stopped: { detail, at } } });
+    await turnOnBehindTheBack(p);
+
+    const boot = p.mk();
+    await boot.tick(new Date());
+    await boot.mergesSettled();
+    await until(async () => (await p.get(a.id)).status === 'done');
+    expect(notes(await p.get(a.id))).toContain('mescla automática retomada: acima do teto de testes diretos a mescla local roda o tsc e os testes diretos até o teto, e o resto fica para o CI do PR');
   });
 });
 

@@ -689,6 +689,26 @@ describe('tempo limitado e não bloqueante: indisponível, nunca reprovação', 
   });
 });
 
+describe('a prova do servidor leva quem a pede à fila da máquina', () => {
+  it('projeto, card, título, funcionário e o tipo `prova` chegam a cada rodada; sem `info`, a rodada vai sem ele', async () => {
+    const r = await repo('info-prova');
+    const INFO = { project: 'Painel', taskId: 't-47034f', title: 'Fila por ordem de chegada', staffId: 'ada-215f', kind: 'prova' as const };
+    const seen: unknown[] = [];
+    const run: RunFn = async (_cwd, _command, _timeoutMs, _queueAs, _onWait, o) => {
+      seen.push((o as { info?: unknown } | undefined)?.info);
+      return tr({ ok: true, exitCode: 0 });
+    };
+    await generateProofs({ projectDir: r.dir, cwd: r.dir, changed: ['src/lib.ts'], baseSha: r.base, info: INFO }, { run });
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((i) => JSON.stringify(i) === JSON.stringify(INFO))).toBe(true);
+
+    seen.length = 0;
+    await generateProofs({ projectDir: r.dir, cwd: r.dir, changed: ['src/lib.ts'], baseSha: r.base }, { run });
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((i) => i === undefined)).toBe(true);
+  });
+});
+
 describe('a fila de validação pesada: quem desiste da vez não roda depois', () => {
   const dirOf = async (name: string) => {
     const dir = path.join(root, name);

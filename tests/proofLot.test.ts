@@ -4,8 +4,8 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { TestRun } from '../shared/model';
 import { generateProofs, proofsBlock, testsPlan, type RunFn } from '../server/deliveryProofs';
-import { DIRECT_TESTS_MAX } from '../server/taskCode';
-import { reductionText, shrinkTheme, themeCommand, themeOf } from '../server/testScope';
+import { DIRECT_TESTS_MAX, rankTests } from '../server/taskCode';
+import { reductionText, themeCommand, themeOf } from '../server/testScope';
 import { removeTemp } from './support/tmp';
 
 // t-0c685a: o lote de testes da prova da entrega de um card que mexe em arquivo central. Acima do teto de testes diretos a prova já começa reduzida (o `reduced` de sempre, `TestReduction`); rodada cortada por
@@ -36,7 +36,7 @@ async function project(name: string, direct: number): Promise<string> {
   return dir;
 }
 
-describe('o lote do tema: `themeCommand`, `themeOf` e `shrinkTheme`', () => {
+describe('o lote do tema: `themeCommand`, `themeOf` e `rankTests`', () => {
   it('`themeOf` lê o comando canônico de volta e recusa qualquer outro (related, suíte, comando do projeto)', () => {
     const tests = ['tests/a.test.ts', 'tests/b.test.ts'];
     expect(themeCommand(tests)).toBe('npx vitest run tests/a.test.ts tests/b.test.ts --passWithNoTests --maxWorkers=2');
@@ -48,13 +48,11 @@ describe('o lote do tema: `themeCommand`, `themeOf` e `shrinkTheme`', () => {
     expect(themeOf(undefined)).toBeNull();
   });
 
-  it('os mais ligados ao card primeiro: os que ele alterou, os de mesmo nome do arquivo alterado, o resto em ordem; nunca vazio, nunca repete', () => {
+  it('`rankTests` (o mesmo da mescla local): os que o card alterou, os de mesmo nome do arquivo alterado, o resto em ordem; sem repetir', () => {
     const all = ['tests/z.test.ts', 'tests/a.test.ts', 'tests/tasks.test.ts', 'tests/mine.test.ts', 'tests/tasksRetry.test.ts', 'tests/m.test.ts'];
-    const changed = ['server/tasks.ts', 'tests/mine.test.ts'];
-    expect(shrinkTheme(all, changed, 3)).toEqual(['tests/mine.test.ts', 'tests/tasks.test.ts', 'tests/tasksRetry.test.ts']);
-    expect(shrinkTheme(all, changed, 99)).toHaveLength(all.length);
-    expect(shrinkTheme(all, changed, 0)).toHaveLength(1);
-    expect(shrinkTheme([...all, ...all], changed, 99)).toHaveLength(all.length);
+    const changed = ['server\\tasks.ts', 'tests/mine.test.ts'];
+    expect(rankTests(all, changed).slice(0, 3)).toEqual(['tests/mine.test.ts', 'tests/tasks.test.ts', 'tests/tasksRetry.test.ts']);
+    expect(rankTests([...all, ...all], changed)).toHaveLength(all.length);
   });
 
   it('`reductionText`: o lote de arquivo central conta os testes diretos e o de retentativa diz que a rodada anterior foi cortada; o texto de sempre não muda', () => {

@@ -203,7 +203,10 @@ describe('conversa de trabalho perdida: o ajuste guardado vai numa conversa nova
       await c.svc.kickStaff('p', 'ana-1');
       expect(c.sent).toHaveLength(1);
       const args = c.sent[0]!;
-      expect(args).toHaveLength(4);
+      // Contrato de deps.send: 0 a 3 (projeto, funcionário, texto, força), 4 a 7 vazios, 8 a decisão de provas do card (ver sendTaskConversation).
+      expect(args).toHaveLength(9);
+      expect(args[4]).toBeUndefined(); // sem override: a conversa nova é o motor da ficha
+      expect(args[8]).toBe(true);
       expect(args[1]).toBe('ana-1');
       expect(args[3]).toBe(false);
       const text = String(args[2]);
@@ -458,6 +461,22 @@ describe('turno que terminou em erro: conversa perdida pelo erro', () => {
       expect(t.history.map((h) => h.note).find((n) => n && LOST_NOTE.test(n))).toContain('o erro sem detalhe se repetiu na mesma conversa');
     });
   }
+
+  it('card parado por erro do motor, com outra tarefa dele já em fazendo: a conversa nova não o leva a fazendo; ele entra na fila (a fazer), com a conversa nova registrada', async () => {
+    const stop = { current: blind() };
+    const c = await club('dois-cards', [{ id: 't' }, { id: 'outra', sessionId: 'sess-2' }], { stop });
+    await c.svc.onTurnDone('sess-1');
+    expect(await c.task()).toMatchObject({ status: 'waiting', engineStop: { error: 'sem detalhe' } });
+    stop.current = blind();
+    await c.svc.onTurnDone('sess-1');
+    expect(c.sent).toHaveLength(1);
+    const t = await c.task();
+    expect(t).toMatchObject({ status: 'todo', sessionId: 'sess-novo-1' });
+    expect(t.engineStop).toBeUndefined();
+    expect(t.queuedAt).toBeTruthy();
+    expect(t.history.map((h) => h.note).some((n) => n?.includes('já trabalha em outra tarefa: entrou na fila'))).toBe(true);
+    expect(await c.task('outra')).toMatchObject({ status: 'doing', sessionId: 'sess-2' });
+  });
 
   for (const engine of ['claude', 'codex'] as const) {
     it(`${LABEL[engine]}: aviso repetido do mesmo erro "sem detalhe" (sem turno novo) com histórico: não troca a conversa, o card segue em Aguardar`, async () => {

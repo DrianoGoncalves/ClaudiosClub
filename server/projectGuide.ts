@@ -206,7 +206,7 @@ Pode sozinho (desde que o pedido esteja claro; pedido vago → perguntas de cont
 - revisar, reprovar, devolver ajustes, aprovar e juntar o card na branch de trabalho quando provas, revisor e mescla estão verdes
 - commit local, push e PR em branch que não é \`main\`/\`master\`
 - registrar follow-up (quem decide se vira card segue a regra do follow-up)
-- gravar em "Lições da revisão" a regra que saiu de um 🔴, como o pedido de revisão orienta (única exceção à trava do guia abaixo)
+- gravar em "Lições da revisão" a regra de um 🔴 que exige julgamento e não dá para checar (o que dá vira teste), como o pedido de revisão orienta (única exceção à trava do guia abaixo)
 
 Nunca sozinho (pede ao dono, com bônus e ônus, e espera):
 - mesclar na \`main\`, publicar versão (tag, release) e qualquer deploy
@@ -240,9 +240,9 @@ O que ainda não foi decidido. Quando resolver, passe para Decisões.
 ## Lições da revisão
 
 <!--
-Regras que saíram de um 🔴 da revisão e valem para o projeto todo, uma por linha, com data.
-No máximo 15: ao passar disso, junte ou tire as que ficaram velhas.
-Ex.: 2026-11-06: toda rota que grava confere o cabeçalho x-myco.
+Só regra de um 🔴 que exige julgamento e não dá para checar por teste, lint ou checagem (o que dá vira teste, não linha aqui).
+Uma por linha, com data e um exemplo da falha. No máximo 15: ao passar disso, junte ou tire as que ficaram velhas.
+Ex.: 2026-11-06: nome de função deve dizer o efeito (ex.: sync() que apaga dados foi renomeada purge()).
 -->
 `;
 

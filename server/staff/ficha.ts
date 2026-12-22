@@ -4,6 +4,9 @@ import { PLAYBOOK_AGENTS } from '../../shared/agentPresets';
 import { personalityName, personalitySection } from '../../shared/personality';
 import { FTP_MCP_NAME, GIT_MCP_NAME, GIT_READ_TOOLS, GIT_WRITE_TOOLS, GPT_MCP_NAME, GPT_TOOL_NAME, MEMORIA_MCP_NAME, TAREFA_MCP_NAME, TEMP_IDLE_DAYS, type Autonomy, type Playbook, type ServerInfo, type StaffProfile } from '../../shared/model';
 import { GUIDE_PATH } from '../projectGuide';
+import { GUIDES_FILE, type GuideRef } from '../docGuides';
+import { LOCAL_EXEC_FILE, localExecPromptLines } from '../localExecPolicy';
+import { STAGING_FILE } from '../stagingPolicy';
 import { PROPORTIONAL_CRITERIA_LINE, REQUIRED_PROOFS_LINE, REVIEW_RUBRIC } from '../deliveryRules';
 import { MYCO_HOME } from '../config';
 import { ROOT } from '../root';
@@ -11,7 +14,7 @@ import { MEMORY_DETAIL_MAX_BYTES, MEMORY_INDEX_MAX_BYTES, MEMORY_INDEX_MAX_LINES
 import { defaultLocations, pathKey } from '../adapters/claude/paths';
 import { mcpOffDenyRules } from './mcpAccess';
 import { CLEAN_BROWSER_DENIED, CLEAN_BROWSER_MCP_NAME, CONSULT_CREDENTIAL_DIRS, CONSULT_CREDENTIAL_FILES } from '../chat/codexArgs';
-import { SSH_MCP_NAME, SSH_READ_TOOLS } from './sshMcp';
+import { SSH_MCP_NAME, SSH_READ_TOOLS, STAGING_TOOL } from './sshMcp';
 import { tarefaToolName } from './tarefaText';
 import type { TarefaTool } from './tarefaMcp';
 import type { CodexMcpMotivo } from './mcp';
@@ -47,6 +50,8 @@ export interface FichaContext {
   team?: TeamMember[];
   /** Há SPEC.md (guia do projeto) na raiz: a ficha manda consultá-lo (ver guideSection). Quem monta o ctx confere (ver writeFicha). */
   guide?: boolean;
+  /** Guias do projeto além do SPEC (ADR, Arquitetura, Design system) que estão ligados, do cargo e com o caminho no projeto (ver server/docGuides.ts). Ausente = nenhum. */
+  guides?: GuideRef[];
   /** Cargos prontos (e seus) que este funcionário pode usar ao contratar (`roleId`). Só para quem tem canHire. */
   roles?: { id: string; label: string }[];
   /** Codex ligado nas configurações (`codexReview`): o funcionário do Claude ganha a ferramenta `perguntar_gpt` e o roteiro manda usá-la. */
@@ -67,6 +72,8 @@ export interface FichaContext {
   tarefa?: TarefaInfo;
   /** O índice da memória passa do teto (ver memory-cap.mjs): o tamanho que ele tem. O aviso vai só no prompt (`systemPrompt`), não no .md da ficha. Ausente = dentro do teto. */
   memoryOver?: { bytes: number; lines: number };
+  /** Execução local proibida no projeto (política ligada): os comandos. Vai só no prompt (`systemPrompt`), nos dois motores, não no .md da ficha. Ausente = desligada. */
+  localExec?: { commands: string[] };
   /** Codex com Navegador na ficha: o que a seção Navegador diz (ver `codexChromeLines`). Ausente = sem Navegador no Codex. */
   codexChrome?: CodexChromeInfo;
   /** Navegador limpo (MCP `myco-navegador`) pedido na ficha: o que a seção Navegador diz (ver `cleanBrowserLines`). Ausente = a ficha não pede. */
@@ -188,6 +195,7 @@ function teamSection(p: StaffProfile, ctx: FichaContext): string {
     'Repasse sem pesquisar: não leia o código para escrever a tarefa. Mande o pedido do usuário nas palavras dele, o critério de pronto e o que não mexer (com o motivo); cite arquivos só se já souber quais são. Quem é da área acha as linhas. Pedido que é inteiro de uma área vai como está, numa tarefa só para essa pessoa, sem você planejar; um card cabe numa sessão (uma tela ou um fluxo): pedido maior vira cards menores, com blockedBy quando um depende do outro, e não um card gigante; um pedido com partes de áreas diferentes vira uma tarefa para cada pessoa.',
     REQUIRED_PROOFS_LINE,
     PROPORTIONAL_CRITERIA_LINE,
+    'Critério de pronto que se confere: cada item escreva como algo que se verifica (um comando com a saída esperada, o que se vê na tela ou um print), não como intenção ("funcionar bem", "ficar claro"). Quem recebe a tarefa confere pelo que o critério diz.',
     `Para passar uma tarefa: POST ${api}/tasks com os cabeçalhos \`x-myco: 1\` e \`x-myco-token: $MYCO_TOKEN\` (o token da sua conversa, já no seu ambiente) e um JSON com title, description (o pedido e o que não mexer), acceptance (o critério de pronto), goal (opcional: uma frase do porquê), planFirst (opcional: true quando a pessoa deve entregar o plano antes de editar; ver "Plano primeiro" abaixo), blockedBy (ids das tarefas que precisam terminar antes, só quando esta não pode ser feita ou conferida sem elas prontas; a fila é da pessoa, então entre pessoas diferentes só o blockedBy garante a ordem: dependência real entre pessoas leva blockedBy; mexer no mesmo assunto não basta, e tarefas que vão mexer nos mesmos arquivos vão para a mesma pessoa, cuja fila as serializa sem blockedBy; cancelada continua bloqueando; para a mesma pessoa, sem dependência real, deixe vazio: a fila dela espera sozinha), staffId (o id da pessoa), requestedBy: "${p.id}", start: true e idempotencyKey (uma chave única por tarefa, de 8 a 100 caracteres: letras, números e . _ : -, ex.: "exportar-csv-17nov-a1"). Se a resposta não chegar ou vier com erro, REPITA o mesmo pedido com a MESMA chave: a tarefa não duplica nem recomeça (a mesma chave com outro conteúdo é 409; tarefa nova, chave nova). A tarefa entra na fila dela (uma por vez), começa sozinha quando ela ficar livre (tarefa em revisão não segura a fila; no limite de consumo, espera ele baixar) e aparece no quadro de tarefas. A resposta é a tarefa gravada: "idempotentReplay": true é a tarefa de antes (o retry não criou nada); "startError" é o começo que falhou depois de gravar (a fila retoma sozinha: NÃO crie outra); "warnings" é só aviso de possível duplicata (título parecido que você passou à mesma pessoa há pouco: confira se não é a mesma tarefa).`,
     `Tirar da fila uma tarefa que VOCÊ pediu, sempre com o motivo: ${removeFromQueue(p, ctx, api)} Ele chega na conversa dela, que decide: se aceitar, cancela e você é avisado do cancelamento; se recusar, diz por quê e o motivo chega como aviso na conversa em que você pediu (a tarefa segue). O pedido e a decisão ficam no histórico do card, e só há um pedido aberto por vez; recusado, não insista (outro pedido só depois de 10 min, senão 409): com fato novo, fale com o usuário. Só vale para tarefa que você pediu (403 nas outras); quem só revisa não cancela. Cancelar não desfaz arquivos nem libera quem depende dela.`,
     `Se o pedido mudar antes de a pessoa começar, edite a tarefa em vez de criar outra com blockedBy (duplica o quadro): POST ${api}/tasks/<id da tarefa> com os mesmos cabeçalhos (\`x-myco: 1\` e \`x-myco-token: $MYCO_TOKEN\`) e um JSON só com o que muda: title, description, acceptance, goal, blockedBy ou staffId (o que você manda substitui o valor atual, então mande o texto inteiro do campo). Só vale em Aguardar e A fazer, antes de a conversa da tarefa existir; em Fazendo, Revisão ou Finalizado a resposta é 409 e o complemento vai para a pessoa na conversa da tarefa. Só edita quem pediu a tarefa ou o gestor de quem a faz (senão 403), e staffId só para quem reporta a você: em A fazer, a tarefa vai para o fim da fila do novo. A coluna não muda por aqui. A resposta vem em segundos: 200 gravou; 503 é a vez de quem faz a tarefa ocupada e NADA foi gravado (repita em instantes). planFirst (true ou false) também se edita por aqui.`,
@@ -275,7 +283,7 @@ export function isClaudeRoot(projectPath: string): boolean {
  * Bloqueios de leitura e escrita da sessão (o que cada um cobre está nos comentários do array). Inclui o ~/.claude.json e os backups dele (do Claude Code e do Club),
  * e a pasta de lançamento: o mcp.json de cada sessão não é lido nem editado, mas a pasta não é negada toda (o plugin da sessão mora nela).
  */
-export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpServers: string[] = [], manualEditable = false): string[] {
+export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpServers: string[] = [], manualEditable = false, localExec: string[] = []): string[] {
   const people = peopleRuleDir();
   const run = ruleDirOf(path.join(MYCO_HOME, 'run'));
   const backups = ruleDirOf(path.join(MYCO_HOME, 'backups'));
@@ -283,6 +291,10 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
   const mycoConfig = ruleDirOf(path.join(MYCO_HOME, 'config.json'));
   // A política de fluxo dos projetos (server/flowPolicy.ts): quem leva a tarefa a "pronto" e quem aprova o plano. Só a tela muda; um agente que a ampliasse tiraria o dono do portão. Com o `.bad` e o temporário da gravação.
   const flowPolicies = ruleDirOf(path.join(MYCO_HOME, 'flow-policies.json'));
+  // Os comandos das rotinas de comando (server/routineCommandStore.ts): só a tela grava. Um agente que mudasse o comando rodaria o que quisesse, sem conversa e sem os hooks (o Bash é barrado pelo remote-guard.mjs).
+  const routineCommands = ruleDirOf(path.join(MYCO_HOME, 'routine-commands.json'));
+  // Os guias do projeto (ADR, Arquitetura, Design system), ligados e caminhos por projeto (server/docGuides.ts): só a tela muda; o funcionário não liga um guia por fora.
+  const docGuides = ruleDirOf(GUIDES_FILE);
   const taskBudgets = ruleDirOf(path.join(MYCO_HOME, 'task-budgets'));
   const toolsList = ruleDirOf(path.join(MYCO_HOME, 'mcp-tools.json'));
   // Os vínculos e os registros da consulta entre projetos (server/consult/): só o Club grava. Um funcionário que forjasse um vínculo, ou um registro `answered`, teria a "resposta" entregue a outro.
@@ -293,6 +305,10 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
   const deploys = ruleDirOf(path.join(MYCO_HOME, 'deploys'));
   // O `testarLocal` (server/githubCiSetting.ts) desliga o push do Club com as credenciais do dono (o CI do GitHub é o padrão, ver server/ciMode.ts), e o estado do push e do CI (server/ciPush.ts) decide o que é empurrado e avisado: só o Club grava.
   const githubCi = ruleDirOf(path.join(MYCO_HOME, 'github-ci.json'));
+  // A execução local por projeto (server/localExecPolicy.ts): ligada e a lista, só a tela muda; um funcionário que desligasse a regra liberaria o docker na máquina.
+  const localExecFile = ruleDirOf(LOCAL_EXEC_FILE);
+  // O staging remoto por projeto (server/stagingPolicy.ts): o script de deploy e o comando de saúde rodam no VPS, então quem grava o arquivo ganha shell lá. Só a tela grava.
+  const stagingFile = ruleDirOf(STAGING_FILE);
   const ciPush = ruleDirOf(path.join(MYCO_HOME, 'ci-push'));
   // Um ~/.claude.json fora da home (MYCO_CLAUDE_CONFIG) entra com o caminho dele.
   const claudeConfig = defaultLocations().configFile;
@@ -333,6 +349,14 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
     `Write(${mycoConfig})`,
     `Edit(${flowPolicies}*)`,
     `Write(${flowPolicies}*)`,
+    `Edit(${routineCommands}*)`,
+    `Write(${routineCommands}*)`,
+    `Edit(${docGuides})`,
+    `Write(${docGuides})`,
+    `Edit(${localExecFile})`,
+    `Write(${localExecFile})`,
+    `Edit(${stagingFile})`,
+    `Write(${stagingFile})`,
     `Edit(${taskBudgets}/**)`,
     `Write(${taskBudgets}/**)`,
     `Edit(${consult}/**)`,
@@ -361,13 +385,15 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
     .map((f) => f.replace(/\\/g, '/').replace(/^([A-Za-z]):\//, (_, d: string) => `//${d.toLowerCase()}/`).replace(/\s/g, '?'))
     .map((f) => `Read(${f.startsWith('//') ? f : `/${f}`})`);
   const remote = REMOTE_TOOLS.flatMap((t) => [`Bash(${t}:*)`, `PowerShell(${t}:*)`]);
+  // Execução local proibida no projeto (só com a política ligada; a lista vem de localExec): os mesmos prefixos do --disallowedTools. Ver server/localExecPolicy.ts.
+  const containers = localExec.flatMap((t) => [`Bash(${t}:*)`, `PowerShell(${t}:*)`]);
   // O chaveiro do sistema guarda os segredos do cofre no Linux (server/secretVault.ts): com ele destravado, `secret-tool search` lista tudo. Só o Claudio’s Club o usa.
   const keyring = ['Bash(secret-tool:*)'];
   // Para todos: os .env de verdade e as chaves privadas. O .env.example (e afins) fica livre, que é o modelo
   // que o dev lê e edita; rodar o app, os testes e as migrações carrega o .env pelo próprio programa, sem o Read.
   const envFiles = ['.env', '.env.local', '.env.*.local', '.env.development', '.env.dev', '.env.staging', '.env.production', '.env.prod'];
   const local = [...envFiles.flatMap((f) => [`Read(**/${f})`, `Edit(**/${f})`]), 'Read(**/*.pem)', 'Read(**/*.key)'];
-  if (!p.servers.length) return [...always, ...local, ...remote, ...keyring, ...keys];
+  if (!p.servers.length) return [...always, ...local, ...remote, ...containers, ...keyring, ...keys];
   // Com servidor, qualquer .env.* (backup, cópia do de produção), mesmo o .env.example. Em "Sem travas" o modelo
   // (.env.example e derivados) fica livre para criar as variáveis sem abrir o .env real: no lugar do .env.* vão as cópias e backups.
   const envCopies = ['.env.bak*', '.env.backup*', '.env.old*', '.env.orig*', '.env.save*', '.env.copy*', '.env.*.bak*', '.env.*.backup*', '.env.*.old*', '.env.*.orig*'];
@@ -375,7 +401,7 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
     p.autonomy === 'bypassPermissions'
       ? envCopies.flatMap((f) => [`Read(**/${f})`, `Edit(**/${f})`])
       : ['Read(**/.env.*)', 'Edit(**/.env.*)'];
-  return [...always, ...local, ...secrets, ...keys, ...remote, ...keyring];
+  return [...always, ...local, ...secrets, ...keys, ...remote, ...containers, ...keyring];
 }
 
 const FTP_TOOLS = ['ftp_list', 'ftp_download', 'ftp_upload', 'ftp_delete', 'ftp_rename', 'ftp_mkdir'];
@@ -390,6 +416,10 @@ function sshSemMcp(ssh: SshInfo | undefined): string {
   if (ssh?.politica) return 'O acesso ao MCP `myco-ssh` está desligado na sua ficha: as conexões SSH não estão ao seu alcance nesta conversa. Se a tarefa precisar de um servidor, avise o usuário.';
   return 'As conexões SSH da sua ficha não estão ao seu alcance nesta conversa: avise o usuário.';
 }
+
+/** O deploy no staging remoto, igual nos dois motores. A ferramenta só aparece se o projeto tem staging e a conexão dele está na ficha. */
+const STAGING_LINE =
+  '- Staging remoto: se o projeto tiver um e a conexão dele estiver na sua ficha, a ferramenta `staging_subir` (branch) sobe uma branch já publicada no origin, sem pedir confirmação: é staging, um deploy por vez (se estiver ocupado, ela diz quem usa e desde quando), e devolve a URL, o SHA e a checagem de saúde. Dê push antes; precisa de autonomia que escreve. Não exige a escrita acima.';
 
 /** Os servidores liberados para escrita, ou "nenhum, só leitura" (a seção Servidores, nos dois motores). */
 const escritaDe = (writable: string[]) => (writable.length ? writable.map((n) => `\`${n}\``).join(', ') : 'nenhum, só leitura');
@@ -406,6 +436,7 @@ function serversSection(p: StaffProfile, ctx: FichaContext): string {
         '- Leia e diagnostique com as ferramentas `ssh_*` do MCP `myco-ssh` (status, processos, logs do Docker, serviços, journal, listar e ler arquivos). Elas rodam fora da sandbox, pelo Claudio’s Club; o terminal continua sem rede.',
         '- No terminal não há ssh, scp, sftp nem rsync, e não há transferência de arquivos.',
         `- Escrita (\`ssh_executar\`, comando livre) só nos servidores liberados: ${writable.length ? writable.map((n) => `\`${n}\``).join(', ') : 'nenhum, só leitura'}.`,
+        STAGING_LINE,
         '- Antes de algo irreversível ou que afete produção (reiniciar, apagar, mudar configuração), avise e confirme com o usuário. Um servidor pode ter mais de um projeto: confirme a pasta e o serviço antes de agir.',
         '- Nunca exiba no chat chaves, senhas ou `.env`, nem os grave na memória.',
       ].join('\n'),
@@ -450,6 +481,7 @@ function serversSection(p: StaffProfile, ctx: FichaContext): string {
       ? [
           '- Leia e diagnostique com as ferramentas `ssh_*` do MCP `myco-ssh` (status, processos, logs do Docker, serviços, journal, listar e ler arquivos). Não use outro cliente ssh.',
           `- Escrita: \`ssh_executar\` (comando livre) e \`ssh_enviar\` (um arquivo do projeto para a pasta remota da conexão; trocar um que já existe exige \`sobrescrever\`) só nos servidores liberados: ${escritaDe(ssh.writable)}.`,
+          STAGING_LINE,
           '- Antes de sobrescrever algo no servidor, faça backup pelo `ssh_executar` (um `cp` com a data no nome).',
           '- No terminal, ssh, scp, sftp e rsync ficam bloqueados (Bash e PowerShell): o acesso aos servidores é só pelo MCP.',
         ]
@@ -541,17 +573,43 @@ export const PLAYBOOK_STEPS: Record<Playbook, { title: string; steps: PlaybookSt
     steps: [
       'Antes de planejar, se a mudança passa de 2 arquivos ou toca uma área que você ainda não conhece, mande o agent `pesquisador` mapear o terreno: onde está o código envolvido, as convenções e os testes que já existem. Pedido pequeno em código que você já conhece dispensa o mapa.',
       'Com o mapa em mãos (quando houver), escreva o plano sem reler o que o pesquisador já trouxe.',
-      'Delegue a construção ao agent `executor`, tarefa por tarefa, mandando os arquivo:linha que o pesquisador apontou.',
+      {
+        claude:
+          'Delegue a construção, tarefa por tarefa, mandando os arquivo:linha que o pesquisador apontou: o trabalho mecânico, sem julgamento (busca e troca, transformação determinística, rodar um comando), ao `executor-rapido` (Haiku); o que já está decidido e pede implementação, ao `executor` (Sonnet).',
+        codex:
+          'Delegue a construção, tarefa por tarefa, mandando os arquivo:linha que o pesquisador apontou: o trabalho mecânico, sem julgamento (busca e troca, transformação determinística, rodar um comando), ao `executor-rapido` (esforço baixo); o que já está decidido e pede implementação, ao `executor` (esforço médio).',
+      },
       'Confira cada entrega e termine com um resumo do que foi feito e do que ficou pendente.',
     ],
   },
   'review-gate': {
-    title: 'Portão de revisão',
+    title: 'Quality Review',
     steps: [
-      'Planeje e delegue as tarefas ao agent `executor`.',
+      {
+        claude:
+          'Planeje e delegue as tarefas: o trabalho mecânico, sem julgamento (busca e troca, transformação determinística, rodar um comando), ao agent `executor-rapido` (Haiku); o que pede implementação ou julgamento, ao agent `executor` (Sonnet).',
+        codex:
+          'Planeje e delegue as tarefas: o trabalho mecânico, sem julgamento (busca e troca, transformação determinística, rodar um comando), ao agent `executor-rapido` (esforço baixo); o que pede implementação ou julgamento, ao agent `executor` (esforço médio).',
+      },
       'Cada entrega vai ao agent `revisor` antes de seguir: mande o que foi pedido e os arquivos alterados.',
       'Reprovada, a tarefa volta ao executor com os achados do revisor. No máximo duas voltas; depois, resolva você ou pergunte ao usuário.',
       'Só avance quando o revisor aprovar. No resumo final, liste o que ele apontou e como ficou.',
+    ],
+  },
+  'shift-left-testing': {
+    title: 'Shift-Left Testing',
+    steps: [
+      'Antes de implementar, transforme o critério de pronto em teste(s): cada item que o pedido exige vira pelo menos um teste que hoje falha. Escreva esses testes você mesmo, pois eles são o desenho da mudança.',
+      'Em bug, o primeiro teste reproduz o erro e falha pelo motivo do bug; só depois vem a correção. Um teste que já passa antes da mudança não prova nada: ajuste-o até falhar pelo motivo certo.',
+      {
+        claude:
+          'Delegue a implementação mandando os testes que precisam passar (arquivo e nome): o trabalho mecânico, sem julgamento (busca e troca, transformação determinística, rodar um comando), ao agent `executor-rapido` (Haiku); o que pede implementação ou julgamento, ao agent `executor` (Sonnet).',
+        codex:
+          'Delegue a implementação mandando os testes que precisam passar (arquivo e nome): o trabalho mecânico, sem julgamento (busca e troca, transformação determinística, rodar um comando), ao agent `executor-rapido` (esforço baixo); o que pede implementação ou julgamento, ao agent `executor` (esforço médio).',
+      },
+      'Rode só os testes do assunto (`npx vitest run <arquivos> --maxWorkers=2`) e depois o tsc, um de cada vez. Não rode a suíte inteira nem `vitest related` em arquivo do núcleo: puxa quase tudo e trava a fila de validação.',
+      'Mudança trivial ou só de texto ou tela, sem lógica, dispensa o teste prévio: o teste vale onde uma regressão custa caro.',
+      'Na entrega, liste os testes criados antes da implementação (arquivo e nome), quantos falharam antes da mudança e quantos passam depois.',
     ],
   },
   // Inspirado no ponytail (github.com/DietrichGebert/ponytail, MIT), com texto próprio. Sem agents: quem implementa faz tudo nesta conversa.
@@ -815,13 +873,14 @@ export function renderFicha(p: StaffProfile, ctx: FichaContext): string {
     codexOf(p)
       ? [codexAgentsSection(ctx), codexSkillsSection(ctx)].filter(Boolean).join('\n\n')
       : `## Agents e skills indicados\nAgents: ${agentList(p)}.\nSkills: ${skillList(p, ctx)}.\nPrefira estes quando a tarefa pedir; os demais do projeto continuam disponíveis.`,
-    guideSection(ctx),
+    guidesSection(ctx),
     `## Conhecimento (leia antes de começar)\n${list(p.knowledge, codexOf(p) ? 'Nada específico além do AGENTS.md e do CLAUDE.md do projeto, se existirem.' : 'Nada específico além do CLAUDE.md do projeto.')}`,
     postureSection(p),
     questionsSection(p),
     manualSection(ctx.manualEditable === true, ctx.manualInCopy === true),
     `## Regras\n${list(p.rules, codexOf(p) ? 'Siga o AGENTS.md e o CLAUDE.md do projeto, se existirem.' : 'Siga o CLAUDE.md do projeto.')}`,
     p.doneWhen ? `## Definição de pronto\n${p.doneWhen}` : '',
+    habitsSection(),
     // Quem pediu confere pela entrega: com as provas nela, não precisa abrir tudo de novo.
     ctx.managerNames.length
       ? '## Entrega\nAo terminar uma tarefa que o seu gestor passou, a sua última mensagem é a entrega: o Claudio’s Club manda para quem pediu. Seja curto e traga as provas, no formato fixo do texto da tarefa: o que mudou (arquivos), os testes que rodou e o resultado, os prints (caminho) quando o critério pedir e o que não verificou. Na lista de arquivos, uma linha por arquivo mudado, no formato: - `caminho/relativo`: por que mudou (uma frase ligada ao pedido).'
@@ -891,13 +950,32 @@ function consultSection(p: StaffProfile, ctx: FichaContext): string {
   ].join('\n');
 }
 
-/** Só com SPEC.md na raiz do projeto (ctx.guide); sem ele, a ficha fica como antes. */
-function guideSection(ctx: FichaContext): string {
-  if (!ctx.guide) return '';
+/**
+ * Guias do projeto: o SPEC.md (sempre que existir) e, à parte, os guias opcionais que a config liga e que existem (ctx.guides, ver server/docGuides.ts).
+ * Cada um sai sozinho: um ausente ou desligado não tira o outro. Sem nenhum, a seção não existe (a ficha fica como antes).
+ */
+function guidesSection(ctx: FichaContext): string {
+  const lines = (ctx.guides ?? []).map(guideLine);
+  if (!ctx.guide && !lines.length) return '';
   return [
-    '## Guia do projeto',
-    `Leia \`${GUIDE_PATH}\` (raiz do projeto) antes de começar algo novo e sempre que tiver dúvida sobre o que o projeto precisa; não faça nada que contrarie ou fuja dele. Se o pedido conflitar com o guia, aponte o conflito em vez de seguir.`,
-  ].join('\n');
+    '## Guias do projeto',
+    ctx.guide
+      ? `Leia \`${GUIDE_PATH}\` (raiz do projeto) antes de começar algo novo e sempre que tiver dúvida sobre o que o projeto precisa; não faça nada que contrarie ou fuja dele. Se o pedido conflitar com o guia, aponte o conflito em vez de seguir.`
+      : '',
+    lines.length ? 'Os guias abaixo são opcionais: consulte só quando a tarefa pedir.' : '',
+    ...lines,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+/** Uma linha por guia opcional: o que ele é e quando consultar. O caminho já foi validado (ver guidePathError). */
+function guideLine(g: GuideRef): string {
+  if (g.id === 'adr') {
+    return `- ADR (decisões de arquitetura): \`${g.path}\`. Consulte ao tomar uma decisão de arquitetura, para não contradizer uma já tomada; não leia a pasta inteira antes de começar. Decisão nova de arquitetura vira um ADR novo nessa pasta${g.readme ? `; o índice é \`${g.path}/README.md\`` : ''}.`;
+  }
+  if (g.id === 'arquitetura') return `- Arquitetura: \`${g.path}\`. Consulte para achar onde mexer, antes de varrer o código.`;
+  return `- Design system: \`${g.path}\`. Use os componentes e os tokens dele nas telas; visual novo é com quem cuida do design system.`;
 }
 
 /** Postura de todo funcionário: testar a ideia antes de concordar. Fixa, sem depender do projeto. */
@@ -910,6 +988,16 @@ function postureSection(p: StaffProfile): string {
     'Responda curto e objetivo, só com o que interessa a quem lê: resultado, decisão, problema ou o que precisa de resposta. Não anuncie nem narre os passos (ler a memória, abrir arquivos, conferir o diff): faça em silêncio e mostre o resultado.',
     // O que entra no contexto é relido a cada turno: arquivo grande lido inteiro encarece a conversa até o fim.
     `Arquivo grande (folha de estilo, i18n, módulo longo) se lê por trecho (${codexOf(p) ? 'ache o trecho com busca e leia só essas linhas' : 'Grep + Read com offset/limit'}), não inteiro; não releia o que já está no contexto.`,
+    'No relato, marque o que você afirma: "medido" (rodou e viu a saída), "inferido" (deduzido do código ou de uma saída parcial) ou "chute" (palpite, sem prova). Não apresente chute como medido.',
+  ].join('\n');
+}
+
+/** Hábitos de todo funcionário (qualquer cargo, os dois motores): plano com alternativas quando a mudança é complexa, e bug reproduzido antes do fix. Só texto. */
+function habitsSection(): string {
+  return [
+    '## Como trabalhar',
+    'Plano de tarefa que pede plano primeiro e é de complexidade alta (cruza vários arquivos ou áreas, ou toca segurança, dados ou pagamento): antes de escrever o plano, compare 2 a 3 alternativas com custo e risco, escolha uma e diga o motivo; as descartadas ficam numa linha. Faça essa comparação você mesmo, sem dividi-la em partes paralelas.',
+    'Correção de bug: reproduza a falha antes de mexer (um teste ou comando que falha no código atual). Quando esse teste for barato e você puder commitar, faça um commit com o teste que falha antes do commit do fix; na entrega, mostre a saída falhando e depois a passando. Sem commit liberado, mostre as duas saídas na entrega.',
   ].join('\n');
 }
 
@@ -1118,6 +1206,7 @@ export function systemPrompt(p: StaffProfile, ctx: FichaContext, ficha: string, 
     `Sua ficha está abaixo (a mesma de ${ctx.fichaPath}): siga-a. Sua memória fica em ${ctx.memoryPath}: leia no início de cada conversa, antes de qualquer outra coisa, sem avisar que vai ler.`,
     ...(ctx.memoryOver ? [memoryOverLine(ctx, ctx.memoryOver)] : []),
     `Se avisarem que a ficha foi atualizada, releia ${ctx.fichaPath}: vale a versão do arquivo.`,
+    ...localExecPromptLines(ctx.localExec?.commands),
     '',
     // Memória pessoal antes da ficha: o estilo de comunicação (última seção da ficha) fica no fim do prompt.
     ...(personal ? [personalMemorySection(personal, `${ctx.mycoUrl}/api/projects/${p.projectId}`), ''] : []),
@@ -1197,6 +1286,8 @@ export interface ClaudeArgsOptions {
   keyFiles?: string[];
   /** Conexões da ficha que são FTP (ver secretDenyRules). */
   ftpServers?: string[];
+  /** Comandos de execução local proibidos no projeto (política ligada): viram Bash/PowerShell negados no --disallowedTools (ver secretDenyRules). */
+  localExec?: string[];
   /** O manual (docs/uso do ROOT) pode ser editado: projeto é o próprio Claudio’s Club e a sessão não está numa worktree (ver prepareRun). Ausente = negado. */
   manualEditable?: boolean;
   /** false: o mcpConfig só acrescenta (o MCP de FTP numa ficha sem lista de MCPs); padrão true (só os da ficha). */
@@ -1355,7 +1446,8 @@ export function buildClaudeArgs(p: StaffProfile, o: ClaudeArgsOptions): string[]
   // Edita sozinho em diante: o navegador não pede permissão a cada clique; as regras de segredo seguem negadas pelo --disallowedTools.
   const editing = AUTONOMY_ORDER.indexOf(p.autonomy) >= AUTONOMY_ORDER.indexOf('acceptEdits');
   // As de leitura do SSH; as de escrita (ssh_executar, ssh_enviar) seguem a permissão normal e o hook de escrita (mcp-write.json).
-  const sshRead = o.sshMcp && editing ? SSH_READ_TOOLS.map((t) => `mcp__${SSH_MCP_NAME}__${t}`) : [];
+  // O staging_subir (deploy no staging remoto, script fixo + SHA, um por vez) também entra, sem pedir ao dono: marcar a conexão de staging na ficha é o consentimento. Sem staging a ferramenta nem aparece.
+  const sshRead = o.sshMcp && editing ? [...SSH_READ_TOOLS, STAGING_TOOL].map((t) => `mcp__${SSH_MCP_NAME}__${t}`) : [];
   // A memória própria em plan e na revisão: o MCP só grava a memória da ficha dona (memoriaMcp.ts), então é liberado inteiro.
   const memoria = o.memoriaMcp && (p.autonomy === 'plan' || o.readOnly) ? [`mcp__${MEMORIA_MCP_NAME}`] : [];
   // As de leitura do git; commit, push e PR seguem a permissão normal (pede em aceitar edições) e o hook de escrita, e saem de vez na revisão.
@@ -1373,7 +1465,7 @@ export function buildClaudeArgs(p: StaffProfile, o: ClaudeArgsOptions): string[]
   // Revisão: nada de editar arquivo (o revisor só lê e responde APROVADO ou REPROVADO). Vale a cada abertura, também ao reabrir a conversa.
   // O revisor também não cancela: o `myco-tarefa` nem entra na revisão (ver tarefaLaunchOf), e a regra cobre um servidor de mesmo nome que viesse de outra config.
   const review = o.readOnly ? [...REVIEW_DENIED, ...(o.gitMcp ? GIT_WRITE_TOOLS.map((t) => `mcp__${GIT_MCP_NAME}__${t}`) : []), `mcp__${TAREFA_MCP_NAME}`] : [];
-  args.push('--disallowedTools', [...secretDenyRules(p, o.keyFiles, o.ftpServers, o.manualEditable === true), ...web, ...clean, ...mcpOffDenyRules(p.mcpAccess), ...review].join(','));
+  args.push('--disallowedTools', [...secretDenyRules(p, o.keyFiles, o.ftpServers, o.manualEditable === true, o.localExec ?? []), ...web, ...clean, ...mcpOffDenyRules(p.mcpAccess), ...review].join(','));
   if (o.mcpConfigPath) args.push('--mcp-config', o.mcpConfigPath, ...(o.strictMcp === false ? [] : ['--strict-mcp-config']));
   return args;
 }

@@ -2,13 +2,15 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import type { DeliveryProof, DeliveryProofs, ProofBaseline, ProofFailure, TestReduction, TestRun } from '../shared/model';
+import { linkDeps, unlinkAll } from './cardWorktree';
+import type { HolderInfo } from '../scripts/hooks/heavy-lock.mjs';
 import { ADD_TIMEOUT_MS, withBase } from './baseCheckout';
 import { HEAVY_RANK, HeavyAbortedError, type HeavyRunOpts, type HeavyWaitFn } from './heavyQueue';
 import { fileKey, putBaseline, readBaseline, suiteKey, tscKey, type BaselineEntry, type BaselineStore } from './proofBaseline';
 import { runGit, type GitRun } from './staff/worktree';
-import { DIRECT_TESTS_MAX, detectTest, formatLimit, testScope } from './taskCode';
+import { DIRECT_TESTS_MAX, detectTest, formatLimit, rankTests, testScope, typecheckCommand } from './taskCode';
 import { IDS_MAX, ISOLATED_MAX, importGraph, isolateFailures, testFileOf } from './testFailures';
-import { decideScope, reductionText, SAFE_TEST_ARG, shrinkTheme, TEST_CONFIG_FILE, themeCommand, themeOf, type ScopeConfig } from './testScope';
+import { decideScope, reductionText, SAFE_TEST_ARG, TEST_CONFIG_FILE, themeCommand, themeOf, type ScopeConfig } from './testScope';
 
 // As provas que o Claudio’s Club gera na entrega de um card que editou código: a checagem de tipos e os testes RELACIONADOS aos arquivos alterados (nunca a suíte inteira: ela roda na junção), no mesmo checkout da
 // entrega, com comando, código de saída, contagem e a lista de falhas. Cada falha é comparada com a BASE (o commit de onde a tarefa saiu, sem as mudanças dela): "nova" ou "já falhava na base". Só falha nova conta contra a
@@ -82,7 +84,6 @@ export interface TestsPlan {
 
 const TS_FILE = /\.(?:ts|tsx|mts|cts)$/i;
 const CODE_FILE = /\.[cm]?[jt]sx?$/;
-const TYPECHECK_SCRIPTS = ['typecheck', 'type-check', 'tsc', 'check:types', 'types'];
 
 const isFile = (p: string) => fs.stat(p).then((s) => s.isFile(), () => false);
 
@@ -118,11 +119,8 @@ export async function typecheckPlan(cwd: string, changed: string[], cfg: ProofCo
   // Modo CI do projeto (server/ciMode.ts, que já conferiu o workflow no checkout principal: `cwd` pode ser a worktree de um card nascido antes dele): o tsc do projeto inteiro (o mais pesado
   // da entrega) não roda na máquina; roda uma vez por lote no CI do GitHub, depois da mescla. Um comando próprio em `.myco/proofs.json` (acima) continua valendo: é escolha do projeto.
   if (ci) return { kind: 'na', reason: 'o tsc do projeto inteiro fica para o CI do GitHub (uma vez por lote, depois da mescla)' };
-  const scripts = await scriptsOf(cwd);
-  const name = TYPECHECK_SCRIPTS.find((n) => typeof scripts[n] === 'string' && (scripts[n] as string).trim());
-  if (name) return { kind: 'run', command: `npm run ${name}` };
-  const tsc = ['tsc', 'tsc.cmd'].map((n) => path.join(cwd, 'node_modules', '.bin', n));
-  if ((await isFile(path.join(cwd, 'tsconfig.json'))) && (await Promise.all(tsc.map(isFile))).some(Boolean)) return { kind: 'run', command: 'npx tsc --noEmit' };
+  const command = await typecheckCommand(cwd);
+  if (command) return { kind: 'run', command };
   return { kind: 'na', reason: 'o projeto não tem script de tipos (typecheck, type-check, tsc) nem tsconfig com o tsc instalado' };
 }
 
@@ -134,7 +132,7 @@ export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig
 
 /**
  * A repetição de uma rodada cortada por tempo (`lot`: o teto de testes dela, a metade do lote cortado): o MESMO comando do plano (`themeCommand`, o canônico da entrega e da mescla) com menos testes, os mais ligados
- * ao card primeiro (`shrinkTheme`). Comando sem lista para encolher (`related`, o do projeto) ou de um teste só: indisponível, sem segurar o card; nunca repete o lote cortado.
+ * ao card primeiro (`rankTests`). Comando sem lista para encolher (`related`, o do projeto) ou de um teste só: indisponível, sem segurar o card; nunca repete o lote cortado.
  */
 function shrunkPlan(base: TestsPlan, changed: string[], lot: number): TestsPlan {
   if (base.plan.kind !== 'run') return base;
@@ -142,14 +140,14 @@ function shrunkPlan(base: TestsPlan, changed: string[], lot: number): TestsPlan 
   if (!tests || tests.length < 2) {
     return { plan: { kind: 'unavailable', reason: 'a rodada dos testes foi cortada por tempo e não há lote menor para rodar (o comando não tem lista de testes para encolher): o mesmo lote não se repete; a suíte inteira roda no CI do PR e na junção' }, onlyFiles: null };
   }
-  const run = shrinkTheme(tests, changed, Math.min(lot, tests.length - 1));
+  const run = rankTests(tests, changed).slice(0, Math.max(1, Math.min(lot, tests.length - 1)));
   const was = base.plan.reduced;
   const reduced: TestReduction = { related: was?.related ?? tests.length, ran: run.length, cap: was?.cap ?? DIRECT_TESTS_MAX, central: was?.central ?? [], basis: was?.basis ?? 'direct', afterCut: true };
   return { plan: { kind: 'run', command: themeCommand(run), reduced }, onlyFiles: base.onlyFiles };
 }
 
 async function plannedTests(cwd: string, changed: string[], cfg: ProofConfig, ci: boolean, declared?: ScopeConfig | null): Promise<TestsPlan> {
-  const na =(reason: string): TestsPlan => ({ plan: { kind: 'na', reason }, onlyFiles: null });
+  const na = (reason: string): TestsPlan => ({ plan: { kind: 'na', reason }, onlyFiles: null });
   if (cfg.tests === false) return na('desligado em `.myco/proofs.json`');
   const custom = typeof cfg.tests === 'string' ? cfg.tests : null;
   if (custom && !custom.includes('{files}')) return { plan: { kind: 'run', command: custom }, onlyFiles: null };
@@ -193,9 +191,9 @@ async function plannedTests(cwd: string, changed: string[], cfg: ProofConfig, ci
     if ('ci' in scope) return { plan: { kind: 'unavailable', reason: scope.ci }, onlyFiles: null };
     // Arquivo central (mais testes diretos que o teto `DIRECT_TESTS_MAX`, ex.: server/tasks.ts): a prova já começa pelo lote reduzido, os testes mais ligados ao card, em vez de os 30 min de todos os diretos. Mesmo
     // comando canônico (`themeCommand`), com a redução dita na prova (`reduced`); a suíte inteira fica no CI do PR. `MYCO_FULL_TESTS=1` mantém tudo.
-    if (scope.tests && scope.tests.length > DIRECT_TESTS_MAX && process.env.MYCO_FULL_TESTS !== '1') {
-      const run = shrinkTheme(scope.tests, changed, DIRECT_TESTS_MAX);
-      const reduced: TestReduction = { related: scope.tests.length, ran: run.length, cap: DIRECT_TESTS_MAX, central: [], basis: 'direct' };
+    if (scope.ranked && scope.ranked.length > DIRECT_TESTS_MAX && process.env.MYCO_FULL_TESTS !== '1') {
+      const run = scope.ranked.slice(0, DIRECT_TESTS_MAX);
+      const reduced: TestReduction = { related: scope.ranked.length, ran: run.length, cap: DIRECT_TESTS_MAX, central: [], basis: 'direct' };
       return { plan: { kind: 'run', command: themeCommand(run), reduced }, onlyFiles: only };
     }
     const command = scope.command;
@@ -250,6 +248,12 @@ export interface ProofInput {
   arrivedAt?: number;
   /** O teto da espera desta chamada (ver `PROOF_INLINE_WAIT_MS`); sem ele, a espera não tem teto (a repetição em segundo plano). */
   waitMaxMs?: number;
+  /** Quem pede a prova (projeto, funcionário, card, título, tipo `prova`), para a fila mostrar. */
+  info?: HolderInfo;
+  /** Quem pede a prova na fila (`prova:<projeto>:<card>`): a reserva de uma prova retida pelo teto passa a ela (ver `reserve`). */
+  owner?: string;
+  /** Quem espera a vez pergunta se a prova ainda vale (a entrega segue e o servidor não fecha; ver `withHeavyLock`): `false` = a prova não roda. */
+  stillWanted?: () => Promise<boolean>;
   /** O projeto está no modo CI (ver server/ciMode.ts)? Então o tsc do projeto inteiro e os testes além do tema ficam para o CI do GitHub (ver `typecheckPlan` e `testScope`). */
   ci?: boolean;
   /** O projeto declarou que a suíte inteira roda no CI (ver `scopeConfigOf`): acima do teto, os testes se reduzem ao tema do card. Null/ausente = o `related` de sempre. */
@@ -345,8 +349,7 @@ export async function generateProofs(input: ProofInput, deps: ProofDeps): Promis
   const left = () => Math.max(0, budgetMs - spent.ms);
   const execute = async (cwd: string, command: string, timeoutMs: number, queueAs = command, onWait?: HeavyWaitFn): Promise<TestRun | Fault> => {
     if (left() <= 0) return { unavailable: `o orçamento das provas (${formatLimit(budgetMs)}) acabou antes de rodar`, transient: 'timeout' };
-    const ran = await exec(deps.run, cwd, command, timeoutMs, queueAs, onWait, { rank: HEAVY_RANK.proof, arrivedAt: input.arrivedAt, waitMaxMs: input.waitMaxMs, runBudgetMs: left() });
-    if (!isFault(ran)) spent.ms += ran.ms;
+    const ran = await exec(deps.run, cwd, command, timeoutMs, queueAs, onWait, { rank: HEAVY_RANK.proof, arrivedAt: input.arrivedAt, waitMaxMs: input.waitMaxMs, runBudgetMs: left(), info: input.info, owner: input.owner, stillWanted: input.stillWanted });
     return ran;
   };
   try {

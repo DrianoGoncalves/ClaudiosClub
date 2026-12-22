@@ -3,6 +3,7 @@ import type { StaffProfile } from '../../../shared/model';
 import { api, isPairingError, type ProjectGuide as Guide } from '../api';
 import { t, locale } from '../i18n';
 import { FileIcon } from '../icons';
+import { DocGuides, GuideHead } from './DocGuides';
 import { defaultGuideStaff, type GuideAction } from './guideActions';
 import { ShowcaseBlock } from './ShowcaseBlock';
 
@@ -160,6 +161,7 @@ export function ProjectGuide({
     <>
       <section className="section">
         <h3>{t('detail.guideHeading')}</h3>
+        {guide && <GuideHead label={t('detail.guideSpec')} path={guide.path} exists={guide.exists} />}
         {!guide ? (
           !error && <p className="muted small">{t('detail.loading')}</p>
         ) : guide.exists ? (
@@ -210,6 +212,7 @@ export function ProjectGuide({
           </>
         )}
         {error && <p className="error small">{error}</p>}
+        <DocGuides projectId={projectId} />
       </section>
       {guide?.showcase && <ShowcaseBlock key={projectId} projectId={projectId} exists={guide.showcase.exists} onDone={() => void reread()} />}
     </>

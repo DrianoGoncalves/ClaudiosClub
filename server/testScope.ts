@@ -164,7 +164,7 @@ export function reductionText(r: TestReduction, clean: (text: string, max?: numb
 }
 
 // O lote do tema: os testes diretos de um card de arquivo central passam do que cabe na vaga de validação (no `server/tasks.ts`, ~30 s por arquivo de teste: 40 arquivos levaram 21 min). Acima do teto
-// de testes diretos (`DIRECT_TESTS_MAX`), a entrega roda os mais ligados ao card; rodada cortada por tempo roda a metade, e assim por diante (`shrinkTheme`), nunca o mesmo lote.
+// de testes diretos (`DIRECT_TESTS_MAX`), a entrega roda os mais ligados ao card; rodada cortada por tempo roda a metade, e assim por diante (`rankTests`, server/taskCode.ts), nunca o mesmo lote.
 
 /** O comando que roda só estes testes: o mesmo que `scopedTests` (server/taskCode.ts) e `decideScope` montam, para o lote encolhido seguir o comando canônico. */
 export const themeCommand = (tests: readonly string[]): string => `npx vitest run ${tests.join(' ')} --passWithNoTests --maxWorkers=2`;
@@ -175,12 +175,4 @@ export function themeOf(command: string | null | undefined): string[] | null {
   const m = command ? THEME_COMMAND.exec(command) : null;
   const tests = m ? m[1]!.split(' ') : null;
   return tests && tests.every((t) => SAFE_TEST_ARG.test(t) && TEST_FILE.test(t)) ? tests : null;
-}
-
-/** Os `max` testes mais ligados ao card: os que ele alterou, depois os que levam o nome de um arquivo alterado (`tests/tasks.test.ts` para `server/tasks.ts`) e, por último, os demais, em ordem alfabética. */
-export function shrinkTheme(tests: readonly string[], changed: readonly string[], max: number): string[] {
-  const own = new Set(changed.map((f) => f.replaceAll('\\', '/')));
-  const stems = [...own].filter((f) => !TEST_FILE.test(f)).map((f) => path.posix.basename(f).replace(/\.[^.]+$/, '').toLowerCase()).filter((s) => s.length >= 3);
-  const rank = (t: string) => (own.has(t) ? 0 : stems.some((s) => path.posix.basename(t).replace(/\.(test|spec)\.[^.]+$/, '').toLowerCase().includes(s)) ? 1 : 2);
-  return [...new Set(tests)].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b)).slice(0, Math.max(1, max));
 }
