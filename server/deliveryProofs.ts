@@ -361,7 +361,7 @@ export async function generateProofs(input: ProofInput, deps: ProofDeps): Promis
       let out = judge(kind, plan.command, ran, budgetMs);
       // Rodada de testes cortada por tempo: a repetição leva um lote menor (ver `testsPlan` e `Task.proofWait.lot`). Lote que não encolhe (um teste só, `related`, comando do projeto) não se repete: o mesmo corte
       // voltaria a ocupar a vaga sem dizer nada sobre o código. A prova fica indisponível sem segurar o card (como a de limitação do projeto), e a suíte inteira roda no CI do PR e na junção.
-      if (kind === 'tests' && out.proof.status === 'unavailable' && out.proof.transient === 'timeout' && (themeOf(plan.command)?.length ?? 0) < 2) {
+      if (kind === 'tests' && ran.timedOut && out.proof.status === 'unavailable' && out.proof.transient === 'timeout' && (themeOf(plan.command)?.length ?? 0) < 2) {
         const { transient: _transient, ...rest } = out.proof;
         out = { ...out, proof: { ...rest, reason: `${out.proof.reason ?? 'tempo esgotado'}; este lote não tem como encolher, então a rodada não se repete (a suíte inteira roda no CI do PR e na junção)` } };
       }
