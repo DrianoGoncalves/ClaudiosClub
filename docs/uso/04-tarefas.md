@@ -473,6 +473,13 @@ No **detalhe do projeto**, a seção **Usar o CI do GitHub** tem um botão **Lig
 - **Testa aqui, como antes**, quando: o botão está desligado; o `origin` não é do GitHub; não há workflow; o HEAD está destacado; o branch atual é protegido (`main`, `master` ou o padrão do GitHub, onde o Club nunca empurra, então o CI não rodaria); ou o Club não sabe o branch padrão do `origin` (resolva com `git remote set-head origin --auto` no projeto).
 - **Mescla aqui num projeto com workflows**: se a mescla roda na máquina (fora do modo CI) e o card tem mais de 15 testes diretos, ela roda o `tsc` e os 15 testes mais ligados aos arquivos mudados; a nota do cartão diz quantos ficaram para o CI do PR. Sem workflows, roda tudo.
 - **Testes aqui temporários**: se o CI não pôde rodar (push recusado ou sem rede por um tempo, nenhuma checagem, checagem que não termina, run cancelado ou com tempo esgotado, cobrança do GitHub Actions), o projeto volta a testar aqui, a caixa avisa o motivo e os cards do lote que ficaram sem CI recebem a prova feita aqui. O push continua (um por janela) e o primeiro resultado de verdade (verde ou falha de teste) devolve o projeto ao modo CI. A cobrança vale para a conta do GitHub: os repositórios privados dela também testam aqui até um deles ter resultado.
+- **O CI no cartão do quadro**: o cartão mesclado no modo CI ganha, logo abaixo dele, um selo com a marca do GitHub e um desenho do estado (a cor ajuda, mas o desenho basta). Passe o mouse (ou use o leitor de tela) para ler o texto. Cartão sem CI não muda.
+  - **Ampulheta** (tracejado): mesclado, esperando o push.
+  - **Arco girando** (azul): o CI está rodando os testes.
+  - **Visto** (verde): o CI passou.
+  - **X** (vermelho, borda grossa): o CI falhou num teste.
+  - **Aviso** (tracejado): o CI não rodou até o fim e o cartão recebeu a prova feita aqui.
+  - Quando o GitHub já mostrou a checagem, o selo é um link que abre o run no GitHub.
 - **Push depois da mescla** (só no modo CI): depois que uma tarefa (ou a pasta de trabalho de um funcionário) é mesclada no branch atual do projeto, o Club empurra esse branch com `git push origin <branch>`, em segundo plano, sem atrasar a fila.
   - **Nunca com force. Nunca em `main`, `master` nem no branch padrão do GitHub** (nesse caso o aviso diz para publicar por PR).
   - **Agrupado**: no máximo um push a cada 10 minutos por projeto; as mesclas desse intervalo saem juntas no push seguinte. Falha de rede: tenta três vezes com espera crescente e, se não der, tenta de novo na próxima janela.
