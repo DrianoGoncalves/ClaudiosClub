@@ -2,8 +2,10 @@
 // Servidor e Vite numa porta livre, com MYCO_HOME e MYCO_CLAUDE_HOME numa pasta temporária. Nunca usa a 4848 nem o do dono.
 //   npm run sandbox                 sobe e fica no ar até Ctrl+C
 //   npm run sandbox -- --seed       também cria um projeto de exemplo com 3 tarefas em Aguardar
-//   npm run sandbox -- --link       gera um link de pareamento novo (o de antes vale 2 min)
-//   npm run sandbox -- --stop       encerra as provas no ar (só os processos delas) e apaga a pasta
+//   npm run sandbox -- --link       gera um link de pareamento novo da sua prova (o de antes vale 2 min)
+//   npm run sandbox -- --stop       encerra as provas suas no ar (só os processos delas) e apaga a pasta
+//   npm run sandbox -- --stop --all encerra todas as provas no ar, de qualquer sessão
+//   "Suas" = as abertas pela mesma sessão do Club (MYCO_SESSION_ID); sem sessão, as abertas num terminal.
 //   Portas: --port N (servidor), --vite-port N (Vite). Sem elas, as primeiras livres a partir de 45100.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -11,7 +13,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { encodeProjectDir } from '../server/adapters/claude/paths';
-import { pairCode, pairUrl, readOrCreatePairKey } from '../server/pairing';
+import { PAIR_COOKIE_PROVA, pairCode, pairUrl, readOrCreatePairKey } from '../server/pairing';
 import { ROOT, VITE, commandLine, isAlive, stopProcess } from './lib';
 import {
   LINK_FILE,
@@ -24,6 +26,8 @@ import {
   claudeConfigFor,
   freePort,
   isOurProcess,
+  ownedStates,
+  ownerOf,
   readState,
   sandboxEnv,
   sandboxRoots,
@@ -80,7 +84,7 @@ function writeLink(root: string, vitePort: number, key: Buffer): string {
 async function seed(port: number, projectPath: string, key: Buffer): Promise<void> {
   const host = `claudio.localhost:${port}`;
   const got = await call(port, 'GET', `/api/pair?code=${encodeURIComponent(pairCode(key))}`, { host });
-  const cookie = (got.headers['set-cookie'] ?? []).find((c) => c.startsWith('myco_pair='))?.split(';')[0];
+  const cookie = (got.headers['set-cookie'] ?? []).find((c) => c.startsWith(`${PAIR_COOKIE_PROVA}=`))?.split(';')[0];
   if (got.status !== 303 || !cookie) throw new Error(`a prova não aceitou o pareamento do roteiro (${got.status})`);
   const id = encodeProjectDir(path.resolve(projectPath));
   for (const title of SEED_TASKS) {
@@ -123,28 +127,32 @@ function stopState(s: SandboxState): void {
   }
 }
 
-function stopAll(): void {
+function stopAll(owner: string, all: boolean): void {
   const roots = sandboxRoots();
   const states = roots.map((r) => readState(r)).filter((s): s is SandboxState => s !== null);
   // Antes de encerrar: a prova que está rodando pode apagar a pasta dela no meio do caminho.
   const orphans = roots.filter((r) => !readState(r));
-  if (!states.length) console.log('Nenhuma prova de tela no ar.');
-  for (const s of states) stopState(s);
-  for (const r of orphans) console.log(`Pasta sem estado (sobra de prova que caiu): ${r}. Apague-a à mão.`);
+  const mine = ownedStates(states, owner, all);
+  if (!mine.length) console.log(all ? 'Nenhuma prova de tela no ar.' : `Nenhuma prova de tela sua no ar (dono: ${owner}). Use --stop --all para todas.`);
+  for (const s of mine) stopState(s);
+  // Sem estado não dá para saber de quem é: só listada, e só com --all.
+  if (all) for (const r of orphans) console.log(`Pasta sem estado (sobra de prova que caiu): ${r}. Apague-a à mão.`);
 }
 
-function relink(): void {
-  const live = sandboxRoots()
-    .map((r) => readState(r))
-    .filter((s): s is SandboxState => s !== null && isAlive(s.server))
-    .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
-  if (!live.length) return console.log('Nenhuma prova de tela no ar: rode npm run sandbox.');
+function relink(owner: string): void {
+  const live = ownedStates(
+    sandboxRoots()
+      .map((r) => readState(r))
+      .filter((s): s is SandboxState => s !== null && isAlive(s.server)),
+    owner,
+  ).sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  if (!live.length) return console.log('Nenhuma prova de tela sua no ar: rode npm run sandbox.');
   const s = live[0]!;
   const file = writeLink(s.root, s.vitePort, readOrCreatePairKey(path.join(s.root, 'home', 'secrets', 'pairing.key')));
   console.log(`Link de pareamento novo (vale 2 min): ${file}`);
 }
 
-async function start(): Promise<void> {
+async function start(owner: string): Promise<void> {
   // Portas antes da pasta: uma porta da 4848 recusa a prova sem deixar pasta para trás.
   const serverPort = numberArg('port') || (await freePort(SEARCH_FROM));
   const vitePort = numberArg('vite-port') || (await freePort(serverPort + 1, [serverPort]));
@@ -193,6 +201,7 @@ async function start(): Promise<void> {
       server: server.pid ?? 0,
       vite: vite.pid ?? 0,
       ...(projectPath ? { project: projectPath } : {}),
+      owner,
       startedAt: new Date().toISOString(),
     };
     fs.writeFileSync(path.join(root, STATE_FILE), `${JSON.stringify(state, null, 2)}\n`);
@@ -230,6 +239,7 @@ async function start(): Promise<void> {
   }
 }
 
-if (flag('stop')) stopAll();
-else if (flag('link')) relink();
-else await start();
+const owner = ownerOf();
+if (flag('stop')) stopAll(owner, flag('all'));
+else if (flag('link')) relink(owner);
+else await start(owner);
