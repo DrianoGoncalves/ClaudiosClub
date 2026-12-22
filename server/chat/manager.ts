@@ -63,6 +63,9 @@ import { gb, idleTaskChats, makeRoom, pickIdleForMemory, stillShort, TASK_CHAT_I
 import type { ConsultStamp, FlowGates, TurnCapHit } from '../../shared/model';
 import { PERMISSION_TIMEOUT_LIMIT, withProjectAllows } from './projectPermissions';
 
+/** Quantos avisos guardados (`passiveNotice`) uma conversa parada acumula; os mais antigos saem. */
+const PASSIVE_NOTICES_MAX = 5;
+
 export interface ChatSpawn {
   readOnly?: boolean;
   sessionId: string;
@@ -376,6 +379,8 @@ export class ChatManager {
   private readonly streams = new Map<string, Map<Listener, () => void>>();
   /** Conversas cuja ficha mudou: o aviso para reler vai na próxima mensagem de cada uma. */
   private readonly fichaNotices = new Map<string, string>();
+  /** Avisos da plataforma que não valem um turno (ver `passiveNotice`): entram no prefixo da próxima mensagem de cada conversa, uma vez. */
+  private readonly passiveNotices = new Map<string, string[]>();
   /** Por projeto: os comandos "/" da última sessão que abriu. */
   private readonly commands = new Map<string, ChatCommand[]>();
   /** Conversas duplicadas: cópia → original (para o histórico antes da primeira mensagem). */
@@ -739,6 +744,24 @@ export class ChatManager {
   }
 
   /**
+   * Aviso da plataforma que não vale um turno (a dúvida que o usuário já respondeu, para o gestor): nunca acorda nem abre conversa. No Claude, com a conversa no meio de um
+   * turno, entra nele (`sendNotice`, 'next': o gestor que ainda analisa a dúvida para a tempo). Parada, fechada, no Codex (a mensagem enfileirada dele vira outro turno) ou com
+   * o envio falhando, fica guardado e vai no prefixo da próxima mensagem dela (`deliverNow`), uma vez. ponytail: os guardados somem no reinício do servidor, quem tenta responder leva o 409 de sempre.
+   */
+  async passiveNotice(projectId: string, sessionId: string, staffId: string | null, text: string): Promise<void> {
+    const chat = this.chats.get(sessionId);
+    if (chat?.running && chat.busy && chat.engine !== 'codex') {
+      try {
+        await this.sendNotice(projectId, sessionId, staffId, text);
+        return;
+      } catch {
+        // cai no guardado
+      }
+    }
+    this.passiveNotices.set(sessionId, [...(this.passiveNotices.get(sessionId) ?? []), text].slice(-PASSIVE_NOTICES_MAX));
+  }
+
+  /**
    * Na hora marcada, a retomada de um turno que falhou (ver `turnEnded`): manda o texto fixo pelo mesmo caminho do envio normal, acordando a
    * conversa se estiver fechada. Não cancela o "continue" do limite nem o despertador, e não abre orçamento novo (é uma mensagem da plataforma).
    * Antes de escrever na conversa confere de novo, de forma síncrona, que nada a invalidou no meio do envio (Parar, interrupção, mensagem,
@@ -915,6 +938,8 @@ export class ChatManager {
     // o funcionário fica sabendo do tamanho e do custo (ele não vê isso sozinho).
     const ficha = this.fichaNotices.get(chat.sessionId);
     this.fichaNotices.delete(chat.sessionId);
+    const passive = this.passiveNotices.get(chat.sessionId) ?? [];
+    this.passiveNotices.delete(chat.sessionId);
     const used = chat.contextUsed;
     const big = used !== null && used >= NOTICE_AT ? contextNotice(used, chat.model, CONTEXT_NOTICE, chat.fast) : null;
     const boost = await this.applyBoost(chat);
@@ -939,7 +964,7 @@ export class ChatManager {
     }
     // "continue" e despertador são da plataforma, mesmo na conversa delegada: só a mensagem do colega leva a marca.
     const fromStaff = delegated && !auto;
-    const notice = [fromStaff ? (origin ?? STAFF_NOTICE) : null, ficha, big, boost].filter(Boolean).join('\n\n') || undefined;
+    const notice = [fromStaff ? (origin ?? STAFF_NOTICE) : null, ficha, ...passive, big, boost].filter(Boolean).join('\n\n') || undefined;
     chat.send(text, priority, images, notice, files, fromStaff);
     // Mensagem da plataforma (continue, despertador, retomada) não é "você respondeu": a tarefa em revisão não se mexe.
     if (!auto) this.opts.onSent?.(chat.sessionId);

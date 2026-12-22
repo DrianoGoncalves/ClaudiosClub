@@ -1095,6 +1095,44 @@ describe('ChatManager: ficha editada com a conversa aberta', () => {
     expect((procs.at(-1)!.written.at(-1) as { message: { content: unknown[] } }).message.content).toHaveLength(1);
   });
 
+  it('aviso passivo: conversa parada ou fechada não é acordada nem aberta; a próxima mensagem dela o leva, uma vez só', async () => {
+    const { m, procs } = manager();
+    await m.send('p', 'sx', 'ana', 'oi');
+    procs[0]!.emit({ type: 'result', is_error: false });
+    await tick();
+    const written = procs[0]!.written.length;
+    await m.passiveNotice('p', 'sx', 'ana', '[MyCo] AVISO 1');
+    expect(procs[0]!.written).toHaveLength(written);
+    // Fechada (por inatividade): o aviso também não a reabre.
+    m.stop('sx');
+    await tick();
+    await m.passiveNotice('p', 'sx', 'ana', '[MyCo] AVISO 2');
+    expect(procs).toHaveLength(1);
+    await m.send('p', 'sx', 'ana', 'continua');
+    await tick();
+    const blocks = (procs.at(-1)!.written.at(-1) as { message: { content: Array<{ text: string }> } }).message.content;
+    expect(blocks.map((b) => b.text)).toEqual(['[MyCo] AVISO 1', '[MyCo] AVISO 2', 'continua']);
+    procs.at(-1)!.emit({ type: 'result', is_error: false });
+    await tick();
+    await m.send('p', 'sx', 'ana', 'e agora');
+    await tick();
+    const again = (procs.at(-1)!.written.at(-1) as { message: { content: Array<{ text: string }> } }).message.content;
+    expect(again.map((b) => b.text)).toEqual(['e agora']);
+  });
+
+  it('aviso passivo: conversa no meio de um turno recebe na hora, como mensagem do turno (não vira aviso guardado)', async () => {
+    const { m, procs } = manager();
+    await m.send('p', 'sx', 'ana', 'oi');
+    await m.passiveNotice('p', 'sx', 'ana', '[MyCo] AVISO');
+    expect(procs[0]!.written.at(-1)).toMatchObject({ priority: 'next', message: { content: [{ text: '[MyCo] AVISO' }] } });
+    procs[0]!.emit({ type: 'result', is_error: false });
+    await tick();
+    await m.send('p', 'sx', 'ana', 'depois');
+    await tick();
+    const blocks = (procs.at(-1)!.written.at(-1) as { message: { content: Array<{ text: string }> } }).message.content;
+    expect(blocks.map((b) => b.text)).toEqual(['depois']);
+  });
+
   it('aba ouvindo a sessão continua recebendo quando o processo fecha e reabre', async () => {
     const { m, procs } = manager();
     await m.send('p', 'sx', 'ana', 'um');

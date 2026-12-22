@@ -490,6 +490,8 @@ export interface TaskServiceDeps {
    * conta como "você respondeu" (a tarefa em revisão não volta para fazendo) nem tira o que estava agendado na conversa.
    */
   sendNotice?: (projectId: string, sessionId: string, staffId: string, text: string) => Promise<string>;
+  /** Aviso da plataforma que nunca acorda nem abre conversa (a dúvida que você já respondeu, ao gestor): entra no turno em andamento ou na próxima mensagem dela. */
+  passiveNotice?: (projectId: string, sessionId: string, staffId: string, text: string) => Promise<void>;
   /** Versão de cada skill marcada (pela pasta real; chave = ref), para o registro da tentativa (padrão: hashSkillFolders; os testes trocam). */
   skillHashes?: (entries: Array<{ key: string; dir: string }>) => Promise<Record<string, string>>;
   /** As skills que existem agora (Global e do projeto), para achar a pasta de cada marcada. Sem ela, o registro sai sem versões. */
@@ -5164,7 +5166,31 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   async onAskAnswered(sessionId: string, requestId: string, by: 'manager' | 'user', summary: string): Promise<void> {
     const where = await this.whereOwned(sessionId);
     if (where?.role !== 'work') return;
-    await this.change(where.projectId, where.taskId, (t) => closeQuestion(t, requestId, by, summary) ?? t);
+    let closedNow = false;
+    const out = await this.change(where.projectId, where.taskId, (t) => {
+      const closed = closeQuestion(t, requestId, by, summary);
+      closedNow = !!closed;
+      return closed ?? t;
+    });
+    if (closedNow && by === 'user' && out) await this.tellManagerUserAnswered(where.projectId, out);
+  }
+
+  /**
+   * A dúvida de `t` acabou de ser fechada por você (já gravada em `t.question`): avisa a conversa em que ela chegou ao gestor, ou ao revisor (`managerSession`), que não precisa mais
+   * responder. Sem `managerSession` a dúvida nunca chegou a ninguém (envio pendente, política `owner`): não há quem avisar. Aviso passivo (`passiveNotice`): não acorda conversa parada.
+   * Best effort, depois da gravação e fora da vez do funcionário: o erro não sobe e não desfaz a resposta.
+   */
+  private async tellManagerUserAnswered(projectId: string, t: Task): Promise<void> {
+    const q = t.question;
+    const send = this.deps.passiveNotice;
+    const manager = q ? addressee(t, q) : null;
+    if (!send || !q?.managerSession || !manager) return;
+    try {
+      const who = (t.staffId ? await this.deps.readProfile(projectId, t.staffId) : null)?.name ?? 'o funcionário';
+      await send(projectId, q.managerSession, manager, `[MyCo] O usuário já respondeu à dúvida de ${untrustedLine(who, 80)} na tarefa “${titleOf(t)}” (${t.id}): “${untrustedLine(q.answer, ANSWER_MAX)}”. Não precisa responder.`);
+    } catch {
+      // aviso é cortesia: a resposta ao funcionário já foi dada
+    }
   }
 
   /**
@@ -5214,7 +5240,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const askStaff = task.staffId;
       const askSession = task.sessionId;
       if (!askStaff || !askSession) throw gone();
-      return this.lockedWithDeadline(
+      // Quem fechou a dúvida: a pergunta por opções também fecha pela conversa do funcionário (`onAskAnswered`), e só quem fechou avisa o gestor (uma vez).
+      let closedHere = false;
+      const done = await this.lockedWithDeadline(
         projectId,
         askStaff,
         async (gate) => {
@@ -5227,11 +5255,17 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
           // A pergunta continua pendente na conversa parada até lá (ela não conta como trabalho, ver `staffBusy`).
           const held = await this.hold(askSession, { text: `Resposta ${from} à sua dúvida: ${answersText(answers)}`, ask: { requestId: q.id, answers, by }, doubt: true, ...(!asUser && { auto: true as const }) });
           if (!held && !this.deps.answerAsk?.(askSession, q.id, answers, by)) throw gone();
-          return this.change(projectId, taskId, (t) => closeQuestion(t, q.id, by, answersText(answers)) ?? t);
+          return this.change(projectId, taskId, (t) => {
+            const closed = closeQuestion(t, q.id, by, answersText(answers));
+            closedHere = !!closed;
+            return closed ?? t;
+          });
         },
         { op: `responder-duvida ${taskId}`, refused: 'a resposta NÃO foi enviada', deadlineMs: this.lockDeadline() },
       );
+      return this.afterUserAnswer(projectId, asUser && closedHere, done);
     }
+    let closedHere = false;
     const text = (body.text ?? (answers ? answersText(answers) : '')).trim();
     if (!text) throw new TaskError('escreva a resposta (text)');
     if (text.length > QUESTION_TEXT_MAX) throw new TaskError(`resposta longa demais (máx. ${QUESTION_TEXT_MAX})`);
@@ -5241,7 +5275,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const work = task.sessionId;
     const msg = `Resposta ${from} à sua dúvida: ${text}`;
     // Ocupado com outra tarefa, a resposta espera a vez dele (como um ajuste guardado); se o envio falhar, nada é marcado.
-    return this.lockedWithDeadline(
+    const done = await this.lockedWithDeadline(
       projectId,
       staffId,
       async (gate) => {
@@ -5255,10 +5289,21 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         if (!(await this.hold(target, { text: msg, doubt: true, ...(!asUser && { auto: true as const }) }))) {
           if (!now || !(await this.backToPrimary(projectId, now, msg))) await sendTo(projectId, target, staffId, msg, []);
         }
-        return this.change(projectId, taskId, (t) => closeQuestion(t, q.id, by, text) ?? t);
+        return this.change(projectId, taskId, (t) => {
+          const closed = closeQuestion(t, q.id, by, text);
+          closedHere = !!closed;
+          return closed ?? t;
+        });
       },
       { op: `responder-duvida ${taskId}`, refused: 'a resposta NÃO foi enviada', deadlineMs: this.lockDeadline() },
     );
+    return this.afterUserAnswer(projectId, asUser && closedHere, done);
+  }
+
+  /** Depois da resposta gravada e fora da vez do funcionário: se foi sua e foi esta chamada que fechou a dúvida, avisa o gestor (best effort, ver `tellManagerUserAnswered`). Devolve a tarefa como veio. */
+  private async afterUserAnswer(projectId: string, tell: boolean, done: Task | null): Promise<Task | null> {
+    if (tell && done) await this.tellManagerUserAnswered(projectId, done);
+    return done;
   }
 
   /** A tarefa como está agora no arquivo (a conferência na vez do funcionário). */
