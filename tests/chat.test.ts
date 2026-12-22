@@ -1111,7 +1111,7 @@ describe('ChatManager: ficha editada com a conversa aberta', () => {
     await m.send('p', 'sx', 'ana', 'continua');
     await tick();
     const blocks = (procs.at(-1)!.written.at(-1) as { message: { content: Array<{ text: string }> } }).message.content;
-    expect(blocks.map((b) => b.text)).toEqual(['[MyCo] AVISO 1', '[MyCo] AVISO 2', 'continua']);
+    expect(blocks.map((b) => b.text)).toEqual(['[MyCo] AVISO 1\n\n[MyCo] AVISO 2', 'continua']); // os guardados vão num bloco só (o `notice` do `deliverNow`)
     procs.at(-1)!.emit({ type: 'result', is_error: false });
     await tick();
     await m.send('p', 'sx', 'ana', 'e agora');
