@@ -220,11 +220,16 @@ describe('motor secundário na tarefa (TaskService)', () => {
     expect(started).toMatchObject({ status: 'doing', sessionId: 'sess-novo' });
     expect(started.fallback).toBeUndefined();
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toHaveLength(4); // (projeto, funcionário, texto, force): nenhum override no envio
+    // (projeto, funcionário, texto, force, override vazio, …, decisão de provas): nenhum override no envio
+    expect(sent[0]).toHaveLength(9);
+    expect(sent[0]![4]).toBeUndefined();
+    expect(sent[0]![8]).toBe(true);
 
     const semFallback = await project('sem-fallback', [{ id: 'so' }], {});
     expect((await semFallback.svc.start('p', 'so'))!.fallback).toBeUndefined();
-    expect(semFallback.sent[0]).toHaveLength(4);
+    expect(semFallback.sent[0]).toHaveLength(9);
+    expect(semFallback.sent[0]![4]).toBeUndefined();
+    expect(semFallback.sent[0]![8]).toBe(true);
   });
 
   it('o motor secundário fica gravado na tarefa e sobrevive a outras mudanças (e ao reinício: está no arquivo)', async () => {
@@ -385,7 +390,10 @@ describe('início da tarefa com o motor da ficha no limite', () => {
     expect(t).toMatchObject({ status: 'doing', sessionId: 'sess-novo', queuedAt: null });
     expect(sent).toHaveLength(1);
     expect(sent[0]![3]).toBe(true); // o force segue como veio
-    expect(sent[0]).toHaveLength(4);
+    // Sem fallback no limite: o envio segue como hoje, sem override (índice 4 vazio), com a decisão de provas no fim.
+    expect(sent[0]).toHaveLength(9);
+    expect(sent[0]![4]).toBeUndefined();
+    expect(sent[0]![8]).toBe(true);
   });
 
   it('reset em 15 min ou menos, com fallback: espera na fila, não troca', async () => {
