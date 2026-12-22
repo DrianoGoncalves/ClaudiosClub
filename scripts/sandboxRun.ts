@@ -31,7 +31,8 @@ const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuf
 /** Pedido HTTP local, com os cabeçalhos do navegador (Host, Origin, cookie) quando o roteiro manda. */
 export function call(port: number, method: string, urlPath: string, headers: Record<string, string>, body?: string) {
   return new Promise<{ status: number; headers: http.IncomingHttpHeaders; text: string }>((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port, method, path: urlPath, headers, timeout: 5000 }, (res) => {
+    // `agent: false`: sem conexão reaproveitada, que segura o processo aberto depois do roteiro.
+    const req = http.request({ host: '127.0.0.1', port, method, path: urlPath, headers, timeout: 5000, agent: false }, (res) => {
       let text = '';
       res.setEncoding('utf8');
       res.on('data', (chunk: string) => (text += chunk));
@@ -50,7 +51,8 @@ async function isUp(port: number, urlPath: string): Promise<boolean> {
   );
 }
 
-async function waitUp(port: number, urlPath: string, ms: number): Promise<boolean> {
+/** Espera a porta responder (qualquer status abaixo de 500) por até `ms`. O Vite demora na primeira subida (reotimiza dependências). */
+export async function waitUp(port: number, urlPath: string, ms: number): Promise<boolean> {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(1000)) if (await isUp(port, urlPath)) return true;
   return isUp(port, urlPath);
 }

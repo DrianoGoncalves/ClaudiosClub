@@ -9,7 +9,7 @@ import path from 'node:path';
 import { encodeProjectDir } from '../server/adapters/claude/paths';
 import { ROOT } from './lib';
 import { type BoardCount, type Check, assertEvidenceDir, countBoard, evidenceDirFor, isolationChecks, pilotoMarker } from './pilotoCore';
-import { browserHeaders, call, pairCookie, startSandbox, type Sandbox } from './sandboxRun';
+import { browserHeaders, call, pairCookie, startSandbox, waitUp, type Sandbox } from './sandboxRun';
 
 const FLOW = 'criar-editar-cancelar';
 
@@ -83,7 +83,14 @@ async function main(): Promise<number> {
     // Pedido pela API, com os cabeçalhos do navegador pareado. Qualquer status que não seja 200 para o fluxo.
     const api = async (passo: string, metodo: 'GET' | 'POST', caminho: string, corpo?: unknown) => {
       const headers = browserHeaders(state.serverPort, cookie, corpo !== undefined);
-      const r = await call(state.serverPort, metodo, caminho, headers, corpo === undefined ? undefined : JSON.stringify(corpo));
+      let r: Awaited<ReturnType<typeof call>>;
+      try {
+        r = await call(state.serverPort, metodo, caminho, headers, corpo === undefined ? undefined : JSON.stringify(corpo));
+      } catch (err) {
+        // Sem resposta também vai para o passo: a evidência mostra onde parou.
+        passos.push({ passo, metodo, caminho, status: 0, ok: false, resposta: (err as Error).message });
+        throw new Error(`${passo}: ${metodo} ${caminho} ${(err as Error).message}`);
+      }
       const ok = r.status === 200;
       passos.push({ passo, metodo, caminho, status: r.status, ok, resposta: r.text.slice(0, 300) });
       if (!ok) throw new Error(`${passo}: ${metodo} ${caminho} respondeu ${r.status}`);
@@ -96,9 +103,10 @@ async function main(): Promise<number> {
 
     // Checagem rápida: a instância sobe, responde, aceita o pareamento e tem só os exemplos do quadro.
     await api('checagem: saúde do servidor', 'GET', '/api/health');
-    const vite = await call(state.vitePort, 'GET', '/', { host: `claudio.localhost:${state.vitePort}` });
-    passos.push({ passo: 'checagem: Vite serve a tela', metodo: 'GET', caminho: '/', status: vite.status, ok: vite.status === 200, resposta: '' });
-    if (vite.status !== 200) throw new Error(`checagem: Vite respondeu ${vite.status}`);
+    // Espera com prazo: o Vite reotimiza dependências na primeira subida (passa de 5 s).
+    const viteOk = await waitUp(state.vitePort, '/', 120_000);
+    passos.push({ passo: 'checagem: Vite serve a tela', metodo: 'GET', caminho: '/', status: viteOk ? 200 : 0, ok: viteOk, resposta: '' });
+    if (!viteOk) throw new Error('checagem: o Vite não respondeu em 120 s');
     const exemplos = await lista('checagem: quadro da prova');
     if (exemplos.length !== 3 || exemplos.some((t) => t.status !== 'waiting')) throw new Error(`checagem: o quadro da prova tem ${exemplos.length} tarefas (esperadas 3 em Aguardar)`);
     checagens.push({ nome: 'instância boa para usar', ok: true, detalhe: '3 exemplos em Aguardar, Vite e servidor respondem' });
@@ -127,6 +135,13 @@ async function main(): Promise<number> {
     efeitos = { arquivoDoProjeto: path.join(project, '.myco', 'tasks.json'), tarefasNoArquivo: countBoard(raw, marker), arquivosDaProva: listFiles(root) };
   } catch (err) {
     erro = (err as Error).message;
+    // Antes da limpeza (a pasta some): o fim dos logs da prova, para a evidência mostrar o motivo.
+    if (sb) {
+      for (const name of ['servidor.log', 'vite.log']) {
+        const file = path.join(sb.logs, name);
+        if (fs.existsSync(file)) erro += `\n--- fim de ${name}\n${fs.readFileSync(file, 'utf8').split('\n').slice(-15).join('\n')}`;
+      }
+    }
   }
 
   // Limpeza: só a prova que este roteiro subiu (PID confirmado). A evidência já está fora da temporária.
@@ -183,4 +198,5 @@ async function main(): Promise<number> {
   return tudo && existe ? 0 : 1;
 }
 
-process.exitCode = await main();
+// Encerra explicitamente: o que sobrou aberto não pode segurar o processo depois da evidência gravada.
+process.exit(await main());
