@@ -1,7 +1,8 @@
 import path from 'node:path';
 import type { ChatAttachment, ChatSnapshot, Engine, EngineOverride, SendPriority, StaffProfile, UsageStopHit } from '../shared/model';
+import { isClaudeModel } from './chat/codexArgs';
 import type { LimitHit } from './chat/usageLimit';
-import { buildChatHandoff, oldConversationExtract, type GitSnapshot } from './fallbackHandoff';
+import { buildChatHandoff, oldConversationExtract, oldHasContent, type GitSnapshot } from './fallbackHandoff';
 import { atHour, ENGINE_LABEL, limitOfStop, limitReading, overrideOfFallback, shouldFallback } from './taskFallback';
 import { UsageStopError } from './usageStop';
 
@@ -169,7 +170,7 @@ export class DirectFallback {
       reason: `o motor ${ENGINE_LABEL[engine]} ${porStop ? 'passou da linha de parada' : 'está no limite'}${quando}`,
       to: { engine: secondary.engine, model: secondary.model },
       old: old ? { userMessages: old.userMessages, lastAssistantText: old.lastAssistantText } : undefined,
-      git: await this.deps.git(projectId, staffId).catch(() => null),
+      git: oldHasContent(old) ? await this.deps.git(projectId, staffId).catch(() => null) : null,
       memoryPath: path.posix.join('.myco', 'staff', `${profile.id}.memory.md`),
       message: i.text,
     });
@@ -219,14 +220,16 @@ export class DirectFallback {
       const sent = await this.deps.send(projectId, again.sessionId, staffId, i.text, i.priority, i.images, i.files);
       return { sessionId: sent, fallback: again.fallback };
     }
-    const model = profile.model ?? profile.lastModel ?? '';
+    // A ficha pode ter ficado com o modelo do Codex (gpt-…): no Claude não vale, então não se cita nem vai (fica o padrão).
+    const run = profile.model ?? profile.lastModel ?? null;
+    const model = run && isClaudeModel(run) ? run : '';
     const snap = await this.deps.snapshot(projectId, sessionId).catch(() => null);
     const old = snap ? oldConversationExtract(snap, { skipRequest: false }) : undefined;
     const text = buildChatHandoff({
       reason: 'a conversa anterior rodava no Codex, que não pode abrir agora; a ficha agora usa o Claude',
       to: { engine: 'claude', model: model || 'padrão' },
       old: old ? { userMessages: old.userMessages, lastAssistantText: old.lastAssistantText } : undefined,
-      git: await this.deps.git(projectId, staffId).catch(() => null),
+      git: oldHasContent(old) ? await this.deps.git(projectId, staffId).catch(() => null) : null,
       memoryPath: path.posix.join('.myco', 'staff', `${profile.id}.memory.md`),
       message: i.text,
     });

@@ -40,6 +40,9 @@ const STAFF_POSTS: RegExp[] = [
   // Decidir o limite de revisões automáticas do card que ele pediu (`capWait`: aceitar com trade-off, reabrir com instrução ou cancelar; quem pediu o card, com o token; `decideCap` confere que é ele e que o card espera
   // a decisão; o responsável, o revisor e o resto levam 403).
   new RegExp(`^/api/projects/${ID}/tasks/${ID}/review-limit$`),
+  // Encaminhar o revisor sem resposta (`reviewerWait`: devolver ao revisor, pedir a outro ou passar ao usuário; quem pediu o card, com o token; `forwardReviewer` confere que é ele e que o card espera o encaminhamento;
+  // o responsável, o revisor e o resto levam 403).
+  new RegExp(`^/api/projects/${ID}/tasks/${ID}/reviewer-forward$`),
   // Decidir o impasse de revisão do card que ele pediu (`Task.impasse`, em Aguardar: o responsável tem razão e o card volta aprovado, ou o revisor tem razão e os itens voltam ao responsável; quem pediu o card, com o
   // token; `decideImpasse` confere que é ele e que o card está em impasse; o responsável, o revisor e o resto levam 403).
   new RegExp(`^/api/projects/${ID}/tasks/${ID}/impasse$`),
@@ -52,6 +55,8 @@ const STAFF_POSTS: RegExp[] = [
   // Versão com escopo (server/release.ts): publicar (push e PR) e pedir/criar a tag. O serviço exige o token da conversa, a permissão "Pode versionar e fazer deploy", autonomia auto
   // ou sem travas e o modo do projeto que deixa (o padrão, manual, recusa); quem roda o git é o servidor. Abrir, mudar, preparar, descartar e o modo ficam FORA: são só da tela.
   new RegExp(`^/api/projects/${ID}/release/(?:publish|tag)$`),
+  // Memória pessoal da própria ficha (o MCP `myco-memoria`): ler e editar a pessoa da ficha dona do token (a rota confere; a consulta, sem token, leva 403).
+  new RegExp(`^/api/projects/${ID}/personal-memory$`),
 ];
 
 /** O POST em `pathname` pode vir de um funcionário pela API? */
@@ -66,7 +71,15 @@ export function staffMayPost(pathname: string): boolean {
 // recebe 403 (os GETs que sobram expõem segredos, conversas ou fichas de outros projetos, e os POSTs mudam coisas).
 
 /** GETs liberados à sandbox do Codex: o `health`, a lista de tarefas do próprio projeto (a ficha manda conferir como estão) e o diretório de consulta (só id, nome e cargo; ver server/consult/). */
-const SANDBOX_GETS: RegExp[] = [/^\/api\/health$/, new RegExp(`^/api/projects/${ID}/tasks$`), new RegExp(`^/api/projects/${ID}/consult/directory$`), new RegExp(`^/api/projects/${ID}/release$`)];
+const SANDBOX_GETS: RegExp[] = [
+  /^\/api\/health$/,
+  new RegExp(`^/api/projects/${ID}/tasks$`),
+  new RegExp(`^/api/projects/${ID}/consult/directory$`),
+  new RegExp(`^/api/projects/${ID}/release$`),
+  new RegExp(`^/api/projects/${ID}/personal-memory$`),
+  // Sugestões de limpeza da memória: a ficha só lê as dela (a rota confere o token; só ids e avisos, sem o texto da memória).
+  new RegExp(`^/api/projects/${ID}/staff/${ID}/memory-review$`),
+];
 
 const PROJECT_OF = new RegExp(`^/api/projects/(${ID})(?:/|$)`);
 

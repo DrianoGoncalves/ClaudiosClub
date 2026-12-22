@@ -52,13 +52,14 @@ export async function renameWithRetry(tmp: string, file: string): Promise<void> 
   }
 }
 
-async function writeOnce(file: string, text: string): Promise<void> {
+async function writeOnce(file: string, text: string, mode?: number): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
   try {
     // Os dados vão para o disco ANTES da troca. Sem o fsync, uma queda de energia logo depois do rename deixa o arquivo com o tamanho certo e o conteúdo
     // zerado: o NTFS grava o rename no diário antes de os dados chegarem ao disco. Foi o que zerou o tasks.json em 23/11/2026 (SPEC "Desempenho" 6).
-    const fh = await fs.open(tmp, 'w');
+    // `mode` (opcional) é a permissão do arquivo novo; sem ele, o padrão do sistema, como antes.
+    const fh = await fs.open(tmp, 'w', mode);
     try {
       await fh.writeFile(text, 'utf8');
       if (durable()) await fh.sync();
@@ -72,10 +73,10 @@ async function writeOnce(file: string, text: string): Promise<void> {
   }
 }
 
-export async function writeAtomic(file: string, text: string): Promise<void> {
+export async function writeAtomic(file: string, text: string, opts: { mode?: number } = {}): Promise<void> {
   const resolved = path.resolve(file);
   const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-  const run = (writeQueues.get(key) ?? Promise.resolve()).then(() => writeOnce(file, text));
+  const run = (writeQueues.get(key) ?? Promise.resolve()).then(() => writeOnce(file, text, opts.mode));
   // A cauda nunca rejeita: a falha de uma gravação não trava as seguintes.
   const tail = run.then(
     () => undefined,

@@ -94,6 +94,46 @@ Para trazer um projeto que você já usou com o Claude Code: **+ projeto** → *
 
 Depois do projeto, contrate o primeiro funcionário (ver `02-funcionarios.md`).
 
+## Guias do projeto
+
+No detalhe do projeto, o bloco **Guias do projeto** diz à equipe onde estão os documentos do projeto. São 4 guias, cada um opcional e independente dos outros:
+
+| Guia | Caminho padrão | A equipe consulta |
+|---|---|---|
+| **SPEC** | `SPEC.md` (raiz) | Antes de começar algo novo e em caso de dúvida sobre o que o projeto precisa. |
+| **ADR** | `docs/adr` (pasta) | Ao decidir algo de arquitetura, para não contradizer uma decisão já tomada. Decisão nova de arquitetura vira um ADR novo nessa pasta. |
+| **Arquitetura** | `docs/arquitetura.md` | Para achar onde mexer, antes de varrer o código. |
+| **Design system** | `docs/design-system.md` | Ao montar telas, para usar os componentes e os tokens dele. **Só** os cargos Front-end, Design system e Web designer recebem este guia. |
+
+Cada guia mostra o estado (**Encontrado** ou **Não encontrado**) e o caminho.
+
+- **SPEC**: sem arquivo, o bloco oferece **Criar guia** (a partir de um modelo) e **Gerar rascunho a partir do código**. Com arquivo, oferece **Abrir**, **Testar o guia** e **Verificar com o código**. Ele não tem interruptor nem caminho editável: é sempre o `SPEC.md` da raiz.
+- **ADR, Arquitetura e Design system**: cada um tem um interruptor **Ligado/Desligado** e um campo de caminho.
+  - **Deixar de fora**: clique em **Ligado** para virar **Desligado**. A equipe deixa de ver aquele guia; o arquivo não é apagado.
+  - **Trocar o caminho**: edite o campo e clique no ✓ (**Salvar caminho**). O caminho é relativo à pasta do projeto (sem `..`, sem caminho absoluto); se o servidor recusar, o motivo aparece na linha do guia.
+  - **Voltar ao padrão**: o botão de desfazer (**Voltar ao caminho padrão**) aparece quando o caminho foi trocado.
+  - Guia **Não encontrado**: nada acontece de ruim, mas a equipe só recebe o guia quando o caminho existir. Os outros guias não são afetados.
+- A escolha vale por projeto e fica no computador do Club, fora da pasta do projeto: ela não vai para o git e a equipe não consegue alterá-la.
+
+Recomendação para não duplicar: com o guia **ADR** ligado, a seção **Decisões** do `SPEC.md` só aponta para a pasta dos ADRs (por exemplo: "Decisões: ver `docs/adr`"), em vez de repetir cada decisão nos dois lugares.
+
+## Exportar e importar o projeto
+
+No detalhe do projeto, aba **Projeto**, a seção **Projeto em arquivo** leva a configuração do projeto para outra pasta ou máquina. Tem dois botões só de ícone (passe o mouse para ler o nome): **Exportar projeto** (seta para baixo) e **Importar projeto** (seta para cima).
+
+- **Vai no arquivo**: fichas, skills e agents do projeto, guias, vitrine, quadro, conexões (sem senha nem chave) e memórias pessoais.
+- **Não vai**: tarefas, anexos, cofre, worktrees e skills Globais.
+
+1. **Exportar**: baixa `projeto-nome-AAAA-MM-DD.json`. Se o servidor achar um segredo (senha, chave) no texto de uma ficha, skill, agent ou memória, recusa e mostra onde; tire o segredo e exporte de novo.
+2. **Importar, escolher o arquivo**: nada é gravado ainda. Aparece a **Prévia da importação**, com cada item marcado como **Entra**, **Sobrescreve** ou **Recusado** (este com o motivo) e as contagens.
+3. **Importar, confirmar**: só o botão **Confirmar importação** grava. Antes, o Club guarda uma cópia do que existia em `.myco/config-backups/` e mostra o caminho no fim. Com qualquer item recusado, o botão fica desligado e nada é gravado (tudo ou nada). **Cancelar** (✕) descarta a prévia.
+
+Duas coisas para ler na prévia:
+- **Memória pessoal é global**: vale em todos os projetos da pessoa; importar muda o que ela lembra nos outros projetos também.
+- **Conexões SSH/FTP chegam sem credencial**: recadastre a chave (SSH) ou a senha (FTP) depois de importar.
+
+Arquivo que não é JSON, grande demais (máx. 4 MB) ou recusado pelo servidor mostra o motivo logo abaixo dos botões. Se o projeto mudar entre a prévia e a confirmação, o servidor recusa sem gravar e a prévia some: escolha o arquivo de novo. O arquivo de equipe (aba **Equipe**) continua à parte e não mudou.
+
 ## Workspaces
 
 Workspace é um grupo de projetos (por cliente, área, pessoal etc.). Cada workspace vira uma aba no quadro, com cor e fundo próprios.

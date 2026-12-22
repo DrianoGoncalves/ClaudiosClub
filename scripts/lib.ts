@@ -4,16 +4,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROOT } from '../server/root';
-import { readLastExit } from '../server/exitReason';
+import { readLastExit, readSession } from '../server/exitReason';
 import { scopeCommand } from '../server/scopeCommand';
 import { logEntries, logScript, readTail } from '../server/startPage';
+import { mycoHomeOf } from '../server/mycoHome';
 
 // Base dos scripts do dia a dia (daily, daemon, doctor, launcher, autostart). Roda igual no Windows, no macOS e
 // no Linux: só Node. O que é do sistema (atalho, registro, login automático) fica nos blocos por plataforma.
 
 export { ROOT };
 export const DEFAULT_PORT = 4848;
-export const MYCO_HOME = process.env.MYCO_HOME ?? path.join(os.homedir(), '.myco');
+export const MYCO_HOME = mycoHomeOf();
 export const LOG_FILE = path.join(MYCO_HOME, 'logs', 'server.log');
 export const RUN_DIR = path.join(MYCO_HOME, 'run');
 export const PID_FILE = path.join(RUN_DIR, 'daemon.pid');
@@ -148,6 +149,8 @@ export function commandLine(pid: number, timeoutMs = 10_000): string {
  * - `stopped`: sem arquivo, processo morto, ou o PID foi reaproveitado por outro programa (o sistema reaproveita PIDs);
  * - `unknown`: vivo, mas a linha de comando não pôde ser lida. Com o HDD saturado, o PowerShell passa do prazo; antes isso virava "parado", o `daily:stop`
  *   apagava o arquivo e o `daily:start` subia um segundo vigia, com o primeiro ainda segurando a porta (24/11/2026).
+ *   Exceção: o registro é velho demais para ser deste vigia (ver `staleRecord`), e aí é `stopped`. Sem ela, o PID de ontem caía num processo do sistema
+ *   depois do boot (System, csrss, MsMpEng: linha de comando vazia sem admin), contava como vigia vivo, e nem o vigia do login nem o botão Iniciar subiam (22/12/2026).
  * `probe` troca as leituras (só os testes).
  */
 export type DaemonState = { state: 'running' | 'unknown'; pid: number } | { state: 'stopped'; pid: null };
@@ -156,9 +159,40 @@ export interface DaemonProbe {
   readPid?: () => unknown;
   alive?: (pid: number) => boolean;
   cmdline?: (pid: number, timeoutMs: number) => string;
+  /** Hora (ms) em que o arquivo de PID foi gravado; null se não der para ler. */
+  pidWrittenAt?: () => number | null;
+  /** Hora (ms) em que o sistema subiu. */
+  bootAt?: () => number;
+  /** O último sinal de vida do vigia (`SESSION_FILE`): de qual PID e quando (ms). */
+  lastBeat?: () => { pid: number; at: number } | null;
 }
 
-export function daemonState(timeoutMs = 10_000, probe: DaemonProbe = {}): DaemonState {
+/** O vigia grava o sinal de vida a cada 30 s: 10 min sem ele, com o mesmo PID, é vigia morto (folga larga para o disco lento). */
+export const BEAT_STALE_MS = 10 * 60_000;
+/** Folga na comparação com o boot: o uptime tem resolução de segundos. */
+const BOOT_MARGIN_MS = 30_000;
+
+/**
+ * Registro que não pode ser do vigia vivo, mesmo sem ler a linha de comando: gravado antes do boot (nenhum processo sobrevive a ele), ou o vigia
+ * daquele PID parou de dar sinal de vida. Só decide o caso `unknown`: com a linha de comando legível, ela decide.
+ */
+function staleRecord(pid: number, now: number, probe: DaemonProbe): boolean {
+  const written = probe.pidWrittenAt
+    ? probe.pidWrittenAt()
+    : (fs.statSync(PID_FILE, { throwIfNoEntry: false })?.mtimeMs ?? null);
+  const boot = probe.bootAt ? probe.bootAt() : now - os.uptime() * 1000;
+  if (written !== null && written < boot - BOOT_MARGIN_MS) return true;
+  const beat = probe.lastBeat ? probe.lastBeat() : lastBeatOf(SESSION_FILE);
+  return !!beat && beat.pid === pid && now - beat.at > BEAT_STALE_MS;
+}
+
+function lastBeatOf(file: string): { pid: number; at: number } | null {
+  const s = readSession(file);
+  const at = s ? Date.parse(s.lastBeat) : NaN;
+  return s && Number.isFinite(at) ? { pid: s.pid, at } : null;
+}
+
+export function daemonState(timeoutMs = 10_000, probe: DaemonProbe = {}, now = Date.now()): DaemonState {
   let pid: unknown;
   try {
     pid = probe.readPid ? probe.readPid() : (JSON.parse(fs.readFileSync(PID_FILE, 'utf8')) as { pid?: unknown }).pid;
@@ -167,7 +201,7 @@ export function daemonState(timeoutMs = 10_000, probe: DaemonProbe = {}): Daemon
   }
   if (typeof pid !== 'number' || !(probe.alive ?? isAlive)(pid)) return { state: 'stopped', pid: null };
   const cmd = (probe.cmdline ?? commandLine)(pid, timeoutMs);
-  if (!cmd.trim()) return { state: 'unknown', pid };
+  if (!cmd.trim()) return staleRecord(pid, now, probe) ? { state: 'stopped', pid: null } : { state: 'unknown', pid };
   return /daemon\.(ts|mjs)/.test(cmd) ? { state: 'running', pid } : { state: 'stopped', pid: null };
 }
 

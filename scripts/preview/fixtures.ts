@@ -54,13 +54,14 @@ export const staff: StaffProfile[] = [
   staffOf(P1, 'denise-0001', 'Denise', 'Orquestrador(a)', [], 's-denise'),
   staffOf(P1, 'ana-0002', 'Ana', 'Desenvolvedor(a) front-end', ['denise-0001'], 's-ana'),
   staffOf(P1, 'bruno-0003', 'Bruno', 'Desenvolvedor(a)', ['denise-0001'], 's-bruno'),
+  staffOf(P1, 'carla-0005', 'Carla', 'Dev Back End do app novo (ai-webapp) e das integrações de pagamento', ['denise-0001'], 's-carla'),
   staffOf(P2, 'caio-0004', 'Caio', 'Web designer', [], 's-caio'),
 ];
 
 const liveAna = live('s-ana', 'Ana', 'busy');
 export const lives: LiveSession[] = [liveAna];
 const sessions: Record<string, Session[]> = {
-  [P1]: [session('s-denise', 'Planejar a vitrine', null), session('s-ana', 'Tela de checkout', liveAna), session('s-bruno', 'API de pedidos', null)],
+  [P1]: [session('s-denise', 'Planejar a vitrine', null), session('s-ana', 'Tela de checkout', liveAna), session('s-bruno', 'API de pedidos', null), session('s-carla', 'Integração de pagamento', null)],
   [P2]: [session('s-caio', 'Página inicial', null)],
 };
 
@@ -81,13 +82,45 @@ const task = (id: string, projectId: string, title: string, status: Task['status
     model: null, effort: null, projectId,
   }) as unknown as Task;
 
+/** Follow-ups da tarefa t-demo05: dois pendentes seguidos (esperam o dono) e um já descartado, lado a lado no painel. */
+const demoFollowUps = [
+  {
+    id: 'f-a1b2c3', by: 'bruno-0003', at: ago(40), text: 'O rodapé repete o link de contato em duas listas.\nPlano: unificar numa lista só e reaproveitar nas duas telas.',
+    recommendation: 'worth', title: 'Link de contato repetido no rodapé', impact: 'O cliente vê o mesmo link duas vezes e pode achar que a página está quebrada.', size: 'small', staffId: 'ana-0002',
+    status: 'open', to: 'owner', deliveredAt: ago(39),
+  },
+  {
+    id: 'f-789abc', by: 'bruno-0003', at: ago(35), text: 'O botão "Voltar ao topo" some atrás do rodapé fixo no celular.\nPlano: subir o botão 56 px quando o rodapé estiver visível.',
+    recommendation: 'optional', title: 'Botão "Voltar ao topo" escondido no celular', impact: 'Quem rola a página inteira no celular não acha o atalho para voltar ao início.', size: 'medium', staffId: 'ana-0002',
+    status: 'open', to: 'owner', deliveredAt: ago(34),
+  },
+  {
+    id: 'f-d4e5f6', by: 'bruno-0003', at: ago(300), text: 'Trocar o ícone do rodapé por uma versão em SVG.',
+    recommendation: 'optional', title: 'Ícone do rodapé em SVG', impact: 'Nada muda para o cliente; só deixa o ícone mais nítido em telas grandes.', size: 'small', staffId: 'ana-0002',
+    status: 'resolved', to: 'owner', resolution: 'discarded', resolvedAt: ago(200), resolvedBy: 'you', note: 'Não vale o custo',
+  },
+];
+
+/** t-demo08: o revisor reprovou e o dono usou "Aprovar entrega" depois: o selo e o resumo da seção de código dizem "Aprovada por você". */
+const ownerApproved = {
+  ...task('t-demo08', P1, 'Exportar relatório', 'done', 'ana-0002'),
+  sessionId: 's-ana',
+  review: { staffId: 'bruno-0003', sessionId: 's-bruno', at: ago(300), doneAt: ago(280), verdict: 'rejected', superseded: true },
+  history: [
+    { at: ago(600), status: 'doing', by: 'you' },
+    { at: ago(280), status: 'review', by: 'auto', note: 'reprovada por Bruno' },
+    { at: ago(30), status: 'done', by: 'you' },
+  ],
+} as unknown as Task;
+
 export const tasks: Record<string, Task[]> = {
   [P1]: [
+    ownerApproved,
     task('t-demo01', P1, 'Tela de checkout no celular', 'doing', 'ana-0002'),
     task('t-demo02', P1, 'API de pedidos', 'todo', 'bruno-0003'),
     task('t-demo03', P1, 'Revisar carrinho', 'review', 'ana-0002'),
     task('t-demo04', P1, 'Planejar a vitrine', 'planning', 'denise-0001'),
-    task('t-demo05', P1, 'Ajustar rodapé', 'done', 'ana-0002'),
+    { ...task('t-demo05', P1, 'Ajustar rodapé', 'done', 'ana-0002'), followUps: demoFollowUps } as unknown as Task,
   ],
   [P2]: [task('t-demo06', P2, 'Página inicial', 'doing', 'caio-0004'), task('t-demo07', P2, 'Fotos do portfólio', 'todo', null)],
 };
