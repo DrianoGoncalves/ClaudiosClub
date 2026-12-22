@@ -7,6 +7,7 @@ import { AUTO_REVIEW_ROUNDS, type DeliveryProofs, type StaffProfile, type TestRu
 import { generateProofs, type generateProofs as GenerateProofs } from '../server/deliveryProofs';
 import { PROOF_MAX_TRIES } from '../server/retryPolicy';
 import { TaskConflictError, TaskService, stuckState } from '../server/tasks';
+import { themeCommand } from '../server/testScope';
 import { removeTemp } from './support/tmp';
 
 // t-ad6eef: a entrega só vai ao revisor com as provas (tsc e testes relacionados) rodadas. Prova que não rodou por causa passageira (fila da máquina, tempo, comando) deixa o card em Revisão na etapa
@@ -145,10 +146,11 @@ describe('1. prova indisponível por causa passageira: "aguardando provas"', () 
     // Passadas horas não é "ninguém revisou" (ação do dono): o Club repete as provas sozinho.
     expect(stuckState(t, Date.now() + 3 * HOUR)).toMatchObject({ selfHeals: true, humanAction: null, reason: expect.stringContaining('aguardando as provas da entrega') });
 
-    // Antes de vencer a próxima tentativa, o tick não pede a revisão da "entrega perdida" nem refaz as provas.
+    // A espera na fila não tem atraso (t-d90edd): o tick põe a prova de volta na fila já, e enquanto ela segue sem a vez o pedido não sai e não conta tentativa.
+    proof(hung('queue'));
     await c.tick(new Date());
     expect(c.reviews()).toEqual([]);
-    expect((await c.get(t.id)).proofWait).toBeDefined();
+    expect((await c.get(t.id)).proofWait).toMatchObject({ kind: 'queue', tries: 0 });
 
     // A fila andou: o tick refaz as provas, e com elas rodadas o pedido de revisão sai (e o aviso ao gestor).
     proof(ranOk());
@@ -226,53 +228,82 @@ describe('1. prova indisponível por causa passageira: "aguardando provas"', () 
     expect(c.reviews()).toEqual([]);
     expect(c.sentTo).toEqual([]); // não voltou ao responsável: o limite existe para o laço acabar
   }, 90_000);
+
+  it('com mais provas vencidas que as vagas de repetição (2), a mais antiga roda primeiro, mesmo sendo a última do quadro (sem fome)', async () => {
+    const c = await club('fome');
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      proof(hung('queue'));
+      const t = (await c.svc.create('p', { title: `Tarefa ${i}`, description: 'Pedido', acceptance: 'O X funciona.', staffId: 'ana-1', reviewerId: 'rui-1' }, 'gio-1'))!;
+      await c.svc.start('p', t.id);
+      const session = `s-${c.sent.length}`;
+      await c.patch(t.id, { changedFiles: ['src/feature.ts'] });
+      await c.svc.onTurnDone(session);
+      ids.push(t.id);
+    }
+    const [x, y, z] = ids as [string, string, string]; // z: a mais antiga, por último no quadro
+    expect((await c.svc.list('p'))!.at(-1)!.id).toBe(z);
+    const setNextAt = async (id: string, nextAt: string) => {
+      const w = (await c.get(id)).proofWait!;
+      await c.patch(id, { proofWait: { ...w, retry: { ...w.retry, nextAt } } });
+    };
+    await setNextAt(x, new Date(Date.now() - 60_000).toISOString());
+    await setNextAt(y, new Date(Date.now() - 2 * 60_000).toISOString());
+    await setNextAt(z, new Date(Date.now() - 24 * HOUR).toISOString());
+
+    // Duas vagas: as provas de z e de y rodam (a mais antiga e a seguinte); x, a mais nova, espera a próxima rodada.
+    proof(ranOk());
+    proof(ranOk());
+    await c.tick(later(HOUR));
+    expect((await c.get(z)).proofWait).toBeUndefined();
+    expect((await c.get(y)).proofWait).toBeUndefined();
+    expect((await c.get(x)).proofWait).toBeDefined();
+  }, 60_000);
 });
 
-describe('1b. rodada de testes cortada por tempo: a retentativa desce de lote, nunca repete o mesmo (t-0c685a)', () => {
-  // O corte vem do que o `runTests` devolveu (`limitMs`), então o texto não fixa os 10 min: o projeto pode ter `timeoutSec` (ver `generateProofs`).
-  const cut = (scope?: 'reduced' | 'minimal'): DeliveryProofs => ({
+describe('1b. rodada de testes cortada por tempo: a repetição leva um lote menor, nunca o mesmo (t-0c685a)', () => {
+  // O corte vem do `runTests` (`limitMs`), então o texto não fixa os 10 min: o projeto pode ter `timeoutSec` (ver `generateProofs`).
+  const testsOf = (n: number) => Array.from({ length: n }, (_, i) => `tests/t${String(i).padStart(2, '0')}.test.ts`);
+  const cut = (n: number): DeliveryProofs => ({
     at: proofAt(),
     typecheck: { status: 'ran', command: TSC, exitCode: 0, ms: 10 },
-    tests: { status: 'unavailable', command: RELATED, reason: 'tempo esgotado: cortado aos 25 min; não diz nada sobre o código', transient: 'timeout', ...(scope && { scope }) },
+    tests: { status: 'unavailable', command: themeCommand(testsOf(n)), reason: 'tempo esgotado: cortado aos 25 min; não diz nada sobre o código', transient: 'timeout' },
   });
-  const lastScope = () => vi.mocked(generateProofs).mock.calls.at(-1)![0].scope;
+  const lastLot = () => vi.mocked(generateProofs).mock.calls.at(-1)![0].lot;
 
-  it('related cortado → reduzido → mínimo; a fila não desce (o lote não foi cortado); cortado no mínimo devolve ao responsável sem esperar o teto de tentativas', async () => {
-    const c = await club('desce-de-lote');
-    proof(cut());
+  it('cortou N testes: a espera guarda a metade para a próxima rodada; a fila não muda o lote; o tsc cortado não encolhe os testes', async () => {
+    const c = await club('lote-desce');
+    proof(cut(15));
     const t = await c.deliver();
-    expect(lastScope()).toBeUndefined(); // a primeira rodada: o padrão do plano
-    expect(t.proofWait).toMatchObject({ kind: 'timeout', tries: 1, scope: 'reduced' });
+    expect(lastLot()).toBeUndefined(); // a primeira rodada: o lote do plano
+    expect(t.proofWait).toMatchObject({ kind: 'timeout', tries: 1, lot: 8 });
 
-    proof(cut('reduced'));
+    proof(cut(8));
     await c.tick(later(HOUR));
-    expect(lastScope()).toBe('reduced'); // a retentativa NÃO roda o mesmo lote
-    expect((await c.get(t.id)).proofWait).toMatchObject({ tries: 2, scope: 'minimal' });
+    expect(lastLot()).toBe(8); // a repetição NÃO roda o mesmo lote
+    expect((await c.get(t.id)).proofWait).toMatchObject({ tries: 2, lot: 4 });
 
     proof(hung('queue'));
     await c.tick(later(2 * HOUR));
-    expect(lastScope()).toBe('minimal');
-    expect((await c.get(t.id)).proofWait).toMatchObject({ kind: 'queue', tries: 2, scope: 'minimal' }); // a fila não cortou lote nenhum: fica no mesmo
+    expect(lastLot()).toBe(4);
+    expect((await c.get(t.id)).proofWait).toMatchObject({ kind: 'queue', tries: 2, lot: 4 }); // a fila não cortou lote nenhum
 
-    proof(cut('minimal'));
+    proof(ranOk());
     await c.tick(later(3 * HOUR));
-    expect(lastScope()).toBe('minimal');
+    expect(lastLot()).toBe(4);
     const after = await c.get(t.id);
-    expect(after.status).toBe('doing'); // não há lote menor que o mínimo: falha, sem gastar as tentativas que sobravam
     expect(after.proofWait).toBeUndefined();
-    expect(PROOF_MAX_TRIES).toBeGreaterThan(3);
-    expect(c.sentTo.at(-1)).toContain('não terminaram em 3 tentativas');
-    expect(c.reviews()).toEqual([]);
+    expect(c.reviews()).toHaveLength(1); // com as provas rodadas, o pedido de revisão sai
   }, 90_000);
 
-  it('só o tempo dos TESTES desce de lote: o tsc cortado repete a rodada como era', async () => {
-    const c = await club('tsc-cortado');
+  it('só o tempo dos TESTES encolhe o lote: o tsc cortado repete a rodada como era', async () => {
+    const c = await club('lote-tsc');
     proof(hung('timeout', 'tempo esgotado: cortado aos 5 min; não diz nada sobre o código'));
     const t = await c.deliver();
-    expect(t.proofWait?.scope).toBeUndefined();
+    expect(t.proofWait?.lot).toBeUndefined();
     proof(ranOk());
     await c.tick(later(HOUR));
-    expect(lastScope()).toBeUndefined();
+    expect(lastLot()).toBeUndefined();
     expect((await c.get(t.id)).proofWait).toBeUndefined();
   }, 60_000);
 });

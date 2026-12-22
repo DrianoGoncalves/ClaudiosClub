@@ -7,10 +7,10 @@ import { acquire, currentHolder, release } from '../scripts/hooks/heavy-lock.mjs
 import { isAlive } from '../server/chat/registry';
 import type { DeliveryProofs, Engine, ProofFailure, StaffProfile, TestRun } from '../shared/model';
 import { FAILURES_MAX, PROOFS_BUDGET_MS, RELATED_MAX, generateProofs, normalizeChanged, proofBaseSha, proofsBlock, readProofConfig, testsPlan, typecheckPlan, unavailableProofs, type RunFn } from '../server/deliveryProofs';
-import { HeavyAbortedError, withHeavyLock } from '../server/heavyQueue';
+import { HEAVY_RANK, HeavyAbortedError, type HeavyRunOpts, withHeavyLock } from '../server/heavyQueue';
 import { readBaseline, putBaseline, recordSuite, suiteKey, tscKey, fileKey } from '../server/proofBaseline';
 import { ensureWorktree } from '../server/staff/worktree';
-import { locateCode, mergeCode, runTests } from '../server/taskCode';
+import { DIRECT_TESTS_MAX, headSha, locateCode, mergeCode, runTests } from '../server/taskCode';
 import { TaskService } from '../server/tasks';
 import { removeTemp } from './support/tmp';
 
@@ -38,6 +38,8 @@ const exists = (p: string) => fs.stat(p).then(() => true, () => false);
 
 /** Um `TestRun` à mão. */
 const tr = (over: Partial<TestRun> = {}): TestRun => ({ command: 'x', ok: false, output: '', ms: 1000, at: '2026-11-24T12:00:00Z', ...over });
+// O `runTests` real como RunFn (a fila, a prioridade e o orçamento de execução são dele).
+const realRun: RunFn = (c, cmd, t, q, w, o) => runTests(c, cmd, t, q, w, undefined, undefined, o);
 const fileOf = (id: string) => id.split(' > ')[0]!;
 /** Uma rodada de testes que falhou nos `ids` (o `failedFiles` sai deles, como o `TestScan`). */
 const failing = (ids: string[], over: Partial<TestRun> = {}): TestRun => {
@@ -133,6 +135,41 @@ describe('descoberta: o que rodar em cada projeto', () => {
     }
   });
 
+  it('modo CI: o tsc do projeto inteiro não roda na entrega (fica para o CI do lote), mesmo numa worktree sem o workflow (o modo vem do checkout principal); com comando próprio no proofs.json, roda', async () => {
+    const dir = path.join(root, 'tipos-ci');
+    await write(dir, 'package.json', JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { typecheck: 'tsc --noEmit', test: 'vitest run' } }));
+    expect(await typecheckPlan(dir, ['src/a.ts'], {}, true)).toEqual({ kind: 'na', reason: 'o tsc do projeto inteiro fica para o CI do GitHub (uma vez por lote, depois da mescla)' });
+    expect(await typecheckPlan(dir, ['src/a.ts'], {})).toEqual({ kind: 'run', command: 'npm run typecheck' }); // fora do modo CI: roda
+    expect(await typecheckPlan(dir, ['src/a.ts'], { typecheck: 'npx tsc -p leve.json' }, true)).toEqual({ kind: 'run', command: 'npx tsc -p leve.json' });
+  });
+
+  it('modo CI com workflows: tema vazio (nenhum teste direto, só sobraria o `related`) fica para o CI, "indisponível"; fora do modo CI, o `related` de sempre', async () => {
+    const dir = path.join(root, 'tema-vazio-ci');
+    await write(dir, 'package.json', JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { test: 'vitest run' } }));
+    await write(dir, '.github/workflows/ci.yml', 'on: push\n');
+    await write(dir, 'src/sozinho.ts', 'export {};\n');
+    expect((await testsPlan(dir, ['src/sozinho.ts'], {}, true)).plan).toEqual({ kind: 'unavailable', reason: 'nenhum teste direto do tema do card: a suíte inteira fica para o CI do GitHub' });
+    expect((await testsPlan(dir, ['src/sozinho.ts'], {})).plan).toEqual({ kind: 'run', command: 'npx vitest related src/sozinho.ts --run --passWithNoTests --maxWorkers=2' });
+    // Com teste direto (o tema), roda na máquina mesmo no modo CI.
+    await write(dir, 'tests/sozinho.test.ts', "import '../src/sozinho';\n");
+    expect((await testsPlan(dir, ['src/sozinho.ts'], {}, true)).plan).toEqual({ kind: 'run', command: 'npx vitest run tests/sozinho.test.ts --passWithNoTests --maxWorkers=2' });
+    // Mudança de configuração (a suíte inteira cobriria): fica para o CI, mesmo numa worktree sem o workflow.
+    const wt = path.join(root, 'tema-vazio-ci-wt');
+    await write(wt, 'package.json', JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { test: 'vitest run' } }));
+    await write(wt, 'vitest.config.ts', 'export default {};\n');
+    expect((await testsPlan(wt, ['vitest.config.ts'], {}, true)).plan).toMatchObject({ kind: 'unavailable', reason: expect.stringContaining('fica para o CI do GitHub') });
+  });
+
+  it('mais testes diretos que o teto, no modo CI e com workflows: "indisponível", ficam para o CI (nada roda); fora do modo CI, roda local', async () => {
+    const dir = path.join(root, 'testes-ci');
+    await write(dir, 'package.json', JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { test: 'vitest run' } }));
+    await write(dir, '.github/workflows/ci.yml', 'on: push\n');
+    await write(dir, 'src/a.ts', 'export {};\n');
+    for (let i = 0; i < DIRECT_TESTS_MAX + 1; i++) await write(dir, `tests/t${i}.test.ts`, "import '../src/a';\n");
+    expect((await testsPlan(dir, ['src/a.ts'], {}, true)).plan).toEqual({ kind: 'unavailable', reason: `${DIRECT_TESTS_MAX + 1} testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: ficam para o CI do GitHub` });
+    expect((await testsPlan(dir, ['src/a.ts'], {})).plan).toMatchObject({ kind: 'run' });
+  });
+
   it('o `test` do projeto que não é o vitest nem o jest simples (flag, `&&`) não vira "relacionados": "não se aplica" com o comando dito', async () => {
     const dir = path.join(root, 'testes-composto');
     await write(dir, 'package.json', JSON.stringify({ scripts: { test: 'vitest run && playwright test' } }));
@@ -193,7 +230,7 @@ describe('as provas geradas pelo Club, com processo de verdade (comando, código
       ].join('\n'),
     );
     await write(dir, '.myco/proofs.json', JSON.stringify({ typecheck: 'node tsc-falso.js', tests: 'node vitest-falso.js {files}' }));
-    const { proofs, testRun } = await generateProofs({ projectDir: dir, cwd: dir, changed: ['src/lib.ts'], baseSha: null }, { run: runTests });
+    const { proofs, testRun } = await generateProofs({ projectDir: dir, cwd: dir, changed: ['src/lib.ts'], baseSha: null }, { run: realRun });
 
     expect(proofs.typecheck).toMatchObject({ status: 'ran', command: 'node tsc-falso.js', exitCode: 2, errors: 1, failuresTotal: 1 });
     expect(proofs.typecheck.failures).toEqual([{ id: "src/lib.ts: TS2322 Type 'string' is not assignable to type 'number'.", file: 'src/lib.ts', baseline: 'unknown', touches: 'src/lib.ts' }]);
@@ -208,7 +245,7 @@ describe('as provas geradas pelo Club, com processo de verdade (comando, código
     await write(dir, 'ok-tipos.js', "console.log('ok');");
     await write(dir, 'ok-testes.js', "console.log(' Test Files  1 passed (1)'); console.log('      Tests  7 passed (7)');");
     await write(dir, '.myco/proofs.json', JSON.stringify({ typecheck: 'node ok-tipos.js', tests: 'node ok-testes.js {files}' }));
-    const { proofs } = await generateProofs({ projectDir: dir, cwd: dir, changed: ['src/lib.ts'], baseSha: null }, { run: runTests });
+    const { proofs } = await generateProofs({ projectDir: dir, cwd: dir, changed: ['src/lib.ts'], baseSha: null }, { run: realRun });
     expect(proofs.typecheck).toMatchObject({ status: 'ran', exitCode: 0 });
     expect(proofs.typecheck.failures).toBeUndefined();
     expect(proofs.tests).toMatchObject({ status: 'ran', exitCode: 0, counts: { passed: 7, failed: 0, total: 7 } });
@@ -219,7 +256,7 @@ describe('as provas geradas pelo Club, com processo de verdade (comando, código
     const dir = path.join(root, 'real-quebrado');
     await write(dir, 'src/lib.ts', '');
     await write(dir, '.myco/proofs.json', JSON.stringify({ typecheck: false, tests: 'comando-que-nao-existe-xyz {files}' }));
-    const { proofs } = await generateProofs({ projectDir: dir, cwd: dir, changed: ['src/lib.ts'], baseSha: null }, { run: runTests });
+    const { proofs } = await generateProofs({ projectDir: dir, cwd: dir, changed: ['src/lib.ts'], baseSha: null }, { run: realRun });
     expect(proofs.tests.status).toBe('unavailable');
     expect(proofs.tests.reason).toContain('sem nenhuma falha de teste lida na saída');
     expect(proofs.tests.failures).toBeUndefined();
@@ -300,7 +337,7 @@ describe('baseline por falha: nova, já falhava na base', () => {
     expect(inBase.map((c) => c.command).sort()).toEqual(['npm run typecheck', 'npx vitest run tests/lib.test.ts']);
     expect(new Set(inBase.map((c) => c.cwd)).size).toBe(1);
     expect(inBase.every((c) => c.linked)).toBe(true);
-    expect(calls.find((c) => !c.inBase && c.command.startsWith('npx vitest related'))!.command).toBe('npx vitest related src/lib.ts --run --passWithNoTests --maxWorkers=2');
+    expect(calls.find((c) => !c.inBase && c.command.endsWith('--maxWorkers=2'))!.command).toBe('npx vitest run tests/lib.test.ts --passWithNoTests --maxWorkers=2'); // o teste direto (importa ../src/lib), não o `related`
 
     // Saiu limpo: a pasta e a worktree da base sumiram, e o `node_modules` do projeto (que a junção apontava) segue inteiro.
     expect(await exists(path.join(r.dir, '.claude', 'worktrees', `myco-base-${r.base.slice(0, 12)}`))).toBe(false);
@@ -409,6 +446,92 @@ describe('baseline por falha: nova, já falhava na base', () => {
   }, 60_000);
 });
 
+describe('base = o commit em que a tarefa começou (t-41c732)', () => {
+  const OLD = 'tests/lib.test.ts > velho';
+  const BROKEN = 'export const lib = "quebrada";\n';
+  /** Os testes falham em todo checkout cujo `src/lib.ts` é o quebrado (a base de verdade é lida do disco, não ensaiada). */
+  const byContent: RunFn = async (cwd, command) => {
+    if (command.startsWith('npx vitest')) {
+      const broken = (await fs.readFile(path.join(cwd, 'src', 'lib.ts'), 'utf8')) === BROKEN;
+      return broken ? failing([OLD]) : tr({ ok: true, exitCode: 0 });
+    }
+    return tr({ ok: true, exitCode: 0 });
+  };
+  const commit = (wt: string, msg: string) => {
+    execFileSync('git', ['-C', wt, 'add', '-A'], { stdio: 'pipe' });
+    execFileSync('git', ['-C', wt, '-c', 'user.name=T', '-c', 'user.email=t@t', 'commit', '-qm', msg], { stdio: 'pipe' });
+    return execFileSync('git', ['-C', wt, 'rev-parse', 'HEAD'], { stdio: 'pipe' }).toString().trim();
+  };
+
+  it('duas tarefas seguidas na mesma worktree: a falha que a primeira deixou (ainda sem mescla) sai "já falhava na base" na segunda, que não toca nela', async () => {
+    const r = await repo('inicio-duas');
+    const wt = await ensureWorktree(r.dir, 'ana-1');
+    // Tarefa 1: quebra `src/lib.ts` e entrega (commit na worktree, sem mescla).
+    await fs.writeFile(path.join(wt.path, 'src', 'lib.ts'), BROKEN);
+    const afterFirst = commit(wt.path, 'tarefa 1');
+    // Tarefa 2 começa aí (o card grava o HEAD da worktree: `headSha`) e só cria outro arquivo.
+    expect(await headSha(wt.path)).toBe(afterFirst);
+    await fs.writeFile(path.join(wt.path, 'src', 'outro.ts'), 'export const outro = 1;\n');
+    const place = (await locateCode(r.dir, 'ana-1', true))!;
+
+    // Com o começo gravado: a base é o commit da tarefa 1, onde a falha já existia.
+    const baseSha = await proofBaseSha(r.dir, place, afterFirst);
+    expect(baseSha).toBe(afterFirst);
+    const { proofs } = await generateProofs({ projectDir: r.dir, cwd: wt.path, changed: ['src/outro.ts'], baseSha }, { run: byContent });
+    expect(proofs.tests.failures).toEqual([{ id: OLD, file: 'tests/lib.test.ts', baseline: 'base' }]);
+    expect(proofs.tests).toMatchObject({ baseSha: afterFirst, baseFrom: 'checkout' });
+    expect(proofsBlock(proofs, (s) => s)).toContain('já falhava na base');
+
+    // Só o merge-base (como era): a mesma falha apareceria como NOVA, culpando a tarefa 2.
+    const old = await generateProofs({ projectDir: r.dir, cwd: wt.path, changed: ['src/outro.ts'], baseSha: await proofBaseSha(r.dir, place) }, { run: byContent });
+    expect(old.proofs.tests.failures!.map((f) => [f.id, f.baseline])).toEqual([[OLD, 'new']]);
+  }, 60_000);
+
+  it('sem o commit de início gravado (card antigo, valor vazio, commit que sumiu ou que não é desta worktree): usa o merge-base, como antes', async () => {
+    const r = await repo('inicio-sem');
+    const wt = await ensureWorktree(r.dir, 'ana-1');
+    await fs.writeFile(path.join(wt.path, 'src', 'lib.ts'), BROKEN);
+    commit(wt.path, 'tarefa 1');
+    const place = (await locateCode(r.dir, 'ana-1', true))!;
+    expect(await proofBaseSha(r.dir, place)).toBe(r.base);
+    expect(await proofBaseSha(r.dir, place, undefined)).toBe(r.base);
+    expect(await proofBaseSha(r.dir, place, null)).toBe(r.base);
+    expect(await proofBaseSha(r.dir, place, '')).toBe(r.base);
+    expect(await proofBaseSha(r.dir, place, 'f'.repeat(40))).toBe(r.base); // não existe (rebase o levou)
+    expect(await proofBaseSha(r.dir, place, '--upload-pack=x')).toBe(r.base); // não é um sha
+    // Commit do principal que não está na worktree (não é ancestral do HEAD dela): também cai no merge-base.
+    await write(r.dir, 'dono.txt', 'x\n');
+    r.git('add', '.');
+    r.git('commit', '-qm', 'dono');
+    expect(await proofBaseSha(r.dir, place, r.git('rev-parse', 'HEAD'))).toBe(r.base);
+  }, 60_000);
+
+  it('o principal foi mesclado na worktree no meio da tarefa: o merge-base é mais novo que o início e vale ele; no próprio projeto o início é ignorado (HEAD)', async () => {
+    const r = await repo('inicio-merge');
+    const wt = await ensureWorktree(r.dir, 'ana-1');
+    await fs.writeFile(path.join(wt.path, 'a.txt'), 'a\n');
+    const started = commit(wt.path, 'tarefa 1');
+    await write(r.dir, 'dono.txt', 'x\n');
+    r.git('add', '.');
+    r.git('commit', '-qm', 'dono');
+    const mainHead = r.git('rev-parse', 'HEAD');
+    execFileSync('git', ['-C', wt.path, '-c', 'user.name=T', '-c', 'user.email=t@t', 'merge', '--no-edit', '-q', mainHead], { stdio: 'pipe' });
+    const place = (await locateCode(r.dir, 'ana-1', true))!;
+    expect(await proofBaseSha(r.dir, place, started)).toBe(mainHead);
+    expect(await proofBaseSha(r.dir, null, started)).toBe(mainHead);
+  }, 60_000);
+
+  it('worktree de card (o início é o HEAD do principal quando o card saiu): a base é ele, igual ao merge-base enquanto o principal não anda', async () => {
+    const r = await repo('inicio-card');
+    const wt = await ensureWorktree(r.dir, 'card-1');
+    await fs.writeFile(path.join(wt.path, 'src', 'lib.ts'), 'export const lib = 5;\n');
+    commit(wt.path, 'entrega');
+    const place = (await locateCode(r.dir, 'card-1', true))!;
+    expect(await proofBaseSha(r.dir, place, r.base)).toBe(r.base);
+    expect(await proofBaseSha(r.dir, place)).toBe(r.base);
+  }, 60_000);
+});
+
 describe('a junção guarda a suíte completa para o baseline', () => {
   it('mescla com os testes passando: a suíte fica guardada no commit da junção; sem `.myco/` (pasta que não é do Club) nada é criado', async () => {
     const r = await repo('suite-junta');
@@ -468,7 +591,10 @@ describe('tempo limitado e não bloqueante: indisponível, nunca reprovação', 
     const dir = await ts('tempo-corta');
     const run: RunFn = async (_c, command) => (command === 'npm run typecheck' ? tr({ ok: true, exitCode: 0 }) : tr({ timedOut: true, limitMs: 600_000, ms: 600_000, output: 'cortada' }));
     const { proofs, testRun } = await generateProofs(input(dir), { run });
-    expect(proofs.tests).toMatchObject({ status: 'unavailable', command: 'npx vitest related src/lib.ts --run --passWithNoTests --maxWorkers=2', reason: 'tempo esgotado: cortado aos 10 min; não diz nada sobre o código', transient: 'timeout' });
+    // O `related` não tem lista de testes para encolher: repetir seria o mesmo lote cortado de novo (t-0c685a). A prova sai indisponível SEM `transient` (não segura o card, nem se repete).
+    expect(proofs.tests).toMatchObject({ status: 'unavailable', command: 'npx vitest related src/lib.ts --run --passWithNoTests --maxWorkers=2', reason: expect.stringContaining('tempo esgotado: cortado aos 10 min; não diz nada sobre o código') });
+    expect(proofs.tests.reason).toContain('este lote não tem como encolher, então a rodada não se repete');
+    expect(proofs.tests.transient).toBeUndefined();
     expect(proofs.tests.failures).toBeUndefined();
     expect(proofs.typecheck.transient).toBeUndefined(); // a que rodou não segura nada
     expect(proofs.typecheck).toMatchObject({ status: 'ran', exitCode: 0 });
@@ -483,32 +609,53 @@ describe('tempo limitado e não bloqueante: indisponível, nunca reprovação', 
     };
     const { proofs } = await generateProofs(input(dir), { run });
     // 	ransient: a prova que o servidor repete (Task.proofWait): a fila não conta tentativa (queue), o comando que não rodou conta (error).
-    expect(proofs.typecheck).toMatchObject({ status: 'unavailable', transient: 'queue', reason: expect.stringContaining('a fila de validação da máquina não andou dentro do orçamento das provas') });
+    // Motivo mudou (t-d90edd): a espera não tem mais o orçamento como limite; o texto diz que a prova segue na fila.
+    expect(proofs.typecheck).toMatchObject({ status: 'unavailable', transient: 'queue', reason: expect.stringContaining('a fila de validação da máquina segue ocupada') });
     expect(proofs.tests).toMatchObject({ status: 'unavailable', transient: 'error', reason: 'o comando não rodou: ENOENT sem o npx' });
   });
 
-  it('o orçamento acaba com a espera pendurada na fila: o sinal é abortado, as duas provas saem indisponíveis e nada fica esperando a fila', async () => {
-    const dir = await ts('tempo-orcamento');
-    const signals: AbortSignal[] = [];
-    const hang: RunFn = (_c, _cmd, _t, _q, _w, signal) =>
-      new Promise((_resolve, reject) => {
-        signals.push(signal!);
-        signal!.addEventListener('abort', () => reject(new HeavyAbortedError()));
-      });
-    const started = Date.now();
-    const { proofs } = await generateProofs(input(dir), { run: hang, budgetMs: 120 });
-    expect(Date.now() - started).toBeLessThan(5000);
-    expect(signals).toHaveLength(2);
-    expect(signals.every((s) => s.aborted)).toBe(true);
-    expect(proofs.typecheck).toMatchObject({ status: 'unavailable', transient: 'queue' });
-    expect(proofs.tests).toMatchObject({ status: 'unavailable', transient: 'queue' });
+  it('a espera pela vez não gasta o orçamento de execução: a prova que espera mais que o orçamento e roda em pouco tempo sai verde (não é falha)', async () => {
+    const dir = await ts('tempo-espera-verde');
+    const opts: HeavyRunOpts[] = [];
+    // A fila demora 300 ms (mais que o orçamento de 120 ms); a execução gasta 10 ms. Quem conta é a execução (`ms`), não o relógio.
+    const run: RunFn = async (_c, _cmd, _t, _q, _w, o) => {
+      opts.push(o!);
+      await new Promise((r) => setTimeout(r, 300));
+      return tr({ ok: true, exitCode: 0, ms: 10 });
+    };
+    const { proofs } = await generateProofs(input(dir), { run, budgetMs: 120 });
+    expect(proofs.typecheck).toMatchObject({ status: 'ran', exitCode: 0 });
+    expect(proofs.tests).toMatchObject({ status: 'ran', exitCode: 0 });
+    // Cada rodada leva a prioridade da prova (1) e o orçamento que sobra para a execução dela.
+    expect(opts.every((o) => o.rank === HEAVY_RANK.proof && o.runBudgetMs! > 0)).toBe(true);
     expect(PROOFS_BUDGET_MS).toBe(12 * 60_000);
+  });
+
+  it('a espera que passa do teto da chamada devolve a prova como "fila" (não é falha, não conta tentativa); a repetição leva a vez de quando chegou', async () => {
+    const dir = await ts('tempo-teto-espera');
+    const seen: HeavyRunOpts[] = [];
+    // Simula a fila que não andou no teto desta chamada: o `runTests` real faz isso com `HeavyAbortedError`.
+    const run: RunFn = async (_c, _cmd, _t, _q, _w, o) => {
+      seen.push(o!);
+      if (o?.waitMaxMs) throw new HeavyAbortedError();
+      return tr({ ok: true, exitCode: 0 });
+    };
+    const arrivedAt = Date.parse('2026-11-28T10:00:00Z');
+    const first = await generateProofs({ ...input(dir), waitMaxMs: 300_000 }, { run });
+    expect(first.proofs.typecheck).toMatchObject({ status: 'unavailable', transient: 'queue', reason: expect.stringContaining('segue ocupada') });
+    expect(first.proofs.tests).toMatchObject({ status: 'unavailable', transient: 'queue' });
+    // A repetição (sem teto de espera, e com a vez de quando a prova chegou) roda.
+    const again = await generateProofs({ ...input(dir), arrivedAt }, { run });
+    expect(again.proofs.typecheck).toMatchObject({ status: 'ran' });
+    expect(seen.filter((o) => o.arrivedAt === arrivedAt)).toHaveLength(2);
+    expect(seen.filter((o) => o.waitMaxMs === 300_000)).toHaveLength(2);
   });
 
   it('o orçamento acaba com o comando RODANDO: a rodada volta `aborted` e a prova diz que o orçamento acabou (não é falha)', async () => {
     const dir = await ts('tempo-orcamento-rodando');
-    const run: RunFn = (_c, command, _t, _q, _w, signal) =>
-      new Promise((resolve) => signal!.addEventListener('abort', () => resolve(tr({ aborted: true, command, output: 'meio da saída', ms: 120 }))));
+    // O comando corta no orçamento que a rodada recebeu (`runBudgetMs`, que começa quando ela pega a vez), como o `runTests` real.
+    const run: RunFn = (_c, command, _t, _q, _w, o) =>
+      new Promise((resolve) => setTimeout(() => resolve(tr({ aborted: true, command, output: 'meio da saída', ms: o!.runBudgetMs })), o!.runBudgetMs));
     const { proofs } = await generateProofs(input(dir), { run, budgetMs: 120 });
     for (const p of [proofs.typecheck, proofs.tests]) {
       expect(p).toMatchObject({ status: 'unavailable', transient: 'timeout' });
@@ -519,10 +666,11 @@ describe('tempo limitado e não bloqueante: indisponível, nunca reprovação', 
   it('a base que estoura o orçamento: as falhas ficam "sem base para comparar" (a prova da entrega segue valendo)', async () => {
     const r = await repo('tempo-base');
     let n = 0;
-    const run: RunFn = async (cwd, command, _t, _q, _w, signal) => {
-      if (!cwd.includes('myco-base-')) return command.startsWith('npx vitest related') ? failing(['tests/lib.test.ts > a']) : tr({ ok: true, exitCode: 0 });
+    const run: RunFn = async (cwd, command, _t, _q, _w, o) => {
+      if (!cwd.includes('myco-base-')) return command === 'npx vitest run tests/lib.test.ts --passWithNoTests --maxWorkers=2' ? failing(['tests/lib.test.ts > a'], { ms: 100 }) : tr({ ok: true, exitCode: 0, ms: 100 });
       n++;
-      return new Promise((resolve) => signal!.addEventListener('abort', () => resolve(tr({ aborted: true }))));
+      // A base corre até o orçamento que sobrou (a execução gasta o resto).
+      return new Promise((resolve) => setTimeout(() => resolve(tr({ aborted: true, ms: o!.runBudgetMs })), o!.runBudgetMs));
     };
     const { proofs } = await generateProofs({ projectDir: r.dir, cwd: r.dir, changed: ['src/lib.ts'], baseSha: r.base }, { run, budgetMs: 1500 });
     expect(n).toBeGreaterThan(0);
@@ -690,8 +838,8 @@ describe('na entrega (TaskService): quem recebe prova, e a paridade entre os mot
     await write(dir, 'package.json', JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { test: 'vitest run', typecheck: 'tsc --noEmit' } }));
     await write(dir, 'src/feature.ts', 'export const feature = 1;\n');
     await write(dir, 'tests/feature.test.ts', "import { feature } from '../src/feature';\n");
-    // `central`: o arquivo da tarefa é importado por tantos testes que os relacionados passam do limite (arquivo central, como o server/tasks.ts do Club).
-    if (opts.central) for (let i = 0; i < 70; i++) await write(dir, `tests/extra${i}.test.ts`, "import { feature } from '../src/feature';\n");
+    // `central`: o arquivo da tarefa é importado direto por mais testes que o teto de testes diretos (como o server/tasks.ts do Club).
+    if (opts.central) for (let i = 0; i < 20; i++) await write(dir, `tests/extra${String(i).padStart(2, '0')}.test.ts`, "import { feature } from '../src/feature';\n");
     if (opts.board) await write(dir, '.myco/board.json', JSON.stringify({ autoReview: true, reviewerId: 'rui-1' }));
     const profile = (id: string, extra: Partial<StaffProfile> = {}) => ({ id, name: id, role: 'Back-end', autonomy: 'acceptEdits', worktree: false, reportsTo: [], engine, ...extra }) as StaffProfile;
     const people: Record<string, StaffProfile> = {
@@ -720,8 +868,8 @@ describe('na entrega (TaskService): quem recebe prova, e a paridade entre os mot
       runTests: async (_cwd, command) => {
         ran.push(command);
         if (command === 'npm run typecheck') return typeErr(['src/feature.ts: TS2322 tipo errado'], { ms: 3000, command });
-        if (opts.central && command.startsWith('npx vitest run ')) return tr({ ok: true, exitCode: 0, ms: 4000, command, counts: { passed: 40, failed: 0, total: 40 } });
-        if (command.startsWith('npx vitest related')) return failing(['tests/feature.test.ts > soma'], { ms: 2000, command });
+        if (opts.central && command.startsWith('npx vitest run ')) return tr({ ok: true, exitCode: 0, ms: 4000, command, files: 15, counts: { passed: 40, failed: 0, total: 40 } });
+        if (command === 'npx vitest run tests/feature.test.ts --passWithNoTests --maxWorkers=2') return failing(['tests/feature.test.ts > soma'], { ms: 2000, command });
         return failing(['tests/feature.test.ts > soma'], { ms: 1000, command }); // a nova rodada só dos arquivos que falharam: falha de novo
       },
     });
@@ -747,12 +895,12 @@ describe('na entrega (TaskService): quem recebe prova, e a paridade entre os mot
     const c = await club(`gestor-${engine}`, engine, { requested: true, reviewer: true });
     const t = await c.deliver();
     expect(c.ran[0]).toBe('npm run typecheck'); // o tsc e os relacionados saem juntos; nunca a suíte inteira
-    expect(c.ran).toContain('npx vitest related src/feature.ts --run --passWithNoTests --maxWorkers=2');
+    expect(c.ran).toContain('npx vitest run tests/feature.test.ts --passWithNoTests --maxWorkers=2'); // o teste direto (importa ../src/feature)
     expect(c.ran).not.toContain('npm test');
     const review = c.sent.at(-1)!;
     expect(review).toContain('[Revisão da tarefa "Corrigir o X"]');
     expect(review).toContain('- Tipos (tsc) (`npm run typecheck`, código de saída 2, 3 s): 1 erro de tipos.');
-    expect(review).toContain('- Testes relacionados aos arquivos alterados (`npx vitest related src/feature.ts --run --passWithNoTests --maxWorkers=2`, código de saída 1, 2 s): 5 passaram, 1 falhou (de 6).');
+    expect(review).toContain('- Testes relacionados aos arquivos alterados (`npx vitest run tests/feature.test.ts --passWithNoTests --maxWorkers=2`, código de saída 1, 2 s): 5 passaram, 1 falhou (de 6).');
     expect(review).toContain('`src/feature.ts: TS2322 tipo errado`');
     expect(review).toContain('`tests/feature.test.ts > soma`');
     expect(review).toContain('Prova "não se aplica" não reprova. Prova "indisponível" por limitação do projeto'); // a rubrica nova, no pedido
@@ -793,20 +941,17 @@ describe('na entrega (TaskService): quem recebe prova, e a paridade entre os mot
     expect(u.proofs).toBeUndefined();
   }, 90_000);
 
-  it('arquivo central (t-0c685a): a prova começa pelo lote reduzido e o pedido de revisão, o aviso ao gestor e a rubrica dizem que ela é REDUZIDA; o `related` inteiro não roda', async () => {
+  it('arquivo central (t-0c685a): a prova começa pelo lote reduzido ao teto de testes diretos; o pedido de revisão, o aviso ao gestor e a rubrica dizem que ela é REDUZIDA e para o que vale', async () => {
     const c = await club('central', 'claude', { requested: true, reviewer: true, central: true });
     const t = await c.deliver();
-    expect(c.ran.some((cmd) => cmd.startsWith('npx vitest related'))).toBe(false);
     const run = c.ran.find((cmd) => cmd.startsWith('npx vitest run '))!;
-    expect(run).toContain('tests/feature.test.ts'); // o de mesmo nome do arquivo entra primeiro
-    expect(run.match(/tests\/\S+\.test\.ts/g)!.length).toBeLessThanOrEqual(40);
-    expect(t.proofs?.tests).toMatchObject({ status: 'ran', scope: 'reduced', scopeCount: { of: 71 } });
+    expect(run.match(/tests\/\S+\.test\.ts/g)).toHaveLength(15); // 21 diretos, teto 15
+    expect(run.split(' ')[3]).toBe('tests/feature.test.ts'); // o de mesmo nome do arquivo alterado entra primeiro
+    expect(t.proofs?.tests).toMatchObject({ status: 'ran', reduced: { related: 21, ran: 15, cap: 15, basis: 'direct' } });
     const review = c.sent.at(-1)!;
-    expect(review).toContain('prova REDUZIDA (lote reduzido: ');
-    expect(review).toContain('de ~71 testes relacionados');
-    expect(review).toContain('arquivo central');
+    expect(review).toContain('REDUZIDA ao tema do card: os testes diretos do card eram 21 (teto 15) e rodaram 15; a suíte inteira fica no CI do PR.');
     expect(review).toContain('Prova marcada REDUZIDA (lote menor de testes'); // a rubrica
-    expect(c.told.join('\n')).toContain('prova REDUZIDA'); // o gestor recebe o mesmo
+    expect(c.told.join('\n')).toContain('REDUZIDA ao tema do card'); // o gestor recebe o mesmo
     expect(t.status).toBe('review');
   }, 60_000);
 

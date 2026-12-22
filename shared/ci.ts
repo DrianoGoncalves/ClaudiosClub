@@ -8,6 +8,10 @@ export interface CiCheck {
   state: 'success' | 'failure' | 'pending' | 'neutral';
   /** O link da checagem no GitHub (só https://github.com/…). */
   url: string | null;
+  /** O id da check run (para ler as anotações de uma falha, ver server/ciStatus.ts `diagnose`). */
+  id?: number | null;
+  /** A conclusão crua do GitHub (`failure`, `cancelled`, `timed_out`…): separa falha de teste de CI que não rodou até o fim. */
+  conclusion?: string | null;
 }
 
 export interface CiStatus {
@@ -26,12 +30,47 @@ export interface PrCi {
   merge: CiStatus | null;
 }
 
+/** Por que o projeto testa na máquina (ver server/ciMode.ts). `temporario`: o CI não pôde rodar e o Club testa local até ele voltar. */
+export type CiModeWhy = 'testarLocal' | 'sem-github' | 'sem-workflow' | 'branch-protegido' | 'temporario';
+
+/** Onde ficam os testes pesados do projeto: no CI do GitHub ou na máquina (com o motivo em pt-BR). */
+export type CiMode = { mode: 'ci' } | { mode: 'local'; why: CiModeWhy; reason: string; since?: string };
+
+/** O CI do GitHub de um projeto e o que a tela mostra (ver server/githubCiSetting.ts, server/ciMode.ts e server/ciPush.ts). */
+export interface GithubCiView {
+  /** O contrário de `testarLocal` (o toggle antigo "Usar o CI do GitHub" lê e grava isto). */
+  enabled: boolean;
+  /** O dono pediu testes locais neste projeto, mesmo com CI. */
+  testarLocal: boolean;
+  /** Onde os testes pesados ficam agora. */
+  mode: 'ci' | 'local';
+  /** Por que testa local (null no modo CI). */
+  why: CiModeWhy | null;
+  /** O motivo em pt-BR, para o aviso do painel (null no modo CI). */
+  reason: string | null;
+  /** O CI não pôde rodar: testes locais temporários, desde quando e por quê (volta ao CI sozinho quando a causa some). */
+  temporary: { reason: string; since: string } | null;
+  /** O origin do projeto é um repositório do GitHub. */
+  github: boolean;
+  /** O projeto tem `.github/workflows/*.yml|yaml`. */
+  workflows: boolean;
+  /** Há mescla esperando o próximo push. */
+  pending: boolean;
+  lastPushAt: string | null;
+  lastGreen: string | null;
+  /** O commit empurrado cujo CI está sendo acompanhado. */
+  watching: { sha: string; branch: string } | null;
+  /** Os cards mesclados desde o último verde. */
+  cardsSinceGreen: number;
+}
+
 /** Uma check run do GitHub, como a API devolve. */
 export interface CheckRun {
   name: string;
   status: string;
   conclusion: string | null;
   url: string | null;
+  id?: number | null;
 }
 
 const OK = new Set(['success']);
@@ -49,7 +88,13 @@ export function checkState(r: CheckRun): CiCheck['state'] {
 export function summarizeChecks(runs: CheckRun[]): { state: Exclude<CiState, 'unavailable'>; checks: CiCheck[] } {
   const byName = new Map<string, CheckRun>();
   for (const r of runs) byName.set(r.name, r);
-  const checks = [...byName.values()].map((r) => ({ name: r.name.slice(0, 120), state: checkState(r), url: r.url && /^https:\/\/github\.com\//.test(r.url) ? r.url : null }));
+  const checks = [...byName.values()].map((r) => ({
+    name: r.name.slice(0, 120),
+    state: checkState(r),
+    url: r.url && /^https:\/\/github\.com\//.test(r.url) ? r.url : null,
+    id: typeof r.id === 'number' ? r.id : null,
+    conclusion: r.conclusion,
+  }));
   if (!checks.length) return { state: 'none', checks };
   if (checks.some((c) => c.state === 'failure')) return { state: 'failure', checks };
   if (checks.some((c) => c.state === 'pending')) return { state: 'pending', checks };

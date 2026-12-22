@@ -10,6 +10,7 @@ import type {
   ConsultStamp,
   EngineOverride,
   FtpConnection,
+  FtpConnectionSaved,
   LaunchResult,
   McpServerInfo,
   Project,
@@ -52,8 +53,11 @@ import type { CodexModelsResult } from '../codexModels';
 import { readCodexThread } from '../chat/codexProcess';
 import { buildClaudeArgs, buildClaudeConsultArgs, capAutonomy } from './ficha';
 import { mcpAccessOfInput, mergeMcpAccess } from './mcpAccess';
-import { greeting, prepareCodexRun, prepareConsultRun, prepareRun, sessionCwd, writeFicha, type LaunchContext } from './launch';
-import { attachThreadId, getRegisteredSession, recordSession, type NewRegisteredSession } from '../sessionsRegistry';
+import { registeredClubPorts } from '../clubAddress';
+import { greeting, prepareCodexRun, prepareConsultRun, prepareRun, readableWorktrees, sessionCwd, writeFicha, type LaunchContext } from './launch';
+import { attachThreadId, getRegisteredSession, recordSession, RegistryReadError, type NewRegisteredSession, type RegisteredSession } from '../sessionsRegistry';
+import { codexRolloutExists } from '../adapters/codex/rollout';
+import { ownsProject } from '../projectOwner';
 import { ensureWorktree, worktreeFor, type Worktree } from './worktree';
 // (`Worktree` também é o formato da worktree de card: `{ path, branch }`.)
 import { convertMcps, duplicateMcpNames, isMcpRef } from '../mcpAccessRefs';
@@ -181,6 +185,8 @@ export class StaffOpenTasksError extends StaffBusyError {
 
 const ID_TEXT = /^[A-Za-z0-9-]+$/;
 const PORTRAIT_FILE = /^[a-z0-9-]+\.(png|jpg|webp)$/;
+/** Leituras do registro de conversas antes de desistir na retomada (ver `registeredOf`). */
+const REGISTRY_READ_TRIES = 3;
 
 const CopyBody = z.object({
   fromProjectId: z.string().regex(/^[A-Za-z0-9-]+$/, 'projeto de origem inválido').max(200),
@@ -336,7 +342,7 @@ export class StaffService {
   }
 
   /** FTP: criar ou editar (senha ausente na edição = mantém a do cofre). Nunca devolve a senha. */
-  async saveFtpConnection(projectId: string, body: unknown): Promise<FtpConnection | null> {
+  async saveFtpConnection(projectId: string, body: unknown): Promise<FtpConnectionSaved | null> {
     const project = await this.project(projectId);
     if (!project) return null;
     const original = (body as { originalName?: unknown } | null)?.originalName;
@@ -1039,7 +1045,8 @@ export class StaffService {
     const out: StaffProfile[] = [];
     for (const project of (await this.adapter.listProjects()).filter((p) => p.exists)) {
       const temps = (await listProjectStaff(project.path, project.id)).filter((s) => s.temporary);
-      if (!temps.length) continue;
+      // Arquivar é gravar na equipe: só o servidor que manda no projeto varre (ver server/projectOwner.ts).
+      if (!temps.length || !(await ownsProject(project.path))) continue;
       // A data real de cada uma (inclusive as antigas): a limpeza de temporários não depende da retenção.
       const sessions = (await this.adapter.getProjectSessions(project.id, { includeOld: true }).catch(() => null)) ?? [];
       const touched = new Map(sessions.map((s) => [s.id, s.updatedAt]));
@@ -1270,6 +1277,21 @@ export class StaffService {
     await recordSession(s, file).catch((err) => this.warnRegistry(s.sessionId, err));
   }
 
+  /**
+   * O thread_id do Codex para retomar a conversa: o `codex-thread.json` de run/ e, se a limpeza (`cleanRunDir`, 3 dias) já o levou, o do registro de
+   * conversas do Club, desde que o rollout dele ainda exista no ~/.codex (sem ele o `resume` falharia). Sem nenhum dos dois, null: a conversa abre
+   * thread nova e o CodexProcess leva o pedido original junto (ver `CodexProcess.withOriginal`).
+   */
+  private async codexThreadFor(sessionId: string, threadFile: string): Promise<string | null> {
+    const own = await readCodexThread(threadFile);
+    if (own) return own;
+    const file = this.opts.sessionsFile;
+    if (!file) return null;
+    const registered = (await getRegisteredSession(sessionId, file).catch(() => null))?.threadId ?? null;
+    // A varredura estrita lança se o ~/.codex não lê: sem certeza de que o rollout existe, a conversa abre thread nova (com o pedido original) em vez de falhar ao abrir.
+    return registered && (await codexRolloutExists(registered).catch(() => false)) ? registered : null;
+  }
+
   private warnRegistry(sessionId: string, err: unknown): void {
     const warn = this.opts.log ?? ((line: string) => console.warn(`[staff] ${line}`));
     warn(`registro de conversas: ${sessionId} não foi anotada (${err instanceof Error ? err.message : String(err)})`);
@@ -1316,7 +1338,7 @@ export class StaffService {
     const origin = profile.sessions.find((x) => x.id === (forkFrom ?? sessionId));
     // Retomada: a conversa segue no motor em que abriu (o registro de sessões), não no da ficha. A ficha pode ter trocado de motor com a sessão
     // aberta, e um `--resume` no motor novo não acha a sessão (falha sem detalhe). Sem registro, ou com o mesmo motor, vale a ficha como antes.
-    const registered = resume && !engineOverride && this.opts.sessionsFile ? await getRegisteredSession(sessionId!, this.opts.sessionsFile).catch(() => null) : null;
+    const registered = resume && !engineOverride && this.opts.sessionsFile ? await this.registeredOf(sessionId!, this.opts.sessionsFile) : null;
     const via: EngineOverride | undefined =
       engineOverride ?? (registered && registered.engine !== engineOf(profile) ? { engine: registered.engine, model: origin?.model ?? '' } : undefined);
     // A revisão vale desde a abertura e ao reabrir (a entrada da conversa guarda): a cópia de uma conversa de revisão também não edita.
@@ -1330,7 +1352,8 @@ export class StaffService {
     // Antes de qualquer coisa que grave (worktree, ssh_config, ficha .md): uma ficha do Codex mexida por fora (motor ou autonomia
     // diferentes dos que o Claudio’s Club gravou) não abre, nem como Claude. Ver seal.ts.
     await this.guardSeal(project, profile);
-    if (codex) await this.assertCodexUsable();
+    // Conversa do Codex numa ficha do Claude (abriu no Codex, a ficha trocou): a mensagem diz que é ESTA conversa e o que fazer.
+    if (codex) await this.assertCodexUsable(engineOf(profile) !== 'codex');
     // Card com worktree própria (`place`): a conversa nova abre nela, e a worktree da ficha nem é criada para esta conversa.
     const inCard = !!place && !sessionId && !forkFrom && !readOnly;
     const ctx = await this.context(project, runProfile, !inCard);
@@ -1343,7 +1366,9 @@ export class StaffService {
     const browser = codex ? false : await effectiveBrowser(runProfile.browser, this.opts.browserStatus);
     const codexRun = codex ? await prepareCodexRun(runProfile, ctx, id, cwd, readOnly) : null;
     // O navegador limpo segue o que a ficha pede (`runProfile.browser`), não a extensão do Chrome (`browser` efetivo).
-    const run = codexRun ? null : await prepareRun({ ...runProfile, browser }, { ...ctx, cleanBrowser: runProfile.browser }, id, cwd, readOnly);
+    // Revisão de card com worktree: a pasta do código da entrega entra só para LER (`--add-dir`); conversa que reabre segue a pasta gravada na entrada da sessão.
+    const readDirs = readOnly ? readableWorktrees(project.path, place && !sessionId ? [place.path] : (origin?.readDirs ?? [])) : [];
+    const run = codexRun ? null : await prepareRun({ ...runProfile, browser }, { ...ctx, cleanBrowser: runProfile.browser }, id, cwd, readOnly, readDirs);
     // Modelo e esforço: o da conversa (reabrir, ou a de origem ao duplicar) > o da ficha > o último escolhido no chat.
     if (!resume) {
       const now = new Date().toISOString();
@@ -1357,6 +1382,7 @@ export class StaffService {
         ...(forkFrom && origin?.effort && { effort: origin.effort }),
         ...(engineOverride && { fallback: { engine: engineOverride.engine, model: engineOverride.model, ...(engineOverride.effort && { effort: engineOverride.effort }) } }),
         ...(readOnly && { readOnly: true }),
+        ...(readDirs.length && { readDirs }),
       };
       // Ficha fresca, na fila das trocas do chat: uma troca de modelo pode ter gravado algo desde a leitura lá em cima.
       await withProfileLock(project.path, staffId, async () => {
@@ -1395,7 +1421,7 @@ export class StaffService {
         agents: codexRun.agents,
         heavyGuard: codexRun.heavyGuard,
         secrets: { projectPath: project.path, home: os.homedir(), mycoHome: MYCO_HOME },
-        threadId: resume ? await readCodexThread(codexRun.threadFile) : null,
+        threadId: resume ? await this.codexThreadFor(id, codexRun.threadFile) : null,
         threadFile: codexRun.threadFile,
         // O thread_id vai para o registro quando o Codex o dá (só atualiza a conversa já registrada).
         onThread: (threadId) => {
@@ -1409,7 +1435,29 @@ export class StaffService {
       return { sessionId: id, cwd, args: [], engine: 'codex', codex: spawn, ...chosen };
     }
     const args = buildClaudeArgs(effective, { ...run!, sessionId: id, resume, firstPrompt: null, ...(forkFrom && { forkFrom }), ...(readOnly && { readOnly: true }) });
-    return { sessionId: id, cwd, args, ...chosen };
+    return { sessionId: id, cwd, args, ...(readOnly && { readOnly: true }), ...chosen };
+  }
+
+  /**
+   * A entrada da conversa no registro (ver sessionsRegistry.ts), que diz em que motor ela abriu. Arquivo bloqueado (o Windows prende o arquivo por instantes enquanto o Club grava) é tentado
+   * de novo com espera crescente; se continuar bloqueado, erra, sem trocar de motor. Conteúdo inválido (JSON, formato) não passa sozinho: segue a ficha, como antes do registro, com aviso no log.
+   * A tarefa não depende disto (ver `lostEngine` em tasks.ts). Conversa sem entrada (anterior ao registro): null, e vale a ficha.
+   */
+  private async registeredOf(sessionId: string, file: string): Promise<RegisteredSession | null> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await getRegisteredSession(sessionId, file);
+      } catch (err) {
+        if (!(err instanceof RegistryReadError)) throw err;
+        if (!err.transient) {
+          const warn = this.opts.log ?? ((line: string) => console.warn(`[staff] ${line}`));
+          warn(`retomada de ${sessionId}: o registro de conversas tem conteúdo inválido (${err.message}); segue o motor da ficha`);
+          return null;
+        }
+        if (attempt >= REGISTRY_READ_TRIES) throw new StaffError('não consegui ler o registro de conversas (arquivo bloqueado) para retomar esta conversa: tente de novo em instantes');
+        await new Promise((resolve) => setTimeout(resolve, 150 * 2 ** (attempt - 1) + Math.random() * 50));
+      }
+    }
   }
 
   /**
@@ -1479,7 +1527,7 @@ export class StaffService {
         agents: [],
         heavyGuard: null,
         secrets: { projectPath: project.path, home: os.homedir(), mycoHome: MYCO_HOME },
-        threadId: resume ? await readCodexThread(threadFile) : null,
+        threadId: resume ? await this.codexThreadFor(id, threadFile) : null,
         threadFile,
         onThread: (threadId) => {
           const file = this.opts.sessionsFile;
@@ -1580,14 +1628,29 @@ export class StaffService {
     if (!seal && profile.engine === 'codex') await this.seal(project, profile);
   }
 
-  /** O Codex serve para abrir uma conversa agora? Ligado nas configurações, na versão mínima e instalado. Lança StaffError com o que fazer. */
-  private async assertCodexUsable(): Promise<void> {
+  /**
+   * O Codex serve para abrir uma conversa agora? Ligado nas configurações, na versão mínima e instalado. Lança StaffError com o que fazer.
+   * `daConversa`: a conversa é do Codex e a ficha já não (abriu nele; a ficha trocou para o Claude). A mensagem fala desta conversa.
+   */
+  private async assertCodexUsable(daConversa = false): Promise<void> {
     const on = await (this.opts.codexEnabled ?? (async () => (await readConfig()).codexReview))();
     if (!on) {
-      throw new StaffError('O Codex está desligado nas configurações: ligue "Usar o Codex (GPT)" para abrir conversas de quem roda no Codex (ou troque o motor da ficha para o Claude).');
+      throw new StaffError(
+        daConversa
+          ? 'Esta conversa abriu no Codex, que está desligado nas configurações. A ficha agora usa o Claude: abra uma conversa nova (ela sai no Claude) ou ligue "Usar o Codex (GPT)".'
+          : 'O Codex está desligado nas configurações: ligue "Usar o Codex (GPT)" para abrir conversas de quem roda no Codex (ou troque o motor da ficha para o Claude).',
+      );
     }
     const env = await this.opts.codexEnv?.();
     if (env?.error) throw new StaffError(env.error);
+  }
+
+  /** Por que o Codex não abre agora (o que `assertCodexUsable` recusa), ou null se abre. Para o envio direto trocar a conversa (ver directFallback.ts). */
+  async codexBlocked(): Promise<string | null> {
+    return this.assertCodexUsable().then(
+      () => null,
+      (err: unknown) => (err as Error).message,
+    );
   }
 
   /**
@@ -1651,6 +1714,8 @@ export class StaffService {
       managerNames: managers.filter((m): m is StaffProfile => !!m).map((m) => `${m.name} (${m.role})`),
       // A sandbox do Codex só alcança 127.0.0.2: a ficha dele cita esse endereço.
       mycoUrl: profile.engine === 'codex' ? (this.opts.codexUrl ?? this.opts.mycoUrl) : this.opts.mycoUrl,
+      // O MCP da memória pessoal sai da sandbox: o Club pelo loopback, mesmo no Codex (ver memoriaLaunchOf).
+      loopbackUrl: this.opts.mycoUrl,
       runDir: this.opts.runDir,
       claudeConfigFile: this.opts.claudeConfigFile,
       worktree,
@@ -1665,6 +1730,8 @@ export class StaffService {
       codexBrowser: config.codexBrowser,
       // O navegador do funcionário não abre a tela do Club (hook e --blocked-origins); lida ao abrir a conversa.
       clubGuard: config.clubGuard,
+      // As origens registradas que servem a tela do Club (o Vite do dev): entram no --blocked-origins do Codex e do navegador limpo (o hook do Claude relê a cada chamada).
+      clubPorts: registeredClubPorts(),
       // Claude contratado por gestor no Codex (selo `claude`) e ainda no "Pede tudo": a ficha conta o porquê.
       lockedByCodexManager: profile.autonomy === 'manual' && profile.engine !== 'codex' && (await readSeal(this.opts.runDir, project.path, profile.id))?.engine === 'claude',
       // A equipe dele: quem reporta a ele (os temporários encerrados já saíram do quadro, mas a ficha
@@ -1754,28 +1821,6 @@ export class StaffService {
     const project = await this.project(projectId);
     if (!project) return false;
     return (await listProjectStaff(project.path, project.id)).some((s) => s.sessions.some((x) => x.id === sessionId));
-  }
-
-  /**
-   * A sandbox do Codex (quem chama, pelo token) pode falar com este alvo? Só com a própria conversa e com as de quem reporta a ele (`reportsTo`
-   * inclui quem chama). Com conversa e funcionário juntos, os dois têm que ser da mesma pessoa. Conversa sem ficha nunca chama nem é alvo.
-   */
-  async mayReach(
-    projectId: string,
-    caller: { staffId: string | null; sessionId: string },
-    target: { sessionId: string | null; staffId: string | null },
-  ): Promise<boolean> {
-    const project = await this.project(projectId);
-    if (!project || !caller.staffId) return false;
-    if (target.sessionId === caller.sessionId) return !target.staffId || target.staffId === caller.staffId;
-    const everyone = await listProjectStaff(project.path, project.id);
-    const mine = (s: StaffProfile) => s.reportsTo.includes(caller.staffId!);
-    if (target.sessionId) {
-      const owner = everyone.find((s) => s.sessions.some((x) => x.id === target.sessionId));
-      return !!owner && mine(owner) && (!target.staffId || target.staffId === owner.id);
-    }
-    const person = target.staffId ? everyone.find((s) => s.id === target.staffId) : undefined;
-    return !!person && mine(person);
   }
 
   /**

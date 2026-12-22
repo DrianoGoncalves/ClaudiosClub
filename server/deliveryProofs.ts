@@ -1,14 +1,14 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import type { DeliveryProof, DeliveryProofs, ProofBaseline, ProofFailure, ProofScope, TestRun } from '../shared/model';
-import { linkDeps, unlinkAll } from './cardWorktree';
-import { HeavyAbortedError, type HeavyWaitFn } from './heavyQueue';
+import type { DeliveryProof, DeliveryProofs, ProofBaseline, ProofFailure, TestReduction, TestRun } from '../shared/model';
+import { ADD_TIMEOUT_MS, withBase } from './baseCheckout';
+import { HEAVY_RANK, HeavyAbortedError, type HeavyRunOpts, type HeavyWaitFn } from './heavyQueue';
 import { fileKey, putBaseline, readBaseline, suiteKey, tscKey, type BaselineEntry, type BaselineStore } from './proofBaseline';
-import { chooseBatch, impactOf } from './proofScope';
-import { gitReason, hasWorktree, runGit, type GitRun } from './staff/worktree';
-import { detectTest, formatLimit, scopedTestCommand } from './taskCode';
+import { runGit, type GitRun } from './staff/worktree';
+import { DIRECT_TESTS_MAX, detectTest, formatLimit, testScope } from './taskCode';
 import { IDS_MAX, ISOLATED_MAX, importGraph, isolateFailures, testFileOf } from './testFailures';
+import { decideScope, reductionText, SAFE_TEST_ARG, shrinkTheme, TEST_CONFIG_FILE, themeCommand, themeOf, type ScopeConfig } from './testScope';
 
 // As provas que o Claudio’s Club gera na entrega de um card que editou código: a checagem de tipos e os testes RELACIONADOS aos arquivos alterados (nunca a suíte inteira: ela roda na junção), no mesmo checkout da
 // entrega, com comando, código de saída, contagem e a lista de falhas. Cada falha é comparada com a BASE (o commit de onde a tarefa saiu, sem as mudanças dela): "nova" ou "já falhava na base". Só falha nova conta contra a
@@ -19,15 +19,15 @@ export const TYPECHECK_TIMEOUT_MS = 5 * 60_000;
 export const TESTS_TIMEOUT_MS = 10 * 60_000;
 /** O tempo das rodadas na base (tsc ou os arquivos que falharam). */
 export const BASE_TIMEOUT_MS = 5 * 60_000;
-/** O orçamento de TODAS as provas de uma entrega, fila e base inclusas: passou, o que ainda esperava ou rodava é cancelado e a prova sai "indisponível". */
+/** O orçamento de EXECUÇÃO das provas de uma entrega (rodadas e base): o tempo na fila da máquina não entra. Passou, o que roda é cancelado e a prova sai "indisponível". */
 export const PROOFS_BUDGET_MS = 12 * 60_000;
+/** Quanto a chamada que não pode ficar presa (o tick, quem pede a entrega) espera a vez da fila antes de devolver a prova como "aguardando a vez" (não é falha; a repetição segue na fila). */
+export const PROOF_INLINE_WAIT_MS = 5 * 60_000;
 /** Os arquivos alterados que vão ao comando dos relacionados: acima disso a linha de comando do Windows não cabe e o resultado seria quase a suíte. */
 export const RELATED_MAX = 60;
 /** As falhas listadas no pedido de revisão; o resto vai como contagem. */
 export const FAILURES_MAX = 25;
 const TAIL_MAX = 800;
-/** O `git worktree add` da base baixa todos os arquivos: o mesmo teto dos outros checkouts do Club. */
-const ADD_TIMEOUT_MS = 3 * 60_000;
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // O override por projeto: `<projeto>/.myco/proofs.json`, lido do checkout PRINCIPAL (o funcionário edita a worktree dele, não esta pasta).
@@ -71,14 +71,13 @@ export async function readProofConfig(dir: string): Promise<{ ok: true; config: 
 // Descoberta: o que rodar neste projeto.
 // ---------------------------------------------------------------------------------------------------------------------------------
 
-type Plan = { kind: 'run'; command: string } | { kind: 'na'; reason: string } | { kind: 'unavailable'; reason: string };
+/** `reduced`: o plano dos testes foi reduzido ao tema do card (ver server/testScope.ts). */
+type Plan = { kind: 'run'; command: string; reduced?: TestReduction } | { kind: 'na'; reason: string } | { kind: 'unavailable'; reason: string; reduced?: TestReduction };
 
 export interface TestsPlan {
   plan: Plan;
   /** O comando que roda só os `files` na base (o dos arquivos que falharam); null = não dá. */
   onlyFiles: ((files: string[]) => string) | null;
-  /** O lote é REDUZIDO (ver `proofScope.ts`): vai para a prova (`DeliveryProof.scope`). */
-  scope?: { level: 'reduced' | 'minimal'; why: string; run: number; of: number };
 }
 
 const TS_FILE = /\.(?:ts|tsx|mts|cts)$/i;
@@ -112,10 +111,13 @@ async function scriptsOf(dir: string): Promise<Record<string, unknown>> {
   }
 }
 
-export async function typecheckPlan(cwd: string, changed: string[], cfg: ProofConfig): Promise<Plan> {
+export async function typecheckPlan(cwd: string, changed: string[], cfg: ProofConfig, ci = false): Promise<Plan> {
   if (cfg.typecheck === false) return { kind: 'na', reason: 'desligado em `.myco/proofs.json`' };
   if (typeof cfg.typecheck === 'string') return { kind: 'run', command: cfg.typecheck };
   if (!changed.some((f) => TS_FILE.test(f))) return { kind: 'na', reason: changed.length ? 'nenhum arquivo TypeScript foi alterado' : 'a tarefa não tem lista de arquivos alterados' };
+  // Modo CI do projeto (server/ciMode.ts, que já conferiu o workflow no checkout principal: `cwd` pode ser a worktree de um card nascido antes dele): o tsc do projeto inteiro (o mais pesado
+  // da entrega) não roda na máquina; roda uma vez por lote no CI do GitHub, depois da mescla. Um comando próprio em `.myco/proofs.json` (acima) continua valendo: é escolha do projeto.
+  if (ci) return { kind: 'na', reason: 'o tsc do projeto inteiro fica para o CI do GitHub (uma vez por lote, depois da mescla)' };
   const scripts = await scriptsOf(cwd);
   const name = TYPECHECK_SCRIPTS.find((n) => typeof scripts[n] === 'string' && (scripts[n] as string).trim());
   if (name) return { kind: 'run', command: `npm run ${name}` };
@@ -124,12 +126,30 @@ export async function typecheckPlan(cwd: string, changed: string[], cfg: ProofCo
   return { kind: 'na', reason: 'o projeto não tem script de tipos (typecheck, type-check, tsc) nem tsconfig com o tsc instalado' };
 }
 
+/** `ci`: o projeto está no modo CI (server/ciMode.ts; ver `testScope`). `declared`: a declaração do dono de que a suíte inteira roda no CI (ver `scopeConfigOf`); null/ausente = o `related` de sempre. */
+export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig, ci = false, declared?: ScopeConfig | null, lot?: number): Promise<TestsPlan> {
+  const base = await plannedTests(cwd, changed, cfg, ci, declared);
+  return lot === undefined ? base : shrunkPlan(base, changed, lot);
+}
+
 /**
- * O plano dos testes. `level`: o degrau do lote pedido (a tentativa que segue uma rodada cortada por tempo, ver `chooseBatch`); sem ele, arquivo central já começa reduzido e o resto roda os relacionados. Rodada cortada
- * não se repete com o mesmo lote: sem lote menor (comando próprio do projeto, nenhum teste que importe direto), a prova sai indisponível SEM segurar o card (`transient` ausente).
+ * A repetição de uma rodada cortada por tempo (`lot`: o teto de testes dela, a metade do lote cortado): o MESMO comando do plano (`themeCommand`, o canônico da entrega e da mescla) com menos testes, os mais ligados
+ * ao card primeiro (`shrinkTheme`). Comando sem lista para encolher (`related`, o do projeto) ou de um teste só: indisponível, sem segurar o card; nunca repete o lote cortado.
  */
-export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig, level?: ProofScope): Promise<TestsPlan> {
-  const na = (reason: string): TestsPlan => ({ plan: { kind: 'na', reason }, onlyFiles: null });
+function shrunkPlan(base: TestsPlan, changed: string[], lot: number): TestsPlan {
+  if (base.plan.kind !== 'run') return base;
+  const tests = themeOf(base.plan.command);
+  if (!tests || tests.length < 2) {
+    return { plan: { kind: 'unavailable', reason: 'a rodada dos testes foi cortada por tempo e não há lote menor para rodar (o comando não tem lista de testes para encolher): o mesmo lote não se repete; a suíte inteira roda no CI do PR e na junção' }, onlyFiles: null };
+  }
+  const run = shrinkTheme(tests, changed, Math.min(lot, tests.length - 1));
+  const was = base.plan.reduced;
+  const reduced: TestReduction = { related: was?.related ?? tests.length, ran: run.length, cap: was?.cap ?? DIRECT_TESTS_MAX, central: was?.central ?? [], basis: was?.basis ?? 'direct', afterCut: true };
+  return { plan: { kind: 'run', command: themeCommand(run), reduced }, onlyFiles: base.onlyFiles };
+}
+
+async function plannedTests(cwd: string, changed: string[], cfg: ProofConfig, ci: boolean, declared?: ScopeConfig | null): Promise<TestsPlan> {
+  const na =(reason: string): TestsPlan => ({ plan: { kind: 'na', reason }, onlyFiles: null });
   if (cfg.tests === false) return na('desligado em `.myco/proofs.json`');
   const custom = typeof cfg.tests === 'string' ? cfg.tests : null;
   if (custom && !custom.includes('{files}')) return { plan: { kind: 'run', command: custom }, onlyFiles: null };
@@ -156,34 +176,33 @@ export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig
   const files: string[] = [];
   for (const f of changed) if (CODE_FILE.test(f) && testFileOf(f) && (await isFile(path.join(cwd, f)))) files.push(f);
   if (!files.length) return na(changed.length ? 'nenhum arquivo de código existente foi alterado' : 'a tarefa não tem lista de arquivos alterados');
+  // Projeto que roda a suíte inteira no CI: acima do teto de arquivos de teste, só o tema do card (tema vazio é indisponível, nunca verde). A lista inteira vale, mesmo a que passa de `RELATED_MAX`.
+  if (vitest && declared) {
+    const decision = await decideScope(cwd, changed, declared);
+    if (decision.kind === 'theme') return { plan: { kind: 'run', command: decision.command, reduced: decision.reduced }, onlyFiles: only };
+    if (decision.kind === 'empty') return { plan: { kind: 'unavailable', reason: decision.reason, reduced: decision.reduced }, onlyFiles: null };
+  }
   if (files.length > RELATED_MAX) return { plan: { kind: 'unavailable', reason: `${files.length} arquivos alterados: lista grande demais para rodar só os relacionados (a suíte inteira não roda na entrega, só na junção da worktree, quando há)` }, onlyFiles: null };
-  let command: string;
   if (vitest) {
-    // O mesmo comando da mescla (`scopedTestCommand`): vitest related com no máximo 2 processos (SPEC "Desempenho" 9). Se ele cair para a suíte inteira (vitest fora das dependências, linha grande demais), ela
-    // não roda na entrega, só com `MYCO_FULL_TESTS=1`.
-    const scoped = await scopedTestCommand(cwd, files);
-    if (!scoped || !(scoped.startsWith('npx vitest related ') || process.env.MYCO_FULL_TESTS === '1')) {
-      return { plan: { kind: 'unavailable', reason: 'o `vitest related` não coube (o vitest não está nas dependências do projeto ou a lista de arquivos passa do que cabe na linha de comando): a suíte inteira não roda na entrega (só na junção da worktree, quando há)' }, onlyFiles: null };
+    // O mesmo comando da mescla (`testScope`): os testes diretos (`vitest run`) ou, sem nenhum, o `vitest related`, com no máximo 2 processos (SPEC "Desempenho" 9).
+    // No modo CI do projeto (`ci`, ver server/ciMode.ts) e com workflows: só o tema roda; acima do teto de testes diretos, ou com o tema vazio, ficam para o CI. Se ele cair para a suíte inteira (vitest fora das dependências, linha grande demais), ela não roda na entrega, só com `MYCO_FULL_TESTS=1`.
+    // A lista que a mescla usa (o diff inteiro): o código da entrega mais o resto que ela mudou (docs, CSS), que também escolhe testes diretos (os que citam o nome do arquivo). Sem a configuração (ela pede a suíte
+    // inteira, que a entrega não roda) e só nome que vai na linha de comando. Assim a entrega e a mescla montam o MESMO comando e a mescla pode reaproveitar a execução (ver testLedger.ts).
+    const rest = changed.filter((f) => !CODE_FILE.test(f) && SAFE_TEST_ARG.test(f) && !f.startsWith('-') && !f.split('/').includes('..') && !TEST_CONFIG_FILE.test(f));
+    const scope = await testScope(cwd, [...files, ...rest], { ci });
+    if ('ci' in scope) return { plan: { kind: 'unavailable', reason: scope.ci }, onlyFiles: null };
+    // Arquivo central (mais testes diretos que o teto `DIRECT_TESTS_MAX`, ex.: server/tasks.ts): a prova já começa pelo lote reduzido, os testes mais ligados ao card, em vez de os 30 min de todos os diretos. Mesmo
+    // comando canônico (`themeCommand`), com a redução dita na prova (`reduced`); a suíte inteira fica no CI do PR. `MYCO_FULL_TESTS=1` mantém tudo.
+    if (scope.tests && scope.tests.length > DIRECT_TESTS_MAX && process.env.MYCO_FULL_TESTS !== '1') {
+      const run = shrinkTheme(scope.tests, changed, DIRECT_TESTS_MAX);
+      const reduced: TestReduction = { related: scope.tests.length, ran: run.length, cap: DIRECT_TESTS_MAX, central: [], basis: 'direct' };
+      return { plan: { kind: 'run', command: themeCommand(run), reduced }, onlyFiles: only };
     }
-    command = scoped;
-  } else command = related!(files.join(' '));
-
-  // O lote: só o `related` de vitest e de jest se reduz (o comando próprio do projeto e a suíte inteira forçada rodam como estão).
-  const reducible = !custom && (!vitest || command.startsWith('npx vitest related '));
-  const retry = level !== undefined && level !== 'related';
-  const impact = reducible ? await impactOf(cwd, files).catch(() => null) : null;
-  const chosen = impact ? chooseBatch(level, impact) : null;
-  if (chosen?.kind === 'reduced') {
-    const batch = chosen.files.filter((f) => testFileOf(f));
-    if (batch.length) {
-      const run = vitest ? `npx vitest run ${batch.join(' ')} --passWithNoTests --maxWorkers=2` : only!(batch);
-      return { plan: { kind: 'run', command: run }, onlyFiles: only, scope: { level: chosen.level, why: chosen.why, run: batch.length, of: chosen.of } };
-    }
+    const command = scope.command;
+    if (command && (command.startsWith('npx vitest related ') || command.startsWith('npx vitest run ') || process.env.MYCO_FULL_TESTS === '1')) return { plan: { kind: 'run', command }, onlyFiles: only };
+    return { plan: { kind: 'unavailable', reason: 'o `vitest related` não coube (o vitest não está nas dependências do projeto ou a lista de arquivos passa do que cabe na linha de comando): a suíte inteira não roda na entrega (só na junção da worktree, quando há)' }, onlyFiles: null };
   }
-  if (retry) {
-    return { plan: { kind: 'unavailable', reason: 'a rodada dos testes relacionados foi cortada por tempo e não há lote menor para rodar (o projeto usa comando de testes próprio ou nenhum teste importa direto os arquivos alterados): o mesmo lote não se repete; a suíte inteira roda no CI do PR e na junção' }, onlyFiles: null };
-  }
-  return { plan: { kind: 'run', command }, onlyFiles: only };
+  return { plan: { kind: 'run', command: related!(files.join(' ')) }, onlyFiles: only };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -191,88 +210,30 @@ export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig
 // ---------------------------------------------------------------------------------------------------------------------------------
 
 /**
- * O commit de onde a tarefa saiu, sem as mudanças dela: na worktree, o ponto em que ela se separa do HEAD do principal; no próprio projeto (a entrega ainda não commitada), o HEAD dele. Null se não deu
- * para saber (sem git, sem commit): as falhas ficam "base indisponível".
+ * O commit de onde a tarefa saiu, sem as mudanças dela: na worktree, o commit em que a tarefa começou (`startSha`, gravado em `Task.codeAt.base` ao iniciar) quando existe; senão, o ponto em que ela se separa
+ * do HEAD do principal. Na worktree fixa da ficha, commits de tarefas anteriores ainda não mesclados ficam depois do merge-base: sem o `startSha`, uma falha deixada por elas apareceria como nova nesta. O
+ * `startSha` só vale se for ancestral do HEAD da worktree (um rebase pode tê-lo levado) e vier depois do merge-base (se o principal foi mesclado no branch no meio da tarefa, o merge-base é o mais novo). No
+ * próprio projeto (a entrega ainda não commitada), o HEAD dele. Null se não deu para saber (sem git, sem commit): as falhas ficam "base indisponível".
  */
-export async function proofBaseSha(projectDir: string, place: { where: 'worktree' | 'project'; path: string } | null, git: GitRun = runGit): Promise<string | null> {
+export async function proofBaseSha(projectDir: string, place: { where: 'worktree' | 'project'; path: string } | null, startSha?: string | null, git: GitRun = runGit): Promise<string | null> {
   const parse = async (dir: string, args: string[]) => (await git(dir, args).catch(() => '')).trim() || null;
   const main = await parse(projectDir, ['rev-parse', '--verify', 'HEAD']);
   if (!main) return null;
   if (!place || place.where === 'project') return main;
-  return parse(place.path, ['merge-base', main, 'HEAD']);
-}
-
-/** Uma de cada vez por pasta: dois pedidos da mesma base não criam, usam e apagam o mesmo checkout um por cima do outro. */
-const exclusive = new Map<string, Promise<unknown>>();
-function oneAtATime<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const prev = exclusive.get(key) ?? Promise.resolve();
-  const run = prev.then(fn, fn);
-  const tail = run.catch(() => {});
-  exclusive.set(key, tail);
-  void tail.then(() => {
-    if (exclusive.get(key) === tail) exclusive.delete(key);
-  });
-  return run;
-}
-
-/** Tira o checkout da base: as junções saem ANTES (no Windows o git segue a junção ao apagar e levou o conteúdo de `node_modules` do projeto uma vez). Devolve o motivo se não saiu (e nada é apagado). */
-async function dropBase(projectDir: string, dir: string, git: GitRun): Promise<string | null> {
-  const gone = await unlinkAll(dir);
-  if (!gone.ok) return gone.reason;
-  try {
-    await git(projectDir, ['worktree', 'remove', '--force', dir], ADD_TIMEOUT_MS);
-  } catch (err) {
-    return gitReason((err as Error).message);
-  }
-  if (await fs.stat(dir).then(() => true, () => false)) return 'a pasta do checkout da base continua lá (algo a mantém aberta)';
-  await git(projectDir, ['worktree', 'prune']).catch(() => '');
-  return null;
-}
-
-/** Pasta que sobrou de uma criação cortada no meio (não é worktree): as junções saem antes, e só então ela é apagada. Devolve o motivo se não deu. */
-async function removeLeftover(dir: string): Promise<string | null> {
-  const gone = await unlinkAll(dir);
-  if (!gone.ok) return gone.reason;
-  return fs.rm(dir, { recursive: true, force: true }).then(() => null, (err: Error) => err.message);
-}
-
-/**
- * Roda `fn` num checkout destacado de `sha` (`<projeto>/.claude/worktrees/myco-base-<sha>`, com `node_modules` e `vendor` por junção, só se o git os ignora) e o tira depois, sempre com as junções fora primeiro.
- * Não conseguiu criar ou tirar: o motivo sai como erro (quem chama marca a base como indisponível); o que sobrou fica para a próxima vez, que o reaproveita se for do mesmo commit.
- */
-async function withBase<T>(projectDir: string, sha: string, git: GitRun, timeoutMs: number, fn: (dir: string) => Promise<T>): Promise<T> {
-  const dir = path.join(projectDir, '.claude', 'worktrees', `myco-base-${sha.slice(0, 12)}`);
-  return oneAtATime(dir, async () => {
-    const same = (await hasWorktree(dir)) && (await git(dir, ['rev-parse', 'HEAD']).catch(() => '')).trim() === sha;
-    if (!same) {
-      if (await fs.stat(dir).then(() => true, () => false)) {
-        const why = (await hasWorktree(dir)) ? await dropBase(projectDir, dir, git) : await removeLeftover(dir);
-        if (why) throw new Error(`sobrou um checkout antigo da base e não deu para limpá-lo: ${why}`);
-      }
-      await git(projectDir, ['worktree', 'prune']).catch(() => '');
-      await fs.mkdir(path.dirname(dir), { recursive: true });
-      try {
-        await git(projectDir, ['worktree', 'add', '--detach', dir, sha], timeoutMs);
-      } catch (err) {
-        throw new Error(`não deu para criar o checkout da base: ${gitReason((err as Error).message)}`);
-      }
-    }
-    await linkDeps(projectDir, dir, git);
-    try {
-      return await fn(dir);
-    } finally {
-      const why = await dropBase(projectDir, dir, git).catch((e: Error) => e.message);
-      if (why) console.warn(`[provas] checkout da base ${sha.slice(0, 12)} não saiu: ${why}`);
-    }
-  });
+  const mergeBase = await parse(place.path, ['merge-base', main, 'HEAD']);
+  if (!startSha || !/^[0-9a-f]{7,64}$/i.test(startSha)) return mergeBase;
+  const ancestor = (a: string, b: string) => git(place.path, ['merge-base', '--is-ancestor', a, b]).then(() => true, () => false);
+  if (!(await ancestor(startSha, 'HEAD'))) return mergeBase;
+  if (mergeBase && !(await ancestor(mergeBase, startSha))) return mergeBase;
+  return (await parse(place.path, ['rev-parse', '--verify', `${startSha}^{commit}`])) ?? mergeBase;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // A execução.
 // ---------------------------------------------------------------------------------------------------------------------------------
 
-/** O `runTests` do servidor (a fila de validação pesada, o limite de saída e o corte no tempo são os dele); `signal` cancela a espera e a rodada em andamento. */
-export type RunFn = (cwd: string, command: string, timeoutMs: number, queueAs: string, onWait?: HeavyWaitFn, signal?: AbortSignal) => Promise<TestRun>;
+/** O `runTests` do servidor (a fila de validação pesada, o limite de saída e o corte no tempo são os dele); `o`: a prioridade e os tempos (ver `HeavyRunOpts`). */
+export type RunFn = (cwd: string, command: string, timeoutMs: number, queueAs: string, onWait?: HeavyWaitFn, o?: HeavyRunOpts) => Promise<TestRun>;
 
 export interface ProofInput {
   /** O checkout principal do projeto (onde `.myco/` mora). */
@@ -285,8 +246,16 @@ export interface ProofInput {
   baseSha: string | null;
   /** A fase de espera da fila de validação pesada: quem pediu mostra "esperando a vez" (só a rodada da entrega espera). */
   onWait?: HeavyWaitFn;
-  /** O degrau do lote dos testes (ver `testsPlan`): a tentativa que segue uma rodada cortada por tempo pede um menor; ausente = o padrão do plano. */
-  scope?: ProofScope;
+  /** Quando a prova começou a esperar a vez (ms): a repetição mantém a vez de quando chegou primeiro. */
+  arrivedAt?: number;
+  /** O teto da espera desta chamada (ver `PROOF_INLINE_WAIT_MS`); sem ele, a espera não tem teto (a repetição em segundo plano). */
+  waitMaxMs?: number;
+  /** O projeto está no modo CI (ver server/ciMode.ts)? Então o tsc do projeto inteiro e os testes além do tema ficam para o CI do GitHub (ver `typecheckPlan` e `testScope`). */
+  ci?: boolean;
+  /** O projeto declarou que a suíte inteira roda no CI (ver `scopeConfigOf`): acima do teto, os testes se reduzem ao tema do card. Null/ausente = o `related` de sempre. */
+  scope?: ScopeConfig | null;
+  /** Quantos testes o lote leva no máximo: a repetição de uma rodada cortada por tempo pede um lote menor que o cortado (ver `Task.proofWait.lot` e `testsPlan`). Ausente = o lote do plano. */
+  lot?: number;
 }
 
 export interface ProofDeps {
@@ -304,7 +273,7 @@ function fileOfId(id: string, kind: 'tests' | 'typecheck'): string {
 }
 
 /** Um comando que não chegou a rodar (fila cancelada pelo orçamento, erro de sistema). */
-type Fault = { unavailable: string; transient: 'queue' | 'error' };
+type Fault = { unavailable: string; transient: 'queue' | 'error' | 'timeout' };
 
 /** Uma prova com as falhas que ela leu (`ids`, vazio sem falha) e a rodada que a gerou (null se nada rodou). */
 interface Outcome {
@@ -335,12 +304,14 @@ function judge(kind: 'tests' | 'typecheck', command: string, run: TestRun, budge
   return { proof: { status: 'ran', ...base, ...(run.counts && { counts: run.counts }), ...(kind === 'typecheck' && { errors: total }), failuresTotal: total }, ids, run };
 }
 
-/** Roda um comando pela fila; o que não deu (fila cancelada, erro de sistema) vira `Fault`. */
-async function exec(run: RunFn, cwd: string, command: string, timeoutMs: number, queueAs: string, onWait: HeavyWaitFn | undefined, signal: AbortSignal, budgetMs: number): Promise<TestRun | Fault> {
+/**
+ * Roda um comando pela fila; o que não deu vira `Fault`: a espera que passou do teto desta chamada (a prova segue na fila: não é falha) ou um erro de sistema.
+ */
+async function exec(run: RunFn, cwd: string, command: string, timeoutMs: number, queueAs: string, onWait: HeavyWaitFn | undefined, o: HeavyRunOpts): Promise<TestRun | Fault> {
   try {
-    return await run(cwd, command, timeoutMs, queueAs, onWait, signal);
+    return await run(cwd, command, timeoutMs, queueAs, onWait, o);
   } catch (err) {
-    if (err instanceof HeavyAbortedError || signal.aborted) return { unavailable: `a fila de validação da máquina não andou dentro do orçamento das provas (${formatLimit(budgetMs)})`, transient: 'queue' };
+    if (err instanceof HeavyAbortedError) return { unavailable: `a fila de validação da máquina segue ocupada${o.waitMaxMs ? ` (a espera desta chamada passou de ${formatLimit(o.waitMaxMs)})` : ''}: a prova espera a vez, não é falha`, transient: 'queue' };
     return { unavailable: `o comando não rodou: ${err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200)}`, transient: 'error' };
   }
 }
@@ -369,27 +340,40 @@ export async function generateProofs(input: ProofInput, deps: ProofDeps): Promis
   const testsMs = scale ?? TESTS_TIMEOUT_MS;
   const baseMs = scale ?? BASE_TIMEOUT_MS;
 
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), budgetMs);
-  timer.unref?.();
-  const startedAt = Date.now();
-  const left = () => Math.max(1000, budgetMs - (Date.now() - startedAt));
+  // O orçamento é de EXECUÇÃO (ver PROOFS_BUDGET_MS): a espera pela vez não entra; cada rodada começa o seu relógio quando pega a vez. `spent`: o que as rodadas já gastaram.
+  const spent = { ms: 0 };
+  const left = () => Math.max(0, budgetMs - spent.ms);
+  const execute = async (cwd: string, command: string, timeoutMs: number, queueAs = command, onWait?: HeavyWaitFn): Promise<TestRun | Fault> => {
+    if (left() <= 0) return { unavailable: `o orçamento das provas (${formatLimit(budgetMs)}) acabou antes de rodar`, transient: 'timeout' };
+    const ran = await exec(deps.run, cwd, command, timeoutMs, queueAs, onWait, { rank: HEAVY_RANK.proof, arrivedAt: input.arrivedAt, waitMaxMs: input.waitMaxMs, runBudgetMs: left() });
+    if (!isFault(ran)) spent.ms += ran.ms;
+    return ran;
+  };
   try {
-    const [tscPlan, tests] = await Promise.all([typecheckPlan(input.cwd, changed, config), testsPlan(input.cwd, changed, config, input.scope)]);
+    const [tscPlan, tests] = await Promise.all([typecheckPlan(input.cwd, changed, config, input.ci), testsPlan(input.cwd, changed, config, input.ci, input.scope, input.lot)]);
     const first = async (plan: Plan, kind: 'tests' | 'typecheck', timeoutMs: number, onWait?: HeavyWaitFn): Promise<Outcome> => {
-      if (plan.kind !== 'run') return { proof: { status: plan.kind, reason: plan.reason }, ids: [], run: null };
-      const ran = await exec(deps.run, input.cwd, plan.command, timeoutMs, plan.command, onWait, ac.signal, budgetMs);
-      if (isFault(ran)) return { proof: { status: 'unavailable', command: plan.command, reason: ran.unavailable, transient: ran.transient }, ids: [], run: null };
-      return judge(kind, plan.command, ran, budgetMs);
+      if (plan.kind !== 'run') return { proof: { status: plan.kind, reason: plan.reason, ...(plan.kind === 'unavailable' && plan.reduced && { reduced: plan.reduced }) }, ids: [], run: null };
+      const ran = await execute(input.cwd, plan.command, timeoutMs, plan.command, onWait);
+      if (isFault(ran)) return { proof: { status: 'unavailable', command: plan.command, reason: ran.unavailable, transient: ran.transient, ...(plan.reduced && { reduced: plan.reduced }) }, ids: [], run: null };
+      let out = judge(kind, plan.command, ran, budgetMs);
+      // Rodada de testes cortada por tempo: a repetição leva um lote menor (ver `testsPlan` e `Task.proofWait.lot`). Lote que não encolhe (um teste só, `related`, comando do projeto) não se repete: o mesmo corte
+      // voltaria a ocupar a vaga sem dizer nada sobre o código. A prova fica indisponível sem segurar o card (como a de limitação do projeto), e a suíte inteira roda no CI do PR e na junção.
+      if (kind === 'tests' && out.proof.status === 'unavailable' && out.proof.transient === 'timeout' && (themeOf(plan.command)?.length ?? 0) < 2) {
+        const { transient: _transient, ...rest } = out.proof;
+        out = { ...out, proof: { ...rest, reason: `${out.proof.reason ?? 'tempo esgotado'}; este lote não tem como encolher, então a rodada não se repete (a suíte inteira roda no CI do PR e na junção)` } };
+      }
+      if (!plan.reduced) return out;
+      // Quantos arquivos o vitest diz que rodou (a linha "Test Files"), quando ele a imprimiu: é o que vale em "rodaram".
+      const reduced: TestReduction = { ...plan.reduced, ran: ran.files ?? plan.reduced.ran };
+      return { ...out, proof: { ...out.proof, reduced }, run: out.run && { ...out.run, reduced } };
     };
     // Os dois ao mesmo tempo: o tsc espera a vez da fila pesada, os relacionados são leves e rodam já.
     const [tsc, tst] = await Promise.all([first(tscPlan, 'typecheck', tscMs, input.onWait), first(tests.plan, 'tests', testsMs, input.onWait)]);
-    if (tests.scope) Object.assign(tst.proof, { scope: tests.scope.level, scopeWhy: tests.scope.why, scopeCount: { run: tests.scope.run, of: tests.scope.of } });
 
     // Falhas: compara com a base e separa a instável (passa sozinha).
     if (tsc.ids.length || tst.ids.length) {
       const verdicts = await compareWithBase(
-        { input, changed, git, signal: ac.signal, baseMs, left, run: deps.run, budgetMs },
+        { input, changed, git, baseMs, left, run: execute },
         { typecheck: { ids: tsc.ids, command: tscPlan.kind === 'run' ? tscPlan.command : null }, tests: { ids: tst.ids, run: tst.run, plan: tests } },
       );
       applyVerdicts(tsc.proof, 'typecheck', tsc.ids, verdicts.typecheck, verdicts.baseSha, verdicts.baseFrom.typecheck);
@@ -398,8 +382,6 @@ export async function generateProofs(input: ProofInput, deps: ProofDeps): Promis
     return { proofs: { at: new Date().toISOString(), typecheck: tsc.proof, tests: tst.proof }, testRun: tst.run };
   } catch (err) {
     return { proofs: unavailableProofs(`erro ao gerar as provas: ${err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200)}`, undefined, 'error'), testRun: null };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -417,11 +399,11 @@ interface CompareCtx {
   input: ProofInput;
   changed: string[];
   git: GitRun;
-  signal: AbortSignal;
   baseMs: number;
+  /** O orçamento de execução que ainda sobra. */
   left: () => number;
-  run: RunFn;
-  budgetMs: number;
+  /** Uma rodada pela fila, com o orçamento que sobra; o que não deu vem como `Fault`. */
+  run: (cwd: string, command: string, timeoutMs: number, queueAs?: string) => Promise<TestRun | Fault>;
 }
 
 interface Compared {
@@ -470,10 +452,10 @@ async function compareWithBase(ctx: CompareCtx, work: { typecheck: { ids: string
     const runnable = work.tests.plan.onlyFiles;
     if (needTsc || (rest.length && runnable)) {
       try {
-        await withBase(input.projectDir, sha, git, Math.min(ADD_TIMEOUT_MS, ctx.left()), async (dir) => {
+        await withBase(input.projectDir, sha, git, Math.min(ADD_TIMEOUT_MS, Math.max(1000, ctx.left())), async (dir) => {
           if (needTsc) {
             const cmd = work.typecheck.command!;
-            const ran = await exec(ctx.run, dir, cmd, ctx.baseMs, cmd, undefined, ctx.signal, ctx.budgetMs);
+            const ran = await ctx.run(dir, cmd, ctx.baseMs, cmd);
             if (!isFault(ran) && !ran.timedOut && !ran.aborted && !ran.spawnFailed && (ran.ok || ran.typeErrors?.length)) {
               fresh[tscKey(sha)] = { at: new Date().toISOString(), ids: ran.typeErrors ?? [], complete: (ran.typeErrorsTotal ?? 0) <= IDS_MAX };
               out.baseFrom.typecheck = 'checkout';
@@ -487,7 +469,7 @@ async function compareWithBase(ctx: CompareCtx, work: { typecheck: { ids: string
             }
             if (present.length) {
               const cmd = runnable(present);
-              const ran = await exec(ctx.run, dir, cmd, ctx.baseMs, cmd, undefined, ctx.signal, ctx.budgetMs);
+              const ran = await ctx.run(dir, cmd, ctx.baseMs, cmd);
               // Rodada completa: terminou limpa ou com falhas lidas. Cortada, cancelada ou quebrada não prova nada.
               if (!isFault(ran) && !ran.timedOut && !ran.aborted && !ran.spawnFailed && (ran.ok || ran.failureIds?.length)) {
                 const ids = ran.failureIds ?? [];
@@ -534,10 +516,15 @@ async function compareWithBase(ctx: CompareCtx, work: { typecheck: { ids: string
 /** A falha de teste que a entrega pode ter trazido e que passa quando só o arquivo dela roda de novo: instável sob carga ou por ordem, não prova nada contra a entrega. */
 async function markFlaky(ctx: CompareCtx, tests: { ids: string[]; run: TestRun | null; plan: TestsPlan }, verdicts: Map<string, Verdict>): Promise<void> {
   const run = tests.run;
-  if (!run || ctx.signal.aborted) return;
+  if (!run || ctx.left() <= 0) return;
   const candidates = (run.failedFiles ?? []).filter((f) => [...verdicts].some(([id, v]) => v.baseline !== 'base' && fileOfId(id, 'tests') === f.file));
   if (!candidates.length) return;
-  const rerun = (cwd: string, command: string, timeoutMs: number, queueAs: string) => ctx.run(cwd, command, timeoutMs, queueAs, undefined, ctx.signal);
+  // Quem não roda (fila que não andou no teto, orçamento gasto) não diz nada: a repetição vira "sem repetição", como a base que falta.
+  const rerun = async (cwd: string, command: string, timeoutMs: number, queueAs: string): Promise<TestRun> => {
+    const ran = await ctx.run(cwd, command, timeoutMs, queueAs);
+    if (isFault(ran)) throw new Error(ran.unavailable);
+    return ran;
+  };
   const isolation = await isolateFailures(ctx.input.cwd, { ...run, failedFiles: candidates }, ctx.changed, rerun, 'npm test').catch(() => undefined);
   const passed = new Set((isolation?.files ?? []).filter((f) => f.status === 'pass').map((f) => f.file));
   for (const [id, v] of verdicts) if (v.baseline !== 'base' && passed.has(fileOfId(id, 'tests'))) v.flaky = true;
@@ -585,17 +572,16 @@ export function proofsBlock(p: DeliveryProofs, clean: (text: string, max?: numbe
   const lines = ['Provas geradas pelo Claudio’s Club para esta entrega (o executor não as redigita: não as cobre dele). Não rode o tsc nem os testes relacionados de novo; só falha NOVA que toca os arquivos da tarefa conta contra a entrega, o resto é no máximo 🟡:'];
   lines.push(...proofLines('Tipos (tsc)', 'typecheck', p.typecheck, clean));
   lines.push(...proofLines('Testes relacionados aos arquivos alterados', 'tests', p.tests, clean));
-  const s = p.tests.scope;
-  if (s) {
-    const count = p.tests.scopeCount ? `${p.tests.scopeCount.run} de ~${p.tests.scopeCount.of} testes relacionados` : 'parte dos testes relacionados';
-    lines.push(
-      `- ATENÇÃO, prova REDUZIDA (${s === 'minimal' ? 'lote mínimo' : 'lote reduzido'}: ${count}; ${clean(p.tests.scopeWhy ?? 'sem motivo', 300)}). Ela vale como passada só para os testes que rodou; o restante dos relacionados fica para o CI do PR e a junção. Não reprove por isso, mas confira você mesmo o que os arquivos da tarefa fazem e esses testes não exercitam.`,
-    );
-  }
   return lines.join('\n');
 }
 
 function proofLines(title: string, kind: 'tests' | 'typecheck', p: DeliveryProof, clean: (text: string, max?: number) => string): string[] {
+  const lines = proofLinesBase(title, kind, p, clean);
+  // Reduzida ao tema do card: diz quantos o `related` pedia, quantos rodaram, quais arquivos foram tratados como centrais e que a suíte inteira fica no CI (reduzida não é falha).
+  return p.reduced && p.status === 'ran' ? [...lines, `  - ${reductionText(p.reduced, clean)}`] : lines;
+}
+
+function proofLinesBase(title: string, kind: 'tests' | 'typecheck', p: DeliveryProof, clean: (text: string, max?: number) => string): string[] {
   if (p.status === 'na') return [`- ${title}: não se aplica (${p.reason ?? 'sem motivo'}).`];
   const cmd = p.command ? `\`${clean(p.command, 200)}\`` : '';
   if (p.status === 'unavailable') {

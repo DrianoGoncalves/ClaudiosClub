@@ -3,6 +3,7 @@ import type { TaskQuestion } from '../../../shared/model';
 import { ApiError, api, isPairingError } from '../api';
 import { formatAgo } from '../format';
 import { t } from '../i18n';
+import { SendIcon } from '../icons';
 import { ANSWER_MAX, answerBody, canAnswer, emptyPicks, togglePick } from './doubtAnswer';
 import { waitClass } from './waitTone';
 import { cardTone } from '../inbox/alertTone';
@@ -109,7 +110,7 @@ export function DoubtBlock({
  * A resposta da dúvida que está com você: opções para marcar (dúvida por opções) ou um campo de texto (dúvida escrita). Responder
  * manda à rota do servidor, que fecha a dúvida e entrega a resposta ao funcionário; o erro do servidor aparece aqui, no lugar.
  */
-function DoubtAnswer({ question, target }: { question: TaskQuestion; target: DoubtAnswerTarget }) {
+export function DoubtAnswer({ question, target, iconic = false }: { question: TaskQuestion; target: DoubtAnswerTarget; iconic?: boolean }) {
   const [picks, setPicks] = useState(() => emptyPicks(question));
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -174,9 +175,15 @@ function DoubtAnswer({ question, target }: { question: TaskQuestion; target: Dou
         </label>
       )}
       <p className="actions">
-        <button className="btn-primary" disabled={!body || busy} onClick={() => void send()}>
-          {t('tasks.doubtReply')}
-        </button>
+        {iconic ? (
+          <button className="btn-primary btn-icon" title={t('tasks.doubtReply')} aria-label={t('tasks.doubtReply')} disabled={!body || busy} onClick={() => void send()}>
+            <SendIcon />
+          </button>
+        ) : (
+          <button className="btn-primary" disabled={!body || busy} onClick={() => void send()}>
+            {t('tasks.doubtReply')}
+          </button>
+        )}
       </p>
       <p className="muted small">{t('tasks.doubtReplyHint')}</p>
       {error && (

@@ -541,7 +541,8 @@ describe('Codex em plan: o MCP na linha de comando e na ficha (a sandbox segue s
       platform: 'linux',
       memoriaMcp: run.memoriaMcp,
     });
-    expect(args.filter((a) => a.startsWith('mcp_servers.myco-memoria.'))).toHaveLength(4); // command, args, cwd, approve
+    expect(args.filter((a) => a.startsWith('mcp_servers.myco-memoria.'))).toHaveLength(5); // command, args, cwd, approve, env_vars (só o nome de MYCO_TOKEN)
+    expect(args).toContain('mcp_servers.myco-memoria.env_vars=["MYCO_TOKEN"]');
     expect(args).toContain('mcp_servers.myco-memoria.default_tools_approval_mode="approve"');
     expect(args).toContain('permissions.mycodeny.extends=":read-only"');
     // Nenhum caminho de escrita é aberto na sandbox: a exceção é só o MCP.
