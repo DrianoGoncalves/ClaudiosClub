@@ -226,7 +226,7 @@ describe('dois cards em paralelo', () => {
 
     await expect(p.svc.merge('p', ra.id, true, true)).rejects.toMatchObject({ code: 'no-delivery' });
     await p.approveByOwner(ra.id).catch(() => null);
-    expect((await p.get(ra.id)).status).not.toBe('done');
+    expect((await p.get(ra.id)).status).toBe('review'); // a aprovação do dono foi recusada: o card segue na revisão, não vai a pronto
     expect(git(p.dir, 'rev-parse', 'HEAD')).toBe(before);
     expect(await fs.readFile(path.join(p.dir, 'app.txt'), 'utf8')).toBe(body()); // nem o commit velho nem o trabalho novo entraram
     expect(mainClean(p.dir)).toBe('');
