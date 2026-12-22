@@ -96,6 +96,7 @@ import type { DepChoice, DepMap } from './tasks/cancelDeps';
 import type { AnswerBody } from './tasks/doubtAnswer';
 import type { FollowUpDecision } from './tasks/followUp';
 import type { CardBody } from './tasks/followUpNotice';
+import { taskQuery, type TaskWant } from './tasks/taskWant';
 import type { McpSaveBody, McpScope, McpServer } from './office/mcpForm';
 
 /**
@@ -973,7 +974,8 @@ export const api = {
   /** Deploy de uma versão (tag) ou rollback para a anterior. */
   dispatchDeploy: (projectId: string, body: { environment: DeployEnv; tag?: string; rollback?: boolean; confirm: boolean }) => post<DeployRecord>(`/api/projects/${projectId}/deploys`, body),
   // Estáveis (ver `readJson`): o polling do quadro, da fila e das conversas não redesenha nada quando a lista não mudou.
-  tasks: (projectId: string) => get<Task[] | null>(`/api/projects/${projectId}/tasks`, true),
+  // Sem `want`, a lista inteira (8 MB num quadro de 700 tarefas): nenhuma tela usa assim. O quadro e a busca pedem `lite` (fechadas com o texto cortado), quem quer tarefas conhecidas pede `ids` e/ou `session`.
+  tasks: (projectId: string, want?: TaskWant) => get<Task[] | null>(`/api/projects/${projectId}/tasks${taskQuery(want)}`, true),
   /** Revisão automática do quadro do projeto (`.myco/board.json`). Servidor sem a rota = 404. */
   boardReview: (projectId: string) => get<BoardConfig>(`/api/projects/${projectId}/board-review`),
   /** Grava o estado inteiro: o servidor recusa ligada sem responsável (`reviewerId`). */
