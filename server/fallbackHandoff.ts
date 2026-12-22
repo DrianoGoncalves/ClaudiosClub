@@ -34,12 +34,12 @@ export interface HandoffInput {
    * A conversa antiga: o motor dela e por que sai. 'limit': o motor bateu no limite (`resetsAt` = quando volta). 'back': ela rodava no
    * secundário e o principal (`to`) já está liberado, então a tarefa volta a ele (sem `resetsAt`).
    */
-  from: { engine: Engine; reason: 'limit' | 'back' | 'lost' | 'round'; resetsAt: number | null };
+  from: { engine: Engine; reason: 'limit' | 'back' | 'lost' | 'round' | 'merge'; resetsAt: number | null };
   to: { engine: Engine; model: string };
   /**
    * O estado do card que a conversa perdida levava na cabeça (`reason: 'lost'`): plano aprovado, última entrega, último motivo de volta, branch/worktree e commit da entrega. Um bloco por
    * item, em texto do funcionário (vai delimitado); o que está vazio nem vem. `max`: o teto do bloco, quando não é o `MAX_CARD`.
-   * `reason: 'round'` (a rodada de ajuste de uma reprovação, ver `roundCardOf`): o mesmo, sem "onde a conversa anterior parou" (o relatório da entrega, vindo do card, já é isso).
+   * `reason: 'round'` (a rodada de ajuste de uma reprovação, ver `roundCardOf`; 'merge': a devolução da mescla automática, com o mesmo pacote): o mesmo, sem "onde a conversa anterior parou" (o relatório da entrega, vindo do card, já é isso).
    */
   card?: Array<{ title: string; text: string; max?: number }>;
   /** Mensagens do dono/gestor depois do pedido inicial (correções, restrições), da mais antiga para a mais nova. */
@@ -183,6 +183,9 @@ function sections(i: HandoffInput, now: number): Block[] {
       : from.reason === 'round'
       ? `Esta é a rodada de ajuste desta tarefa depois de uma reprovação. A conversa da entrega anterior foi encerrada para o ajuste começar limpo, sem o contexto acumulado dela nem o viés da abordagem que foi reprovada: ` +
         `o que ela fez está no código (branch, pasta e commit abaixo) e no relatório dela. O trabalho segue aqui, em conversa nova, no motor ${ENGINE_NAME[to.engine]} (modelo ${to.model}). `
+      : from.reason === 'merge'
+      ? `Esta é a rodada de ajuste desta tarefa depois que a mescla da entrega falhou (conflito com o principal ou testes vermelhos), sem reprovação de revisor. A conversa da entrega anterior foi encerrada para o ajuste começar limpo: ` +
+        `o que ela fez está no código (branch, pasta e commit abaixo) e no relatório dela. O trabalho segue aqui, em conversa nova, no motor ${ENGINE_NAME[to.engine]} (modelo ${to.model}). `
       : from.reason === 'back'
       ? `A conversa anterior rodava no motor ${ENGINE_NAME[from.engine]} (o secundário da ficha) porque o motor ${ENGINE_NAME[to.engine]} tinha batido no limite de uso; ` +
         `o limite baixou. O trabalho volta para o motor ${ENGINE_NAME[to.engine]}, em conversa nova (modelo ${to.model}). `
@@ -208,7 +211,7 @@ function sections(i: HandoffInput, now: number): Block[] {
       .join('\n\n'),
     fenced: true,
   });
-  const round = from.reason === 'round';
+  const round = from.reason === 'round' || from.reason === 'merge';
   blocks.push(ownerBlock(i.userMessages, round ? 'Mensagens de quem pediu e do dono (depois do pedido)' : 'Correções do dono (depois do pedido)', 'Nenhuma, além do pedido.'));
   for (const c of i.card ?? []) if (c.text.trim()) blocks.push({ title: c.title, text: clip(c.text.trim(), c.max ?? MAX_CARD), fenced: true });
   if (!round) blocks.push(lastBlock(i.lastAssistantText));
@@ -241,7 +244,7 @@ export function buildHandoff(input: HandoffInput, now = Date.now()): string {
   const out = fitBlocks(sections(input, now), MAX_TOTAL - end.length - 2 - CUT.length - 2);
   const message = input.message?.trim();
   // A mensagem é sempre o último bloco, inteira: na rodada de ajuste é o texto que o fluxo da reprovação monta (os 🔴, a exigência de premissa, o formato da resposta), sem tratamento próprio.
-  const head = input.from.reason === 'round' ? 'Reprovação desta rodada: o que fazer agora' : 'Retomada: o que chegou agora';
+  const head = input.from.reason === 'round' ? 'Reprovação desta rodada: o que fazer agora' : input.from.reason === 'merge' ? 'Devolução da mescla: o que fazer agora' : 'Retomada: o que chegou agora';
   return [...out, end, ...(message ? [`## ${head}\n\n${message}`] : [])].join('\n\n');
 }
 
