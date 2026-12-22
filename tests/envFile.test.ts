@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { parseEnv as nodeParseEnv } from 'node:util';
 import type http from 'node:http';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { admit, type Pairing } from '../server/pairing';
@@ -13,7 +14,7 @@ const SECRET = 'S3cr3t-VALOR-42';
 
 let base: string;
 let n = 0;
-const quiet = { log: () => {} };
+const quiet = { log: () => {}, projeto: 'p' };
 
 beforeAll(async () => {
   base = await fs.mkdtemp(path.join(os.tmpdir(), 'myco-envfile-'));
@@ -152,9 +153,9 @@ describe('listagem e revelar', () => {
     const root = await newRoot();
     await writeEnv(root, `A=${SECRET}\nB=outro-valor\n`);
     const logs: string[] = [];
-    const out = await revealEnvRoute({ fromBrowser: true, projectDir: root, body: { path: '.env', name: 'A' } }, { log: (l) => logs.push(l) });
+    const out = await revealEnvRoute({ fromBrowser: true, projectDir: root, body: { path: '.env', name: 'A' } }, { log: (l) => logs.push(l), projeto: 'p' });
     expect(out).toEqual({ name: 'A', value: SECRET });
-    expect(logs).toEqual(['[env] revelou A em .env']);
+    expect(logs).toEqual([expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z \[env\] revelou A em \.env \(projeto p\)$/)]);
     expect(logs.join('\n')).not.toContain(SECRET);
   });
 
@@ -194,12 +195,42 @@ describe('gravar: preserva o resto do arquivo', () => {
     expect(bom).toBe('﻿A=2\n');
   });
 
-  it('valor com espaço ou #, ou quebra de linha, vai entre aspas duplas com escape', async () => {
+  it('valor com espaço vai entre aspas duplas; com aspa dupla e quebra, vai entre simples (o Node não tem escape de aspa)', async () => {
     const root = await newRoot();
     expect(await setVar(root, 'K=1\n', 'K', 'x y')).toBe('K="x y"\n');
     expect(await reveal(root, 'K')).toBe('x y');
-    expect(await setVar(root, 'K=1\nZ=ok\n', 'K', 'a\nb "c" \\d')).toBe('K="a\\nb \\"c\\" \\\\d"\nZ=ok\n');
+    expect(await setVar(root, 'K=1\nZ=ok\n', 'K', 'a\nb "c" \\d')).toBe("K='a\nb \"c\" \\d'\nZ=ok\n");
     expect(await reveal(root, 'K')).toBe('a\nb "c" \\d');
+  });
+
+  it('ida e volta: o valor gravado é o que o dotenv do Node lê (barra, aspas, quebra, espaço, vazio)', async () => {
+    const values = ['C:\\pasta', 'C:\\new', 'a\\\\b', 'C:\\', 'fim\\\n', 'diz "oi"', "it's", 'um\nDois', ' pontas ', 'a=b # c', ''];
+    for (const value of values) {
+      const root = await newRoot();
+      const text = await setVar(root, 'K=1\n', 'K', value);
+      expect(nodeParseEnv(text).K, JSON.stringify(text)).toBe(value);
+      expect(await reveal(root, 'K')).toBe(value);
+    }
+  });
+
+  it('valor que nenhum formato guarda igual (aspa simples, dupla e crase juntas; retorno de carro) dá 422 e o arquivo não muda', async () => {
+    for (const value of [`a'b"c\`d`, 'um\rdois']) {
+      const root = await newRoot();
+      await writeEnv(root, 'K=1\n');
+      const err = await errorOf(writeEnvRoute({ fromBrowser: true, projectDir: root, body: { path: '.env', name: 'K', op: 'set', value, baseMtimeMs: await mtimeOf(root) } }, quiet));
+      expect(err.status).toBe(422);
+      expect(err.message).not.toContain(value);
+      expect(await readEnv(root)).toBe('K=1\n');
+    }
+  });
+
+  it('o reveal lê igual ao dotenv do Node (util.parseEnv) em aspa, escape e comentário', async () => {
+    const lines = ['K="C:\\pasta"', 'K="a\\\\b"', 'K="a\\"b"', 'K="a\\nb"', "K='x\\ny'", 'K=`a\\nb`', 'K="C:\\"', 'K="linha1\nlinha2"', "K='a b # não é comentário'", 'K=valor # nota', 'K="x" # nota'];
+    for (const line of lines) {
+      const root = await newRoot();
+      await writeEnv(root, `${line}\n`);
+      expect(await reveal(root, 'K'), line).toBe(nodeParseEnv(`${line}\n`).K);
+    }
   });
 
   it('valor em várias linhas vira uma linha, com a aspa dupla e o resto do arquivo igual', async () => {
@@ -243,6 +274,24 @@ describe('gravar: preserva o resto do arquivo', () => {
     expect(err.status).toBe(409);
     expect(err.extra).toHaveProperty('mtimeMs');
     expect(await readEnv(root)).toBe('A=1\n');
+  });
+
+  it('409 quando outra escrita entra entre a leitura e a troca: o que ela gravou fica', async () => {
+    const root = await newRoot();
+    await writeEnv(root, 'A=1\n');
+    const file = path.join(root, '.env');
+    // A janela: depois de ler o .env e antes da troca, outro processo grava (com mtime novo). Só o mkdir da gravação passa por aqui.
+    const mkdir = vi.spyOn(fs, 'mkdir').mockImplementationOnce(async () => {
+      await fs.writeFile(file, 'A=externo\n');
+      const later = new Date(Date.now() + 5000);
+      await fs.utimes(file, later, later);
+      return undefined;
+    });
+    const err = await errorOf(writeEnvRoute({ fromBrowser: true, projectDir: root, body: { path: '.env', name: 'A', op: 'set', value: '2', baseMtimeMs: await mtimeOf(root) } }, quiet));
+    expect(mkdir).toHaveBeenCalled();
+    expect(err.status).toBe(409);
+    expect(await readEnv(root)).toBe('A=externo\n');
+    expect((await fs.readdir(root)).filter((n) => n.endsWith('.tmp'))).toEqual([]);
   });
 
   it('apagar nome que não existe dá 404 e nada muda', async () => {
@@ -383,8 +432,8 @@ describe('nenhum valor em log, erro ou mensagem', () => {
     await writeEnv(root, 'A=1\n');
     const calls = spyConsole();
     const logs: string[] = [];
-    await writeEnvRoute({ fromBrowser: true, projectDir: root, body: { path: '.env', name: 'A', op: 'set', value: SECRET, baseMtimeMs: await mtimeOf(root) } }, { log: (l) => logs.push(l) });
-    expect(logs).toEqual(['[env] gravou A em .env']);
+    await writeEnvRoute({ fromBrowser: true, projectDir: root, body: { path: '.env', name: 'A', op: 'set', value: SECRET, baseMtimeMs: await mtimeOf(root) } }, { log: (l) => logs.push(l), projeto: 'p' });
+    expect(logs).toEqual([expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z \[env\] gravou A em \.env \(projeto p\)$/)]);
     expect(logs.join('\n')).not.toContain(SECRET);
     expect(JSON.stringify(calls)).not.toContain(SECRET);
   });
