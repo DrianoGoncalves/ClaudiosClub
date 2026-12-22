@@ -28,6 +28,12 @@ export function withoutMycoToken(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return rest;
 }
 
+/** Sem o token da extensão do Chrome herdado: o do cofre entra só na execução que tem o MCP do Chrome (ver codexProcess.ts). */
+export function withoutChromeToken(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const { PLAYWRIGHT_MCP_EXTENSION_TOKEN: _, ...rest } = env;
+  return rest;
+}
+
 /** Lê o JSON do `claude auth status`. Null quando não dá para ler (timeout, saída vazia, JSON fora do formato): isso não é "deslogado". */
 export function parseAuthStatus(stdout: string, checkedAt = new Date()): AuthStatus | null {
   const json = stdout.slice(stdout.indexOf('{'), stdout.lastIndexOf('}') + 1);

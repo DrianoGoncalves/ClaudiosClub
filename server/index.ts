@@ -134,7 +134,7 @@ import { ProjectPauses } from './projectPause';
 import { ReleaseError, ReleaseService, type ReleaseDeps } from './release';
 import { createSafeTools, githubRepoOf } from './staff/gitSafe';
 import { CiService } from './ciStatus';
-import { CiPusher } from './ciPush';
+import { CiPusher, withCiState } from './ciPush';
 import { GithubCiInput, GithubCiSettings, testarLocalOf } from './githubCiSetting';
 import { pushAllowed, resolveCiMode, type CiModeDeps } from './ciMode';
 import { DeployError, DeployService } from './deploy';
@@ -190,6 +190,7 @@ import { conversationScopes, reapChatScopes } from './scopeCommand';
 import { CLUB_PORT, registerClubServer } from './clubAddress';
 import { Pairing } from './pairing';
 import { vaultBoot } from './secretVault';
+import { chromeTokenStatus, removeChromeToken, saveChromeToken } from './staff/chromeToken';
 import type { LimitHit } from './chat/usageLimit';
 import { collectGit } from './fallbackHandoff';
 import { DirectFallback, ownerMaySwitch, restoreDirectFallbacks } from './directFallback';
@@ -497,13 +498,19 @@ const usageStopHit = async (projectId: string, staffId: string | null, engine: '
 };
 /**
  * Projetos pausados (ver server/projectPause.ts): uma só fonte, perguntada por todo ponto de partida automática (a fila em TaskService, as rotinas, o "continue", o
- * despertador, a retomada de turno e a do reinício). Pausado, nada de execução começa sozinho (a revisão da entrega já feita roda); o que já roda termina o turno, e as suas ações manuais seguem.
+ * despertador, a retomada de turno e a do reinício). Pausado, nada de execução NOVA começa sozinho (a revisão da entrega já feita roda); em "Pausar" o card em voo segue até aprovar, em "Parar agora" o que roda
+ * termina o turno e para; as suas ações manuais seguem.
  */
 // A pausa de versão que venceu volta tudo ao normal sozinha: a rodada do projeto roda na hora (encerrar e retomar já fazem isso pela rota; converter em comum segue pausado).
 const projectPauses = new ProjectPauses(path.join(MYCO_HOME, 'paused-projects.json'), undefined, (projectId, end) => {
   if (end.reason === 'expired') tasks.resumeAfterExpiry(projectId);
 });
 const projectPaused = (projectId: string) => projectPauses.isPaused(projectId);
+/**
+ * A conversa existente (despertador, "continue" do limite, retomada de turno e do reinício) espera o projeto ser retomado? Depende do modo: em "Pausar" a de card em voo segue, em "Parar agora" e na
+ * pausa de versão nenhuma (ver `TaskService.holdsSession`). Rotinas e consulta são início de trabalho novo: seguem em `projectPaused`, barradas em qualquer modo.
+ */
+const sessionPaused = (projectId: string, sessionId: string): Promise<boolean> => tasks.holdsSession(projectId, sessionId);
 /** Dispensa o aviso de saída da pausa de versão (id `vpause:<projeto>:end:<ms>`). O aviso "ligada" não se dispensa (sai com a pausa): false. */
 async function dismissVersionPause(id: string): Promise<boolean> {
   const end = versionPauseEndId(id);
@@ -537,7 +544,7 @@ const autoContinue = new AutoContinue({
   stopHit: usageStopHit,
   knownResets: async () => (await readUsage()).limits,
   send: (p) => chats.continueChat(p.projectId, p.sessionId, p.staffId),
-  paused: projectPaused,
+  paused: sessionPaused,
 });
 /**
  * Despertador: o funcionário pede para ser chamado de novo na conversa dele daqui a N segundos (ver chat/wake.ts). É o
@@ -550,7 +557,7 @@ const wakeups = new AutoContinue({
   stopHit: usageStopHit,
   knownResets: async () => (await readUsage()).limits,
   send: (p) => chats.wakeChat(p),
-  paused: projectPaused,
+  paused: sessionPaused,
   tickMs: 2_000,
   spacingMs: 2_000,
   log: (line) => console.log(`[despertador] ${line}`),
@@ -566,7 +573,7 @@ const turnRetries = new AutoContinue({
   stopHit: usageStopHit,
   knownResets: async () => (await readUsage()).limits,
   send: (p) => chats.retryChat(p),
-  paused: projectPaused,
+  paused: sessionPaused,
   log: (line) => console.log(`[retomada] ${line}`),
 });
 const turnLedger = new TurnRetryLedger(path.join(MYCO_HOME, 'turn-retry.json'));
@@ -884,7 +891,7 @@ const tasks = new TaskService({
   // E o plano (ou a permissão) que ficou pendente na conversa é negado: interromper não tira o cartão, e aprovar depois executaria.
   dismissPending: (sessionId, message) => void chats.dismissPending(sessionId, message),
   snapshot: (projectId, sessionId) => chats.snapshot(projectId, sessionId),
-  // Projeto pausado: a fila, o ajuste da reprovação, a retomada das órfãs e a troca de motor esperam; a revisão da entrega já feita roda (ver TaskService.paused).
+  // Projeto pausado: a fila e o início de tarefa esperam; o card em voo segue em "Pausar" e para em "Parar agora"; a revisão da entrega já feita roda (ver TaskService.paused).
   pauses: projectPauses,
   // Versão aberta: só as tarefas dela saem da fila e mesclam (ver server/release.ts). `releases` vem logo abaixo; a pergunta só acontece depois da subida.
   releaseScope: (projectId) => releases.scope(projectId),
@@ -2086,7 +2093,8 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   ['GET', /^\/api\/tasks\/summary$/, () => tasks.summary()],
   // Com `inboxWait`: o card parado esperando um item da caixa (derivado, ver server/inboxWait.ts).
   // E `commitLeft`: o estado do aviso de commit parcial do card (waiting, ready ou failed; derivado, ver server/commitLeft.ts).
-  ['GET', new RegExp(`^/api/projects/${ID}/tasks$`), async ({ params: [id] }) => nowOf(id!, await tasks.withReviewStage(id!, await tasks.commitLeftOf(id!, withInboxWait(await tasks.list(id!), id!, chats.attention()))))],
+  // `withCiState` por último: o estado do CI do GitHub por card vem da memória do CiPusher (nada de GitHub nem de I/O por card) e muda sem o card mudar; a tela relê a lista a cada 5 s.
+  ['GET', new RegExp(`^/api/projects/${ID}/tasks$`), async ({ params: [id] }) => withCiState(await nowOf(id!, await tasks.withReviewStage(id!, await tasks.commitLeftOf(id!, withInboxWait(await tasks.list(id!), id!, chats.attention())))), await ciPusher.cardStates(id!))],
   // Refazer o commit das sobras de uma tarefa pronta (ver `TaskService.redoLeftovers`): o GET mostra os arquivos, o diff e o `digest`; o POST `{ digest }` faz o commit complementar. Só pela tela
   // (o serviço responde 403 a quem não é a tela; o gate já barra o POST de funcionário e as rotas nem estão na lista de apiPolicy.ts). 404 se o projeto ou a tarefa não existem; 409 com o motivo se não dá.
   // O GET confere o cookie do pareamento (`paired`), como /api/consult/links: o navegador não manda Origin num GET do próprio site, então `fromBrowser` era sempre
@@ -2150,8 +2158,8 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     new RegExp(`^/api/projects/${ID}/board-card-worktree$`),
     ({ params: [id], body, fromBrowser }) => tasks.setBoardCardWorktree(id!, body, fromBrowser),
   ],
-  // Pausar o projeto (ver server/projectPause.ts): pausado, nada de execução começa sozinho (fila, ajuste da reprovação, rotinas, despertador, "continue", retomada, troca de motor; a revisão da entrega já feita roda); o que já roda termina
-  // o turno, e as suas ações manuais seguem. Ler é livre (`{ paused: { at } | null }`). Pausar e retomar só pelo navegador pareado: o serviço responde 403 a quem não é a tela (o gate já
+  // Pausar o projeto (ver server/projectPause.ts): pausado, nada de execução NOVA começa sozinho (fila, início de tarefa, rotinas, despertador fora de card); em "Pausar" o card em voo segue até aprovar (continue, retomada, troca de
+  // motor, ajuste da reprovação, mescla), em "Parar agora" (`mode: 'stop'`) nada automático roda, nem nele; a revisão da entrega já feita roda. As suas ações manuais seguem. Ler é livre (`{ paused: { at, mode? } | null }`). Pausar e retomar só pelo navegador pareado: o serviço responde 403 a quem não é a tela (o gate já
   // barra o POST do funcionário antes, como nas outras rotas só da tela), e as rotas nem estão na lista de apiPolicy.ts. Idempotentes: pausar de novo mantém o horário, retomar o que roda é um nada.
   ['GET', new RegExp(`^/api/projects/${ID}/pause$`), ({ params: [id] }) => tasks.pauseOf(id!)],
   // O estado da fila de cada funcionário (ver `TaskService.queueStates`): livre, ocupado com o card X, esperando recurso, no limite de consumo, projeto pausado, entrega em processamento ou a suíte
@@ -2162,7 +2170,8 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     if (!fromBrowser) throw new ProjectFileError(403, 'a fila da máquina só é lida pelo Claudio’s Club (a tela)');
     return heavyWaiting().then((waiting) => ({ waiting }));
   }],
-  ['POST', new RegExp(`^/api/projects/${ID}/pause$`), ({ params: [id], fromBrowser }) => tasks.setPaused(id!, true, fromBrowser)],
+  // Corpo opcional `{ "mode": "stop" }` = "Parar agora" (o freio); sem corpo, "Pausar" (o card em voo segue até aprovar). Corpo inválido: 400 (zod, em `TaskService.setPaused`).
+  ['POST', new RegExp(`^/api/projects/${ID}/pause$`), ({ params: [id], body, fromBrowser }) => tasks.setPaused(id!, true, fromBrowser, body)],
   ['POST', new RegExp(`^/api/projects/${ID}/resume$`), ({ params: [id], fromBrowser }) => tasks.setPaused(id!, false, fromBrowser)],
   // Pausa de versão (ver `ProjectPause.mode` e `TaskService.setVersionPause`): a pausa com prazo para montar uma versão do working tree sem trabalho novo mexendo nos arquivos; o que já está em voo termina e ela sai
   // sozinha. Liga: a tela (prazo padrão 30 min) ou o funcionário com a permissão "Pode versionar e fazer deploy" (`canRelease`), pelo token da conversa e com `{ minutes }` obrigatório (1 a 120). Encerra: a tela
@@ -2392,6 +2401,16 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     'POST',
     new RegExp(`^/api/projects/${ID}/tasks/${ID}/order$`),
     ({ params: [id, taskId], body, fromBrowser, caller }) => tasks.reorder(id!, taskId!, caller, fromBrowser, body),
+  ],
+  // Mover o card que ele pediu entre Aguardar e A fazer (`{ to: 'waiting' | 'todo' }`), só quem o pediu, com o token da conversa dele; só o card que nunca começou e que o próprio solicitante parou
+  // (o parado pelo sistema ou pelo dono é 409). As outras colunas ficam fora (409). A tela muda a coluna pelo POST da tarefa, não por aqui.
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/tasks/${ID}/move$`),
+    ({ params: [id, taskId], body, fromBrowser, caller }) => {
+      if (fromBrowser) throw new BadRequest('a tela muda a coluna pelo cartão; esta rota é do funcionário que pediu a tarefa');
+      return tasks.moveFrom(id!, taskId!, caller, body);
+    },
   ],
   // Card sem código (`Task.noCode`): quem pediu manda revisar mesmo assim (o usuário pelo Claudio’s Club, o gestor com o token da conversa dele).
   [
@@ -3265,6 +3284,10 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     },
   ],
   ['GET', /^\/api\/config$/, () => readConfig()],
+  // Token da extensão do Chrome (opcional, no cofre; ver server/staff/chromeToken.ts): a leitura diz só se está configurado; o valor nunca sai do servidor.
+  ['GET', /^\/api\/config\/chrome-token$/, () => chromeTokenStatus()],
+  ['POST', /^\/api\/config\/chrome-token$/, ({ body, fromBrowser }) => saveChromeToken(body, fromBrowser)],
+  ['POST', /^\/api\/config\/chrome-token\/delete$/, ({ fromBrowser }) => removeChromeToken(fromBrowser)],
   // Sinal de presença da aba (a tela manda a cada ~15 s e, ao sair, com `leaving`; ver tabPresence.ts). Só o navegador pareado: a extensão, o funcionário
   // e a sandbox do Codex não são aba (gate.ts: POST fora de `staffMayPost` é 400 sem a tela, e a extensão só alcança a lista dela).
   [
@@ -4233,7 +4256,7 @@ server.listen(PORT, HOST, () => {
       // Quem estava em turno volta antes de tudo (ver server/chat/resume.ts). Só depois ligam o "continue", o despertador
       // e a fila: eles mandam mensagem, e não podem mandar de novo numa conversa que a retomada ainda está abrindo.
       // Tarefa que estava no motor secundário, com o principal liberado: o resume dela vai numa conversa nova no principal (ver TaskService.resumeOnPrimary).
-      void bootResume({ file: resumeFile.file, beforeResume: () => reapChatScopes({ olderThan: Date.parse(STARTED_AT), log: (line) => console.log(`[chat] ${line}`) }), stopHit: usageStopHit, paused: projectPaused, owns: ownsProjectId, send: (entry) => chats.resumeChat(entry), hold: (entry) => void chats.holdCut(entry.sessionId, entry.cut), redirect: (entry) => tasks.resumeOnPrimary(entry.projectId, entry.sessionId, resumeText(entry.hadPending)) }, () => {
+      void bootResume({ file: resumeFile.file, beforeResume: () => reapChatScopes({ olderThan: Date.parse(STARTED_AT), log: (line) => console.log(`[chat] ${line}`) }), stopHit: usageStopHit, paused: sessionPaused, owns: ownsProjectId, send: (entry) => chats.resumeChat(entry), hold: (entry) => void chats.holdCut(entry.sessionId, entry.cut), redirect: (entry) => tasks.resumeOnPrimary(entry.projectId, entry.sessionId, resumeText(entry.hadPending)) }, () => {
         autoContinue.start();
         wakeups.start();
         turnRetries.start();
