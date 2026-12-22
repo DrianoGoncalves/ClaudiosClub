@@ -8729,6 +8729,13 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const open = await unresolvedFiles(place.path).catch(() => []);
       if (open.length) await this.change(projectId, task.id, (t) => noted(t, `entrega sem commit: conflito não resolvido na worktree em ${oneLine(open.slice(0, 8).join(', '), 200)}`));
     }
+    // Entrega nova SEM commit (o git recusou, conflito aberto, ou não deu para ler a worktree) não herda o `checkpoint` de uma rodada anterior: ele é a entrega velha, e `deliveredAt` o devolveria à
+    // mescla (a do funcionário e a do card) e ao "aprovado", levando código diferente do que o revisor viu. Sem `checkpoint` a mescla recusa (`no-delivery`); `checkpoints` guarda o commit velho, que segue no branch.
+    if (!sha && task.checkpoint) {
+      await this.change(projectId, task.id, (t) =>
+        t.checkpoint ? noted({ ...t, checkpoint: null }, `entrega anterior (commit ${t.checkpoint.sha.slice(0, 7)}) deixou de valer: a entrega nova não tem commit, e a mescla não leva o commit velho`) : t,
+      );
+    }
     // O `checkpoint` é só o último; a lista guarda todos, para a mescla automática saber de quem é o commit da entrega reprovada que segue no branch (ver `Task.checkpoints`).
     if (sha) await this.change(projectId, task.id, (t) => noted({ ...t, checkpoint: { sha, at: new Date().toISOString() }, checkpoints: [...new Set([...(t.checkpoints ?? []), sha])].slice(-CHECKPOINTS_MAX) }, `entrega no commit ${sha.slice(0, 7)}`));
   }

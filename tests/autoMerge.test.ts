@@ -364,6 +364,50 @@ describe('mescla automática na aprovação', () => {
     expect(p.clean()).toBe('');
   });
 
+  // t-9da820: entrega da rodada 2 cujo commit o git recusou não herda o checkpoint da rodada 1 (o `deliveredAt` o devolvia à mescla, que levava o código velho e dava "pronto" sem o trabalho novo).
+  it('rodada 2 com o commit recusado (hook): o checkpoint da rodada 1 cai, a mescla (clique e automática) recusa e o card não vai a pronto', async () => {
+    const p = await proj('rodada2-sem-commit', { policy: 'auto' });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A, rodada 1\n' });
+    expect(a.sha).toBeTruthy();
+
+    p.texts.set(a.review, 'REPROVADO\n\n🔴 R1 · a.txt — falta tratar o caso vazio\n  Como provar: ler a.txt' + BLOCK);
+    await p.svc.onTurnDone(a.review);
+    await until(async () => (await p.get(a.id)).status === 'doing');
+
+    const hook = path.join(p.dir, '.git', 'hooks', 'pre-commit');
+    await fs.mkdir(path.dirname(hook), { recursive: true });
+    await fs.writeFile(hook, '#!/bin/sh\necho "bloqueado pelo hook do teste" >&2\nexit 1\n');
+    try {
+      await fs.writeFile(path.join(p.wts.get('ana-1')!, 'a.txt'), 'do A, rodada 2 (sem commit)\n');
+      await p.svc.onTurnDone(a.work);
+      await until(async () => {
+        const t = await p.get(a.id);
+        return t.status === 'review' && t.review?.sessionId !== a.review;
+      });
+    } finally {
+      await fs.rm(hook, { force: true });
+    }
+    const before = p.head();
+    const second = await p.get(a.id);
+    expect(second.checkpoint ?? null).toBeNull(); // o commit da rodada 1 não é a entrega da rodada 2
+    expect(second.checkpoints).toEqual([a.sha]); // segue na lista: o commit velho está no branch
+    expect(second.history.map((h) => h.note ?? '').join('\n')).toMatch(/entrega anterior \(commit \w{7}\) deixou de valer/);
+
+    // O clique do dono: recusa, sem levar o commit velho.
+    await expect(p.svc.merge('p', a.id, true, true)).rejects.toMatchObject({ code: 'no-delivery' });
+    // A aprovação automática: para na hora, sem mesclar nada.
+    p.texts.set(second.review!.sessionId, 'APROVADO\n\nTudo conferido.');
+    await p.svc.onTurnDone(second.review!.sessionId);
+    await p.settle();
+    expect(await p.get(a.id)).toMatchObject({ status: 'review', autoMerge: { sha: null, stopped: { detail: expect.stringMatching(/não tem commit gravado/) } } });
+    expect(p.head()).toBe(before);
+    expect(existsSync(path.join(p.dir, 'a.txt'))).toBe(false);
+    // Nem a conferência periódica leva o card a pronto.
+    await p.sweep(new Date(Date.now() + 3_600_000));
+    expect((await p.get(a.id)).status).toBe('review');
+    expect(p.head()).toBe(before);
+  });
+
   it('o card do meio do caminho foi cancelado: fail closed, a mescla para para o dono decidir (esperar não resolveria)', async () => {
     const p = await proj('card-cancelado', { policy: 'auto' });
     const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
