@@ -240,13 +240,14 @@ describe('mergeCode: teste instável na mescla', () => {
   it('falha que repete: nada é mesclado, o erro leva a saída da 1ª rodada (como hoje) e a repetição foi uma só', async () => {
     const { dir, place } = await worktreePlace('m-repete');
     const before = git(dir, 'rev-parse', 'HEAD');
-    const fake = fakeExec((n) => (n === 1 ? red({ output: 'saída da 1ª rodada' }) : red({ files: 1, output: 'saída da repetição' })));
+    // 1ª rodada, repetição e a conferência no principal sem o card (t-e7a5a6): passa lá, então a falha é do card.
+    const fake = fakeExec((n) => (n === 1 ? red({ output: 'saída da 1ª rodada' }) : n === 2 ? red({ files: 1, output: 'saída da repetição' }) : green()));
     const err = await mergeCode(dir, place, 'Tarefa', { wholeBranch: true, exec: fake.exec }).catch((e: CodeError) => e);
     expect(err).toBeInstanceOf(CodeError);
     expect((err as CodeError).code).toBe('tests-failed');
     expect((err as CodeError).tests).toMatchObject({ ok: false, output: 'saída da 1ª rodada' });
     expect((err as CodeError).tests?.flaky).toBeUndefined();
-    expect(fake.calls).toHaveLength(2);
+    expect(fake.calls).toHaveLength(3);
     expect(git(dir, 'rev-parse', 'HEAD')).toBe(before);
     expect(git(dir, 'status', '--porcelain', '--', '.', ':(exclude).myco')).toBe('');
   });
@@ -287,9 +288,9 @@ describe('mergeCode da worktree de um card: a junção', () => {
   it('falha que repete: devolve como hoje e o principal não muda', async () => {
     const { dir, place, sha } = await cardPlace('c-repete');
     const before = git(dir, 'rev-parse', 'HEAD');
-    const fake = fakeExec((n) => (n === 1 ? red() : red({ files: 1 })));
+    const fake = fakeExec((n) => (n === 1 ? red() : n === 2 ? red({ files: 1 }) : green())); // a 3ª: o principal sem o card passa (a falha é do card)
     await expect(mergeCode(dir, place, 'Card', { upTo: sha, exec: fake.exec })).rejects.toMatchObject({ code: 'tests-failed' });
-    expect(fake.calls).toHaveLength(2);
+    expect(fake.calls).toHaveLength(3);
     expect(git(dir, 'rev-parse', 'HEAD')).toBe(before);
   });
 
@@ -306,8 +307,8 @@ describe('mergeCode da worktree de um card: a junção', () => {
       return red();
     });
     await expect(mergeCode(dir, place, 'Card', { upTo: sha, exec: fake.exec })).rejects.toMatchObject({ code: 'tests-failed' });
-    // rodada 1: vermelho + repetição; rodada 2: vermelho, e sem segunda repetição.
-    expect(fake.calls).toHaveLength(3);
+    // rodada 1: vermelho + repetição (passa); o principal anda; rodada 2: vermelho, sem segunda repetição, e a conferência no principal (não conclusiva: a saída padrão do `red()` leu 4 arquivos).
+    expect(fake.calls).toHaveLength(4);
   });
 });
 

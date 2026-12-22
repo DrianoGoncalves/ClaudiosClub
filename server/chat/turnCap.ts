@@ -126,6 +126,9 @@ export class TurnBudget {
   }
 }
 
+/** A mensagem que o botão "Continuar" do aviso do teto de minutos manda à conversa (ver `TaskService.continueCapped`). */
+export const CAP_CONTINUE_TEXT = 'Continue de onde parou. Se estava travado ou repetindo a mesma ação, pare, resuma o estado e entregue o que tiver.';
+
 const ENGINE_NAME = { claude: 'Claude', codex: 'Codex' } as const;
 /** Como o dono entra de novo no motor: o comando do CLI dele. */
 const LOGIN_HINT = { claude: 'rode `claude` no terminal e use /login', codex: 'rode `codex login` no terminal' } as const;

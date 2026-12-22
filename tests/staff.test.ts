@@ -139,10 +139,10 @@ describe('ficha', () => {
 
   it('com SPEC.md na raiz, a ficha manda consultar o guia antes do Conhecimento; sem ele, nada disso', () => {
     const md = renderFicha(profile(), { ...ctx, guide: true });
-    expect(md).toContain('## Guia do projeto');
+    expect(md).toContain('## Guias do projeto');
     expect(md).toContain('Leia `SPEC.md` (raiz do projeto) antes de começar algo novo');
     expect(md).toContain('Se o pedido conflitar com o guia, aponte o conflito em vez de seguir.');
-    expect(md.indexOf('## Guia do projeto')).toBeLessThan(md.indexOf('## Conhecimento'));
+    expect(md.indexOf('## Guias do projeto')).toBeLessThan(md.indexOf('## Conhecimento'));
     const none = renderFicha(profile(), ctx);
     expect(none).not.toContain('Guia do projeto');
     expect(none).not.toContain('SPEC.md');
@@ -938,9 +938,9 @@ describe('StaffService', () => {
         hiredBy: boss.id,
         temporary: true,
       });
-      // O id do cargo não vai para o perfil.
-      expect(r.profile).not.toHaveProperty('roleId');
-      expect(await readProfile(projectPath, r.profile.id)).not.toHaveProperty('roleId');
+      // O id do cargo fica no perfil (ver roleId em shared/model.ts): é o que diz se o guia de design vale para a ficha.
+      expect(r.profile.roleId).toBe(dev.id);
+      expect((await readProfile(projectPath, r.profile.id))?.roleId).toBe(dev.id);
     });
 
     it('cargo que implementa já contrata com o roteiro e os 4 agents na ficha; o que só audita, sem roteiro', async () => {
@@ -1201,7 +1201,7 @@ describe('StaffService', () => {
     const ficha = await fs.readFile(path.join(projectPath, '.myco', 'staff', `${hired.id}.md`), 'utf8');
     expect(ficha).toContain('## Worktree própria');
     expect(ficha).toContain(`myco/${hired.id}`);
-    expect(ficha).toContain('## Roteiro: Portão de revisão');
+    expect(ficha).toContain('## Roteiro: Quality Review');
 
     const spawn = await svc.chatSpawn('proj-id', first.sessionId, hired.id);
     expect(spawn?.cwd).toBe(wt.path);

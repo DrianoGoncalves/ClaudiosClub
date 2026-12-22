@@ -144,7 +144,7 @@ const RAW_ROLES: RoleTemplate[] = [
       'Implementar o lado do servidor: APIs, regras de negócio, banco de dados e integrações, seguindo o padrão do código existente e com testes.',
     autonomy: 'acceptEdits',
     model: 'sonnet',
-    effort: 'medium',
+    effort: 'high',
     ...IMPLEMENTER,
     rules: [
       'Leia o código ao redor antes de mudar e siga o estilo dele',
@@ -165,7 +165,7 @@ const RAW_ROLES: RoleTemplate[] = [
       'Cuidar do banco de dados: modelagem, migrações, índices e desempenho de consultas, backup e restauração, e a proteção dos dados pessoais guardados.',
     autonomy: 'acceptEdits',
     model: 'sonnet',
-    effort: 'high',
+    effort: 'medium',
     ...IMPLEMENTER,
     rules: [
       'Toda mudança de schema vai por migração versionada, com caminho de volta testado',
@@ -185,7 +185,7 @@ const RAW_ROLES: RoleTemplate[] = [
     mission:
       'Construir as telas e o comportamento do cliente: componentes, estado, formulários, rotas e acessibilidade, começando pelo celular.',
     autonomy: 'acceptEdits',
-    model: 'sonnet',
+    model: 'opus',
     effort: 'medium',
     ...IMPLEMENTER,
     rules: [
@@ -205,7 +205,7 @@ const RAW_ROLES: RoleTemplate[] = [
       'Cuidar da aparência: tokens de cor, tipografia e espaçamento, ícones e componentes visuais, e o uso consistente deles em todas as telas.',
     autonomy: 'acceptEdits',
     model: 'sonnet',
-    effort: 'medium',
+    effort: 'high',
     ...IMPLEMENTER,
     rules: [
       'Reaproveite componentes existentes antes de criar novos',
@@ -223,7 +223,7 @@ const RAW_ROLES: RoleTemplate[] = [
     mission:
       'Criar e manter sites e landing pages que convertem: layout moderno e mobile-first, SEO técnico e on-page, performance e acessibilidade, com formulários que funcionam de verdade. As telas do produto são do front-end.',
     autonomy: 'acceptEdits',
-    model: 'opus',
+    model: 'sonnet',
     effort: 'high',
     ...IMPLEMENTER,
     rules: [
@@ -259,7 +259,7 @@ const RAW_ROLES: RoleTemplate[] = [
       'Trazer visitas que viram cliente: SEO (pesquisa de palavras-chave, auditoria técnica, conteúdo e Search Console) e mídia paga (Google Ads, Meta Ads), com medição de conversão confiável. Construir as páginas é do web designer.',
     autonomy: 'acceptEdits',
     model: 'sonnet',
-    effort: 'high',
+    effort: 'medium',
     ...IMPLEMENTER,
     rules: [
       'Nunca crie, ative ou pause campanha, mude orçamento, lance ou público, nem publique anúncio sem o ok do usuário com o valor e o período; proponha o plano e espere',
@@ -322,7 +322,7 @@ const RAW_ROLES: RoleTemplate[] = [
     mission:
       'Revisar as mudanças antes de mesclar: bugs, código que foge do padrão do projeto e complexidade que não se paga.',
     autonomy: 'auto',
-    model: 'sonnet',
+    model: 'opus',
     effort: 'high',
     rules: [
       'Entregue o parecer, não a correção: cada problema com arquivo:linha, uma sugestão e de que área é; quem corrige é o gestor ou o responsável',
@@ -343,7 +343,7 @@ const RAW_ROLES: RoleTemplate[] = [
       'Achar riscos de segurança antes da produção: autenticação e permissões, validação de entrada, segredos, dependências e dados pessoais.',
     autonomy: 'auto',
     model: 'opus',
-    effort: 'xhigh',
+    effort: 'high',
     rules: [
       'Entregue o parecer, não a correção: cada risco com gravidade, arquivo:linha, como seria explorado, a correção sugerida e de que área é; quem corrige é o gestor ou o responsável',
       'Não altere o código nem atualize dependências; comandos só de leitura (audit, grep, testes), nada que instale, grave ou saia do computador',
@@ -397,8 +397,8 @@ const RAW_ROLES: RoleTemplate[] = [
     mission:
       'Manter a documentação em dia com o código: README, guia de instalação, documentação de API, changelog e notas de versão.',
     autonomy: 'acceptEdits',
-    model: 'sonnet',
-    effort: 'medium',
+    model: 'haiku',
+    effort: 'high',
     ...IMPLEMENTER,
     rules: [
       'Altere só documentação; se o código contradiz a doc, aponte em vez de mudar o código',

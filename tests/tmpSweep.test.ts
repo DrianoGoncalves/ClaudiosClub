@@ -46,6 +46,8 @@ describe('limpeza do TEMP: só o que é da bateria', () => {
       await entry('myco-mcpaccess-home-11124-1795267478832', 5 * HOUR),
       await entry('myco-staff-home-10712-1795267303508', 5 * HOUR),
       await entry('myco-gitmcp-home-4321-1795267303508', 5 * HOUR),
+      await entry('myco-turn-retry-0kfbYZ', 5 * HOUR), // nome novo (LEGACY_TEST_DIRS, mkdtemp de turnRetry.test.ts)
+      await entry('myco-tasks-aB3dE9', 5 * HOUR),
     ];
     // Uma worktree de verdade (o .git é um arquivo), parada há dias, num `myco-*` qualquer: o caso que sumiu do TEMP do Denzel.
     const worktree = await entry('myco-rel-wt', 30 * HOUR);
@@ -56,6 +58,8 @@ describe('limpeza do TEMP: só o que é da bateria', () => {
       await entry('myco-backup', 30 * HOUR),
       await entry('myco-marks', 30 * HOUR), // o prefixo sem o formato do mkdtemp
       await entry('myco-marks-abc12345', 30 * HOUR), // 8 caracteres: não é do mkdtemp
+      await entry('myco-turn-retry', 30 * HOUR), // o prefixo novo sem o sufixo de 6 caracteres: não é do mkdtemp
+      await entry('myco-turn-retry-abc1234', 30 * HOUR), // o prefixo novo com 7 caracteres: não é do mkdtemp
       await entry('myco-staff-home-abc-123', 30 * HOUR),
       await entry('myco-gpt-abc123', 30 * HOUR), // os temporários do servidor (o próprio servidor os varre)
       await entry('myco-codex-abc123', 30 * HOUR),

@@ -10,7 +10,7 @@ import { heavyLockDir } from '../heavyQueue';
 import { lazyNavegadorCommand } from '../navegadorMcp';
 import { ROOT } from '../root';
 import { memoryMeasure, memoryOver } from '../../scripts/hooks/memory-cap.mjs';
-import { consultDenyRules, consultSystemPrompt, isClaudeRoot, renderFicha, systemPrompt, type CleanBrowserInfo, type CodexChromeInfo, type FichaContext, type GitInfo, type MemoriaInfo, type PersonalSection, type SshInfo, type TarefaInfo, type TeamMember } from './ficha';
+import { consultDenyRules, consultSystemPrompt, isClaudeRoot, renderFicha, systemPrompt, type CleanBrowserInfo, type CodexChromeInfo, type FichaContext, type GitInfo, type MemoriaInfo, type PersonalAccess, type PersonalSection, type SshInfo, type TarefaInfo, type TeamMember } from './ficha';
 import { FTP_MCP_NAME, GIT_MCP_NAME, GIT_READ_TOOLS, GPT_MCP_NAME, MEMORIA_MCP_NAME, TAREFA_MCP_NAME } from '../../shared/model';
 import { GIT_MCP_BUNDLE, gitBundleExists, gitGrant, gitMcpServer, writeGitPolicy } from './gitMcp';
 import { DEFAULT_SECRETS_DIR } from '../secretVault';
@@ -30,10 +30,12 @@ import { PLAYBOOK_AGENTS } from '../../shared/agentPresets';
 import { buildSkillPlugin } from '../skillLibrary';
 import { listSkillDirs, skillPlanOf, type SkillSource } from '../skillAccess';
 import { hasGuide } from '../projectGuide';
+import { guideRoleOf, guidesFor, projectGuides } from '../docGuides';
+import { LOCAL_EXEC_FILE, localExecOf } from '../localExecPolicy';
 import { readConsultGuide } from './consultGuide';
 import { ensureMemory, fichaFile, historyDir, memoryFile, profileFile, staffDir, writeAtomic } from './store';
 import { readPersonMemory } from './personalMemory';
-import type { PersonalAccess } from './ficha';
+import type { Worktree } from './worktree';
 
 /**
  * A memória pessoal para o prompt: o texto da pessoa (sem personId, ainda não tem: vazia) e se a conversa pode gravar. Só a conversa
@@ -50,7 +52,6 @@ function personalAccessOf(readOnly: boolean, mcp: boolean, mycoUrl: string | und
   if (mcp) return 'mcp';
   return mycoUrl ? 'api' : 'read';
 }
-import type { Worktree } from './worktree';
 
 export interface LaunchContext {
   company: string;
@@ -154,6 +155,8 @@ export interface PreparedRun {
   agentsFile: string | null;
   keyFiles: string[];
   ftpServers: string[];
+  /** Comandos de execução local proibidos (política ligada), para o --disallowedTools (ver ClaudeArgsOptions.localExec). */
+  localExec?: string[];
   pluginDir: string | null;
   /** "Permitir acesso à internet" (ver ClaudeArgsOptions.internetAccess): o que o buildClaudeArgs nega. */
   internetAccess?: boolean;
@@ -249,6 +252,7 @@ export async function prepareRun(profile: StaffProfile, ctx: LaunchContext, sess
     mcpWriteFile: hasPolicy ? mcpWriteFilePath : null,
     skillOverrides: skillOverridesOf(fichaCtx.skillPlan?.off ?? []),
     projectPath: ctx.projectPath,
+    localExec: fichaCtx.localExec ? { file: LOCAL_EXEC_FILE, projectId: profile.projectId } : undefined,
   });
   await writeAtomic(settingsFile, JSON.stringify(settings, null, 2));
   const agents = await ensurePlaybookAgents(profile, {
@@ -279,6 +283,8 @@ export async function prepareRun(profile: StaffProfile, ctx: LaunchContext, sess
     agentsFile,
     keyFiles: ctx.serverKeys ?? [],
     ftpServers,
+    // Execução local proibida no projeto (política ligada): os comandos viram Bash/PowerShell negados no --disallowedTools (ver secretDenyRules).
+    localExec: fichaCtx.localExec?.commands,
     pluginDir: plugin?.dir ?? null,
     internetAccess: ctx.internetAccess,
     // Só o projeto ROOT sem worktree: a worktree (away) tem o próprio docs/uso, que não é o do ROOT, e continua negada.
@@ -455,13 +461,15 @@ export function cleanBrowserChannel(platform: NodeJS.Platform = process.platform
  * O navegador limpo (MCP `myco-navegador`): um Chrome à parte, sem janela, sem login nem cookies do dono. Entra quando a ficha pede Navegador
  * (`wanted`, sem depender da extensão do Chrome) e nenhum motivo barra: a internet desligada (o navegador é acesso à internet), um servidor SSH
  * na conversa (no Codex, por ser canal para o conteúdo do servidor sair), o pacote ausente ou nenhum Chrome/Edge. `info` é o que a ficha diz
- * (undefined: a ficha não pede navegador).
+ * (undefined: a ficha não pede navegador). `sites`: só no Codex, a lista `browserSites` da ficha; com ela o MCP sobe com o filtro de saída
+ * (ver navegadorSites.ts) e só abre esses sites, e lista vazia deixa o navegador de fora (`sem-sites`). Sem `sites` (Claude), nada muda.
  */
 export function cleanBrowserOf(
   wanted: boolean,
   ctx: Pick<LaunchContext, 'internetAccess' | 'chromeMcpCli' | 'clubGuard' | 'clubPorts' | 'cleanBrowserChannel' | 'cleanBrowserExecutable'>,
   sshAttached: boolean,
   dir: string,
+  sites?: readonly string[],
 ): { mcp: CodexMcpServer | null; info?: CleanBrowserInfo } {
   if (!wanted) return { mcp: null };
   const cli = ctx.chromeMcpCli ?? CHROME_MCP_CLI;
@@ -477,8 +485,13 @@ export function cleanBrowserOf(
   if (sshAttached) motivos.push('ssh');
   if (!existsSync(cli)) motivos.push('indisponivel');
   if (!channel) motivos.push('sem-chrome');
+  // No Codex o navegador só abre os sites da ficha; sem nenhum, não há navegador (nunca "qualquer site").
+  if (sites && !sites.length) motivos.push('sem-sites');
   if (!channel || motivos.length) return { mcp: null, info: { mcp: false, motivos } };
   return {
+    // Com `sites`: o proxy preguiçoso sobe, antes do Playwright, o filtro de saída (navegadorSites.ts) e soma `--proxy-server` e `--config` aos
+    // argumentos abaixo. O `--allowed-origins` do Playwright não entra de propósito: não pega redirecionamento nem WebSocket (provado com Chrome real) e
+    // abortaria o pedido antes do filtro, que é quem diz ao agente o host recusado.
     // --isolated: perfil em memória, apagado ao fechar (nada no disco, nenhum cookie nem login do dono). --headless: sem janela, não rouba o foco
     // do dono e deixa vários funcionários rodarem juntos; a captura de tela e o snapshot saem iguais. --browser: o Chrome ou o Edge já instalados
     // (no Linux, Chromium e Brave de pacote vão pelo canal `chrome` com --executable-path), sem baixar um do Playwright. --no-webmcp: o que a página registra seria ferramenta de terceiros (injeção). --blocked-origins: a tela do Club
@@ -493,10 +506,13 @@ export function cleanBrowserOf(
           args: [cli, '--isolated', '--headless', '--browser', channel, ...(found?.executablePath ? ['--executable-path', found.executablePath] : []), '--no-webmcp', '--output-dir', dir, ...(ctx.clubGuard === false ? [] : ['--blocked-origins', clubBlockedOrigins(undefined, ctx.clubPorts)])],
         },
         NAVEGADOR_CACHE_DIR,
+        undefined,
+        // A configuração do Chrome do filtro vai para a pasta da conversa (`dir`, em <MYCO_HOME>/run, que o Codex não grava), nunca para o /tmp.
+        sites && { list: sites, dir },
       ),
       cwd: dir,
     },
-    info: { mcp: true, motivos: [] },
+    info: { mcp: true, motivos: [], ...(sites && { sites: [...sites] }) },
   };
 }
 
@@ -529,7 +545,7 @@ export function memoriaLaunchOf(
 }
 
 /**
- * O MCP de tarefa (`myco-tarefa`): cancelar, pedir cancelamento, recusar pedido de cancelamento e decidir o limite de revisões (`tarefa_decidir_limite`) pelas mesmas rotas HTTP do curl, com o `MYCO_TOKEN` da conversa. Só no
+ * O MCP de tarefa (`myco-tarefa`): cancelar, pedir cancelamento, recusar pedido de cancelamento, decidir o limite de revisões (`tarefa_decidir_limite`), o impasse e mover o card entre Aguardar e A fazer (`tarefa_mover`) pelas mesmas rotas HTTP do curl, com o `MYCO_TOKEN` da conversa. Só no
  * Claude (o Codex segue pelo curl, onde não há classificador: ver server/staff/tarefaText.ts), nunca na conversa de revisão (o revisor não cancela) e com o acesso
  * `myco-tarefa` ligado na ficha (`off`, e também `readonly` e `ask`, que não têm lista de leitura para ele, deixam o MCP de fora). Sem endereço do Club, não entra.
  * `info` é o que a ficha diz (undefined: Codex). O MCP não abre permissão nenhuma: o servidor confere token, quem pediu, responsável atual, pedido e coluna.
@@ -613,7 +629,7 @@ export interface SshLaunch {
  * `myco-ssh` ligado na ficha. A escrita (`ssh_executar` e `ssh_enviar`) só nas conexões de `sshWrite`, e só com autonomia que altera algo.
  */
 export function sshLaunchOf(
-  profile: Pick<StaffProfile, 'id' | 'servers' | 'sshWrite' | 'autonomy' | 'mcpAccess'>,
+  profile: Pick<StaffProfile, 'id' | 'servers' | 'sshWrite' | 'autonomy' | 'mcpAccess'> & { projectId?: string },
   ctx: Pick<LaunchContext, 'projectPath' | 'servers' | 'sshMcpBundle'>,
   cwd: string,
 ): SshLaunch {
@@ -639,7 +655,7 @@ export function sshLaunchOf(
     : undefined;
   let server: SshLaunch['server'] = null;
   if (attached) {
-    const cfg = sshMcpServerConfig({ projectPath: ctx.projectPath, root: cwd, staffId: profile.id, connections: names, write, autonomy: profile.autonomy, bundle });
+    const cfg = sshMcpServerConfig({ projectPath: ctx.projectPath, root: cwd, staffId: profile.id, connections: names, write, autonomy: profile.autonomy, bundle, projectId: profile.projectId });
     server = { command: cfg.command, args: cfg.args };
   }
   return { info, server, enabledTools: access.enabledTools, askAsReadonly: names.length > 0 && !root && access.askAsReadonly };
@@ -673,7 +689,8 @@ export async function prepareCodexRun(profile: StaffProfile, ctx: LaunchContext,
   if (chrome.mcp) await mkdir(chromeDir, { recursive: true });
   // Navegador limpo: depois do Chrome, com a mesma regra de SSH. Não depende da extensão do Chrome (a ficha que pede Navegador).
   const cleanDir = path.join(ctx.runDir, sessionId, 'navegador');
-  const clean = cleanBrowserOf(ctx.cleanBrowser ?? profile.browser, ctx, sshMcp !== null, cleanDir);
+  // Codex: o navegador limpo só abre os sites liberados na ficha (`browserSites`); sem eles, não entra.
+  const clean = cleanBrowserOf(ctx.cleanBrowser ?? profile.browser, ctx, sshMcp !== null, cleanDir, profile.browserSites ?? []);
   if (clean.mcp) await mkdir(cleanDir, { recursive: true });
   // MCPs da biblioteca e da ficha (projeto, usuário, local), pelo lançador: o arquivo de lançamento fica na pasta da conversa (a sandbox nega).
   // Sem lançador (o build não existe), os que precisam dele ficam de fora e a ficha diz. Os de HTTP sem cabeçalho não precisam.
@@ -776,7 +793,7 @@ const STYLE_HOOK = path.join(HOOKS_DIR, 'style-reminder.mjs');
  * Os hooks de guarda que a conversa leva na própria pasta (cópia, ver prepareRun): o agente não edita o que os aplica. São as entradas:
  * os arquivos que cada um importa entram junto na cópia (copyGuardHooks), então a lista não precisa listar o fechamento inteiro.
  */
-export const GUARD_HOOK_FILES = ['club-guard.mjs', 'mcp-write-guard.mjs', 'remote-guard.mjs', 'memory-guard.mjs', 'heavy-guard.mjs', 'git-guard.mjs'] as const;
+export const GUARD_HOOK_FILES = ['club-guard.mjs', 'mcp-write-guard.mjs', 'remote-guard.mjs', 'local-exec-guard.mjs', 'memory-guard.mjs', 'heavy-guard.mjs', 'git-guard.mjs'] as const;
 /** O hook da fila de validação pesada e a lib dele (o heavy-guard importa o heavy-lock da mesma pasta). Vão para a pasta do Claude e a do Codex. */
 const HEAVY_HOOK_FILES = ['heavy-guard.mjs', 'heavy-lock.mjs'] as const;
 /** O hook do git destrutivo e a regra dele (o git-guard importa o git-guard-lib da mesma pasta). Também vão para os dois motores. */
@@ -787,6 +804,8 @@ export const BROWSER_TOOLS_MATCHER = 'mcp__claude-in-chrome__.*|mcp__.*__browser
 export const MCP_TOOLS_MATCHER = 'mcp__.*';
 /** Terminal (Bash e PowerShell): o hook de acesso remoto barra ssh, scp e afins, com ou sem servidor na ficha. */
 export const REMOTE_GUARD_MATCHER = 'Bash|PowerShell';
+/** Terminal para a execução local proibida no projeto (política ligada; ver scripts/hooks/local-exec-guard.mjs). */
+export const LOCAL_EXEC_MATCHER = 'Bash|PowerShell';
 /** Escrita de arquivo: o hook do teto da memória (scripts/hooks/memory-guard.mjs) confere o que vai para `.myco/staff/<id>.memory*`. */
 export const MEMORY_GUARD_MATCHER = 'Write|Edit|MultiEdit';
 /** Terminal também para a fila de validação pesada (suíte completa, tsc do projeto): uma por vez na máquina (scripts/hooks/heavy-guard.mjs). */
@@ -811,7 +830,16 @@ const HEAVY_GUARD_TIMEOUT_S = 15 * 60;
 export function staffSettings(
   p?: Pick<StaffProfile, 'personality' | 'engine'>,
   styleFile?: string,
-  o: { clubGuard?: boolean; hooksDir?: string; mcpWriteFile?: string | null; skillOverrides?: Record<string, 'off'>; heavyLockDir?: string; projectPath?: string } = {},
+  o: {
+    clubGuard?: boolean;
+    hooksDir?: string;
+    mcpWriteFile?: string | null;
+    skillOverrides?: Record<string, 'off'>;
+    heavyLockDir?: string;
+    projectPath?: string;
+    /** Execução local proibida (política ligada): o arquivo da política e o id do projeto, lidos a cada chamada (ver local-exec-guard.mjs). Ausente = sem o hook. */
+    localExec?: { file: string; projectId: string };
+  } = {},
 ) {
   const guards = o.hooksDir ?? HOOKS_DIR;
   const lockDir = o.heavyLockDir ?? heavyLockDir();
@@ -831,6 +859,8 @@ export function staffSettings(
     ...(stage === 'pre' && o.mcpWriteFile ? [{ matcher: MCP_TOOLS_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'mcp-write-guard.mjs'), o.mcpWriteFile], timeout: 10, onFailure: 'block' }] }] : []),
     // Acesso remoto no terminal: sempre, com ou sem servidor na ficha (ver scripts/hooks/remote-guard.mjs).
     ...(stage === 'pre' ? [{ matcher: REMOTE_GUARD_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'remote-guard.mjs')], timeout: 10, onFailure: 'block' }] }] : []),
+    // Execução local proibida no projeto: só com a política ligada na hora de abrir a conversa; desligar depois vale no próprio hook (lê o arquivo a cada chamada).
+    ...(stage === 'pre' && o.localExec ? [{ matcher: LOCAL_EXEC_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'local-exec-guard.mjs'), o.localExec.file, o.localExec.projectId], timeout: 10, onFailure: 'block' }] }] : []),
     // Git que descarta mudança não commitada no checkout principal: sempre, com `onFailure: 'block'` (hook que falha não deixa o reset passar; ver o topo do script).
     ...(stage === 'pre' && o.projectPath ? [{ matcher: GIT_GUARD_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'git-guard.mjs'), o.projectPath], timeout: 10, onFailure: 'block' }] }] : []),
     // Teto da memória no Write/Edit (fora do plan, onde o MCP myco-memoria tem o dele): sempre, sem `onFailure`, porque um erro do hook não deve travar a edição (ver o topo do script).
@@ -912,6 +942,8 @@ export async function writeFicha(
     skillPlan: await skillPlanOf(profile.skills, { globalSkills: ctx.globalSkills ?? [], projectSkills: ctx.projectSkills ?? [] }),
     // Lido a cada sessão (writeFicha roda em prepareRun): criar ou apagar o SPEC.md vale na próxima conversa.
     guide: await hasGuide(ctx.projectPath),
+    // Lido a cada sessão, como o SPEC: a config dos guias (ligado e caminho) e o cargo da ficha (ver server/docGuides.ts).
+    guides: await guidesFor(await projectGuides.settings(profile.projectId), ctx.projectPath, guideRoleOf(profile)),
     codex: ctx.codex,
     internetAccess: ctx.internetAccess,
     clubGuard: ctx.clubGuard,
@@ -929,6 +961,8 @@ export async function writeFicha(
     manualEditable: !absolute && isClaudeRoot(ctx.projectPath),
     // Numa worktree do projeto do Claudio’s Club, a documentação se edita na cópia (o ROOT segue negado: ver secretDenyRules).
     manualInCopy: absolute && isClaudeRoot(ctx.projectPath),
+    // Lida a cada sessão (como os guias): a política ligada vai ao prompt (systemPrompt) e ao --disallowedTools; o .md da ficha não leva.
+    localExec: await localExecOf(profile.projectId),
   };
   await writeAtomic(fichaFile(ctx.projectPath, profile.id), renderFicha(profile, fichaCtx));
   await ensureMemory(ctx.projectPath, profile);
