@@ -2527,11 +2527,18 @@ span.inbox-cap { padding-right: 36px; }
 .retention-state { font-size: var(--fs-md); }
 .retention-preview { display: grid; gap: 4px; padding: 8px 10px; border: 1px dashed var(--line); border-radius: 8px; font-size: var(--fs-md); line-height: 1.45; }
 .retention-preview ul { margin: 0; padding-left: 18px; }
+/* Token da extensão do Chrome (config): campo só de escrita + salvar/apagar em ícone, estado e o risco aceito logo abaixo. */
+.chrome-token { display: grid; gap: 6px; width: 100%; }
+.chrome-token-row { display: flex; align-items: center; gap: 8px; }
+.chrome-token-row input { flex: 1 1 auto; min-width: 0; }
+.chrome-token-row .btn-icon { flex: none; width: var(--btn-h); height: var(--btn-h); padding: 0; display: inline-grid; place-items: center; }
+.chrome-token-state { font-weight: 600; }
+.chrome-token-risk { line-height: 1.45; }
 /* Campos do menu (inclusive os do cargo e do workspace): papel do cartão, linha fina e foco azul de caneta.
    O color-scheme deixa setinhas do número e a lista aberta do select no tema certo. */
 .settings-menu { color-scheme: light; }
 :root[data-theme='dark'] .settings-menu { color-scheme: dark; }
-.settings-menu :is(input:not([type]), input[type='text'], input[type='number'], select, textarea):not(.workspace-rename) {
+.settings-menu :is(input:not([type]), input[type='text'], input[type='password'], input[type='number'], select, textarea):not(.workspace-rename) {
   font: inherit; font-size: var(--fs-md); color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px;
 }
 .settings-menu :is(input, select, textarea):not(.workspace-rename):focus-visible { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40%, transparent); border-color: var(--ink-blue); }
