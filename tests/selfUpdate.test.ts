@@ -166,6 +166,7 @@ describe('atualizar o Claudio’s Club pela versão publicada no GitHub', () => 
 
   it('sem saber o branch padrão do remoto, nada é oferecido e o erro diz por quê', async () => {
     release('v0.1.0');
+    git(app, 'config', 'remote.origin.followRemoteHEAD', 'never'); // o git 2.48+ recria o origin/HEAD no fetch
     git(app, 'remote', 'set-head', 'origin', '--delete');
     const s = await readUpdateStatus(app);
     expect(s.latest).toBeNull();

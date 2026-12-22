@@ -293,11 +293,11 @@ export function createGitMcp(opts: GitMcpOptions) {
   async function assertNoGithubChanges(heads: string[], bases: Array<string | null>, action: string): Promise<void> {
     const changed = await githubDirChanges(git, root, heads, bases).catch(() => null);
     if (changed === null) {
-      throw new GitMcpError(`${action} recusado: não achei no remoto (origin/${bases.filter(Boolean).join(' ou origin/')}) uma referência para conferir se isto muda .github/. O que está em .github/ roda no GitHub com as permissões do repositório: confira e empurre à mão.`);
+      throw new GitMcpError(`${action} recusado: não achei no remoto (origin/${bases.filter(Boolean).join(' ou origin/')}) uma referência para conferir se isto muda .github/; o que está em .github/ roda no GitHub com as permissões do repositório: confira e empurre à mão.`);
     }
     if (changed.length) {
       const names = changed.slice(0, 3).join(', ');
-      throw new GitMcpError(`${action} recusado: muda ${names}${changed.length > 3 ? ` e mais ${changed.length - 3}` : ''}. O que está em .github/ roda no GitHub com as permissões do repositório: confira e empurre à mão.`);
+      throw new GitMcpError(`${action} recusado: muda ${names}${changed.length > 3 ? ` e mais ${changed.length - 3}` : ''}; o que está em .github/ roda no GitHub com as permissões do repositório: confira e empurre à mão.`);
     }
   }
 

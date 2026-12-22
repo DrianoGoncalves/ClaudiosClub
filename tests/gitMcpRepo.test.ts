@@ -536,6 +536,7 @@ describe('git_push: origin no GitHub, branch que não é main/master, nunca forc
 
     it('todas no GitHub: vale, e a PR vai para o repositório da primeira', async () => {
       const dir = await twoPush(ORIGIN, 'https://github.com/acme/espelho.git');
+      git(dir, 'branch', 'myco/ana'); // a PR é de um branch que existe (a trava de .github/ compara com ele)
       const s = await server(dir);
       const pr = await s.call('git_pr_criar', { titulo: 't', branch: 'myco/ana' });
       expect(pr.error, pr.text).toBe(false);
@@ -592,6 +593,7 @@ describe('git_push: origin no GitHub, branch que não é main/master, nunca forc
 describe('git_pr_criar: argumentos fixos e a PR fica aberta', () => {
   it('chama o gh só com o repositório do origin, `--chave=valor` e o corpo por stdin; sem merge', async () => {
     const dir = await repo();
+    git(dir, 'branch', 'myco/ana');
     const s = await server(dir);
     const r = await s.call('git_pr_criar', { titulo: '--web  Título\ncom quebra', corpo: 'Descrição\n\n- item', branch: 'myco/ana', draft: true });
     expect(r.error, r.text).toBe(false);
@@ -605,6 +607,7 @@ describe('git_pr_criar: argumentos fixos e a PR fica aberta', () => {
     const dir = await repo();
     git(dir, 'update-ref', 'refs/remotes/origin/develop', 'HEAD');
     git(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/develop');
+    git(dir, 'branch', 'myco/ana');
     const s = await server(dir);
     await s.call('git_pr_criar', { titulo: 't', branch: 'myco/ana' });
     expect(s.ghCalls[0]!.args).toContain('--base=develop');
@@ -616,6 +619,7 @@ describe('git_pr_criar: argumentos fixos e a PR fica aberta', () => {
 
   it('o gh recusa: o motivo vem sem detalhe interno', async () => {
     const dir = await repo();
+    git(dir, 'branch', 'x');
     const runDir = path.join(root, `run${++seq}`);
     await writeGitPolicy(runDir, CODEX_AUTO);
     await fs.mkdir(path.join(runDir, 'nohooks'), { recursive: true });
@@ -630,7 +634,7 @@ describe('git_pr_criar: argumentos fixos e a PR fica aberta', () => {
 // Um workflow roda no GitHub com as permissões do repositório (cria tag, release…): o que muda `.github/` não sai por aqui.
 describe('git_push e git_pr_criar: trava de .github/', () => {
   const WORKFLOW = '.github/workflows/x.yml';
-  const REFUSAL = 'o que está em .github/ roda no GitHub com as permissões do repositório: confira e empurre à mão';
+  const REFUSAL = '; o que está em .github/ roda no GitHub com as permissões do repositório: confira e empurre à mão';
 
   /** Um commit no branch `myco/ana` com os arquivos dados (pastas criadas). */
   async function commitOn(dir: string, files: Record<string, string>) {
