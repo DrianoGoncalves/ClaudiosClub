@@ -26,7 +26,7 @@ const bounce = (at: string): HeldMessage => ({ id: 'h-merge', at, text: 'a mescl
 const NOTE = 'devolução da mescla anterior descartada: a aprovação é mais recente que ela';
 
 /** Um card em revisão com `held` e (ou não) a aprovação pedida desde `since`, direto no `tasks.json`; a Ana está livre. */
-async function board(dirName: string, held: HeldMessage[], since?: string) {
+async function board(dirName: string, held: HeldMessage[], since?: string, wireOnSent = false) {
   const dir = path.join(root, dirName);
   await fs.mkdir(path.join(dir, '.myco'), { recursive: true });
   const now = new Date().toISOString();
@@ -41,6 +41,8 @@ async function board(dirName: string, held: HeldMessage[], since?: string) {
     send: async () => 'ana-1',
     sendTo: async (_p, sessionId, _s, text) => {
       sentTo.push({ sessionId, text });
+      // Como `ChatManager.send` (mensagem que não é da plataforma): `onSent` leva o card de revisão a "fazendo".
+      if (wireOnSent) await svc.onSent(sessionId);
       return sessionId;
     },
     branchFor: async () => null,
@@ -98,5 +100,23 @@ describe('devolução da mescla guardada de antes da aprovação', () => {
     await b.svc.kickStaff('p', 'ana-1');
     expect(b.sentTo).toEqual([{ sessionId: 'ana-work', text: 'mensagem do dono' }]);
     expect(notes(await b.get())).not.toContain(NOTE);
+  });
+});
+
+// t-c083f4: a devolução da mescla entregue mais tarde (o responsável ficou livre) tira o card de "revisão": `ChatManager.send` chama `onSent` (server/chat/manager.ts), que move revisão -> fazendo
+// (`TaskService.onSent`). Sem isso o card ficaria em revisão com `held` vazio e o passo (2) de `reconcileMerges` pediria a mescla de novo.
+describe('devolução da mescla entregue mais tarde', () => {
+  it('3. entregue ao responsável livre: o card sai de revisão para fazendo, sem held e sem a mescla pedida de novo', async () => {
+    const b = await board('entregue-depois', [bounce(ago(HOUR))], undefined, true);
+    await b.svc.kickStaff('p', 'ana-1');
+    expect(b.sentTo.map((s) => s.text)).toEqual(['a mescla automática falhou: os testes ficaram vermelhos']);
+    const t = await b.get();
+    expect(t.status).toBe('doing');
+    expect(t.held ?? []).toEqual([]);
+    expect(t.autoMerge).toBeUndefined();
+    await b.svc.tick(new Date(), 'p');
+    const after = await b.get();
+    expect(after.status).toBe('doing');
+    expect(after.autoMerge).toBeUndefined();
   });
 });

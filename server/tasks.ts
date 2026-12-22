@@ -10389,7 +10389,7 @@ async function locateTaskCode(projectPath: string, task: Pick<Task, 'staffId' | 
 
 function noted(t: Task, note: string): Task {
   const at = new Date().toISOString();
-  return { ...t, history: [...t.history, { at, status: t.status, by: 'auto' as const, note: maskSecretQuery(note) }].slice(-MAX_HISTORY), updatedAt: at };
+  return withDecisionMark({ ...t, history: [...t.history, { at, status: t.status, by: 'auto' as const, note: maskSecretQuery(note) }].slice(-MAX_HISTORY), updatedAt: at }, note, at);
 }
 
 /** Acrescenta a conversa à tarefa, sem repetir o id; passando de `MAX_SESSIONS`, sai a mais antiga. */
@@ -10425,12 +10425,20 @@ const isVerdictOf = (t: Task, v: Verdict): boolean => t.review?.sessionId === v.
 /** A nota que `approve` e `reject` deixam no histórico em toda saída (pronto, falta mesclar ou o dono, ajuste enviado ou guardado, sem conversa de trabalho). */
 const DECISION_NOTE = /^(aprovada|reprovada) por /;
 
+/** Grava na revisão do card a hora da decisão, na mesma escrita da nota de decisão (`noted` e `moved` são os dois caminhos de `approve`/`reject`). Outras notas passam como estão. */
+function withDecisionMark(t: Task, note: string | undefined, at: string): Task {
+  return note && t.review && DECISION_NOTE.test(note) ? { ...t, review: { ...t.review, decidedAt: at } } : t;
+}
+
 /**
- * A decisão do veredito de agora já foi aplicada? Há uma nota de decisão desde a resposta da revisão (`doneAt`: a de uma rodada anterior é mais velha). Sai do histórico, e não de um campo
- * novo, para valer também nos cards que já estavam assim; o histórico guarda os últimos MAX_HISTORY registros, e uma decisão com mais que isso de notas por cima volta a valer (uma nota repetida).
+ * A decisão do veredito de agora já foi aplicada? Vale a marca `review.decidedAt` (ver `withDecisionMark`) igual ou posterior à resposta da revisão (`doneAt`: a de uma rodada anterior é mais velha).
+ * O histórico guarda só os últimos MAX_HISTORY registros e descarta a nota da decisão quando há notas demais por cima (o loop da mescla automática): sem a marca, uma decisão antiga voltaria
+ * a valer. O histórico fica só para o card gravado antes da marca existir.
  */
 const decided = (t: Task): boolean => {
   const since = t.review?.doneAt ?? t.review?.at ?? '';
+  const mark = t.review?.decidedAt;
+  if (mark && mark >= since) return true;
   return t.history.some((h) => h.at >= since && DECISION_NOTE.test(h.note ?? ''));
 };
 
@@ -10700,7 +10708,7 @@ function moved(t: Task, status: TaskStatus, by: 'you' | 'auto', note?: string): 
   const leavesPlanning = status !== 'planning' && t.planWait ? { planWait: undefined } : {};
   // Ficou pronta sem decisão sobre o pedido de cancelamento: não há mais o que cancelar.
   const settlesRequest = status === 'done' && t.cancelRequest?.status === 'pending' ? { cancelRequest: { ...t.cancelRequest, status: 'moot' as const, decidedAt: at, waiting: undefined, retry: undefined } } : {};
-  return { ...t, ...waitReason, ...leavesWait, ...leavesReview, ...leavesTodo, ...leavesDoing, ...leavesPlanning, ...settlesRequest, status, updatedAt: at, history };
+  return withDecisionMark({ ...t, ...waitReason, ...leavesWait, ...leavesReview, ...leavesTodo, ...leavesDoing, ...leavesPlanning, ...settlesRequest, status, updatedAt: at, history }, note, at);
 }
 
 function withPatch(t: Task, p: z.infer<typeof TaskPatch>, by: 'you' | 'auto', note?: string): Task {

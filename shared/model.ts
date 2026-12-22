@@ -1957,6 +1957,8 @@ export interface TaskHandoff {
   at: string;
   /** Quando o turno dele terminou (a resposta está na conversa). */
   doneAt?: string;
+  /** Quando a decisão do veredito (aprovada/reprovada) foi aplicada ao card. Não depende do histórico, que guarda só as últimas notas; vale se for igual ou posterior a `doneAt`. */
+  decidedAt?: string;
   /** Veredito da revisão (primeira linha da resposta: APROVADO ou REPROVADO); null = a resposta não trouxe um. */
   verdict?: 'approved' | 'rejected' | null;
   /** Revisão automática sem veredito (ou revisor que não respondeu): quando re-pedir; depois de `reasked`, quando foi re-pedido. */
