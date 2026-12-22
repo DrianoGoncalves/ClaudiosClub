@@ -19,7 +19,7 @@ describe('ícones de ferramentas no cartão do funcionário', () => {
 
   it('agents somam os do roteiro, sem repetir, como a ficha mostra', () => {
     const [agents] = staffTools(profile({ playbook: 'review-gate', agents: ['revisor', 'designer'] }));
-    expect(agents).toEqual({ tool: 'agents', label: 'Agents indicados: executor, revisor, designer' });
+    expect(agents).toEqual({ tool: 'agents', label: 'Agents indicados: executor, executor-rapido, revisor, designer' });
   });
 
   it('servidores: ícone só com conexão na ficha, e o tooltip só com os nomes', () => {

@@ -232,7 +232,7 @@ describe('fechar a tarefa limpa o ajuste guardado', () => {
 });
 
 describe('veredito que chega depois do fechamento', () => {
-  const REJECT = ['REPROVADO', '', '🔴 a.ts:1 quebra com lista vazia', '', '[BLOQUEADORES]', 'R1 | a.ts:1 | quebra com lista vazia | rodar tests/a.test.ts e ficar verde', '[/BLOQUEADORES]'].join('\n');
+  const REJECT = ['REPROVADO', '', '🔴 a.ts:1 quebra com lista vazia', '', '[BLOQUEADORES]', 'R1 | a.ts:1 | quebra com lista vazia | rodar tests/a.test.ts e ficar verde | bug', '[/BLOQUEADORES]'].join('\n');
 
   /** A tarefa entregue e em revisão, com o Rui revisando (a conversa dele em `review`). */
   async function inReview(b: Board) {

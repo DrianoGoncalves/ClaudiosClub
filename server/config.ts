@@ -1,15 +1,15 @@
 import { promises as fs } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { CONTEXT_SWITCHES, HEX_COLOR, PROJECT_COLORS, type AppConfig, type ProjectColor, type Workspace } from '../shared/model';
 import { pathKey } from './adapters/claude/paths';
 import { writeAtomic } from './atomicWrite';
 import { EFFORTS } from './staff/gptMcpMeta';
+import { mycoHomeOf } from './mycoHome';
 
 // Configuração do próprio Claudio’s Club, fora do ~/.claude: ~/.myco/config.json.
 
-export const MYCO_HOME = process.env.MYCO_HOME ?? path.join(os.homedir(), '.myco');
+export const MYCO_HOME = mycoHomeOf();
 const CONFIG_FILE = path.join(MYCO_HOME, 'config.json');
 
 const DEFAULTS: AppConfig = {

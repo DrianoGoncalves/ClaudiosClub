@@ -3,6 +3,7 @@ import type { BoardCommitConfig, BoardConfig, BoardWriterConfig, FlowGates, Flow
 import { api } from '../api';
 import { t } from '../i18n';
 import { ReviewIcon } from '../icons';
+import { FlowPermissions } from './FlowPermissions';
 
 // Revisão automática do quadro (`<projeto>/.myco/board.json`): liga/desliga e o funcionário responsável. Quem revisa cada tarefa
 // está em reviewRule.ts; a opção por tarefa (formulário e detalhe) continua valendo e tem prioridade sobre esta.
@@ -166,6 +167,8 @@ export interface FlowCompletionState {
   error: string | null;
   saving: boolean;
   save: (completion: FlowGates['completion']) => Promise<void>;
+  /** Grava as permissões liberadas e/ou os tetos por tarefa; true quando o servidor aceitou (o erro fica em `error`). */
+  saveLimits?: (body: Parameters<typeof api.setFlowLimits>[1]) => Promise<boolean>;
 }
 
 const isPolicy = (x: unknown): x is FlowPolicy =>
@@ -190,24 +193,28 @@ export function useFlowCompletion(projectId: string): FlowCompletionState {
     };
   }, [projectId]);
 
-  const save = useCallback(
-    async (completion: FlowGates['completion']) => {
+  const write = useCallback(
+    async (send: () => Promise<FlowPolicy | null>): Promise<boolean> => {
       setSaving(true);
       setError(null);
       try {
-        const saved = await api.setFlowCompletion(projectId, completion);
+        const saved = await send();
         setPolicy(isPolicy(saved) ? saved : await api.flowPolicy(projectId));
+        return true;
       } catch (e) {
         setError((e as Error).message);
         await api.flowPolicy(projectId).then((p) => isPolicy(p) && setPolicy(p), () => undefined);
+        return false;
       } finally {
         setSaving(false);
       }
     },
     [projectId],
   );
+  const save = useCallback(async (completion: FlowGates['completion']) => void (await write(() => api.setFlowCompletion(projectId, completion))), [projectId, write]);
+  const saveLimits = useCallback((body: Parameters<typeof api.setFlowLimits>[1]) => write(() => api.setFlowLimits(projectId, body)), [projectId, write]);
 
-  return { policy, error, saving, save };
+  return { policy, error, saving, save, saveLimits };
 }
 
 /** "Ligado" só quando o servidor mescla de fato (`autoMergeOn`): política gravada pelo dono, conclusão 'ai' e escolhida. O 'ai' herdado do projeto antigo (padrão/legado) não mescla, então aparece desligado. */
@@ -337,6 +344,7 @@ export function BoardReview({ review, commit, writer, flow, staff, onClose }: Pr
               )}
             </>
           )}
+          {flow?.saveLimits && policy && <FlowPermissions flow={flow} save={flow.saveLimits} />}
           {commit?.config && (
             <>
               <div className="board-review-row board-commit-row">

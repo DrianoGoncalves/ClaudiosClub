@@ -210,6 +210,12 @@ describe('CodexUsageReader', () => {
     expect(calls.readLimits).toBe(0);
   });
 
+  it('consulta do login que falhou sem estado bom: loading (neutro), não not_logged_in', async () => {
+    const { d, calls } = deps({ check: async () => ({ available: false, reason: 'não consegui confirmar o login do Codex agora', unknown: true }) });
+    expect(await new CodexUsageReader(d).read(true)).toMatchObject({ connected: false, reason: 'loading', detail: null });
+    expect(calls.readLimits).toBe(0);
+  });
+
   it('o login status dizer que não está instalado também vale not_installed', async () => {
     const { d } = deps({ check: async () => ({ available: false, reason: 'o Codex CLI não está instalado (npm i -g @openai/codex)' }) });
     expect(await new CodexUsageReader(d).read(true)).toMatchObject({ connected: false, reason: 'not_installed' });

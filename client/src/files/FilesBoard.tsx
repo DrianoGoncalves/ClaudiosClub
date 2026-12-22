@@ -8,6 +8,8 @@ import { isLocalPage } from '../office/folderPick';
 import { FileIcon, FolderIcon, LockIcon, PlusIcon, TrashIcon } from '../icons';
 import { foldersToShow, isWithin, joinPath, nameProblem, parentOf, type NameProblem } from './newEntry';
 import { previewKind } from './previewKind';
+import { isEnvPath } from './envRules';
+import { EnvVault } from './EnvVault';
 import { MarkdownPreview } from './MarkdownPreview';
 import { JsonPreview } from './JsonPreview';
 import { askConfirm } from '../lib/dialogStore';
@@ -28,6 +30,8 @@ type Opened =
   | { path: string; state: 'blocked'; reason: string }
   /** Segredo: o Club nunca mostra o texto; o "clique aqui" abre o arquivo no editor do computador. `busy` = abrindo; `note` = o que o último clique deu. */
   | { path: string; state: 'locked'; busy?: true; note?: FixNote }
+  /** `.env`: o cofre (só nomes; valor revelado um por vez). `busy`/`note` = o "abrir fora" dele, como no `locked`. */
+  | { path: string; state: 'env'; busy?: true; note?: FixNote }
   /** `line` = a linha onde o editor abre (o "Corrigir" do aviso de segredo). */
   | { path: string; state: 'ok'; doc: Doc; rev: number; line?: number };
 type SaveStatus = 'idle' | 'saving' | 'saved' | 'error' | 'conflict';
@@ -212,7 +216,7 @@ export function FilesBoard({
       markConflict(null);
       markDirty(false);
       setStatus('idle');
-      setOpened({ path: entry.path, state: 'locked' });
+      setOpened({ path: entry.path, state: isEnvPath(entry.path) ? 'env' : 'locked' });
       return;
     }
     await load(entry.path, line);
@@ -223,11 +227,11 @@ export function FilesBoard({
    * A resposta só vale se o arquivo ainda é o aberto: quem trocou de arquivo no meio do pedido não vê a frase do anterior.
    */
   const openOutside = async (path: string) => {
-    const same = (o: Opened | null) => o?.path === path && o.state === 'locked';
-    setOpened((o) => (same(o) ? { path, state: 'locked', busy: true } : o));
+    const same = (o: Opened | null): o is Extract<Opened, { state: 'locked' | 'env' }> => o?.path === path && (o.state === 'locked' || o.state === 'env');
+    setOpened((o) => (same(o) ? { path, state: o.state, busy: true } : o));
     const outcome = await runFix({ how: 'editor', path }, { projectId, local: isLocalPage(window.location.hostname), openEditor: filesApi.openEditor });
     const note = fixNoteOf(outcome);
-    setOpened((o) => (same(o) ? { path, state: 'locked', ...(note && { note }) } : o));
+    setOpened((o) => (same(o) ? { path, state: o.state, ...(note && { note }) } : o));
   };
 
   // Só na abertura: o arquivo pedido de fora já entra no editor (na linha pedida, se veio).
@@ -357,7 +361,7 @@ export function FilesBoard({
   const previewing = kind !== null && view === 'preview';
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && void close()}>
+    <div className="modal-backdrop is-screen" onMouseDown={(e) => e.target === e.currentTarget && void close()}>
       <div className="modal files-modal" role="dialog" aria-label={t('files.dialogLabel', { name: projectName })}>
         <header className="tasks-head">
           <h2>{t('files.title', { name: projectName })}</h2>
@@ -485,6 +489,9 @@ export function FilesBoard({
                       </p>
                     )}
                   </div>
+                )}
+                {opened.state === 'env' && (
+                  <EnvVault key={opened.path} projectId={projectId} path={opened.path} outside={{ busy: !!opened.busy, note: opened.note, onOpen: () => void openOutside(opened.path) }} />
                 )}
                 {opened.state === 'ok' && (
                   <Suspense fallback={<p className="muted files-pick">{t('files.loadingEditor')}</p>}>

@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useId, type ReactNode } from 'react';
 import type { CodexEffort, Engine, ServerInfo } from '../../../shared/model';
 import { effortLabel } from '../format';
 import { t } from '../i18n';
@@ -16,6 +16,7 @@ export function FallbackField({
   serverList,
   draft,
   onChange,
+  scope,
 }: {
   /** O motor principal da ficha, como está no formulário. */
   main: Engine;
@@ -25,6 +26,8 @@ export function FallbackField({
   serverList: readonly Pick<ServerInfo, 'name' | 'source'>[] | null;
   draft: FallbackDraft;
   onChange: (next: FallbackDraft) => void;
+  /** Marca de quem é o campo (pessoa ou só este projeto), ao lado do nome; sem ela, nada aparece. */
+  scope?: ReactNode;
 }) {
   const engine = otherEngine(main);
   const listId = useId();
@@ -36,7 +39,9 @@ export function FallbackField({
   const example = suggestions[0]?.value;
   return (
     <fieldset className="fallback-field">
-      <legend>{t('staff.fallbackLabel')}</legend>
+      <legend>
+        {t('staff.fallbackLabel')} {scope}
+      </legend>
       <div className="templates">
         <button
           type="button"

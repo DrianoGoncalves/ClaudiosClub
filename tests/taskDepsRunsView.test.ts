@@ -3,8 +3,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { TaskRunEvent } from '../client/src/api';
 import type { TaskStatus } from '../shared/model';
-import { BlockedBadge, BlockedByField, MAX_DEPS, depChoices, openBlockers, sameDeps, shownBlockers } from '../client/src/tasks/TaskDeps';
+import { DepWaitBadge, dependencyRows } from '../client/src/tasks/DepWait';
+import { BlockedByField, MAX_DEPS, depChoices, openBlockers, sameDeps, shownBlockers } from '../client/src/tasks/TaskDeps';
 import { groupRuns, runDuration } from '../client/src/tasks/TaskRuns';
+
+const LABELS: Record<TaskStatus, string> = { waiting: 'Aguardar', todo: 'A fazer', planning: 'Planejando', doing: 'Fazendo', review: 'Revisão', done: 'Pronto', cancelled: 'Cancelada' };
 
 const task = (id: string, status: TaskStatus, extra: { archived?: boolean; title?: string } = {}) => ({
   id,
@@ -29,7 +32,7 @@ describe('shownBlockers', () => {
   });
   it('sem nenhuma por esperar, não sobra selo', () => {
     expect(shownBlockers([inReview('t-b', 'approved')])).toEqual([]);
-    expect(renderToStaticMarkup(createElement(BlockedBadge, { blockers: shownBlockers([inReview('t-b', 'approved')]) }))).toBe('');
+    expect(renderToStaticMarkup(createElement(DepWaitBadge, { rows: dependencyRows({ blockedBy: ['t-b'] }, [inReview('t-b', 'approved')]), now: 0, labels: LABELS }))).toBe('');
   });
   it('o veredito só vale em Revisão (reaberta para Fazendo, a aprovação antiga não conta)', () => {
     expect(shownBlockers([{ ...task('t-a', 'doing'), review: { verdict: 'approved' as const } }]).map((o) => o.id)).toEqual(['t-a']);
@@ -44,14 +47,17 @@ describe('sameDeps', () => {
   });
 });
 
-describe('BlockedBadge', () => {
+describe('DepWaitBadge', () => {
   it('sem dependência aberta não desenha nada', () => {
-    expect(renderToStaticMarkup(createElement(BlockedBadge, { blockers: [] }))).toBe('');
+    expect(renderToStaticMarkup(createElement(DepWaitBadge, { rows: [], now: 0, labels: LABELS }))).toBe('');
   });
-  it('mostra os dois primeiros nomes e "+N" para o resto; o title traz todos com o id', () => {
-    const html = renderToStaticMarkup(createElement(BlockedBadge, { blockers: [task('t-1', 'todo'), task('t-2', 'todo'), task('t-3', 'doing')] }));
-    expect(html).toContain('Esperando: “Tarefa t-1”, “Tarefa t-2” +1');
-    expect(html).toContain('Tarefa t-3 (t-3)');
+  it('mostra as duas primeiras dependências (título, id e coluna) e "+N" para o resto; o title traz todas', () => {
+    const rows = dependencyRows({ blockedBy: ['t-1', 't-2', 't-3'] }, [task('t-1', 'todo'), task('t-2', 'todo'), task('t-3', 'doing')]);
+    const html = renderToStaticMarkup(createElement(DepWaitBadge, { rows, now: 0, labels: LABELS }));
+    expect(html).toContain('Depende de “Tarefa t-1” (t-1): em A fazer');
+    expect(html).toContain('Depende de “Tarefa t-2” (t-2): em A fazer');
+    expect(html).toContain(' +1');
+    expect(html).toContain('Depende de “Tarefa t-3” (t-3): em Fazendo');
   });
 });
 

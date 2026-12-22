@@ -30,7 +30,10 @@ const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? 
 
 /** A saída do `codex debug models` → os modelos listados (null: não é o JSON esperado). Item torto é ignorado. */
 export function parseCodexModels(stdout: string): CodexModelInfo[] | null {
-  const json = stdout.slice(stdout.indexOf('{'), stdout.lastIndexOf('}') + 1);
+  // O JSON começa em `{"models"`: um `{` de aviso antes dele não pode ser o início.
+  const start = stdout.search(/\{\s*"models"\s*:/);
+  if (start < 0) return null;
+  const json = stdout.slice(start, stdout.lastIndexOf('}') + 1);
   let data: unknown;
   try {
     data = JSON.parse(json);

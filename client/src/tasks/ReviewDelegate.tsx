@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { StaffProfile, Task } from '../../../shared/model';
+import { ownerOverrulesRejection } from '../../../shared/ownerApproval';
 import { api, withUsageConfirm } from '../api';
 import { t } from '../i18n';
 import { ReviewIcon } from '../icons';
@@ -22,7 +23,7 @@ export function ReviewStatus({ task, staff, onOpenStaff }: StatusProps) {
   if (!review) return null;
   return (
     <span className="small">
-      {reviewLine(review, (id) => staff.find((s) => s.id === id)?.name ?? id)}
+      {reviewLine(review, (id) => staff.find((s) => s.id === id)?.name ?? id, ownerOverrulesRejection(task))}
       {' · '}
       <button className="link" onClick={() => onOpenStaff(review.staffId)}>
         {t('tasks.openConversation')}

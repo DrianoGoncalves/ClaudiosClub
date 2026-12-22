@@ -22,11 +22,42 @@ export function useUpdateStatus(): [UpdateStatus | null, (s: UpdateStatus) => vo
   return [status, setStatus];
 }
 
-/** Por que não dá para atualizar por aqui; null quando dá. */
-function blockedReason(s: UpdateStatus): string | null {
+/**
+ * Por que não dá para atualizar por aqui; null quando dá. Com commits que a versão não tem, o servidor simula o `git merge` (`status.merge`):
+ * com conflito, o aviso diz quantos arquivos e manda mesclar numa pasta separada (nunca oferece o comando que derrubaria o Club);
+ * limpa ou sem simulação (merge null), o aviso de sempre.
+ */
+export function blockedReason(s: UpdateStatus): string | null {
   if (s.dirty) return t('toolbar.updateDirty');
-  if (s.diverged) return t('toolbar.updateDiverged', { latest: s.latest ?? '' });
-  return null;
+  if (!s.diverged) return null;
+  const latest = s.latest ?? '';
+  const n = s.merge?.conflicts ?? 0;
+  if (n > 0) return t('toolbar.updateDivergedConflict', { latest, files: n === 1 ? t('toolbar.updateFilesOne') : t('toolbar.updateFilesMany', { n }) });
+  return t('toolbar.updateDiverged', { latest });
+}
+
+/** Quantos arquivos da simulação aparecem no aviso. */
+const CONFLICT_FILES_SHOWN = 5;
+
+/** Os primeiros arquivos que dariam conflito (só com divergência e conflito, depois do `dirty`: o aviso de arquivo mudado à mão vem primeiro). */
+export function ConflictFiles({ status }: { status: UpdateStatus }) {
+  const m = status.diverged && !status.dirty ? status.merge : null;
+  if (!m || m.conflicts === 0) return null;
+  const shown = m.files.slice(0, CONFLICT_FILES_SHOWN);
+  const more = m.conflicts - shown.length;
+  return (
+    <div className="update-conflicts">
+      <span className="muted small">{t('toolbar.updateConflictList', { n: m.conflicts })}</span>
+      <ul className="update-commits">
+        {shown.map((f) => (
+          <li key={f}>
+            <code>{f}</code>
+          </li>
+        ))}
+        {more > 0 && <li className="muted">{t('toolbar.updateMore', { n: more })}</li>}
+      </ul>
+    </div>
+  );
 }
 
 /** O botão que atualiza, com a confirmação e a tela de "atualizando" por cima de tudo. */
@@ -124,6 +155,7 @@ function UpdateDetails({ status }: { status: UpdateStatus }) {
         {more > 0 && <li className="muted">{t('toolbar.updateMore', { n: more })}</li>}
       </ul>
       {blocked && <p className="muted small">{blocked}</p>}
+      <ConflictFiles status={status} />
       {!blocked && !status.daemon && <p className="muted small">{t('toolbar.updateNoDaemon')}</p>}
       <span className="setting-buttons">
         <UpdateButton status={status} />

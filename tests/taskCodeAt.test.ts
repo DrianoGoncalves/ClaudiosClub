@@ -161,6 +161,29 @@ describe('onde o código do card é escrito', () => {
     expect(await fs.readFile(path.join(f.dir, 'feito.txt'), 'utf8')).toBe('trabalho do card\n');
   });
 
+  it('worktree da ficha com commit de card anterior ainda não mesclado: o card grava `base` = o HEAD da worktree ao começar (não o ponto em que ela saiu do principal), e a retomada não regrava', async () => {
+    const f = await flow('worktree-base-inicio', { worktree: true });
+    const wt = await ensureWorktree(f.dir, 'ana-1');
+    const mainHead = f.git(f.dir, 'rev-parse', 'HEAD');
+    await fs.writeFile(path.join(wt.path, 'anterior.txt'), 'card anterior\n');
+    f.git(wt.path, 'add', '.');
+    f.git(wt.path, '-c', 'user.name=T', '-c', 'user.email=t@t', 'commit', '-qm', 'card anterior');
+    const started = f.git(wt.path, 'rev-parse', 'HEAD');
+    expect(started).not.toBe(mainHead);
+
+    const t = await f.make();
+    await f.svc.start('p', t.id);
+    expect((await f.card()).codeAt).toMatchObject({ where: 'worktree', branch: 'myco/ana-1', base: started });
+
+    // Recomeço depois de parar, com a worktree já mais à frente: o `codeAt` da primeira partida fica.
+    await fs.writeFile(path.join(wt.path, 'meio.txt'), 'x\n');
+    f.git(wt.path, 'add', '.');
+    f.git(wt.path, '-c', 'user.name=T', '-c', 'user.email=t@t', 'commit', '-qm', 'meio');
+    await f.stop();
+    await f.svc.start('p', t.id);
+    expect((await f.card()).codeAt?.base).toBe(started);
+  });
+
   it('a ficha deixa de pedir worktree depois que o card começou nela: o código do card continua na worktree e a mescla continua sendo pedida', async () => {
     const f = await flow('worktree-ficha-mudou', { worktree: true });
     const wt = await ensureWorktree(f.dir, 'ana-1');

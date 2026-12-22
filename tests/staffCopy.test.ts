@@ -51,7 +51,7 @@ const ana: StaffProfile = {
   reportsTo: ['chefe-0000'],
   mission: 'Revisar mudanças',
   firstTask: 'Revise o último commit',
-  autonomy: 'plan',
+  autonomy: 'manual',
   agents: ['Explore'],
   skills: ['lint'],
   mcps: ['docs'],
@@ -142,7 +142,7 @@ describe('fichas entre projetos', () => {
       'Revisora',
       'Revisar mudanças',
       ['Não altere arquivos'],
-      'plan',
+      'manual', // a ficha de origem está em "plan" no disco: vale "manual" (só planeja saiu da ficha)
       'opus',
       'high',
       ['Explore'],
@@ -661,7 +661,7 @@ describe('mesma pessoa entre projetos', () => {
 
     // Reatribuída a outra pessoa: começa do zero (antes, "a tarefa já começou" barrava). "A fazer" com responsável já inicia no update.
     await tasksSvc.update('d', 't-plano', { staffId: 'outra' });
-    expect((await tasksSvc.list('d'))!.find((t) => t.id === 't-plano')).toMatchObject({ staffId: 'outra', sessionId: 's-novo', status: 'planning' });
+    expect((await tasksSvc.list('d'))!.find((t) => t.id === 't-plano')).toMatchObject({ staffId: 'outra', sessionId: 's-novo', status: 'doing' }); // a ficha "outra" é "plan" no disco, que agora vale "manual": sem fase de plano automática
   });
 
   it('tarefa sem responsável: tick não lança nem começa nada, e o resumo e o quadro leem normal', async () => {

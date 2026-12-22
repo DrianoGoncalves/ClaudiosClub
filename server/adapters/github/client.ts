@@ -7,7 +7,7 @@ import { writeAtomic } from '../../staff/store';
 // Adaptador do GitHub para instalar skills de repositório PÚBLICO. Não manda token nem cookie, e não sabe de skill:
 // quem chama (server/skillInstall.ts) recebe dados ou um GitHubError com mensagem para o usuário. Cache em ~/.myco/cache/github
 // (refs com TTL curto; árvore e blob são imutáveis pelo sha, então ficam para sempre).
-// O status do CI (`checkRuns`, `pull`; ver server/ciStatus.ts) é a única exceção ao "sem token": quem chama pode passar o token do `gh` do dono, que vai só no
+// O status do CI (`checkRuns`, `pull`, `annotations`, `repoPrivate`; ver server/ciStatus.ts) é a única exceção ao "sem token": quem chama pode passar o token do `gh` do dono, que vai só no
 // cabeçalho dos pedidos à API (api.github.com), nunca ao raw nem à tela. Mesmos disjuntores, retry e prazo.
 
 /** Erro do GitHub com mensagem para o usuário (400). `status` vem quando houve resposta HTTP. */
@@ -54,9 +54,13 @@ export interface GitHubClient {
 /** Leitura do CI (repositório público sem token; privado com o token do dono). */
 export interface GitHubCiClient {
   /** As check runs de um commit (até 100). */
-  checkRuns(owner: string, repo: string, sha: string, token: string | null): Promise<Array<{ name: string; status: string; conclusion: string | null; url: string | null }>>;
+  checkRuns(owner: string, repo: string, sha: string, token: string | null): Promise<Array<{ name: string; status: string; conclusion: string | null; url: string | null; id?: number | null }>>;
   /** O estado de um PR, o último commit dele e o commit da mescla. */
   pull(owner: string, repo: string, number: number, token: string | null): Promise<{ state: 'open' | 'closed'; merged: boolean; headSha: string; mergeSha: string | null }>;
+  /** As anotações de uma check run (até 50): o que a falha diz (ver server/ciStatus.ts `diagnose`). */
+  annotations?(owner: string, repo: string, checkRunId: number, token: string | null): Promise<Array<{ path: string; message: string; level: string }>>;
+  /** O repositório é privado (o CI dele consome a cota de minutos da conta)? */
+  repoPrivate?(owner: string, repo: string, token: string | null): Promise<boolean>;
 }
 
 /** Uma execução de workflow, como o Club a lê. */
@@ -301,8 +305,34 @@ export function createGitHubClient(deps: GitHubDeps = {}): GitHubClient & GitHub
           status: typeof r.status === 'string' ? r.status : 'queued',
           conclusion: typeof r.conclusion === 'string' ? r.conclusion : null,
           url: typeof r.html_url === 'string' ? r.html_url : null,
+          id: typeof r.id === 'number' && Number.isSafeInteger(r.id) ? r.id : null,
         };
       });
+    });
+  }
+
+  function annotations(owner: string, repo: string, checkRunId: number, token: string | null) {
+    if (!validRepo(owner, repo) || !Number.isSafeInteger(checkRunId) || checkRunId < 1) throw new GitHubError('pedido inválido ao GitHub');
+    return shared(`annotations:${owner}/${repo}#${checkRunId}:${token ? 1 : 0}`, async () => {
+      const body = await json(`${API}/repos/${owner}/${repo}/check-runs/${checkRunId}/annotations?per_page=50`, 'application/vnd.github+json', token);
+      if (!Array.isArray(body)) throw new GitHubError('resposta do GitHub ilegível');
+      return body.slice(0, 50).map((x) => {
+        const a = x as Record<string, unknown>;
+        return {
+          path: typeof a.path === 'string' ? a.path.slice(0, 300) : '',
+          message: typeof a.message === 'string' ? a.message.slice(0, 1000) : '',
+          level: typeof a.annotation_level === 'string' ? a.annotation_level : '',
+        };
+      });
+    });
+  }
+
+  function repoPrivate(owner: string, repo: string, token: string | null) {
+    if (!validRepo(owner, repo)) throw new GitHubError('repositório inválido');
+    return shared(`private:${owner}/${repo}:${token ? 1 : 0}`, async () => {
+      const info = (await json(`${API}/repos/${owner}/${repo}`, 'application/vnd.github+json', token)) as { private?: unknown } | null;
+      if (typeof info?.private !== 'boolean') throw new GitHubError('resposta do GitHub ilegível');
+      return info.private;
     });
   }
 
@@ -387,7 +417,7 @@ export function createGitHubClient(deps: GitHubDeps = {}): GitHubClient & GitHub
     }
   }
 
-  return { resolveRef, tree, blob, checkRuns, pull, dispatchWorkflow, workflowRuns, workflowRun, commitExists };
+  return { resolveRef, tree, blob, checkRuns, pull, annotations, repoPrivate, dispatchWorkflow, workflowRuns, workflowRun, commitExists };
 }
 
 interface RefEntry {

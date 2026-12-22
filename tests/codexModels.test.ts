@@ -46,6 +46,26 @@ describe('catálogo de modelos do Codex', () => {
     expect(parseCodexModels('{"models": 3}')).toBeNull();
   });
 
+  it('um `{` de aviso antes do JSON não derruba a leitura: o JSON começa em `{"models"`', () => {
+    expect(parseCodexModels('aviso {solto aqui\n' + CATALOG + '\n')?.length).toBe(3);
+    expect(parseCodexModels(JSON.stringify(JSON.parse(CATALOG), null, 2))?.length).toBe(3);
+  });
+
+  it('a primeira leitura sem o Codex pronto (login ou tempo) não fica guardada: a seguinte já lista', async () => {
+    let pronto = false;
+    let rodou = 0;
+    const models = new CodexModels(
+      async () => (pronto ? { available: true, reason: null } : { available: false, reason: 'o Codex CLI está sem login' }),
+      async () => (rodou++, { code: 0, stdout: CATALOG, stderr: '' }),
+      Date.now,
+      async () => true,
+    );
+    expect(await models.list()).toEqual({ models: [], reason: 'o Codex CLI está sem login' });
+    pronto = true;
+    expect((await models.list()).models).toHaveLength(3);
+    expect(rodou).toBe(1);
+  });
+
   it('lista, guarda por 5 minutos e `fresh` ignora o que está guardado', async () => {
     const f = fake();
     const first = await f.models.list();

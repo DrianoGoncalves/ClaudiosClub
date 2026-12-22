@@ -73,6 +73,35 @@ describe('cargos', () => {
     expect(list.filter((r) => r.isDefault).map((r) => [r.id, r.canHire])).toEqual([['orquestrador', true]]);
   });
 
+  it('sem arquivo: cada pronto nasce com o modelo e o esforço que o dono calibrou (ia e infra seguem o código)', async () => {
+    const calibrado: Record<string, [string, string]> = {
+      orquestrador: ['opus', 'high'],
+      planejador: ['opus', 'high'],
+      produto: ['sonnet', 'high'],
+      desenvolvedor: ['sonnet', 'high'],
+      dados: ['sonnet', 'medium'],
+      frontend: ['opus', 'medium'],
+      'design-system': ['sonnet', 'high'],
+      'web-designer': ['sonnet', 'high'],
+      trafego: ['sonnet', 'medium'],
+      testador: ['sonnet', 'medium'],
+      revisor: ['opus', 'high'],
+      seguranca: ['opus', 'high'],
+      documentacao: ['haiku', 'high'],
+    };
+    const list = await listRoles(path.join(root, 'calibrado.json'));
+    for (const [id, [model, effort]] of Object.entries(calibrado)) {
+      expect(list.find((r) => r.id === id), id).toMatchObject({ model, effort });
+    }
+  });
+
+  it('a configuração salva do dono vence o padrão de fábrica', async () => {
+    const file = path.join(root, 'salvo-do-dono.json');
+    const dev = BUILTIN_ROLES.find((r) => r.id === 'desenvolvedor')!;
+    await saveRole({ ...dev, model: 'opus', effort: 'low' }, file);
+    expect((await listRoles(file)).find((r) => r.id === 'desenvolvedor')).toMatchObject({ model: 'opus', effort: 'low', edited: true });
+  });
+
   it('padrão: "nenhum" escolhido continua nenhum', async () => {
     const file = path.join(root, 'sem-padrao.json');
     expect((await setDefaultRole(null, file)).some((r) => r.isDefault)).toBe(false);

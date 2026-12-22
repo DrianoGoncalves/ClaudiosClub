@@ -77,9 +77,9 @@ describe('impasse "Só planeja" × agent que edita', () => {
 
   it('o roteiro conta (os agents dele são criados ao abrir a conversa), sem repetir o que já está marcado', () => {
     expect(planImpasse(ctx({ playbook: 'plan-big-execute-small' }))?.agents).toEqual(['executor', 'executor-rapido']);
-    expect(planImpasse(ctx({ playbook: 'scout-then-build' }))?.agents).toEqual(['executor']);
-    expect(planImpasse(ctx({ playbook: 'review-gate' }))?.agents).toEqual(['executor']);
-    expect(planImpasse(ctx({ playbook: 'scout-then-build', agents: ['executor', 'pesquisador'] }))?.agents).toEqual(['executor']);
+    expect(planImpasse(ctx({ playbook: 'scout-then-build' }))?.agents).toEqual(['executor', 'executor-rapido']);
+    expect(planImpasse(ctx({ playbook: 'review-gate' }))?.agents).toEqual(['executor', 'executor-rapido']);
+    expect(planImpasse(ctx({ playbook: 'scout-then-build', agents: ['executor', 'pesquisador'] }))?.agents).toEqual(['executor', 'executor-rapido']);
   });
 
   it('playbookAgents: só os que o roteiro chama (mesmo marcados na lista); o marcado direto fica de fora, e o aviso (agents) não muda', () => {
@@ -87,11 +87,11 @@ describe('impasse "Só planeja" × agent que edita', () => {
     // marcado direto e fora do roteiro
     expect(planImpasse(ctx({ agents: ['executor'] }))).toMatchObject({ agents: ['executor'], playbookAgents: [] });
     // vem do roteiro, o projeto nem tem o agent: não há o que desmarcar
-    expect(planImpasse(ctx({ playbook: 'scout-then-build' }))).toMatchObject({ agents: ['executor'], playbookAgents: ['executor'] });
+    expect(planImpasse(ctx({ playbook: 'scout-then-build' }))).toMatchObject({ agents: ['executor', 'executor-rapido'], playbookAgents: ['executor', 'executor-rapido'] });
     // marcado na lista E chamado pelo roteiro: é do roteiro (desmarcar não limpa o aviso)
-    expect(planImpasse(ctx({ playbook: 'scout-then-build', agents: ['executor'] }))).toMatchObject({ agents: ['executor'], playbookAgents: ['executor'] });
+    expect(planImpasse(ctx({ playbook: 'scout-then-build', agents: ['executor'] }))).toMatchObject({ agents: ['executor', 'executor-rapido'], playbookAgents: ['executor', 'executor-rapido'] });
     // misto: um do roteiro, outro só marcado
-    expect(planImpasse(ctx({ playbook: 'scout-then-build', agents: ['escritor'], agentFiles }))).toMatchObject({ agents: ['escritor', 'executor'], playbookAgents: ['executor'] });
+    expect(planImpasse(ctx({ playbook: 'scout-then-build', agents: ['escritor'], agentFiles }))).toMatchObject({ agents: ['escritor', 'executor', 'executor-rapido'], playbookAgents: ['executor', 'executor-rapido'] });
     // o que só lê (pesquisador) não entra, mesmo chamado pelo roteiro
     expect(planImpasse(ctx({ playbook: 'plan-big-execute-small' }))?.playbookAgents).toEqual(['executor', 'executor-rapido']);
   });
@@ -331,7 +331,7 @@ describe('ficha aberta (contratar/editar): o aviso aparece só no impasse', () =
   it('editar: Claude com roteiro que chama o executor manda trocar o roteiro (mesmo com o executor marcado na lista); marcado direto segue com "tire-o da ficha"', () => {
     for (const agents of [[], ['executor']]) {
       const html = open({ playbook: 'scout-then-build', agents });
-      expect(html).toContain('O roteiro chama o agent executor');
+      expect(html).toContain('O roteiro chama os agents executor, executor-rapido');
       expect(html).toContain('Troque o roteiro ou escolha uma autonomia que edite');
       expect(html).not.toContain('Tire-o da ficha');
     }

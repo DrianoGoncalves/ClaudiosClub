@@ -23,6 +23,7 @@ describe('guia do projeto (SPEC.md)', () => {
       isGit: false,
       ignored: false,
       showcase: { path: 'VITRINE.html', exists: false },
+      gitignore: { path: '.gitignore', exists: false },
     });
     expect(await hasGuide(dir)).toBe(false);
   });

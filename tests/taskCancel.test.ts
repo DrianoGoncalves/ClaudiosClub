@@ -449,8 +449,8 @@ describe('cancelada: veredito tardio, reabrir e travas', () => {
     await b.svc.cancel('p', a.id, { by: 'user' });
     expect(await b.svc.summary()).toEqual({}); // só cancelada: nada em aberto
     const open = await b.make('Aberta');
-    expect(await b.svc.summary()).toMatchObject({ p: { open: 1, review: 0, progress: { points: 0, max: 3 } } });
-    expect(kanbanProgress(await b.list())).toEqual({ points: 0, max: 3 });
+    expect(await b.svc.summary()).toMatchObject({ p: { open: 1, review: 0, progress: { points: 0, max: 10 } } });
+    expect(kanbanProgress(await b.list())).toEqual({ points: 0, max: 10 });
     // Rotina: a tarefa anterior da mesma rotina está cancelada, então a do próximo minuto é criada (não "ainda aberta").
     const first = await b.svc.createFromRoutine('p', 'ana-1', { id: 'r1', name: 'Faxina', message: 'limpar' }, '2026-11-14T10:00');
     expect(first.kind).toBe('created');

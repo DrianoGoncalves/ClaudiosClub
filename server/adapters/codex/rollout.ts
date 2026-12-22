@@ -7,7 +7,7 @@ import type { ChatItem, Session } from '../../../shared/model';
 import { itemFromCodex, type CodexItem } from '../../chat/codexEvents';
 import { readCodexThread } from '../../chat/codexProcess';
 import { MAX_ITEMS, TAIL_BYTES, tailLines } from '../../chat/history';
-import { isInjectedUserText, STAFF_NOTICE } from '../../chat/items';
+import { isInjectedUserText, STAFF_NOTICE, staffSenderName } from '../../chat/items';
 import { tryJson } from '../claude/fsutil';
 import { getRegisteredSession, REGISTRY_FILE } from '../../sessionsRegistry';
 import { reviewTaskOf, type SubjectEvent, type SubjectView } from '../../titles/subject';
@@ -116,18 +116,19 @@ function completedItem(raw: string): { at: string | null; ordinal: number | null
  * Mensagem que a pessoa escreveu: sem a ficha (na 1ª) e sem os avisos do Claudio’s Club que o chat junta ao prompt
  * (no Codex vão no mesmo texto, em parágrafos antes do que foi digitado). `fromStaff`: veio de outro funcionário.
  */
-function userMessage(content: unknown): { text: string; fromStaff: boolean } {
+function userMessage(content: unknown): { text: string; fromStaff: boolean; fromStaffName?: string } {
   let text = textOf(content);
   const end = text.indexOf(FICHA_END);
   if (end !== -1) text = text.slice(end + FICHA_END.length);
   const paras = text.split('\n\n');
-  const fromStaff = paras.some((p) => p.trimStart().startsWith(STAFF_NOTICE));
+  const notice = paras.find((p) => p.trimStart().startsWith(STAFF_NOTICE));
+  const sender = staffSenderName(notice);
   while (paras.length && paras[0]!.trimStart().startsWith('[MyCo]')) paras.shift();
-  return { text: paras.join('\n\n'), fromStaff };
+  return { text: paras.join('\n\n'), fromStaff: notice !== undefined, ...(sender && { fromStaffName: sender }) };
 }
 
 /** A mensagem do usuário que vai para o histórico; null se não há texto (ou é texto injetado). */
-function userOf(item: Rec): { text: string; fromStaff: boolean } | null {
+function userOf(item: Rec): { text: string; fromStaff: boolean; fromStaffName?: string } | null {
   const m = userMessage(item.content);
   return m.text.trim() && !isInjectedUserText(m.text) ? m : null;
 }
@@ -182,7 +183,7 @@ export async function readCodexHistory(file: string, opts: { before?: string } =
     const it = ev.item;
     if (it.type === 'UserMessage') {
       const u = userOf(it);
-      if (u) items.push({ kind: 'user', id: `u:${key}`, text: u.text, at, ...(u.fromStaff ? { fromStaff: true } : {}) });
+      if (u) items.push({ kind: 'user', id: `u:${key}`, text: u.text, at, ...(u.fromStaff ? { fromStaff: true } : {}), ...(u.fromStaffName ? { fromStaffName: u.fromStaffName } : {}) });
       return;
     }
     if (it.type === 'ContextCompaction') {

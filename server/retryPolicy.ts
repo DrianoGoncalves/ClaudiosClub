@@ -15,6 +15,8 @@ export const REASK_AFTER_MS = 10 * 60_000;
 export const HELD_MAX_FAILS = 5;
 /** A mescla automática que falha por causa passageira (principal sujo, testes cortados no tempo) tenta tantas vezes, com o backoff acima, e depois para: o item vai para a caixa do dono. Conflito e teste vermelho não contam: voltam ao responsável. */
 export const AUTO_MERGE_MAX_TRIES = 5;
+/** Testes da mescla cortados no tempo-limite: a máquina cheia pode ter sido a causa, então vale UMA nova tentativa (2 no total); a suíte inteira cortada não tenta de novo (rodar igual dá o mesmo corte). */
+export const AUTO_MERGE_TIMEOUT_MAX_TRIES = 2;
 /** Provas da entrega que voltam indisponíveis por tempo esgotado ou comando que não rodou (a fila cheia não conta) tentam tantas vezes, com o backoff acima; no teto a entrega volta ao responsável como falha. */
 export const PROOF_MAX_TRIES = 5;
 /** Conversa de tarefa que espera a sua resposta a um pedido de permissão há mais que isso conta como parada, e o gestor que pediu é avisado (uma vez). Sem opção na Config. */
@@ -44,6 +46,13 @@ export function failedRetry(prev: RetryState | undefined, err: unknown, now: Dat
   const attempts = (prev?.attempts ?? 0) + 1;
   const message = err instanceof Error ? err.message : String(err);
   return { attempts, nextAt: nextRetry(attempts, now, rand), firstAt: prev?.firstAt ?? now.toISOString(), lastError: message.slice(0, 200) };
+}
+
+/**
+ * A espera na fila da máquina (não é falha): não conta tentativa e não tem atraso, a próxima volta é já (o tick a põe na fila de novo com a mesma vez).
+ */
+export function queuedRetry(prev: RetryState | undefined, reason: string, now: Date): RetryState {
+  return { attempts: prev?.attempts ?? 0, nextAt: now.toISOString(), firstAt: prev?.firstAt ?? now.toISOString(), lastError: reason.slice(0, 200) };
 }
 
 /** A hora da próxima tentativa já chegou? Sem estado ou com data ilegível: não (quem decide é outra regra). */

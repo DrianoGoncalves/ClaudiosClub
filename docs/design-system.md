@@ -31,6 +31,8 @@ Dona: Belchior (design system). Aplicar nas telas é do front-end. Tokens e clas
 - Fonte: `--fs-xs` 8px, `--fs-sm` 10px, `--fs-md` 12px, `--fs-lg` 16px, `--fs-xl` 18px, `--fs-xxl` 32px. Toda `font-size` (e o tamanho no shorthand `font:`) vem desses tokens; px fixo falha em `tests/buttonContrast.test.ts`.
 - Botão e campo: `--btn-font`, `--btn-lh`, `--btn-pad`, `--btn-h`. Selects, inputs e botões de ícone usam `--btn-h` como altura.
 
+- Respiro da tela: `--screen-gap` (15px, o do header ao topo). Quadro de tarefas e editor de arquivo ocupam a tela menos esse respiro nos quatro lados (`.modal-backdrop.is-screen`); não usar número solto.
+
 ## Contraste (WCAG AA ≥ 4,5:1)
 Texto da primária: `--on-ink-blue` sobre `--ink-blue` (claro 7,2:1; escuro 9,9:1). Destrutiva: `--danger` sobre `--card`/`--panel`/`--board`. Medido e travado em `tests/buttonContrast.test.ts`. Mexeu em token de botão → rode o teste.
 

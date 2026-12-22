@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 
 // "A saída anterior foi limpa?" O vigia (scripts/daemon.ts) grava `run/daemon.session.json` ao subir e o renova a cada 30 s; só uma parada de verdade
 // (botão Parar, `daily stop`, sinal de término) o marca como limpo. Se na subida seguinte ele ainda diz "no ar" e o processo morreu, alguém matou o
@@ -22,7 +23,8 @@ export interface SessionMarker {
   pressure: number | null;
 }
 
-export type ExitCause = 'oom' | 'memory-low' | 'reboot' | 'unknown';
+/** `merge-conflict`: não é uma saída passada, é o estado de agora (o vigia espera a mescla acabar e apaga o aviso ao subir). */
+export type ExitCause = 'oom' | 'memory-low' | 'reboot' | 'unknown' | 'merge-conflict';
 
 export interface ExitReport {
   cause: ExitCause;
@@ -215,6 +217,86 @@ export async function diagnoseExit(prev: SessionMarker | null, ctx: DiagnoseCont
   };
 }
 
+/** Tempo máximo de cada pergunta ao git sobre a mescla: git travado ou lento não prende o vigia. */
+export const MERGE_GIT_TIMEOUT_MS = 10_000;
+
+export type GitAsk = (root: string, args: string[], timeoutMs: number) => Promise<string>;
+
+/** `git -C <root> <args>` sem tocar no índice (`GIT_OPTIONAL_LOCKS=0`); rejeita se o git não existe, falha ou passa do tempo (o processo é morto). */
+const askGit: GitAsk = (root, args, timeoutMs) =>
+  new Promise((resolve, reject) => {
+    execFile(
+      'git',
+      ['-C', root, ...args],
+      { encoding: 'utf8', windowsHide: true, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } },
+      (err, stdout) => (err ? reject(err) : resolve(String(stdout))),
+    );
+  });
+
+/** Onde fica o MERGE_HEAD desta pasta (numa worktree, na pasta de controle dela); null se o git não respondeu. */
+export async function mergeHeadPath(root: string, ask: GitAsk = askGit, timeoutMs = MERGE_GIT_TIMEOUT_MS): Promise<string | null> {
+  try {
+    const out = (await ask(root, ['rev-parse', '--git-path', 'MERGE_HEAD'], timeoutMs)).trim();
+    return out ? path.resolve(root, out) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Mescla do git com conflito em andamento na pasta do Claudio’s Club: os arquivos ainda sem resolver. Em 03/12/2026 um `git merge v1.6.3` deu conflito em 29
+ * arquivos; com as marcas `<<<<<<<` o servidor não subia e o vigia religava a cada 60 s em silêncio. "Sem resolver" é o que o próprio git diz (o índice
+ * ainda tem os estágios do conflito, `git ls-files --unmerged`): `git add` no arquivo resolve.
+ * `[]`: sem mescla (não há MERGE_HEAD) ou sem arquivo pendente. `null`: o git não respondeu (ausente, falhou ou passou do tempo): quem chama decide.
+ * `mergeHead`: o caminho do MERGE_HEAD já resolvido (`mergeHeadPath`); sem ele, pergunta ao git.
+ */
+export async function readMergeConflict(root: string, mergeHead?: string, ask: GitAsk = askGit, timeoutMs = MERGE_GIT_TIMEOUT_MS): Promise<string[] | null> {
+  try {
+    const head = mergeHead ?? (await mergeHeadPath(root, ask, timeoutMs));
+    if (!head) return null;
+    if (!fs.existsSync(head)) return [];
+    // "<modo> <objeto> <estágio>\t<caminho>", um por estágio: o mesmo arquivo vem até 3 vezes.
+    const out = await ask(root, ['ls-files', '--unmerged', '-z'], timeoutMs);
+    const files = out
+      .split('\0')
+      .map((l) => l.slice(l.indexOf('\t') + 1))
+      .filter(Boolean);
+    return [...new Set(files)];
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A pergunta que o vigia repete: "há mescla com conflito agora?" → a frase do motivo, ou null. Sem resposta do git, vale a última resposta (a primeira vez, "não":
+ * o vigia não segura um servidor que caiu por outro motivo só porque o git demorou; já esperando, um git lento não faz o vigia subir no meio da mescla).
+ */
+export function mergeConflictCheck(root: string, ask: GitAsk = askGit, timeoutMs = MERGE_GIT_TIMEOUT_MS): () => Promise<string | null> {
+  let head: string | null = null;
+  let last: string | null = null;
+  return async () => {
+    head ??= await mergeHeadPath(root, ask, timeoutMs);
+    if (!head) return last;
+    const files = await readMergeConflict(root, head, ask, timeoutMs);
+    if (files) last = files.length ? mergeConflictMessage(files) : null;
+    return last;
+  };
+}
+
+/** A frase do log e da página de início para a mescla com conflito (até 5 arquivos pelo nome). */
+export function mergeConflictMessage(files: string[]): string {
+  const shown = files.slice(0, 5).join(', ');
+  const rest = files.length > 5 ? ` e mais ${files.length - 5}` : '';
+  const n = files.length === 1 ? '1 arquivo' : `${files.length} arquivos`;
+  return `mescla com conflito em andamento (${n}: ${shown}${rest}): o servidor não sobe com as marcas de conflito no código. Resolva e faça o commit, ou rode git merge --abort na pasta do Claudio’s Club; o vigia sobe sozinho quando a mescla acabar`;
+}
+
+/** O aviso da mescla com conflito para a página de início, com a frase de `mergeConflictMessage` (`banner`: sempre; vale enquanto o vigia não o apagar). */
+export function mergeConflictReport(message: string, now = new Date()): ExitReport {
+  const at = now.toISOString();
+  return { cause: 'merge-conflict', at, lastBeat: at, unit: null, message, banner: true, detectedAt: at };
+}
+
 /** Relatório com mais de 24 h não vai mais para a página. */
 export const EXIT_REPORT_TTL_MS = 24 * 60 * 60_000;
 
@@ -223,7 +305,8 @@ export function readLastExit(file: string, now = Date.now()): ExitReport | null 
   try {
     const r = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<ExitReport>;
     if (!r || typeof r.message !== 'string' || !isIso(r.detectedAt) || r.banner !== true) return null;
-    if (now - Date.parse(r.detectedAt) > EXIT_REPORT_TTL_MS) return null;
+    // A mescla com conflito é o estado de agora: vale até o vigia apagar (a página já a esconde com o Club no ar).
+    if (r.cause !== 'merge-conflict' && now - Date.parse(r.detectedAt) > EXIT_REPORT_TTL_MS) return null;
     return {
       cause: r.cause ?? 'unknown',
       at: isIso(r.at) ? r.at : r.detectedAt,

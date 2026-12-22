@@ -1,4 +1,5 @@
 import type { FollowUp, InboxItem, StaffProfile, Task } from '../../../shared/model';
+import { ownerOverrulesRejection } from '../../../shared/ownerApproval';
 import { t } from '../i18n';
 import type { Tr } from '../inbox/secretText';
 import { decisionOf, followUpBadgeText, followUpLine, openFollowUps, type FollowUpDecision } from './followUp';
@@ -81,6 +82,16 @@ export function verdictShown(task: Pick<Task, 'review' | 'followUps' | 'delivery
   if (!verdict) return false;
   if (verdict === 'rejected') return !reviewSuperseded(task);
   return openFollowUps(task).length === 0;
+}
+
+/**
+ * O que o selo do cartão diz sobre a revisão: o veredito do revisor, ou, se o dono aprovou depois da reprovação, a aprovação dele (`byOwner`), que vale mesmo com a reprovação já superada por uma entrega nova.
+ * Como o "Aprovada" do revisor, a do dono some com follow-up aberto. Nada a mostrar: null.
+ */
+export function cardVerdict(task: Pick<Task, 'review' | 'followUps' | 'delivery'> & Partial<Pick<Task, 'history'>>): { verdict: 'approved' | 'rejected'; byOwner: boolean } | null {
+  if (ownerOverrulesRejection(task)) return openFollowUps(task).length === 0 ? { verdict: 'approved', byOwner: true } : null;
+  const verdict = task.review?.verdict;
+  return verdict && verdictShown(task) ? { verdict, byOwner: false } : null;
 }
 
 /** Espelha `liveReview` do servidor: a tarefa foi entregue de novo depois do pedido de revisão (marca `superseded`, ou entrega gravada depois do pedido, em tarefa de antes da marca). */

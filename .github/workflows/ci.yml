@@ -1,13 +1,14 @@
 # Tipos, testes e build em todo PR e no main. A regra do main no GitHub exige o job "test" verde para mesclar.
 # O job roda sempre (sem paths-ignore: o check ficaria sem reportar e travaria PR só de docs). Se o que mudou é só
 # documentação (*.md, docs/** e LICENSE), o step "changes" marca code=false e pula os passos pesados: o job fica verde.
-# O push em release/** também roda: a mescla de card grande demais para a máquina deixa a suíte para o CI (server/taskCode.ts, testScope).
+# O push em develop (o branch de trabalho, onde os cards são mesclados) e em release/** também roda: no modo CI o Club empurra
+# o develop e a suíte inteira fica para cá (server/ciPush.ts, server/taskCode.ts testScope).
 name: CI
 
 on:
   pull_request:
   push:
-    branches: [main, 'release/**']
+    branches: [main, develop, 'release/**']
 
 permissions:
   contents: read

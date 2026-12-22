@@ -7,6 +7,8 @@
 // Lê o evento em JSON no stdin e responde em JSON no stdout. Só nega; nunca libera.
 // Fail-closed: entrada ilegível, sem nome de ferramenta, comando que não é texto ou erro inesperado: "deny".
 // Outra ferramenta (nome conhecido): não responde.
+// Também barra o terminal que mexe no arquivo dos comandos de rotina (`routine-commands.json` em ~/.myco): o Edit e o Write já são negados
+// na ficha (ficha.ts); este pega o Bash e o PowerShell. Substring: não é barreira completa (um interpretador monta o nome e escapa).
 
 const TOOLS = new Set(['Bash', 'PowerShell']);
 const REMOTE = new Set(['ssh', 'scp', 'sftp', 'rsync', 'plink', 'pscp', 'psftp', 'sshpass', 'autossh', 'mosh']);
@@ -14,9 +16,11 @@ const SHELLS = new Set(['powershell', 'pwsh']);
 // Separadores de token: espaço e o que abre outro comando, agrupa ou cita (e o `$(`).
 const SPLIT = /[\s;&|()<>`'"{},=]+|\$\(/;
 const B64 = /^[A-Za-z0-9+/=]+$/;
+const ROUTINE_FILE = /routine-commands/i;
 const MSG =
   'O Claudio’s Club bloqueia ssh, scp, sftp e rsync no terminal; com conexão na ficha, use as ferramentas mcp__myco-ssh__ssh_*; ' +
   'para procurar texto, use a ferramenta Grep.';
+const ROUTINE_MSG = 'O arquivo dos comandos de rotina (~/.myco/routine-commands.json) é do Claudio’s Club: só a tela mexe nele.';
 
 const out = (permissionDecision, reason) => ({
   hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason: `[MyCo] ${reason}` },
@@ -55,6 +59,7 @@ function verdict(raw) {
   if (!TOOLS.has(tool)) return null;
   const cmd = ev.tool_input?.command;
   if (typeof cmd !== 'string') return out('deny', 'comando sem texto: bloqueado por segurança.');
+  if (ROUTINE_FILE.test(cmd)) return out('deny', ROUTINE_MSG);
   if (hasRemote(cmd) || /git_ssh|sshcommand|rsync_rsh/.test(cmd.toLowerCase()) || encodedPs(cmd)) return out('deny', MSG);
   return null;
 }

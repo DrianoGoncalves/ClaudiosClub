@@ -1,6 +1,6 @@
 {
   "name": "claudios-club",
-  "version": "1.6.3",
+  "version": "1.6.4",
   "private": true,
   "description": "Quadro branco para orquestrar agentes do Claude Code entre projetos",
   "license": "GPL-3.0-or-later",
@@ -25,6 +25,7 @@
     "daily:status": "tsx scripts/daily.ts status",
     "pair": "tsx scripts/daily.ts pair",
     "pair:dev": "tsx scripts/daily.ts pair --port 5173",
+    "sandbox": "tsx scripts/sandbox.ts",
     "doctor": "tsx scripts/doctor.ts",
     "launcher": "tsx scripts/launcher.ts",
     "launcher:remove": "tsx scripts/launcher.ts --remove",

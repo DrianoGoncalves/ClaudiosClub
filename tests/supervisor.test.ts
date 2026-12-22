@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { clientChanged, clientMissing } from '../scripts/lib';
-import { QUICK_EXITS_BEFORE_REBUILD, startSteps, supervise, takeFlag, type SupervisorDeps } from '../scripts/supervisor';
+import { MERGE_POLL_MS, QUICK_EXITS_BEFORE_REBUILD, startSteps, supervise, takeFlag, type SupervisorDeps } from '../scripts/supervisor';
 import { removeTempSync, tempDirs } from './support/tmp';
 
 const tmp = tempDirs();
@@ -13,11 +13,11 @@ const tmp = tempDirs();
 type Exit = { code: number | null; restart?: boolean; stop?: boolean; ranMs?: number };
 
 /** Vigia de mentira: cada subida consome uma saída da lista (com o que acontece nela). */
-function fake(exits: Exit[], versions: string[][] = [['v1'], ['v2'], ['v3']]) {
+function fake(exits: Exit[], versions: string[][] = [['v1'], ['v2'], ['v3']], extra: Partial<SupervisorDeps> = {}) {
   let clock = 0;
   let stop = false;
   let restart = false;
-  const calls = { prepare: 0, repair: 0, runs: [] as string[][], logs: [] as string[] };
+  const calls = { prepare: 0, repair: 0, runs: [] as string[][], logs: [] as string[], sleeps: [] as number[] };
   const deps: SupervisorDeps = {
     shouldStop: () => stop,
     takeRestartRequest: () => {
@@ -38,10 +38,13 @@ function fake(exits: Exit[], versions: string[][] = [['v1'], ['v2'], ['v3']]) {
       return e.code;
     },
     log: (l) => calls.logs.push(l),
-    sleep: async () => {},
+    sleep: async (ms) => {
+      calls.sleeps.push(ms);
+    },
     now: () => clock,
+    ...extra,
   };
-  return { deps, calls };
+  return { deps, calls, requestStop: () => void (stop = true) };
 }
 
 describe('vigia (scripts/supervisor.ts)', () => {
@@ -82,6 +85,131 @@ describe('vigia (scripts/supervisor.ts)', () => {
     const { deps, calls } = fake([quick, quick, { code: 1, ranMs: 120_000 }, quick, quick, { code: 0, stop: true }]);
     await supervise(deps);
     expect(calls.prepare).toBe(1);
+  });
+
+  describe('mescla do git com conflito em andamento', () => {
+    const quick = { code: 1, ranMs: 1_000 };
+    const MSG = 'mescla com conflito em andamento (2 arquivos: a.ts, b.ts)';
+    /** `mergeConflict` que devolve as respostas em ordem (a última repete) e conta as consultas. */
+    const answers = (...list: (string | null | Error)[]) => {
+      const f = Object.assign(
+        async (): Promise<string | null> => {
+          const a = list[Math.min(f.calls++, list.length - 1)] ?? null;
+          if (a instanceof Error) throw a;
+          return a;
+        },
+        { calls: 0 },
+      );
+      return f;
+    };
+    const blocked = () => {
+      const reports: (string | null)[] = [];
+      return { reports, reportBlocked: (m: string | null) => void reports.push(m) };
+    };
+
+    it('caiu na subida com conflito: não religa, avisa uma vez e sobe quando a mescla acaba', async () => {
+      const b = blocked();
+      const mc = answers(MSG, MSG, MSG, null);
+      const { deps, calls } = fake([quick, { code: 0, stop: true }], undefined, { mergeConflict: mc, ...b });
+      await supervise(deps);
+      // 1ª consulta decide; 3 esperas de 10 s com o conflito; a 4ª encontra a mescla acabada.
+      expect(calls.sleeps.filter((ms) => ms === MERGE_POLL_MS)).toHaveLength(3);
+      expect(calls.runs).toEqual([['v1'], ['v2']]); // subida completa (prepare de novo), não repair
+      expect(calls.prepare).toBe(2);
+      expect(calls.repair).toBe(0);
+      expect(b.reports).toEqual([MSG, null]);
+      expect(calls.logs.filter((l) => l.includes(MSG))).toHaveLength(1); // uma vez, apesar de 3 conferências
+      expect(calls.logs.some((l) => /mescla com conflito acabou/.test(l))).toBe(true);
+      expect(calls.logs.some((l) => /religando/.test(l))).toBe(false);
+    });
+
+    it('o motivo mudou (menos arquivos): grava e loga de novo', async () => {
+      const b = blocked();
+      const MSG1 = 'mescla com conflito em andamento (1 arquivo: a.ts)';
+      const { deps, calls } = fake([quick, { code: 0, stop: true }], undefined, { mergeConflict: answers(MSG, MSG1, MSG1, null), ...b });
+      await supervise(deps);
+      expect(b.reports).toEqual([MSG, MSG1, null]);
+      expect(calls.logs.filter((l) => l.startsWith('ainda não sobe'))).toEqual([`ainda não sobe: ${MSG1}`]);
+    });
+
+    it('sem mescla: o comportamento de sempre (repair e "mesma versão")', async () => {
+      const b = blocked();
+      const mc = answers(null);
+      const { deps, calls } = fake([quick, { code: 0, stop: true }], undefined, { mergeConflict: mc, ...b });
+      await supervise(deps);
+      expect(calls.repair).toBe(1);
+      expect(calls.prepare).toBe(1);
+      expect(calls.runs).toEqual([['v1'], ['v1']]);
+      expect(calls.logs[0]).toMatch(/saiu \(código 1\).*mesma versão/);
+      expect(b.reports).toEqual([]);
+      expect(mc.calls).toBe(1); // consultou uma vez, não ficou esperando
+      expect(calls.logs.some((l) => /mescla/.test(l))).toBe(false);
+    });
+
+    it('queda depois de um tempo no ar não consulta a mescla', async () => {
+      const mc = answers(MSG);
+      const { deps, calls } = fake([{ code: 1, ranMs: 120_000 }, { code: 0, stop: true }], undefined, { mergeConflict: mc });
+      await supervise(deps);
+      expect(mc.calls).toBe(0);
+      expect(calls.runs).toEqual([['v1'], ['v1']]);
+    });
+
+    it('pedido de reinício pelo config tem prioridade: nem consulta a mescla', async () => {
+      const b = blocked();
+      const mc = answers(MSG);
+      const { deps, calls } = fake([{ ...quick, restart: true }, { code: 0, stop: true }], undefined, { mergeConflict: mc, ...b });
+      await supervise(deps);
+      expect(mc.calls).toBe(0);
+      expect(calls.prepare).toBe(2);
+      expect(calls.logs[0]).toMatch(/reinício pedido pelo config/);
+      expect(b.reports).toEqual([]);
+    });
+
+    it('pedido de parar interrompe a espera: não sobe nem apaga o aviso por conta própria', async () => {
+      const b = blocked();
+      let stopNow: () => void = () => {};
+      const { deps, calls, requestStop } = fake([quick], undefined, {
+        mergeConflict: answers(MSG),
+        ...b,
+        sleep: async (ms) => {
+          calls.sleeps.push(ms);
+          if (ms === MERGE_POLL_MS) stopNow();
+        },
+      });
+      stopNow = requestStop;
+      await supervise(deps);
+      expect(calls.runs).toEqual([['v1']]);
+      expect(b.reports).toEqual([MSG]); // quem apaga na parada é o daemon (saveLastExit(null))
+    });
+
+    it('git que falha ou demora (erro ou null) na 1ª consulta: segue como queda comum', async () => {
+      const { deps, calls } = fake([quick, { code: 0, stop: true }], undefined, { mergeConflict: answers(new Error('git: not found')) });
+      await supervise(deps);
+      expect(calls.runs).toEqual([['v1'], ['v1']]);
+      expect(calls.logs.some((l) => /mescla/.test(l))).toBe(false);
+      expect(calls.logs[0]).toMatch(/mesma versão/);
+    });
+
+    it('conferência que falha durante a espera: continua esperando, sem derrubar o vigia', async () => {
+      const b = blocked();
+      const { deps, calls } = fake([quick, { code: 0, stop: true }], undefined, { mergeConflict: answers(MSG, new Error('timeout'), new Error('timeout'), null), ...b });
+      await supervise(deps);
+      expect(calls.sleeps.filter((ms) => ms === MERGE_POLL_MS)).toHaveLength(3);
+      expect(b.reports).toEqual([MSG, null]);
+      expect(calls.runs).toHaveLength(2);
+    });
+
+    it('falha ao gravar o aviso da página: vai para o log e a espera segue', async () => {
+      const { deps, calls } = fake([quick, { code: 0, stop: true }], undefined, {
+        mergeConflict: answers(MSG, null),
+        reportBlocked: () => {
+          throw new Error('disco cheio');
+        },
+      });
+      await supervise(deps);
+      expect(calls.logs.filter((l) => l.includes('disco cheio')).length).toBeGreaterThan(0);
+      expect(calls.runs).toHaveLength(2);
+    });
   });
 
   it('mudança de arquivo com o servidor no ar não reinicia', async () => {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { isClosed, type InboxItem, type InboxKind, type StaffProfile, type Task } from '../../../shared/model';
+import { TURN_CONTINUE_MAX, isClosed, type InboxItem, type InboxKind, type StaffProfile, type Task } from '../../../shared/model';
 import { api, filesApi, withUsageConfirm } from '../api';
 import { fixNoteOf, fixTargetOf, runFix, type FixNote, type FixTarget } from '../chat/fixSecret';
 import { secretFileOf } from '../chat/secretAlerts';
@@ -17,9 +17,11 @@ import { FollowUpDecide, FollowUpDoneNote, FollowUpGoneNote } from '../tasks/Tas
 import { TaskCloseDialog } from '../tasks/TaskCloseDialog';
 import { taskIn, useProjectTasks } from '../tasks/useProjectTasks';
 import { isInsideDialog } from '../lib/dialogStore';
+import { PlayIcon } from '../icons';
 import { isLocalPage } from '../office/folderPick';
 import { sandboxOf } from './codexSandbox';
 import { CARD_TONE, cardTone, inboxTone, toneClass } from './alertTone';
+import { capContinueOf, isMinutesCap } from './capContinue';
 import { commitAlertOf } from './commitAlert';
 import { CommitLeftoverBody } from './CommitLeftover';
 import { deniedAction } from './deniedAlert';
@@ -137,7 +139,8 @@ export function InboxMenu({
   const waiting = inbox.commitWaiting;
   // O follow-up pede a tarefa de origem (Finalizado?, o responsável dela, o texto inteiro) e o atalho "Delegar revisão" o estado da revisão (status, quem revisou):
   // lê o quadro dos projetos que têm um desses itens, só com o menu aberto.
-  const fuProjects = inbox.items.filter((i) => (i.kind === 'followUp' && i.followUp) || stuckOf(i)?.humanAction === 'review').map((i) => i.projectId);
+  // O "Continuar" do aviso do teto de minutos pede a tarefa da conversa (quantas continuações sobram).
+  const fuProjects = inbox.items.filter((i) => (i.kind === 'followUp' && i.followUp) || stuckOf(i)?.humanAction === 'review' || isMinutesCap(i)).map((i) => i.projectId);
   const fuTasks = useProjectTasks(fuProjects, open && fuProjects.length > 0, initialTasks);
 
   /** Lê o quadro do projeto (para achar quem espera a tarefa) e abre o diálogo de cancelar a tarefa `taskId` do item. */
@@ -306,6 +309,7 @@ export function InboxMenu({
                 const delegate = stuckTask ? reviewShortcutOf(item, stuckTask, staff) : null;
                 const sandbox = sandboxOf(item);
                 const commit = commitAlertOf(item);
+                const capCont = isMinutesCap(item) ? capContinueOf(item, fuTasks.byProject.get(item.projectId)) : null;
                 const tone = toneClass(isResolved(item) ? CARD_TONE.resolved : inboxTone(item));
                 const row = (
                   <>
@@ -542,6 +546,26 @@ export function InboxMenu({
                         </button>
                       )}
                       {action.direct && failed?.id === item.id && <span className="error small" role="alert">{failed.message}</span>}
+                    </span>
+                  )}
+                  {capCont && (
+                    <span className="inbox-dismiss inbox-cap">
+                      {capCont.left === 0 && <span className="muted small inbox-cap-spent">{t('inbox.cap.spent', { max: TURN_CONTINUE_MAX })}</span>}
+                      <button
+                        className="btn-secondary btn-icon inbox-cap-continue"
+                        title={capCont.left === 0 ? t('inbox.cap.spent', { max: TURN_CONTINUE_MAX }) : t('inbox.cap.continueTitle', { left: capCont.left, max: TURN_CONTINUE_MAX })}
+                        aria-label={t('inbox.cap.continue')}
+                        disabled={busy === item.id || capCont.left === 0}
+                        onClick={() =>
+                          void run(item, async () => {
+                            await api.continueCapped(item.projectId, capCont.taskId);
+                            await fuTasks.reload();
+                          })
+                        }
+                      >
+                        <PlayIcon />
+                      </button>
+                      {failed?.id === item.id && <span className="error small" role="alert">{failed.message}</span>}
                     </span>
                   )}
                   {delegate && stuckTask && delegating === item.id && (

@@ -29,7 +29,7 @@ Fontes: as páginas 01 a 07 desta pasta e `shared/roles.ts` (nomes dos cargos). 
 **Quem contratar:** **Back-end** (executa), **Front-end** (tela, se precisar) e **Revisor(a) de código** (revisa).
 
 1. Na ficha do **Back-end** (aba **Ficha**), marque **Trabalhar numa worktree própria** → **Salvar ficha**. Sem worktree não aparece **Mesclar**.
-2. Para aprovar o plano antes, use **Autonomia** **Só planeja** na ficha dele. Com ela, a tarefa para em **Fazendo** com o selo **Plano para aprovar**.
+2. Para aprovar o plano antes, escreva na descrição da tarefa "comece pelo plano". Assim ela para em **Fazendo** com o selo **Plano para aprovar**.
 3. Abra **Tarefas** no painel do projeto → **Nova tarefa** → **Título**, **O que precisa ser feito** (com o critério de pronto), **Quem cuida**: **Back-end** → marque **Revisão automática** e **Quem revisa**: **Revisor(a) de código** → **Criar e começar**.
 4. No cartão do plano, leia e escolha **Aprovar e executar**, **Pedir mudanças** ou **Recusar plano**.
 5. Quando a tarefa for para **Revisão**, abra **O que mudou** e confira o **Resumo da entrega** e o diff. Clique em **Rodar testes**.
@@ -89,7 +89,7 @@ Fontes: as páginas 01 a 07 desta pasta e `shared/roles.ts` (nomes dos cargos). 
 2. Contrate **DevOps / SRE**. Na ficha, aba **Projeto**, clique em **+ dar acesso a servidores (SSH e FTP)** e marque a conexão. A chave fica no seu computador; a ficha guarda só o nome. Deixe **Permitir comandos de escrita** desmarcado.
 3. **Tarefas** → **Nova tarefa** → **O que precisa ser feito**: "só diagnosticar, sem mudar nada" → **Quem cuida**: **DevOps / SRE** → **Criar e começar**. Ele lê o servidor pelo MCP `myco-ssh` (status, logs, containers, serviços, arquivos de log).
 4. No Claude, em **Inbox**, aprove cada cartão de **permissão** com **Aprovar**. No Codex não aparece cartão: o comando de escrita roda direto, se a caixa estiver marcada. Evite **Sempre neste projeto** para comandos no servidor.
-5. Para publicar, o servidor precisa deixar de ser só leitura: na ficha, marque **Permitir comandos de escrita** na conexão. A autonomia **Edita sozinho**, que o cargo já traz, basta; se você a trocou por **Só planeja** ou **Pede tudo**, o servidor segue só leitura mesmo com a caixa marcada. No Claude, em **Edita sozinho** cada comando de escrita ainda pede o seu ok; no Codex, ele roda sem perguntar, e a caixa marcada é o que vale. Depois abra a tarefa em **Finalizado** (ou mesclada) → **Pedir deploy** → **Quem faz o deploy**: **DevOps / SRE**.
+5. Para publicar, o servidor precisa deixar de ser só leitura: na ficha, marque **Permitir comandos de escrita** na conexão. A autonomia **Edita sozinho**, que o cargo já traz, basta; se você a trocou por **Pede tudo**, o servidor segue só leitura mesmo com a caixa marcada. No Claude, em **Edita sozinho** cada comando de escrita ainda pede o seu ok; no Codex, ele roda sem perguntar, e a caixa marcada é o que vale. Depois abra a tarefa em **Finalizado** (ou mesclada) → **Pedir deploy** → **Quem faz o deploy**: **DevOps / SRE**.
 6. Siga o checklist: backup, estado antes e depois, runbook. Confirme os passos que não têm volta.
 
 **Limites:** ele não roda comando interativo (editor, `top`) nem `sudo` com senha, e no terminal dele não há `ssh`, `scp` nem `rsync`: tudo passa pelo MCP. Detalhes em `02-funcionarios.md`, **Servidores (SSH e FTP)**.
@@ -125,7 +125,7 @@ Fontes: as páginas 01 a 07 desta pasta e `shared/roles.ts` (nomes dos cargos). 
 **Quem contratar:** nenhum. O Codex revisa o diff de uma tarefa; ele não revisa uma ideia sem código.
 
 1. **Configurações** → **Geral** → **Usar o Codex (GPT)**. Se não aparecer, use **Nível de uso** **Avançado**. O Club instala o Codex se faltar.
-2. Na linha **Codex**, se estiver sem login, clique em **Entrar no Codex** e espere (até 3 minutos).
+2. Na linha **Codex**, se estiver sem login, clique em **Codex desconectado - Entrar** e espere (até 3 minutos).
 3. Na tarefa com mudanças, na seção **Código, revisão e deploy**, clique em **Pedir ao Codex**.
 4. Espere ("O Codex está revisando… leva alguns minutos") e leia **O que o Codex achou**.
 5. Compare com o parecer do **Revisor(a) de código** e decida você.
@@ -164,7 +164,7 @@ Fontes: as páginas 01 a 07 desta pasta e `shared/roles.ts` (nomes dos cargos). 
 - Ficha enxuta: poucas regras, só as que valem sempre (limite de 50).
 - Memória curta (cerca de 60 linhas): guarde decisões, convenções e pendências, não logs.
 - Segredos não vão para o chat, para a ficha nem para a memória. Para MCP com chave, use o escopo **Global** (segredos no cofre do sistema); **Projeto** vai para o git.
-- Autonomia mínima: comece com **Só planeja** ou **Edita sozinho**. **Sem travas** só para quem você confia, em projeto com git.
+- Autonomia mínima: comece com **Pede tudo** ou **Edita sozinho**. **Sem travas** só para quem você confia, em projeto com git.
 - Projeto sem git não tem worktree, diff nem **Mesclar**: crie o repositório na hora de criar o projeto.
 - Confira **O que mudou** e rode **Rodar testes** antes de **Mesclar em {base}**.
 - Antes de **Atualizar** o Club, deixe a árvore limpa (commit ou `git stash`).

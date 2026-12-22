@@ -126,6 +126,25 @@ export async function removeFtpConnection(projectPath: string, name: string, vau
   return true;
 }
 
+/** O arquivo de conexões FTP do projeto (para a cópia de segurança da importação). */
+export const ftpConnectionsFile = (projectPath: string) => ftpFile(projectPath);
+
+/**
+ * Importação de projeto: grava as conexões FTP dadas SEM senha. Nome que já tinha senha perde a do cofre (segredo não sai do cofre e não
+ * vai para cópia de segurança): fica para recadastrar.
+ */
+export async function setFtpConnectionsWithoutSecret(
+  projectPath: string,
+  list: Array<{ name: string; protocol: 'ftps' | 'ftp'; host: string; port: number; user: string; remoteRoot: string | null }>,
+  vault?: VaultOptions,
+): Promise<void> {
+  const file = await readFtpFile(projectPath);
+  const conns = { ...(file.connections ?? {}) };
+  for (const c of list) conns[c.name] = { protocol: c.protocol, host: c.host, port: c.port, user: c.user, remoteRoot: c.remoteRoot };
+  await writeAtomic(ftpFile(projectPath), JSON.stringify({ ...file, connections: conns }, null, 2) + '\n');
+  for (const c of list) await deleteSecret(ftpSecretId(projectPath, c.name), vault);
+}
+
 export async function isFtpConnection(projectPath: string, name: string): Promise<boolean> {
   return !!(await readFtpFile(projectPath)).connections?.[name];
 }

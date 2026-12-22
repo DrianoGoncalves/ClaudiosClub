@@ -25,6 +25,7 @@ import { MAX_INPUT_BYTES, PORTRAIT_MAX, shrinkImage } from '../lib/shrinkImage';
 import { ProtocolBadge } from '../office/ProtocolBadge';
 import { rosterRows } from './agentRoles';
 import { BrowserCheck } from './BrowserCheck';
+import { BrowserSitesField, parseBrowserSites } from './BrowserSitesField';
 import { CopyFromCompany } from './CopyFromCompany';
 import { differingFields, PERSON_FIELD_LABEL } from './directory';
 import { FallbackField } from './FallbackField';
@@ -45,6 +46,8 @@ import { rangeParams, WEIGHT_MB } from './mcpWeight';
 import { WeightFlags, type WeightCtx } from './WeightFlag';
 import { MemoryReview } from './MemoryReview';
 import { PersonMemory, type MemoryJump } from './PersonMemory';
+import { FieldName, KnowledgeHint, MentionNote, PersonAlert, ScopeTag } from './PersonScope';
+import { projectMentions, type ProjectRef } from './scopeFields';
 import { PERSONALITY_TEXT, personalityToSend } from './personalityField';
 import { goneSkills, skillIsGone } from './skillGone';
 import { MCP_SCOPE_LABEL, mcpsToSave, normalizeMcps, toggleMcp } from './mcpRefs';
@@ -180,6 +183,8 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
   // Conexões SSH de `servers` com escrita liberada (o Codex roda comandos livres só nelas); desmarcar o servidor tira daqui também.
   const [sshWrite, setSshWrite] = useState<string[]>(editing?.sshWrite ?? []);
   const [browser, setBrowser] = useState(editing?.browser ?? true);
+  // Só no Codex: os sites que o navegador limpo pode abrir, um por linha (a validação é a de shared/browserSites.ts).
+  const [browserSites, setBrowserSites] = useState((editing?.browserSites ?? []).join('\n'));
   const [serverList, setServerList] = useState<ServerInfo[] | null>(null);
   // O campo só aparece para quem é de infra (cargo pronto) ou já tem servidores.
   const [showServers, setShowServers] = useState((editing?.servers.length ?? 0) > 0);
@@ -205,6 +210,26 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
       ).map((d) => `${t(PERSON_FIELD_LABEL[d.field])} (${[...new Set(d.others.map((o) => projectNameOf(o.projectId)))].join(', ')})`)
     : [];
   if (copyProfiles.length && portrait !== undefined) overwrites.push(`${t('hr.fieldPortrait')} (${copyProfiles.map((c) => projectNameOf(c.projectId)).join(', ')})`);
+  // Pessoa em mais de um projeto: alerta no topo, marca em cada campo e aviso de dado de projeto no texto que é da pessoa.
+  const scoped = !!editing && copyProfiles.length > 0;
+  const personProjects = useMemo<ProjectRef[]>(
+    () =>
+      scoped
+        ? [projectId, ...copyProfiles.map((c) => c.projectId)].map((id) => {
+            const p = board.projects.find((x) => x.id === id);
+            return { id, name: p?.name ?? id, path: p?.path ?? '' };
+          })
+        : [],
+    [scoped, projectId, copyProfiles, board.projects],
+  );
+  const mentions = scoped
+    ? projectMentions({ role, mission, doneWhen, rules: lines(rules) }, personProjects).map((m) => ({
+        field: t(PERSON_FIELD_LABEL[m.field]),
+        project: personProjects.find((p) => p.id === m.projectId)?.name ?? m.projectId,
+        term: m.term,
+        kind: m.kind,
+      }))
+    : [];
   // Ficha mexida e ainda não salva: avisa quem hospeda o formulário (a conta fica fora dos campos da memória pessoal).
   const dirty = useRef(false);
   const onDirtyRef = useRef(onDirty);
@@ -418,6 +443,11 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
       setTab('sheet');
       return setError(noName ? (full ? t('staff.errNameRole') : t('staff.errChooseRoleName')) : t('staff.errMission'));
     }
+    const sitesParsed = codex && browser ? parseBrowserSites(browserSites) : null;
+    if (sitesParsed && !sitesParsed.ok) {
+      setTab('project');
+      return setError(sitesParsed.error);
+    }
     const fallbackIssue = showFallback ? fallbackProblem(fallback) : null;
     if (fallbackIssue) {
       setTab('sheet');
@@ -457,6 +487,8 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
       servers,
       sshWrite: sshWrite.filter((n) => servers.includes(n)),
       browser,
+      // Só o Codex leva a lista (sem navegador, vazia); no Claude o campo nem existe.
+      ...(codex ? { browserSites: sitesParsed?.ok ? sitesParsed.sites : [] } : {}),
       // Claude fica sem o campo (a ficha igual à de sempre); o Codex vai explícito, e quem volta dele ao Claude também.
       ...(sendEngine ? { engine: sendEngine } : {}),
       // Ligado manda o secundário; desligado tira o que a ficha tinha (`null`); campo escondido não manda (mantém).
@@ -544,11 +576,7 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
           </p>
         )}
 
-        {editing && copyProfiles.length > 0 && shows('sheet') && (
-          <p className="person-scope small">
-            {t('hr.scope', { n: copyProfiles.length + 1, projects: [project?.name ?? projectId, ...copyProfiles.map((c) => projectNameOf(c.projectId))].join(', ') })}
-          </p>
-        )}
+        {scoped && <PersonAlert projects={personProjects.map((p) => p.name)} />}
 
         {!full ? (
           <div className="form-panel simple-hire">
@@ -561,11 +589,11 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
             )}
             <div className="grid2">
               <label>
-                {t('staff.nameReq')}
+                <FieldName text={t('staff.nameReq')} field="name" on={scoped} />
                 <input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} required autoFocus={!embedded} />
               </label>
               <label>
-                {t('staff.portrait')}
+                <FieldName text={t('staff.portrait')} field="portraitDataUrl" on={scoped} />
                 <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => pickPortrait(e.target.files?.[0])} />
                 {currentPortrait && (
                   <span className="portrait-row">
@@ -576,8 +604,9 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
             </div>
             {editing && (
               <label>
-                {t('staff.whatHeDoes')}
+                <FieldName text={t('staff.whatHeDoes')} field="mission" on={scoped} />
                 <textarea value={mission} onChange={(e) => setMission(e.target.value)} rows={3} maxLength={4000} />
+                <KnowledgeHint on={scoped} />
               </label>
             )}
             {!editing && template && (
@@ -641,17 +670,17 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
 
         <div className="grid2">
           <label>
-            {t('staff.nameReq')}
+            <FieldName text={t('staff.nameReq')} field="name" on={scoped} />
             <input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} required autoFocus={!editing} />
           </label>
           <label>
-            {t('staff.roleReq')}
+            <FieldName text={t('staff.roleReq')} field="role" on={scoped} />
             <input value={role} onChange={(e) => setRole(e.target.value)} maxLength={60} required />
           </label>
         </div>
 
         <label>
-          {t('staff.portrait')}
+          <FieldName text={t('staff.portrait')} field="portraitDataUrl" on={scoped} />
           <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => pickPortrait(e.target.files?.[0])} />
           {currentPortrait && (
             <span className="portrait-row">
@@ -664,21 +693,26 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
         </label>
 
         <label>
-          {t('staff.missionReq')}
+          <FieldName text={t('staff.missionReq')} field="mission" on={scoped} />
           <textarea value={mission} onChange={(e) => setMission(e.target.value)} rows={3} maxLength={4000} required />
+          <KnowledgeHint on={scoped} />
         </label>
         <label>
-          {t('staff.doneWhen')}
+          <FieldName text={t('staff.doneWhen')} field="doneWhen" on={scoped} />
           <input value={doneWhen} onChange={(e) => setDoneWhen(e.target.value)} maxLength={2000} placeholder={t('staff.doneWhenPlaceholder')} />
+          <KnowledgeHint on={scoped} />
         </label>
         <label>
-          {t('staff.rules')}
+          <FieldName text={t('staff.rules')} field="rules" on={scoped} />
           <textarea value={rules} onChange={(e) => setRules(e.target.value)} rows={4} placeholder={t('staff.rulesPlaceholder')} />
+          <KnowledgeHint on={scoped} />
         </label>
 
         {showEngine && (
           <fieldset>
-            <legend>{t('staff.engineLabel')}</legend>
+            <legend>
+              <FieldName text={t('staff.engineLabel')} field="engine" on={scoped} />
+            </legend>
             <div className="templates" role="group" aria-label={t('staff.engineLabel')}>
               {(['claude', 'codex'] as const).map((e) => (
                 <button
@@ -718,12 +752,13 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
                 setEffort(r.effort);
               }}
               onEffort={setEffort}
+              scoped={scoped}
             />
           )
         ) : (
         <div className="grid2">
           <label>
-            {t('staff.modelLabel')}
+            <FieldName text={t('staff.modelLabel')} field="model" on={scoped} />
             <select value={model} onChange={(e) => setModel(e.target.value)}>
               {MODEL_OPTIONS.map((m) => (
                 <option key={m.value} value={m.value}>
@@ -733,7 +768,7 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
             </select>
           </label>
           <label>
-            {t('staff.effortLabel')}
+            <FieldName text={t('staff.effortLabel')} field="effort" on={scoped} />
             <select value={effort} onChange={(e) => setEffort(e.target.value as '' | Effort)}>
               {EFFORT_OPTIONS.map((v) => (
                 <option key={v} value={v}>
@@ -747,10 +782,10 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
         <WeightFlags ctx={weightCtx} ids={['model', 'effort']} />
         {obsolete && <ModelObsoleteNote obsolete={obsolete} />}
 
-        {showFallback && <FallbackField main={engine} servers={servers} serverList={serverList} draft={fallback} onChange={setFallback} />}
+        {showFallback && <FallbackField main={engine} servers={servers} serverList={serverList} draft={fallback} onChange={setFallback} scope={<ScopeTag field="fallback" on={scoped} />} />}
 
         <label>
-          {t('staff.playbookLabel')}
+          <FieldName text={t('staff.playbookLabel')} field="playbook" on={scoped} />
           <select value={playbook} onChange={(e) => pickPlaybook(e.target.value as '' | Playbook)}>
             <option value="">{t('staff.playbookNone')}</option>
             {PLAYBOOK_OPTIONS.map((o) => (
@@ -768,7 +803,7 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
           </p>
         )}
         <label>
-          {t('staff.personalityLabel')}
+          <FieldName text={t('staff.personalityLabel')} field="personality" on={scoped} />
           <select value={personality} onChange={(e) => setPersonality(e.target.value as '' | Personality)}>
             <option value="">{t('staff.personalityNone')}</option>
             {PERSONALITIES.map((p) => (
@@ -787,7 +822,9 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
         {/* ---- Projeto: com quem fala, o que usa e quanto decide sozinho ---- */}
         <div {...panel('project')}>
         <fieldset>
-          <legend>{t('staff.reportsTo')}</legend>
+          <legend>
+            <FieldName text={t('staff.reportsTo')} field="reportsTo" on={scoped} />
+          </legend>
           <p className="muted small">{t('staff.reportsToHint')}</p>
           <div className="checks">
             {colleagues.length === 0 && <span className="muted small">{t('staff.noColleagues')}</span>}
@@ -804,7 +841,7 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
         </fieldset>
 
         <label>
-          {t('staff.knowledge')}
+          <FieldName text={t('staff.knowledge')} field="knowledge" on={scoped} />
           <textarea value={knowledge} onChange={(e) => setKnowledge(e.target.value)} rows={4} placeholder={t('staff.knowledgePlaceholder')} />
         </label>
 
@@ -818,7 +855,9 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
         )}
         {(agentNames.length > 0 || skillSet.offered.length > 0 || gone.length > 0) && (
           <fieldset>
-            <legend>{t('staff.suggested')}</legend>
+            <legend>
+              <FieldName text={t('staff.suggested')} field="agents" on={scoped} />
+            </legend>
             <p className="muted small">{t('staff.suggestedHint')}</p>
             <div className="checks">
               {agentNames.map((a) => (
@@ -862,7 +901,9 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
 
         {/* Os MCPs valem nos dois motores (o Codex recebe os da ficha pelo arquivo de lançamento da conversa). */}
         <fieldset>
-          <legend>MCPs</legend>
+          <legend>
+            <FieldName text="MCPs" field="mcps" on={scoped} />
+          </legend>
           {mcps === null && <p className="muted small">{t('staff.loading')}</p>}
           {mcps?.length === 0 && <p className="muted small">{t('staff.mcpNone')}</p>}
           {mcps && mcps.length > 0 && (
@@ -912,7 +953,9 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
         {/* Servidores valem nos dois motores: o Codex usa só as conexões SSH (pelo MCP myco-ssh); FTP não funciona nele. */}
         {showServers ? (
           <fieldset id="staff-servers">
-            <legend>{t('staff.sshLegend')}</legend>
+            <legend>
+              <FieldName text={t('staff.sshLegend')} field="servers" on={scoped} />
+            </legend>
             <p className="muted small">{t('staff.weightSsh', rangeParams(WEIGHT_MB.ssh))}</p>
             <p className="muted small">
               {t('office.hireServersNote')}{' '}
@@ -992,7 +1035,9 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
         <div className="check-link">
           <label className="check">
             <input type="checkbox" checked={browser} onChange={(e) => setBrowser(e.target.checked)} />
-            <span className="check-text">{codex ? t('staff.browserLabelCodex') : t('staff.browserLabel')}</span>
+            <span className="check-text">
+              <FieldName text={codex ? t('staff.browserLabelCodex') : t('staff.browserLabel')} field="browser" on={scoped} />
+            </span>
           </label>
           <a className="link small" href={codex ? PLAYWRIGHT_BRIDGE_URL : CHROME_EXTENSION_URL} target="_blank" rel="noopener noreferrer">
             {codex ? t('staff.installLinkCodex') : t('staff.installLink')}
@@ -1011,6 +1056,7 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
             {browser && <BrowserCheck />}
           </>
         )}
+        {codex && browser && <BrowserSitesField value={browserSites} onChange={setBrowserSites} />}
         {/* Só o proxy do navegador limpo fica aberto na conversa; o navegador de verdade só sobe quando é usado (server/navegadorMcp.ts). */}
         <WeightFlags ctx={weightCtx} ids={['browser']} />
         {/* Um seletor só: o Claude in Chrome e o Chrome do GPT são o mesmo navegador (vale o mais restritivo). */}
@@ -1029,7 +1075,9 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
         )}
 
         <fieldset>
-          <legend>{t('staff.autonomy')}</legend>
+          <legend>
+            <FieldName text={t('staff.autonomy')} field="autonomy" on={scoped} />
+          </legend>
           <div className="choices">
             {AUTONOMY_OPTIONS.map((o) => {
               const help = codex ? codexAutonomyHelp(o.value) : o.help;
@@ -1051,7 +1099,9 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
         <label className="check">
           <input type="checkbox" checked={worktree} onChange={(e) => setWorktree(e.target.checked)} />
           <span className="check-text">
-            <span>{t('staff.worktreeLabel')}</span>
+            <span>
+              <FieldName text={t('staff.worktreeLabel')} field="worktree" on={scoped} />
+            </span>
             <span className="muted small">
               {t('staff.worktreeHintA')}<code>myco/…</code>{t('staff.worktreeHintB')}
             </span>
@@ -1061,14 +1111,18 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
         <label className="check">
           <input type="checkbox" checked={canHire} onChange={(e) => setCanHire(e.target.checked)} />
           <span className="check-text">
-            <span>{t('detail.canHire')}</span>
+            <span>
+              <FieldName text={t('detail.canHire')} field="canHire" on={scoped} />
+            </span>
             <span className="muted small">{t('detail.canHireHint')}</span>
           </span>
         </label>
         <label className="check">
           <input type="checkbox" checked={canRelease} onChange={(e) => setCanRelease(e.target.checked)} />
           <span className="check-text">
-            <span>{t('detail.canRelease')}</span>
+            <span>
+              <FieldName text={t('detail.canRelease')} field="canRelease" on={scoped} />
+            </span>
             <span className="muted small">{t('detail.canReleaseHint')}</span>
           </span>
         </label>
@@ -1083,6 +1137,7 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
             {t('hr.overwrites', { project: project?.name ?? projectId, fields: overwrites.join(', ') })}
           </p>
         )}
+        <MentionNote items={mentions} />
         {error && <p className="error">{error}</p>}
         <div className="actions">
           <button type="submit" className="btn-primary" disabled={busy}>
@@ -1113,12 +1168,15 @@ function CodexModelEffort({
   effort,
   onModel,
   onEffort,
+  scoped,
 }: {
   catalog: CodexCatalog;
   model: string;
   effort: '' | CodexEffort;
   onModel: (r: { model: string; effort: '' | CodexEffort }) => void;
   onEffort: (e: '' | CodexEffort) => void;
+  /** Pessoa em mais de um projeto: os campos levam a marca de quem são. */
+  scoped: boolean;
 }) {
   // Um modelo da ficha que a lista não tem (a conta deixou de aceitar) continua aparecendo, com o esforço que já tinha.
   const known = catalog.some((m) => m.slug === model);
@@ -1127,7 +1185,7 @@ function CodexModelEffort({
   return (
     <div className="grid2">
       <label>
-        {t('staff.modelLabel')}
+        <FieldName text={t('staff.modelLabel')} field="model" on={scoped} />
         <select value={model} onChange={(e) => onModel(pickCodexModel(catalog, e.target.value, effort))}>
           <option value="">{t('staff.codexModelDefault')}</option>
           {model && !known && <option value={model}>{model}</option>}
@@ -1139,7 +1197,7 @@ function CodexModelEffort({
         </select>
       </label>
       <label>
-        {t('staff.effortLabel')}
+        <FieldName text={t('staff.effortLabel')} field="effort" on={scoped} />
         <select value={effort} disabled={!efforts.length} onChange={(e) => onEffort(e.target.value as '' | CodexEffort)}>
           <option value="">{standard ? t('staff.codexEffortDefault', { effort: effortLabel(standard) }) : t('staff.effortDefault')}</option>
           {efforts.map((v) => (

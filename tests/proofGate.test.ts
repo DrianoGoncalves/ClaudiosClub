@@ -76,7 +76,7 @@ const later = (ms: number) => new Date(Date.now() + ms);
 const HOUR = 3_600_000;
 
 /** Ana executa, Rui revisa, Gio pediu. O projeto não tem git (o card não tem worktree): as provas vêm do `gen`. */
-async function club(name: string) {
+async function club(name: string, over: Partial<ConstructorParameters<typeof TaskService>[0]> = {}) {
   const dir = path.join(root, name);
   await write(dir, 'package.json', JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { test: 'vitest run', typecheck: 'tsc --noEmit' } }));
   await write(dir, 'src/feature.ts', 'export const feature = 1;\n');
@@ -106,6 +106,7 @@ async function club(name: string) {
     awaitingLimit: async () => false,
     apiUrl: 'http://127.0.0.1:4848',
     runTests: async (_cwd, command) => ({ command, ok: true, output: '', ms: 1, at: now(), exitCode: 0 }),
+    ...over,
   });
   const patch = async (id: string, fields: Record<string, unknown>) => {
     const file = path.join(dir, '.myco', 'tasks.json');
@@ -145,10 +146,11 @@ describe('1. prova indisponível por causa passageira: "aguardando provas"', () 
     // Passadas horas não é "ninguém revisou" (ação do dono): o Club repete as provas sozinho.
     expect(stuckState(t, Date.now() + 3 * HOUR)).toMatchObject({ selfHeals: true, humanAction: null, reason: expect.stringContaining('aguardando as provas da entrega') });
 
-    // Antes de vencer a próxima tentativa, o tick não pede a revisão da "entrega perdida" nem refaz as provas.
+    // A espera na fila não tem atraso (t-d90edd): o tick põe a prova de volta na fila já, e enquanto ela segue sem a vez o pedido não sai e não conta tentativa.
+    proof(hung('queue'));
     await c.tick(new Date());
     expect(c.reviews()).toEqual([]);
-    expect((await c.get(t.id)).proofWait).toBeDefined();
+    expect((await c.get(t.id)).proofWait).toMatchObject({ kind: 'queue', tries: 0 });
 
     // A fila andou: o tick refaz as provas, e com elas rodadas o pedido de revisão sai (e o aviso ao gestor).
     proof(ranOk());
@@ -348,4 +350,35 @@ describe('3. falha nova dos arquivos da tarefa devolve ao responsável sem passa
     expect(c.sentTo).toEqual([]);
     expect(c.reviews()).toEqual([]);
   }, 60_000);
+});
+
+describe('4. a prova na fila pergunta se a entrega ainda vale', () => {
+  it('enquanto o card segue nesta entrega e o servidor não fecha, a prova quer a vez; card devolvido (quadro relido após 30 s) ou servidor fechando, não', async () => {
+    let closing = false;
+    let asked: { stillWanted?: () => Promise<boolean> } | undefined;
+    const c = await club('quer-a-vez', {
+      closing: () => closing,
+      runTests: async (_cwd, command, _t, _q, _w, _s, _g, o) => {
+        asked = o;
+        return { command, ok: true, output: '', ms: 1, at: now(), exitCode: 0 };
+      },
+    });
+    const t = await c.deliver();
+    const wanted = asked!.stillWanted!;
+    expect(await wanted()).toBe(true);
+    // O quadro é relido só depois de 30 s: o card devolvido conta a partir daí.
+    const real = Date.now;
+    let offset = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => real() + offset);
+    try {
+      await c.patch(t.id, { status: 'doing' });
+      expect(await wanted()).toBe(true); // ainda dentro do prazo: a resposta de antes vale
+      offset = 31_000;
+      expect(await wanted()).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
+    closing = true;
+    expect(await wanted()).toBe(false);
+  });
 });
