@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
+import { keepCommandRoutines, RoutineCommandError } from '../routineCommandStore';
 import type {
   AccountUsage,
   AnyConnection,
@@ -23,7 +24,8 @@ import type {
 import { PERSON_FIELDS } from '../../shared/person';
 import type { VaultOptions } from '../secretVault';
 import { isFtpConnection, listFtpServers, readFtpConnections, removeFtpConnection, saveFtpConnection, testFtpConnection, type FtpConnector } from './ftp';
-import { keyFilesOf, listServers, readConnections, removeConnection, saveConnection, testConnection, writeStaffSshConfig } from './servers';
+import { projectStaging } from '../stagingPolicy';
+import { keyFilesOf,listServers, readConnections, removeConnection, saveConnection, testConnection, writeStaffSshConfig } from './servers';
 
 /** SSH completas e FTP com senha: o que dá para pôr numa ficha. */
 async function allServers(projectPath: string, vault?: VaultOptions): Promise<ServerInfo[]> {
@@ -44,6 +46,7 @@ import { readUsage } from '../usage';
 import { atMostAutonomy } from '../taskFallback';
 import { projectBudgetHit, usageStopHit, UsageStopError } from '../usageStop';
 import { isClosed, TEMP_IDLE_DAYS } from '../../shared/model';
+import { sitesWithin } from '../../shared/browserSites';
 import { BUILTIN_ROLES, type RoleTemplate } from '../../shared/roles';
 import { codexModelOrNull, codexProfileArgs, sandboxOfAutonomy, type CodexSpawn } from '../chat/codexArgs';
 import type { CodexEnvStatus } from '../codexEnv';
@@ -54,15 +57,15 @@ import { readCodexThread } from '../chat/codexProcess';
 import { buildClaudeArgs, buildClaudeConsultArgs, capAutonomy } from './ficha';
 import { mcpAccessOfInput, mergeMcpAccess } from './mcpAccess';
 import { registeredClubPorts } from '../clubAddress';
-import { greeting, prepareCodexRun, prepareConsultRun, prepareRun, sessionCwd, writeFicha, type LaunchContext } from './launch';
-import { attachThreadId, getRegisteredSession, recordSession, type NewRegisteredSession } from '../sessionsRegistry';
+import { greeting, prepareCodexRun, prepareConsultRun, prepareRun, readableWorktrees, sessionCwd, writeFicha, type LaunchContext } from './launch';
+import { attachThreadId, getRegisteredSession, recordSession, RegistryReadError, type NewRegisteredSession, type RegisteredSession } from '../sessionsRegistry';
 import { codexRolloutExists } from '../adapters/codex/rollout';
 import { ownsProject } from '../projectOwner';
 import { ensureWorktree, worktreeFor, type Worktree } from './worktree';
 // (`Worktree` também é o formato da worktree de card: `{ path, branch }`.)
 import { convertMcps, duplicateMcpNames, isMcpRef } from '../mcpAccessRefs';
 import { knownMcpNames, listMcpServers } from './mcp';
-import { readSeal, sealViolation, writeSeal } from './seal';
+import { carrySeal, readSeal, sealIncomplete, sealViolation, writeSeal } from './seal';
 import {
   archiveVersion,
   createProfile,
@@ -90,11 +93,14 @@ import {
   StaffInputSchema,
   type StaffInputParsed,
   RoutinesSchema,
+  knownRoleId,
   withProfileLock,
   writeAtomic,
 } from './store';
 import { buildTeamExport, planTeamImport, type TeamFile } from './teamExport';
+import { applyProject, exportProject, planProject, ProjectConfigConflict, type ProjectDeps } from './projectConfig';
 import { parseTemplateBody } from './teamTemplate';
+import type { ProjectImportPreview, ProjectImportResult } from '../../shared/projectConfig';
 
 /** Uma ficha na lista de todas as empresas (para copiar). Só estes campos: nada de memória, regras ou servidores. */
 export interface StaffDirectoryPerson {
@@ -185,6 +191,8 @@ export class StaffOpenTasksError extends StaffBusyError {
 
 const ID_TEXT = /^[A-Za-z0-9-]+$/;
 const PORTRAIT_FILE = /^[a-z0-9-]+\.(png|jpg|webp)$/;
+/** Leituras do registro de conversas antes de desistir na retomada (ver `registeredOf`). */
+const REGISTRY_READ_TRIES = 3;
 
 const CopyBody = z.object({
   fromProjectId: z.string().regex(/^[A-Za-z0-9-]+$/, 'projeto de origem inválido').max(200),
@@ -205,6 +213,15 @@ const ApplyToCopiesBody = z.object({ applyToCopies: z.boolean().optional() });
 /** Apagar com tarefas abertas: `force` deixa as tarefas sem responsável (confirmado na tela). Sem corpo = sem force. */
 const DeleteStaffBody = z.object({ force: z.boolean().default(false) });
 const engineOf = (p: Pick<StaffProfile, 'engine'>) => p.engine ?? 'claude';
+/**
+ * A lista que vale num salvamento que não traz a chave dela (`browserSites`, `sshWrite`): a do selo (ausente = nenhuma). Se o disco tem a mesma lista (só em
+ * outra ordem), fica a do disco, para a ordem que o dono escreveu não mudar; `undefined` quando não há nenhum item.
+ */
+function sealedList(sealed: readonly string[] | undefined, disk: readonly string[] | undefined): string[] | undefined {
+  const key = (l: readonly string[] | undefined) => [...new Set(l ?? [])].sort().join(',');
+  if (key(sealed) === key(disk)) return disk?.length ? [...disk] : undefined;
+  return sealed?.length ? [...sealed] : undefined;
+}
 
 /**
  * A ficha como a conversa do motor secundário a enxerga (ver `chatSpawn`). Claude no lugar de Codex roda fora da sandbox: sem
@@ -335,7 +352,10 @@ export class StaffService {
       throw new StaffError(`já existe uma conexão FTP ${wanted.trim()}`);
     }
     const saved = await saveConnection(project.path, body, originalName);
-    if (originalName && originalName !== saved.name) await this.renameInFichas(project, originalName, saved.name);
+    if (originalName && originalName !== saved.name) {
+      await this.renameInFichas(project, originalName, saved.name);
+      await projectStaging.renameConnection(projectId, originalName, saved.name);
+    }
     return saved;
   }
 
@@ -355,7 +375,9 @@ export class StaffService {
       if (!s.servers.includes(from)) continue;
       const servers = s.servers.map((n) => (n === from ? to : n));
       const sshWrite = (s.sshWrite ?? []).map((n) => (n === from ? to : n));
-      await saveProfile(project.path, { ...s, servers, sshWrite, updatedAt: new Date().toISOString() });
+      const next = { ...s, servers, sshWrite, updatedAt: new Date().toISOString() };
+      await saveProfile(project.path, next);
+      await carrySeal(this.opts.runDir, project.path, s, next); // a ficha do Codex que tinha esta conexão segue batendo com o selo (só se já batia)
       await writeStaffSshConfig(project.path, s.id, servers);
     }
   }
@@ -428,6 +450,8 @@ export class StaffService {
       input.canRelease = false; // nem liga a pausa de versão: essa permissão é só sua, pela tela
       input.servers = input.servers.filter((s) => hirer.servers.includes(s)); // nem acessa servidor que o gestor não acessa
       input.browser = input.browser && hirer.browser; // nem usa o navegador se o gestor não usa
+      // Nem abre no navegador um site que o gestor não pode abrir: cada entrada pedida tem que caber dentro de uma do gestor (e sem lista dele, nenhuma).
+      if (input.browserSites) input.browserSites = sitesWithin(input.browserSites, hirer.browserSites ?? []);
       if (hirer.mcps !== null) {
         // Nem MCP que o gestor não usa (se o gestor tem todos, `null`, o pedido vale como veio).
         const allowed = (await this.mcpRefsOf(project, hirer.mcps)) ?? [];
@@ -439,6 +463,7 @@ export class StaffService {
       if (codexManagers.length || caller?.engine === 'codex') {
         input.servers = [];
         input.browser = false;
+        input.browserSites = undefined; // sem navegador, sem sites
         if (input.engine === 'claude') {
           lockedClaude = true;
           input.autonomy = 'manual';
@@ -455,6 +480,8 @@ export class StaffService {
     }
     // A escrita SSH só vale para conexão que ficou na ficha (os filtros acima podem ter tirado servidores).
     input.sshWrite = (input.sshWrite ?? []).filter((n) => input.servers.includes(n));
+    // Os sites do navegador só valem no Codex (com o motor já decidido): na ficha de outro motor não ficam.
+    if (input.engine !== 'codex') input.browserSites = undefined;
     // Acesso por MCP: a tela antiga (legado) vira mcpAccess; contratado por outro, nunca mais solto que o gestor (o pedido não afrouxa).
     input.mcpAccess = mcpAccessOfInput(input);
     if (hirer) input.mcpAccess = mergeMcpAccess(input.mcpAccess, hirer.mcpAccess);
@@ -577,6 +604,7 @@ export class StaffService {
       rules: src.rules,
       doneWhen: src.doneWhen,
       ...(src.engine && { engine: src.engine }),
+      ...(src.roleId ? { roleId: src.roleId } : {}),
       model: src.model,
       effort: src.effort,
       ...(src.personality && { personality: src.personality }),
@@ -587,6 +615,8 @@ export class StaffService {
       servers: [],
       sshWrite: [],
       browser: src.browser,
+      // A lista de sites do navegador (só do Codex) vai junto: são domínios que o dono escolheu, não algo deste projeto.
+      ...(src.engine === 'codex' && src.browserSites?.length && { browserSites: src.browserSites }),
       portraitDataUrl: portrait ? `data:${portrait.type};base64,${portrait.bytes.toString('base64')}` : null,
     };
     const now = new Date();
@@ -684,6 +714,74 @@ export class StaffService {
     return { created, warnings: plan.warnings };
   }
 
+  // ---- configuração do projeto em arquivo (server/staff/projectConfig.ts): sem tarefas, anexos, cofre nem skills Globais ----
+
+  private async projectDeps(project: Project): Promise<ProjectDeps> {
+    const localMcps = ((await this.listMcp(project.id)) ?? []).map((m) => m.ref);
+    return {
+      projectId: project.id,
+      root: project.path,
+      homeDir: MYCO_HOME,
+      globalDir: this.opts.globalSkillsDir ?? path.join(defaultLocations().home, 'skills'),
+      localMcps,
+      vault: this.opts.vault,
+      isWorking: (staffId) => !!this.opts.isWorking?.(project.id, staffId),
+      countProjectsWith: async (personId) => {
+        let n = 0;
+        for (const p of await this.adapter.listProjects()) {
+          if (p.exists && (await listProjectStaff(p.path, p.id)).some((s) => s.personId === personId)) n++;
+        }
+        return n;
+      },
+    };
+  }
+
+  /**
+   * O arquivo do projeto (só leitura; sem segredo: quem acha um recusa). Só pela tela: traz as memórias pessoais globais, que valem
+   * para todos os projetos, e um funcionário com o token da conversa não pode lê-las.
+   */
+  async exportProject(projectId: string, fromBrowser: boolean): Promise<Awaited<ReturnType<typeof exportProject>> | null> {
+    if (!fromBrowser) throw new StaffError('só pelo Claudio’s Club');
+    const project = await this.project(projectId);
+    if (!project) return null;
+    return exportProject(await this.projectDeps(project));
+  }
+
+  /** A prévia: o que entra, o que sobrescreve e o que é recusado (com motivo). Não grava nada. Só pela tela. */
+  async previewProjectImport(projectId: string, body: unknown, fromBrowser: boolean): Promise<ProjectImportPreview | null> {
+    if (!fromBrowser) throw new StaffError('só pelo Claudio’s Club');
+    const project = await this.project(projectId);
+    if (!project) return null;
+    return (await planProject(body, await this.projectDeps(project))).preview;
+  }
+
+  /**
+   * Aplica o arquivo. Pede o `planHash` da prévia: se o projeto mudou desde então, 409 e nada é gravado. Recusado em algum item:
+   * 400 com o primeiro motivo. Ficha que está trabalhando: 409. Só pela tela.
+   */
+  async importProject(projectId: string, body: unknown, fromBrowser: boolean): Promise<ProjectImportResult | null> {
+    if (!fromBrowser) throw new StaffError('só pelo Claudio’s Club');
+    const parsed = z.object({ file: z.unknown(), planHash: z.string().regex(/^[0-9a-f]{64}$/, 'planHash inválido') }).safeParse(body);
+    if (!parsed.success) throw new StaffError('pedido de importação inválido: envie { file, planHash } (o planHash da prévia)');
+    const project = await this.project(projectId);
+    if (!project) return null;
+    const deps = await this.projectDeps(project);
+    const plan = await planProject(parsed.data.file, deps);
+    if (plan.preview.planHash !== parsed.data.planHash) {
+      throw new ProjectConfigConflict('o projeto mudou desde a prévia: rode a prévia de novo (nada foi gravado)');
+    }
+    if (plan.busy) throw new StaffBusyError('uma ficha que seria sobrescrita está trabalhando numa conversa: espere e refaça a prévia (nada foi gravado)');
+    const refused = plan.preview.items.find((i) => i.action === 'recusado');
+    if (refused) throw new StaffError(`importação recusada: ${refused.key}: ${refused.motivo} (nada foi gravado)`);
+    return applyProject(plan, deps, {
+      checkModel: (engine, model) => this.checkCodexModel(engine, model),
+      seal: (profile) => this.seal(project, profile),
+      writeFicha: async (profile) => {
+        await writeFicha(profile, await this.context(project, profile));
+      },
+    });
+  }
+
   /**
    * Aplica um modelo de equipe (shared/teamTemplates.ts) a um projeto sem nenhum funcionário (só pelo Claudio’s Club): cria as fichas, de cargos
    * prontos de shared/roles.ts, e a hierarquia (`reportsTo`), nada mais. Nenhuma tarefa, nenhuma conversa e nenhum gasto de cota: as fichas
@@ -708,6 +806,7 @@ export class StaffService {
           if (!role) throw new Error(`cargo pronto ${m.roleId} não existe (modelo ${template.id})`);
           const input = StaffInputSchema.parse({
             ...roleFieldsOf(role),
+            roleId: role.id,
             name: m.name,
             reportsTo: m.reportsTo.map((key) => ids.get(key)!),
             canHire: !!role.canHire,
@@ -795,12 +894,26 @@ export class StaffService {
     const flags = ApplyToCopiesBody.safeParse(body);
     if (!flags.success) throw new StaffError('applyToCopies tem que ser true ou false');
     const { portraitDataUrl, launch: _launch, adoptSessionId: _adopt, force: _force, fallback, ...fields } = parsed.data;
-    // Pedido sem `sshWrite` (a tela ainda não manda o campo): fica o que a ficha já tinha, para editar não zerar a escrita SSH.
-    if (!(typeof body === 'object' && body !== null && 'sshWrite' in body)) fields.sshWrite = current.sshWrite ?? [];
-    // O mesmo com `canRelease`: a tela ainda não manda a permissão, e editar a ficha não pode desligá-la (o padrão do schema é desligado).
-    if (!(typeof body === 'object' && body !== null && 'canRelease' in body)) fields.canRelease = current.canRelease ?? false;
+    // Cargo: um pronto troca o `roleId`; desconhecido é ignorado (fica o da ficha); sem `roleId` no pedido, fica o da ficha (renomear o texto não o muda).
+    const cargo = knownRoleId(fields.roleId);
+    if (cargo) fields.roleId = cargo;
+    else delete fields.roleId;
+    // Campo que o pedido não traz fica como estava (editar a ficha não pode zerá-lo). Mas "como estava" é o do SELO (o que o Claudio’s Club gravou), não o do
+    // disco: o Codex grava nas fichas dos colegas, e um valor plantado no disco não pode ser selado por um salvamento em que o dono nem vê o campo. Vale para
+    // os que a tela manda só quando mudam ou nem manda (`sshWrite`, `browserSites`, `canRelease`, `mcpAccess`, `fallback`). Sem selo (ficha que nunca foi do
+    // Codex) ou com selo sem o campo (anterior a ele), vale o disco.
+    const asked = (key: string) => typeof body === 'object' && body !== null && key in body;
+    const seal = await readSeal(this.opts.runDir, project.path, staffId);
+    // Pedido sem `sshWrite`: fica a escrita SSH que a ficha tinha.
+    if (!asked('sshWrite')) fields.sshWrite = (seal?.sshWrite ? sealedList(seal.sshWrite, current.sshWrite) : current.sshWrite) ?? [];
+    // E com `browserSites` (sem selo, vale o disco; selo sem a lista, o selo vale "nenhum": nenhum selo antigo tem sites).
+    if (!asked('browserSites')) fields.browserSites = seal ? sealedList(seal.browserSites, current.browserSites) : current.browserSites;
+    // Os sites só valem no Codex: quem sai dele (ou nunca foi) fica sem a lista.
+    if ((fields.engine ?? current.engine) !== 'codex') fields.browserSites = undefined;
+    // O mesmo com `canRelease` (o padrão do schema é desligado, então sem a chave a permissão não pode cair sozinha).
+    if (!asked('canRelease')) fields.canRelease = seal?.canRelease ?? current.canRelease ?? false;
     // Sem `mcpAccess` no pedido, a tela antiga (legado) só aperta o que a ficha tem; sem nada, fica o da ficha; `{}` limpa.
-    fields.mcpAccess = mcpAccessOfInput(fields, current.mcpAccess);
+    fields.mcpAccess = mcpAccessOfInput(fields, seal?.mcpAccess ? (Object.keys(seal.mcpAccess).length ? seal.mcpAccess : undefined) : current.mcpAccess);
     delete fields.mcpPolicy;
     delete fields.mcpWrite;
     fields.skills = await this.skillRefsOf(project, fields.skills);
@@ -814,8 +927,9 @@ export class StaffService {
     // O pedido pode não trazer o `engine` (fica o da ficha): as regras do Codex valem sobre a ficha já junta.
     const ftpServers = await ftpNames(project.path, this.opts.vault);
     assertProfileRules({ ...current, ...fields }, ftpServers);
-    // Secundário: ausente = fica o da ficha; null = tira; objeto = troca.
-    const nextFallback = fallback === undefined ? current.fallback : (fallback ?? undefined);
+    // Secundário: ausente = fica o da ficha (o do selo, se ele já o guarda: ver acima); null = tira; objeto = troca.
+    const keptFallback = seal && seal.fallback !== undefined ? (seal.fallback ?? undefined) : current.fallback;
+    const nextFallback = fallback === undefined ? keptFallback : (fallback ?? undefined);
     assertFallbackRules({ ...current, ...fields, fallback: nextFallback, ftpServers });
     // Só confere o que mudou: um modelo que já estava na ficha (e que a conta deixou de aceitar) não trava uma edição qualquer;
     // quem roda no Codex tem o plano B (outro modelo na mensagem) para isso.
@@ -916,6 +1030,20 @@ export class StaffService {
     return profile && { profile, routineId };
   }
 
+  /** Cria ou troca a rotina de comando (`kind: 'command'`), só pela rota dela (o comando já foi gravado em ~/.myco). Devolve a ficha. */
+  async saveCommandRoutine(projectId: string, staffId: string, routine: Routine): Promise<StaffProfile | null> {
+    return this.editRoutines(
+      projectId,
+      staffId,
+      (list) => {
+        const taken = list.find((r) => r.id === routine.id);
+        if (taken && taken.kind !== 'command') throw new StaffError(`já existe a rotina "${taken.name}" com esse id`);
+        return taken ? list.map((r) => (r.id === routine.id ? routine : r)) : [...list, routine];
+      },
+      { command: true },
+    );
+  }
+
   /** Liga ou desliga uma rotina; null se o projeto, a ficha ou a rotina não existe. */
   async setRoutineEnabled(projectId: string, staffId: string, routineId: string, enabled: boolean): Promise<StaffProfile | null> {
     return this.editRoutines(projectId, staffId, (list) => (list.some((r) => r.id === routineId) ? list.map((r) => (r.id === routineId ? { ...r, enabled } : r)) : null));
@@ -930,7 +1058,7 @@ export class StaffService {
    * Lê a ficha fresca, aplica `edit` à lista de rotinas (null = nada a fazer) e grava, na vez da ficha (duas edições seguidas não perdem uma à
    * outra). A lista nova passa pelo schema (cron ou recorrência, limite de 10, ids sem repetir); a ficha anterior vai para o histórico.
    */
-  private async editRoutines(projectId: string, staffId: string, edit: (current: Routine[]) => unknown): Promise<StaffProfile | null> {
+  private async editRoutines(projectId: string, staffId: string, edit: (current: Routine[]) => unknown, opts: { command?: boolean } = {}): Promise<StaffProfile | null> {
     const project = await this.project(projectId);
     if (!project) return null;
     return withProfileLock(project.path, staffId, async () => {
@@ -941,8 +1069,17 @@ export class StaffService {
       const parsed = RoutinesSchema.safeParse(body);
       if (!parsed.success) throw new StaffError(parsed.error.issues[0]?.message ?? 'rotina inválida');
       if (new Set(parsed.data.map((r) => r.id)).size !== parsed.data.length) throw new StaffError('rotinas com o mesmo id');
+      let routines = parsed.data;
+      if (!opts.command) {
+        try {
+          routines = keepCommandRoutines(current.routines ?? [], parsed.data);
+        } catch (err) {
+          if (err instanceof RoutineCommandError) throw new StaffError(err.message);
+          throw err;
+        }
+      }
       await archiveVersion(project.path, current);
-      const next: StaffProfile = { ...current, projectId, routines: parsed.data, updatedAt: new Date().toISOString() };
+      const next: StaffProfile = { ...current, projectId, routines, updatedAt: new Date().toISOString() };
       await saveProfile(project.path, next);
       return next;
     });
@@ -1142,7 +1279,8 @@ export class StaffService {
         const fresh = await readProfile(project.path, s.id);
         if (!fresh) return;
         const reportsTo = fresh.reportsTo.filter((id) => id !== staffId);
-        await this.saveEdit(project, fresh, { ...fresh, reportsTo }, undefined);
+        const saved = await this.saveEdit(project, fresh, { ...fresh, reportsTo }, undefined);
+        await carrySeal(this.opts.runDir, project.path, fresh, saved); // quem é do Codex segue batendo com o selo, sem o gestor apagado (só se já batia)
         if (reportsTo.length === 0) orphaned.push(s.id);
       });
     }
@@ -1336,7 +1474,7 @@ export class StaffService {
     const origin = profile.sessions.find((x) => x.id === (forkFrom ?? sessionId));
     // Retomada: a conversa segue no motor em que abriu (o registro de sessões), não no da ficha. A ficha pode ter trocado de motor com a sessão
     // aberta, e um `--resume` no motor novo não acha a sessão (falha sem detalhe). Sem registro, ou com o mesmo motor, vale a ficha como antes.
-    const registered = resume && !engineOverride && this.opts.sessionsFile ? await getRegisteredSession(sessionId!, this.opts.sessionsFile).catch(() => null) : null;
+    const registered = resume && !engineOverride && this.opts.sessionsFile ? await this.registeredOf(sessionId!, this.opts.sessionsFile) : null;
     const via: EngineOverride | undefined =
       engineOverride ?? (registered && registered.engine !== engineOf(profile) ? { engine: registered.engine, model: origin?.model ?? '' } : undefined);
     // A revisão vale desde a abertura e ao reabrir (a entrada da conversa guarda): a cópia de uma conversa de revisão também não edita.
@@ -1364,7 +1502,9 @@ export class StaffService {
     const browser = codex ? false : await effectiveBrowser(runProfile.browser, this.opts.browserStatus);
     const codexRun = codex ? await prepareCodexRun(runProfile, ctx, id, cwd, readOnly) : null;
     // O navegador limpo segue o que a ficha pede (`runProfile.browser`), não a extensão do Chrome (`browser` efetivo).
-    const run = codexRun ? null : await prepareRun({ ...runProfile, browser }, { ...ctx, cleanBrowser: runProfile.browser }, id, cwd, readOnly);
+    // Revisão de card com worktree: a pasta do código da entrega entra só para LER (`--add-dir`); conversa que reabre segue a pasta gravada na entrada da sessão.
+    const readDirs = readOnly ? readableWorktrees(project.path, place && !sessionId ? [place.path] : (origin?.readDirs ?? [])) : [];
+    const run = codexRun ? null : await prepareRun({ ...runProfile, browser }, { ...ctx, cleanBrowser: runProfile.browser }, id, cwd, readOnly, readDirs);
     // Modelo e esforço: o da conversa (reabrir, ou a de origem ao duplicar) > o da ficha > o último escolhido no chat.
     if (!resume) {
       const now = new Date().toISOString();
@@ -1378,6 +1518,7 @@ export class StaffService {
         ...(forkFrom && origin?.effort && { effort: origin.effort }),
         ...(engineOverride && { fallback: { engine: engineOverride.engine, model: engineOverride.model, ...(engineOverride.effort && { effort: engineOverride.effort }) } }),
         ...(readOnly && { readOnly: true }),
+        ...(readDirs.length && { readDirs }),
       };
       // Ficha fresca, na fila das trocas do chat: uma troca de modelo pode ter gravado algo desde a leitura lá em cima.
       await withProfileLock(project.path, staffId, async () => {
@@ -1430,7 +1571,29 @@ export class StaffService {
       return { sessionId: id, cwd, args: [], engine: 'codex', codex: spawn, ...chosen };
     }
     const args = buildClaudeArgs(effective, { ...run!, sessionId: id, resume, firstPrompt: null, ...(forkFrom && { forkFrom }), ...(readOnly && { readOnly: true }) });
-    return { sessionId: id, cwd, args, ...chosen };
+    return { sessionId: id, cwd, args, ...(readOnly && { readOnly: true }), ...chosen };
+  }
+
+  /**
+   * A entrada da conversa no registro (ver sessionsRegistry.ts), que diz em que motor ela abriu. Arquivo bloqueado (o Windows prende o arquivo por instantes enquanto o Club grava) é tentado
+   * de novo com espera crescente; se continuar bloqueado, erra, sem trocar de motor. Conteúdo inválido (JSON, formato) não passa sozinho: segue a ficha, como antes do registro, com aviso no log.
+   * A tarefa não depende disto (ver `lostEngine` em tasks.ts). Conversa sem entrada (anterior ao registro): null, e vale a ficha.
+   */
+  private async registeredOf(sessionId: string, file: string): Promise<RegisteredSession | null> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await getRegisteredSession(sessionId, file);
+      } catch (err) {
+        if (!(err instanceof RegistryReadError)) throw err;
+        if (!err.transient) {
+          const warn = this.opts.log ?? ((line: string) => console.warn(`[staff] ${line}`));
+          warn(`retomada de ${sessionId}: o registro de conversas tem conteúdo inválido (${err.message}); segue o motor da ficha`);
+          return null;
+        }
+        if (attempt >= REGISTRY_READ_TRIES) throw new StaffError('não consegui ler o registro de conversas (arquivo bloqueado) para retomar esta conversa: tente de novo em instantes');
+        await new Promise((resolve) => setTimeout(resolve, 150 * 2 ** (attempt - 1) + Math.random() * 50));
+      }
+    }
   }
 
   /**
@@ -1599,6 +1762,8 @@ export class StaffService {
     const violation = sealViolation(profile, seal);
     if (violation) throw new StaffError(violation);
     if (!seal && profile.engine === 'codex') await this.seal(project, profile);
+    // Selo de antes de um campo entrar nele (o navegador, MCPs, servidores…): completado agora com o que o disco diz, para o campo passar a ser conferido.
+    else if (seal && sealIncomplete(seal)) await this.seal(project, profile, seal.engine === 'claude');
   }
 
   /**
@@ -1687,6 +1852,8 @@ export class StaffService {
       managerNames: managers.filter((m): m is StaffProfile => !!m).map((m) => `${m.name} (${m.role})`),
       // A sandbox do Codex só alcança 127.0.0.2: a ficha dele cita esse endereço.
       mycoUrl: profile.engine === 'codex' ? (this.opts.codexUrl ?? this.opts.mycoUrl) : this.opts.mycoUrl,
+      // O MCP da memória pessoal sai da sandbox: o Club pelo loopback, mesmo no Codex (ver memoriaLaunchOf).
+      loopbackUrl: this.opts.mycoUrl,
       runDir: this.opts.runDir,
       claudeConfigFile: this.opts.claudeConfigFile,
       worktree,
@@ -1745,7 +1912,11 @@ export class StaffService {
     const known = await knownMcpNames(project.path, this.opts.claudeConfigFile).catch(() => null);
     if (!known) return;
     const fresh = await readProfile(project.path, profile.id);
-    if (fresh?.mcps?.some((m) => !isMcpRef(m))) await saveProfile(project.path, { ...fresh, mcps: convertMcps(fresh.mcps, known).mcps });
+    if (fresh?.mcps?.some((m) => !isMcpRef(m))) {
+      const next = { ...fresh, mcps: convertMcps(fresh.mcps, known).mcps };
+      await saveProfile(project.path, next);
+      await carrySeal(this.opts.runDir, project.path, fresh, next); // a conversão do nome antigo não é uma ficha mexida por fora
+    }
     profile.mcps = convertMcps(profile.mcps, known).mcps;
   }
 

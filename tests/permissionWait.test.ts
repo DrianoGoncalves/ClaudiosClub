@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { execFileSync } from 'node:child_process';
 import { readFileSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,6 +7,9 @@ import { PassThrough } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { StaffProfile, Task } from '../shared/model';
 import { ChatManager, type ChatManagerOptions } from '../server/chat/manager';
+import { PERMISSION_TIMEOUT_LIMIT } from '../server/chat/projectPermissions';
+import { deniedInboxItem } from '../server/inboxItems';
+import { buildClaudeArgs } from '../server/staff/ficha';
 import { PERMISSION_STUCK_MS } from '../server/retryPolicy';
 import { ownAlerts, permissionStuck, stuckDependencies, stuckReason, stuckState, TaskService } from '../server/tasks';
 import { removeTemp } from './support/tmp';
@@ -29,7 +33,7 @@ const person = (id: string, name: string, over: Partial<StaffProfile> = {}) =>
   ({ id, name, role: id.startsWith('gio') ? 'Orquestrador' : 'Back-end', autonomy: 'acceptEdits', worktree: false, servers: [], reportsTo: [], ...over }) as unknown as StaffProfile;
 
 /** Gio é o gestor; Ana faz a tarefa. `perm.current`: a permissão que a conversa de Ana espera (o que `ChatManager.permissionWaitOf` devolveria). */
-function board() {
+function board(extra: Partial<ConstructorParameters<typeof TaskService>[0]> = {}) {
   const dir = path.join(root, `b-${++n}`);
   const people: Record<string, StaffProfile> = { 'gio-1': person('gio-1', 'Gio'), 'ana-1': person('ana-1', 'Ana', { reportsTo: ['gio-1'] }) };
   const perm = { current: null as { tool: string; since: string } | null, asked: [] as string[] };
@@ -65,6 +69,7 @@ function board() {
     },
     apiUrl: 'http://127.0.0.1:4848',
     log: () => {},
+    ...extra,
   });
   const list = async () => (await svc.list('p'))!;
   const get = async (id: string) => (await list()).find((t) => t.id === id)!;
@@ -269,9 +274,10 @@ function fakeClaude() {
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const proc = Object.assign(new EventEmitter(), { stdin, stdout, stderr: new PassThrough(), pid: 4242, kill: () => proc.emit('exit', 0) });
-  stdin.on('data', () => {});
+  const writes: Array<Record<string, unknown>> = [];
+  stdin.on('data', (chunk) => writes.push(JSON.parse(String(chunk))));
   const emit = (ev: object) => stdout.write(JSON.stringify(ev) + '\n');
-  return { proc, emit };
+  return { proc, emit, writes };
 }
 
 const tick = () => sleep(15);
@@ -279,6 +285,7 @@ const tick = () => sleep(15);
 describe('ChatManager.permissionWaitOf (Claude)', () => {
   function manager(extra: Partial<ChatManagerOptions> = {}) {
     const procs: Array<ReturnType<typeof fakeClaude>> = [];
+    const argv: string[][] = [];
     const dir = path.join(root, `c-${++n}`);
     const m = new ChatManager({
       transcriptsDir: dir,
@@ -286,6 +293,7 @@ describe('ChatManager.permissionWaitOf (Claude)', () => {
       listLive: async () => [],
       resolve: async (_p, sid) => ({ sessionId: sid ?? 'sx', cwd: '.', args: ['--permission-mode', 'acceptEdits'] }),
       spawnImpl: ((_cmd: string, _args: string[]) => {
+        argv.push(_args);
         const f = fakeClaude();
         f.proc.stdin.on('finish', () => f.proc.emit('exit', 0));
         procs.push(f);
@@ -294,10 +302,107 @@ describe('ChatManager.permissionWaitOf (Claude)', () => {
       log: () => {},
       ...extra,
     });
-    return { m, procs };
+    return { m, procs, argv };
   }
   const request = (f: ReturnType<typeof fakeClaude>, id: string, tool: string, input: object = {}) =>
     f.emit({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: tool, input } });
+
+  it('passa as aprovações do dono à lista nativa do Claude e conserva as negações de segredos e servidores', async () => {
+    const allow = ['Bash(printf ok)', 'Read(**/.env)', 'Bash(ssh *)'];
+    const args = buildClaudeArgs(person('ana-1', 'Ana', { browser: true }), {
+      sessionId: 'sx', resume: false, systemPromptFile: 'ficha.txt', mcpConfigPath: null, firstPrompt: null,
+    });
+    const { m, argv } = manager({
+      projectPermissions: async (id) => id === 'p' ? { allow, timeoutMs: 1_000 } : undefined,
+      resolve: async () => ({ sessionId: 'sx', cwd: '.', args }),
+    });
+    await m.send('p', 'sx', 'ana', 'rode');
+    const command = argv[0]!;
+    expect(command[command.indexOf('--allowedTools') + 1]).toBe(`mcp__claude-in-chrome,${allow.join(',')}`);
+    expect(command[command.indexOf('--disallowedTools') + 1]!.split(',')).toEqual(expect.arrayContaining(['Read(**/.env)', 'Bash(ssh:*)', 'Read(~/.myco/secrets/**)']));
+    const hook = execFileSync(process.execPath, [path.join(__dirname, '../scripts/hooks/remote-guard.mjs')], {
+      input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ssh exemplo.invalid' } }),
+    });
+    expect(JSON.parse(hook.toString()).hookSpecificOutput.permissionDecision).toBe('deny');
+    await m.stopAll();
+  });
+
+  it('nega a permissão fora da lista no prazo, recusa clique tardio e avisa na conversa e na caixa', async () => {
+    const { m, procs } = manager({ projectPermissions: async () => ({ allow: ['Bash(printf ok)'], timeoutMs: 1_000 }) });
+    await m.send('p', 'sx', 'ana', 'rode');
+    const f = procs[0]!;
+    vi.useFakeTimers();
+    try {
+      request(f, 'r1', 'Bash', { command: 'printf outro' });
+      expect(m.permissionWaitOf('sx')?.tool).toBe('Bash');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(m.answer('sx', 'r1', true)).toBe(false);
+      expect(f.writes.filter((w) => w.type === 'control_response')).toEqual([
+        expect.objectContaining({ response: expect.objectContaining({ request_id: 'r1', response: expect.objectContaining({ behavior: 'deny' }) }) }),
+      ]);
+      expect(m.permissionWaitOf('sx')).toBeNull();
+      const snap = await m.snapshot('p', 'sx');
+      expect(snap.live?.items).toContainEqual(expect.objectContaining({ kind: 'notice', text: expect.stringContaining('negado por prazo expirado') }));
+      const hit = m.deniedHits()[0]!;
+      const item = deniedInboxItem(hit, { projectId: 'p', projectName: 'Projeto', sessionId: 'sx', staffId: 'ana', name: 'Ana' });
+      expect(item).toMatchObject({ kind: 'denied', denied: { layer: 'permissionTimeout', text: expect.stringContaining('negado por prazo expirado') } });
+    } finally {
+      vi.useRealTimers();
+      await m.stopAll();
+    }
+  });
+
+  it('conta no card e interrompe o turno no teto, passando a Aguardar no fim do turno', async () => {
+    const { m, procs } = manager({
+      projectPermissions: async () => ({ allow: [], timeoutMs: 1_000 }),
+      countPermissionTimeout: (sid) => b.svc.countPermissionTimeout(sid),
+    });
+    const b = board({ turnCap: (sid) => m.turnCapOf(sid) });
+    const task = await b.doing('Teto de permissões');
+    const sid = task.sessionId!;
+    await m.send('p', sid, 'ana-1', 'rode');
+    const f = procs[0]!;
+    try {
+      for (let requestNo = 1; requestNo <= PERMISSION_TIMEOUT_LIMIT; requestNo++) {
+        const id = `r${requestNo}`;
+        vi.useFakeTimers();
+        request(f, id, 'Write');
+        await vi.advanceTimersByTimeAsync(1_000);
+        vi.useRealTimers();
+        await vi.waitFor(() => expect(f.writes.filter((w) => w.type === 'control_response')).toHaveLength(requestNo));
+        if (requestNo < PERMISSION_TIMEOUT_LIMIT) expect((await b.get(task.id)).permissionTimeoutCount).toBe(requestNo);
+      }
+      expect(f.writes).toContainEqual(expect.objectContaining({ request: { subtype: 'interrupt' } }));
+      expect(m.turnCapOf(sid)).toEqual(expect.objectContaining({ kind: 'permissionTimeouts' }));
+      f.emit({ type: 'result', subtype: 'success', is_error: false });
+      b.hooks.busy = false;
+      await b.svc.onIdle(sid, 'p', 'ana-1', 'turn', 'claude');
+      expect(await b.get(task.id)).toMatchObject({ status: 'waiting', waitReason: expect.stringMatching(/3 negações de permissão por prazo/) });
+    } finally {
+      vi.useRealTimers();
+      await m.stopAll();
+    }
+  });
+
+  it('conversa sem tarefa conta a negação na sessão e interrompe o turno no teto, sem mover tarefa', async () => {
+    const { m, procs } = manager({ projectPermissions: async () => ({ allow: [], timeoutMs: 1_000 }) });
+    await m.send('p', 'sx', 'ana', 'rode');
+    const f = procs[0]!;
+    try {
+      for (let requestNo = 1; requestNo <= PERMISSION_TIMEOUT_LIMIT; requestNo++) {
+        vi.useFakeTimers();
+        request(f, `r${requestNo}`, 'Write');
+        await vi.advanceTimersByTimeAsync(1_000);
+        vi.useRealTimers();
+        await vi.waitFor(() => expect(f.writes.filter((w) => w.type === 'control_response')).toHaveLength(requestNo));
+      }
+      expect(f.writes).toContainEqual(expect.objectContaining({ request: { subtype: 'interrupt' } }));
+      expect(m.turnCapOf('sx')).toEqual(expect.objectContaining({ kind: 'permissionTimeouts' }));
+    } finally {
+      vi.useRealTimers();
+      await m.stopAll();
+    }
+  });
 
   it('devolve a ferramenta e a hora do pedido pendente; respondido (permitir ou negar), some', async () => {
     const { m, procs } = manager();

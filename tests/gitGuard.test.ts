@@ -377,13 +377,140 @@ describe('git-guard: --git-dir e --work-tree relativos, conferidos contra o git 
   });
 });
 
+// t-3677c0: `git worktree add|move` só dentro de <raiz>/.claude/worktrees/ (em qualquer repositório, não só no principal).
+describe('git-guard: git worktree add|move fora de .claude/worktrees/', () => {
+  const out = fwd(path.join(root, 'fora'));
+  const BLOCKED: Array<[string, string, string?]> = [
+    // [forma, comando, pasta onde a conversa está]
+    ['relativo ../', 'git worktree add ../fora', proj],
+    ['relativo ..\\ (PowerShell)', 'git worktree add ..\\fora', proj],
+    ['o caso do incidente', 'git worktree add ..\\MyCo-dev-login', proj],
+    ['aspas duplas', 'git worktree add "../fora"', proj],
+    ['aspas simples', "git worktree add '../fora'", proj],
+    ['absoluto', `git worktree add ${q(out)}`, proj],
+    ['-b antes', 'git worktree add -b nova ../fora', proj],
+    ['-B antes', 'git worktree add -B nova ../fora', proj],
+    ['-b colado', 'git worktree add -bnova ../fora', proj],
+    ['-fb', 'git worktree add -fb nova ../fora', proj],
+    ['--detach antes, com commit', 'git worktree add --detach ../fora HEAD', proj],
+    ['-b depois do caminho', 'git worktree add ../fora -b nova', proj],
+    ['--lock --reason', 'git worktree add --lock --reason "x y" ../fora', proj],
+    ['depois de --', 'git worktree add -- ../fora', proj],
+    ['dentro do projeto, fora de .claude/worktrees', 'git worktree add fora', proj],
+    ['.claude, mas não worktrees', 'git worktree add .claude/fora', proj],
+    ['a própria pasta de worktrees', 'git worktree add .claude/worktrees', proj],
+    ['sai de worktrees com ..', 'git worktree add .claude/worktrees/../fora', proj],
+    ['parecido, mas outra pasta', 'git worktree add .claude/worktrees-x/a', proj],
+    ['de uma subpasta', 'git worktree add ../../fora', `${proj}/sub`],
+    ['-C relativo', 'git -C sub worktree add ../fora', proj],
+    ['-C absoluto, de outro repositório', `git -C ${q(proj)} worktree add ../fora`, scratch],
+    ['-C encadeado', `git -C ${q(root)} -C proj worktree add ../fora`, scratch],
+    ['--git-dir relativo', 'git --git-dir=.git worktree add ../fora', proj],
+    ['--git-dir separado', `git --git-dir ${q(`${proj}/.git`)} worktree add ${q(out)}`, scratch],
+    ['cd antes', 'cd sub; git worktree add ../../fora', proj],
+    ['depois de outro comando', 'git status; git worktree add ../fora', proj],
+    ['bash -c', 'bash -c "git worktree add ../fora"', proj],
+    ['powershell -Command', 'powershell -Command "git worktree add ..\\fora"', proj],
+    ['-c antes do subcomando', 'git -c core.quotepath=off worktree add ../fora', proj],
+    ['de dentro de uma worktree, para fora das worktrees', 'git worktree add ../../fora', wt],
+    ['de dentro de uma worktree, para o .claude', 'git worktree add ../../x', cardWt],
+    ['outro repositório', 'git worktree add ../fora', scratch],
+    ['move para fora', 'git worktree move .claude/worktrees/myco-ana ../fora', proj],
+    ['move -f para fora', 'git worktree move -f .claude/worktrees/myco-ana ../fora', proj],
+    ['move absoluto', `git worktree move ${q(wt)} ${q(out)}`, proj],
+    ['move -C', `git -C ${q(proj)} worktree move ${q(wt)} ../fora`, scratch],
+    ['destino com variável', 'git worktree add $dest', proj],
+    ['destino com variável do PowerShell', 'git worktree add $env:TEMP\\x', proj],
+    ['destino com curinga', 'git worktree add ../fo*', proj],
+    ['-C com variável', 'git -C $d worktree add .claude/worktrees/x', proj],
+  ];
+
+  it.each(BLOCKED)('%s: deny, nas duas ferramentas, e a mensagem aponta .claude/worktrees/', (_form, command, cwd) => {
+    for (const tool of TOOLS) {
+      const v = run(command, cwd, tool);
+      expect(decision(v), `${tool}: ${command}`).toBe('deny');
+      expect(reason(v)).toMatch(/^\[MyCo\] Barrado: "git worktree /);
+      expect(reason(v)).toContain('.claude/worktrees/');
+    }
+  });
+
+  const ALLOWED: Array<[string, string, string?]> = [
+    ['relativo', 'git worktree add .claude/worktrees/x', proj],
+    ['relativo com ./', 'git worktree add ./.claude/worktrees/x', proj],
+    ['aspas', 'git worktree add ".claude/worktrees/x"', proj],
+    ['absoluto', `git worktree add ${q(`${proj}/.claude/worktrees/x`)}`, proj],
+    ['absoluto, de outro repositório com -C', `git -C ${q(proj)} worktree add ${q(`${proj}/.claude/worktrees/x`)}`, scratch],
+    ['-b e --detach', 'git worktree add -b nova .claude/worktrees/x', proj],
+    ['-B', 'git worktree add -B nova .claude/worktrees/x', proj],
+    ['--detach com commit', 'git worktree add --detach .claude/worktrees/x HEAD', proj],
+    ['-b depois do caminho', 'git worktree add .claude/worktrees/x -b nova', proj],
+    ['-C', `git -C ${q(proj)} worktree add .claude/worktrees/x`, scratch],
+    ['-C relativo a partir de uma subpasta', 'git -C .. worktree add .claude/worktrees/x', `${proj}/sub`],
+    ['de uma subpasta', 'git worktree add ../.claude/worktrees/x', `${proj}/sub`],
+    ['--git-dir relativo', 'git --git-dir=.git worktree add .claude/worktrees/x', proj],
+    ['cd antes', 'cd sub; git worktree add ../.claude/worktrees/x', proj],
+    ['de dentro de uma worktree: irmã na mesma pasta', 'git worktree add ../x', wt],
+    ['de dentro de uma worktree do card', 'git worktree add ../myco-card-t-novo', cardWt],
+    ['outro repositório, na pasta dele', 'git worktree add .claude/worktrees/x', scratch],
+    ['move dentro', 'git worktree move .claude/worktrees/myco-ana .claude/worktrees/ana2', proj],
+    ['move -f dentro', `git worktree move -f ${q(wt)} ${q(`${proj}/.claude/worktrees/ana2`)}`, proj],
+    ['pasta que ainda não existe', 'git worktree add .claude/worktrees/a/b/c', proj],
+    ['sem destino: o git recusa sozinho', 'git worktree add', proj],
+    ['só -b, sem destino', 'git worktree add -b nova', proj],
+    ['move sem destino', 'git worktree move .claude/worktrees/myco-ana', proj],
+    ['list', 'git worktree list', proj],
+    ['list --porcelain', 'git worktree list --porcelain', proj],
+    ['remove', 'git worktree remove .claude/worktrees/myco-ana', proj],
+    ['prune', 'git worktree prune', proj],
+    ['lock', 'git worktree lock .claude/worktrees/myco-ana', proj],
+    ['fora de repositório: o git recusa sozinho', 'git worktree add ../fora', nogit],
+    ['outra coisa com "worktree" no texto', 'git commit -m "git worktree add ../fora"', proj],
+    ['mensagem de commit com here-string', "git commit -m @'\ngit worktree add ../fora\n'@", proj],
+  ];
+
+  it.each(ALLOWED)('%s: passa, nas duas ferramentas', (_form, command, cwd) => {
+    for (const tool of TOOLS) expect(decision(run(command, cwd, tool)), `${tool}: ${command}`).toBeNull();
+  });
+
+  if (process.platform === 'win32') {
+    it('Windows: barra invertida dentro de .claude\\worktrees passa', () => {
+      for (const tool of TOOLS) expect(decision(run('git worktree add .claude\\worktrees\\x', proj, tool))).toBeNull();
+    });
+  }
+
+  it('vale sem o projeto informado ao hook (a regra é do repositório do comando)', () => {
+    expect(decision(run('git worktree add ../fora', proj, 'Bash', null))).toBe('deny');
+    expect(decision(run('git worktree add .claude/worktrees/x', proj, 'Bash', null))).toBeNull();
+  });
+
+  it('a mensagem diz a pasta certa do repositório do comando, mesmo vindo de uma worktree', () => {
+    for (const cwd of [proj, wt, `${proj}/sub`]) {
+      const text = reason(run('git worktree add ../../../fora', cwd));
+      expect(text.toLowerCase(), cwd).toContain(`${proj}/.claude/worktrees/`.toLowerCase());
+      expect(text).toContain('git worktree add .claude/worktrees/<nome>');
+    }
+    expect(reason(run('git worktree add $x'))).toContain('não deu para resolver');
+  });
+
+  it('o hook rodado como o Claude Code e o Codex: barra o ../fora e deixa o .claude/worktrees/x', () => {
+    const hook = (command: string, tool: string) =>
+      spawnSync(process.execPath, [hookFile, proj], { input: JSON.stringify(event(tool, command, proj)), encoding: 'utf8', windowsHide: true });
+    for (const tool of TOOLS) {
+      const denied = hook('git worktree add ../fora', tool);
+      expect(denied.status).toBe(0);
+      expect(JSON.parse(denied.stdout).hookSpecificOutput.permissionDecisionReason).toContain('.claude/worktrees/');
+      expect(hook('git worktree add .claude/worktrees/x', tool).stdout).toBe('');
+    }
+  });
+});
+
 describe('git-guard: a mensagem de recusa', () => {
   it('curta, em pt-BR, diz o que foi barrado, por quê e a saída (pedir ao usuário ou worktree própria)', () => {
     const text = reason(run('git reset --hard'));
     expect(text).toBe(
-      '[MyCo] Barrado: "git reset --hard" no checkout principal do projeto: descarta o trabalho não commitado de outras conversas. Peça ao usuário para rodar ou use uma worktree própria (git worktree add).',
+      '[MyCo] Barrado: "git reset --hard" no checkout principal do projeto: descarta o trabalho não commitado de outras conversas. Peça ao usuário para rodar ou use uma worktree própria (git worktree add .claude/worktrees/<nome>).',
     );
-    expect(text.length).toBeLessThan(220);
+    expect(text.length).toBeLessThan(260);
     expect(reason(run('git clean -fd'))).toContain('"git clean -fd"');
     expect(reason(run('git checkout -- a.txt'))).toContain('"git checkout -- a.txt"');
   });
