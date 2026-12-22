@@ -508,7 +508,7 @@ const projectPaused = (projectId: string) => projectPauses.isPaused(projectId);
  * A conversa existente (despertador, "continue" do limite, retomada de turno e do reinício) espera o projeto ser retomado? Depende do modo: em "Pausar" a de card em voo segue, em "Parar agora" e na
  * pausa de versão nenhuma (ver `TaskService.holdsSession`). Rotinas e consulta são início de trabalho novo: seguem em `projectPaused`, barradas em qualquer modo.
  */
-const sessionPaused = (projectId: string, sessionId: string) => tasks.holdsSession(projectId, sessionId);
+const sessionPaused = (projectId: string, sessionId: string): Promise<boolean> => tasks.holdsSession(projectId, sessionId);
 /** Dispensa o aviso de saída da pausa de versão (id `vpause:<projeto>:end:<ms>`). O aviso "ligada" não se dispensa (sai com a pausa): false. */
 async function dismissVersionPause(id: string): Promise<boolean> {
   const end = versionPauseEndId(id);
