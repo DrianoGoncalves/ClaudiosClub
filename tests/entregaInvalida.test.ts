@@ -11,7 +11,8 @@ import { AutoContinue } from '../server/chat/autoContinue';
 import { ChatManager } from '../server/chat/manager';
 import { capReason, capText } from '../server/chat/turnCap';
 import { isAuthFailure, TurnRetryLedger } from '../server/chat/turnRetry';
-import { NO_EDIT_MARK, TaskConflictError, TaskForbiddenError, TaskService } from '../server/tasks';
+import { ensureCardWorktree } from '../server/cardWorktree';
+import { blockers, NO_EDIT_MARK, ownAlerts, TaskConflictError, TaskError, TaskForbiddenError, TaskService } from '../server/tasks';
 import type { Engine, StaffProfile, TurnCapHit } from '../shared/model';
 import { removeTemp } from './support/tmp';
 
@@ -873,5 +874,146 @@ describe('a rota "revisar mesmo assim"', () => {
     const index = readFileSync(path.join(__dirname, '..', 'server', 'index.ts'), 'utf8');
     expect(index).toContain('tasks/${ID}/review-anyway$');
     expect(index).toContain('tasks.reviewAnyway(id!, taskId!, caller, fromBrowser)');
+  });
+});
+
+describe.each<Engine>(['claude', 'codex'])('concluir sem código: %s', (engine) => {
+  const api = `${engine === 'codex' ? 'http://127.0.0.2:4848' : 'http://127.0.0.1:4848'}/api/projects/p`;
+  const REASON = 'A resposta já era a entrega: o pedido estava atendido.';
+  /** O erro como a rota o mapeia: 400 é o `TaskError` puro; 403 e 409 são as subclasses. */
+  const failure = async (p: Promise<unknown>) => {
+    const err = await p.then(() => null, (e: unknown) => e as Error);
+    return err instanceof TaskForbiddenError ? 403 : err instanceof TaskConflictError ? 409 : err instanceof TaskError ? 400 : err ? 500 : 200;
+  };
+  /** O card de Ana na worktree do card (como o painel t-89d057): `codeAt.where = 'worktree'`, sem checkpoint nem `changedFiles`. */
+  const inCardWorktree = async (b: Awaited<ReturnType<typeof club>>, id: string) => {
+    const wt = await ensureCardWorktree(b.dir, id);
+    const file = path.join(b.dir, '.myco', 'tasks.json');
+    const raw = JSON.parse(await fs.readFile(file, 'utf8')) as Array<Record<string, unknown>>;
+    raw.find((t) => t.id === id)!.codeAt = { where: 'worktree', branch: wt.branch, path: wt.path, card: true };
+    await fs.writeFile(file, JSON.stringify(raw));
+    return wt;
+  };
+
+  it('o aviso traz a saída nova como a primeira opção, com a ferramenta no Claude e o curl nos dois motores', async () => {
+    const b = await club(`cns-aviso-${engine}`, { engine });
+    const { id, work } = await b.begin();
+    await b.endTurn(work);
+    const text = b.h.notified[0]!.text;
+    const close = text.indexOf('conclua sem código');
+    expect(close).toBeGreaterThan(-1);
+    expect(close).toBeLessThan(text.indexOf('cancele, com o motivo'));
+    expect(text).toContain(`${api}/tasks/${id}/close-no-code`);
+    expect(text.includes('tarefa_concluir_sem_codigo')).toBe(engine === 'claude');
+  });
+
+  it('quem pediu e o usuário concluem; o responsável, o revisor, outro gestor e quem não tem token levam 403; sem a marca, 409; motivo vazio ou longo, 400', async () => {
+    const b = await club(`cns-quem-${engine}`, { engine });
+    b.people['gio-2'] = profile('gio-2', 'Gil', { role: 'Orquestrador', engine });
+    const { id, work } = await b.begin();
+    await b.endTurn(work);
+    const gio = b.as('gio-1', 'gio-s');
+    expect(await failure(b.svc.closeNoCode('p', id, b.as('ana-1', work), false, { reason: REASON }))).toBe(403);
+    expect(await failure(b.svc.closeNoCode('p', id, b.as('rui-1', 'rui-s'), false, { reason: REASON }))).toBe(403);
+    expect(await failure(b.svc.closeNoCode('p', id, b.as('gio-2', 'gil-s'), false, { reason: REASON }))).toBe(403);
+    expect(await failure(b.svc.closeNoCode('p', id, null, false, { reason: REASON }))).toBe(403);
+    expect(await b.svc.closeNoCode('p', 't-ffffff', gio, false, { reason: REASON })).toBeNull();
+    expect(await failure(b.svc.closeNoCode('p', id, gio, false, {}))).toBe(400);
+    expect(await failure(b.svc.closeNoCode('p', id, gio, false, { reason: '   ' }))).toBe(400);
+    expect(await failure(b.svc.closeNoCode('p', id, gio, false, { reason: 'x'.repeat(501) }))).toBe(400);
+    expect((await b.get(id)).status).toBe('doing');
+    // 500 caracteres cabem; a conclusão é do gestor que pediu.
+    const out = await b.svc.closeNoCode('p', id, gio, false, { reason: 'y'.repeat(500) });
+    expect(out).toMatchObject({ status: 'done', resolution: { kind: 'noCode', by: 'gio-1' } });
+    expect(out!.resolution!.reason).toHaveLength(500);
+    // Já decidida: não há mais marca. Card que nunca foi marcado (trabalhando): também 409.
+    expect(await failure(b.svc.closeNoCode('p', id, gio, false, { reason: REASON }))).toBe(409);
+    // O usuário, pela tela, também conclui (o card dele não tem gestor).
+    const mine = await b.begin('Pedido do dono', null);
+    await b.endTurn(mine.work);
+    expect(await b.svc.closeNoCode('p', mine.id, null, true, { reason: REASON })).toMatchObject({ status: 'done', resolution: { by: 'user', reason: REASON } });
+    // Card que nunca foi marcado (está trabalhando): 409.
+    const working = await b.begin('Em andamento', 'gio-1');
+    expect(await failure(b.svc.closeNoCode('p', working.id, gio, false, { reason: REASON }))).toBe(409);
+  });
+
+  it('com a conclusão reservada ao dono, o gestor leva 403 e o usuário conclui', async () => {
+    const b = await club(`cns-dono-${engine}`, { engine });
+    (b.svc as unknown as { deps: { flow: unknown } }).deps.flow = { get: async () => ({ mode: 'custom', plan: 'auto', completion: 'owner', commit: 'auto' }) };
+    const { id, work } = await b.begin();
+    await b.endTurn(work);
+    expect(await failure(b.svc.closeNoCode('p', id, b.as('gio-1', 'gio-s'), false, { reason: REASON }))).toBe(403);
+    expect((await b.get(id)).status).toBe('doing');
+    expect(await b.svc.closeNoCode('p', id, null, true, { reason: REASON })).toMatchObject({ status: 'done' });
+  });
+
+  it('o card vai a pronto com a resolução, sem a marca nem item na caixa, e libera o card da worktree que depende dele', async () => {
+    const b = await club(`cns-efeito-${engine}`, { engine });
+    // Pedido pelo dono: o aviso é dele (item na caixa) até concluir.
+    const { id, work } = await b.begin('Dúvida do dono', null);
+    const wt = await inCardWorktree(b, id);
+    await b.endTurn(work);
+    expect((await b.get(id)).noCode).toBeDefined();
+    expect(ownAlerts(await b.list()).map((a) => a.task.id)).toContain(id);
+    const dep = (await b.svc.create('p', { title: 'Depende dela', description: 'Só depois', staffId: 'ana-1', reviewerId: 'rui-1', blockedBy: [id] }, 'gio-1', 'gio-s'))!;
+    expect(blockers((await b.get(dep.id))!, await b.list())).toEqual([id]);
+
+    const out = await b.svc.closeNoCode('p', id, null, true, { reason: REASON });
+    expect(out).toMatchObject({ id, status: 'done', resolution: { kind: 'noCode', reason: REASON, by: 'user' } });
+    expect(Number.isNaN(Date.parse(out!.resolution!.at))).toBe(false);
+    const t = await b.get(id);
+    expect(t.status).toBe('done');
+    expect(t.noCode).toBeUndefined();
+    expect(t.codeAt).toMatchObject({ where: 'worktree', card: true });
+    expect(t.checkpoint).toBeUndefined();
+    expect(t.changedFiles?.length ?? 0).toBe(0);
+    const closing = t.history.filter((h) => h.status === 'done').at(-1)!;
+    expect(closing).toMatchObject({ by: 'you' });
+    expect(closing.note).toContain('concluída sem código pelo usuário');
+    expect(ownAlerts(await b.list()).map((a) => a.task.id)).not.toContain(id);
+    // Sem revisão, sem mescla: nada foi pedido a Rui.
+    expect(b.reviews()).toEqual([]);
+    // O dependente deixa de ser bloqueado (o caso real: worktree de card, sem checkpoint nem arquivo editado).
+    expect(blockers((await b.get(dep.id))!, await b.list())).toEqual([]);
+    // A worktree estava limpa: saiu.
+    await expect(fs.stat(wt.path)).rejects.toThrow();
+  });
+
+  it('com arquivo solto na worktree do card, a conclusão vale, a pasta fica e o histórico diz', async () => {
+    const b = await club(`cns-solto-${engine}`, { engine });
+    const { id, work } = await b.begin();
+    const wt = await inCardWorktree(b, id);
+    await b.endTurn(work);
+    await fs.writeFile(path.join(wt.path, 'solto.ts'), 'export const s = 1;\n');
+    const out = await b.svc.closeNoCode('p', id, b.as('gio-1', 'gio-s'), false, { reason: REASON });
+    expect(out!.status).toBe('done');
+    const t = await b.get(id);
+    expect(t.status).toBe('done');
+    expect(t.history.some((h) => h.note?.includes('a worktree do card ficou: há arquivo solto nela'))).toBe(true);
+    expect((await fs.stat(path.join(wt.path, 'solto.ts'))).isFile()).toBe(true);
+  });
+
+  it('a resolução só o servidor grava: o PATCH da tarefa não a aceita; tirada de pronto, ela sai', async () => {
+    const b = await club(`cns-patch-${engine}`, { engine });
+    const { id, work } = await b.begin();
+    await b.endTurn(work);
+    await b.svc.update('p', id, { resolution: { kind: 'noCode', reason: 'forjada', by: 'user', at: new Date().toISOString() } }, true);
+    expect((await b.get(id)).resolution).toBeUndefined();
+    await b.svc.closeNoCode('p', id, b.as('gio-1', 'gio-s'), false, { reason: REASON });
+    expect((await b.get(id)).resolution).toBeDefined();
+    await b.svc.update('p', id, { status: 'todo' }, true);
+    expect((await b.get(id)).resolution).toBeUndefined();
+  });
+});
+
+describe('a rota "concluir sem código"', () => {
+  it('é liberada ao funcionário (e à sandbox do Codex), e a rota passa o chamador, a origem e o corpo ao serviço', () => {
+    const route = '/api/projects/p/tasks/t-abc123/close-no-code';
+    expect(staffMayPost(route)).toBe(true);
+    expect(sandboxVerdict('POST', route, 'p')).toBeNull();
+    expect(sandboxVerdict('POST', route, 'outro')).toMatchObject({ status: 403 });
+    const index = readFileSync(path.join(__dirname, '..', 'server', 'index.ts'), 'utf8');
+    expect(index).toContain('tasks/${ID}/close-no-code$');
+    expect(index).toContain('tasks.closeNoCode(id!, taskId!, caller, fromBrowser, body)');
   });
 });

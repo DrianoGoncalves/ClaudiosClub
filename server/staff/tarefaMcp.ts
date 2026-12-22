@@ -9,14 +9,14 @@ import { ROOT } from '../root';
 // para `.../tasks/<id>/cancel` é negado como "destrutivo" pelo classificador do modo auto (e vira pedido de permissão nos outros modos), e o card que todos
 // concordam em cancelar ficava preso. Este MCP é só OUTRO CAMINHO para as MESMAS rotas HTTP (`cancel`, `cancel-request`, `cancel-request/refuse` e `review-limit`,
 // a decisão de quem pediu quando a tarefa bate o limite de revisões automáticas, que também pode cancelar; `impasse`, a decisão de quem pediu sobre o card em Aguardar por impasse de revisão; e
-// `reviewer-forward`, o encaminhamento de quem pediu quando o revisor não responde: devolver, pedir a outro ou passar ao usuário), com o
+// `reviewer-forward`, o encaminhamento de quem pediu quando o revisor não responde: devolver, pedir a outro ou passar ao usuário; e `close-no-code`, concluir sem código o card marcado "sem código"), com o
 // `MYCO_TOKEN` da própria conversa: quem decide é o servidor (token, quem pediu, responsável atual, pedido pending, coluna), e o erro dele (403, 409…) volta
 // como está. O MCP não escolhe quem é: o token sai do ambiente que o Club deu à conversa, nunca do modelo nem da linha de comando.
 //
 // Sem o SDK oficial de propósito (ver ftpMcp.ts): o protocolo usado é pequeno: initialize, ping, tools/list e tools/call.
 
 export { TAREFA_MCP_NAME };
-export const TAREFA_TOOLS = ['tarefa_cancelar', 'tarefa_pedir_cancelamento', 'tarefa_recusar_cancelamento', 'tarefa_decidir_limite', 'tarefa_decidir_impasse', 'tarefa_encaminhar_revisor'] as const;
+export const TAREFA_TOOLS = ['tarefa_cancelar', 'tarefa_pedir_cancelamento', 'tarefa_recusar_cancelamento', 'tarefa_decidir_limite', 'tarefa_decidir_impasse', 'tarefa_encaminhar_revisor', 'tarefa_concluir_sem_codigo'] as const;
 export type TarefaTool = (typeof TAREFA_TOOLS)[number];
 
 const VERSION = '1.0.0';
@@ -28,6 +28,8 @@ const SAFE_ID = /^[A-Za-z0-9-]{1,200}$/;
 const CONTROL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 /** O motivo, como `reasonRequest` o aceita (até 2000 caracteres). */
 const REASON_MAX = 2000;
+/** O motivo de concluir sem código: a rota (`close-no-code`) aceita até 500 caracteres. */
+const CLOSE_REASON_MAX = 500;
 /** A rota espera a vez do funcionário até 8 s (LOCK_DEADLINE_MS) e o pedido de cancelamento ainda tenta entregar: 20 s cobrem os dois. */
 export const TAREFA_TIMEOUT_MS = 20_000;
 /** 503 = a vez de quem faz a tarefa estava ocupada e NADA foi gravado (o servidor diz que repetir é seguro): até 2 repetições. */
@@ -44,6 +46,7 @@ const ROUTE: Record<TarefaTool, { path: string; what: string }> = {
   tarefa_decidir_limite: { path: 'review-limit', what: 'da decisão' },
   tarefa_decidir_impasse: { path: 'impasse', what: 'da decisão' },
   tarefa_encaminhar_revisor: { path: 'reviewer-forward', what: 'do encaminhamento' },
+  tarefa_concluir_sem_codigo: { path: 'close-no-code', what: 'da conclusão sem código' },
 };
 
 /** As decisões do impasse de revisão (`decisao`) e o valor que a rota espera; o motivo (`texto`) é o mesmo nas duas. */
@@ -101,15 +104,15 @@ function summaryOf(tool: TarefaTool, id: string, body: unknown, decision?: Limit
   const limit = { aceitar: 'limite de revisões: aceita com trade-off', reabrir: 'limite de revisões: reaberta com a sua instrução', cancelar: 'limite de revisões: cancelada', devolver: '' }[decision ?? 'cancelar'];
   const impasse = decision === 'devolver' ? 'impasse de revisão: itens devolvidos ao responsável' : 'impasse de revisão: o responsável tem razão, aprovação em curso';
   const forwarded = { devolver: 'revisor sem resposta: devolvido ao mesmo revisor', outro: 'revisor sem resposta: passado a outro revisor', escalar: 'revisor sem resposta: passado ao usuário' }[forward ?? 'escalar'];
-  const head = { tarefa_cancelar: 'cancelada', tarefa_pedir_cancelamento: 'pedido de cancelamento enviado', tarefa_recusar_cancelamento: 'recusa gravada', tarefa_decidir_limite: limit, tarefa_decidir_impasse: impasse, tarefa_encaminhar_revisor: forwarded }[tool];
+  const head = { tarefa_cancelar: 'cancelada', tarefa_pedir_cancelamento: 'pedido de cancelamento enviado', tarefa_recusar_cancelamento: 'recusa gravada', tarefa_decidir_limite: limit, tarefa_decidir_impasse: impasse, tarefa_encaminhar_revisor: forwarded, tarefa_concluir_sem_codigo: 'concluída sem código' }[tool];
   return `${head}: ${id} (status ${status}${cr ? `; pedido de cancelamento ${cr}` : ''})`;
 }
 
 /** Um texto livre da chamada (motivo, justificativa, instrução): não vazio, até `REASON_MAX` e sem caractere de controle. `field` é o nome do argumento, para a mensagem. */
-function textOf(value: unknown, field: string, what: string): string {
+function textOf(value: unknown, field: string, what: string, max = REASON_MAX): string {
   const text = typeof value === 'string' ? value.trim() : '';
   if (!text) throw new TarefaError(`informe ${what} (\`${field}\`${field === 'motivo' ? ', em uma frase' : ''})`);
-  if (text.length > REASON_MAX || CONTROL.test(text)) throw new TarefaError(`${what} passa de ${REASON_MAX} caracteres ou tem caractere de controle`);
+  if (text.length > max || CONTROL.test(text)) throw new TarefaError(`${what} passa de ${max} caracteres ou tem caractere de controle`);
   return text;
 }
 
@@ -143,7 +146,7 @@ export function createTarefaMcp(opts: TarefaMcpOptions) {
       if (!isImpasseDecision(args.decisao)) throw new TarefaError('informe a decisão (`decisao`: aceitar, se o responsável tem razão, ou devolver, se o revisor tem razão)');
       decision = args.decisao;
       payload = { decision: IMPASSE_DECISIONS[decision], reason: textOf(args.texto, 'texto', 'o motivo da decisão') };
-    } else payload = { reason: textOf(args.motivo, 'motivo', `o motivo ${ROUTE[tool].what}`) };
+    } else payload = { reason: textOf(args.motivo, 'motivo', `o motivo ${ROUTE[tool].what}`, tool === 'tarefa_concluir_sem_codigo' ? CLOSE_REASON_MAX : REASON_MAX) };
     const token = tokenOf();
     if (!token) throw new TarefaError('esta conversa não tem MYCO_TOKEN no ambiente do MCP: use o curl da ficha, com $MYCO_TOKEN');
     const url = `${base}/api/projects/${opts.projectId}/tasks/${id}/${ROUTE[tool].path}`;
@@ -214,7 +217,7 @@ export function createTarefaMcp(opts: TarefaMcpOptions) {
           protocolVersion: typeof asked === 'string' && PROTOCOLS.includes(asked) ? asked : PROTOCOLS[0],
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: TAREFA_MCP_NAME, version: VERSION },
-          instructions: 'Cancela a tarefa que é sua (ou que você pediu e nunca começou), pede o cancelamento de uma que você pediu e já começou, recusa um pedido de cancelamento, decide a tarefa que você pediu e bateu o limite de revisões automáticas, decide a que você pediu e parou em Aguardar por impasse de revisão, ou encaminha o revisor que não respondeu à dúvida ou à revisão (devolve a ele, pede a outro ou passa ao usuário). O Claudio’s Club confere quem você é; o erro dele volta como está.',
+          instructions: 'Cancela a tarefa que é sua (ou que você pediu e nunca começou), pede o cancelamento de uma que você pediu e já começou, recusa um pedido de cancelamento, decide a tarefa que você pediu e bateu o limite de revisões automáticas, decide a que você pediu e parou em Aguardar por impasse de revisão, ou encaminha o revisor que não respondeu à dúvida ou à revisão (devolve a ele, pede a outro ou passa ao usuário), ou conclui sem código o card que terminou sem editar código quando a resposta já resolve o pedido. O Claudio’s Club confere quem você é; o erro dele volta como está.',
         });
       }
       case 'ping':
@@ -308,6 +311,20 @@ export const TOOLS = [
         motivo: { type: 'string', description: 'Só em escalar, opcional: o motivo, em uma frase.' },
       },
       required: ['tarefa', 'acao'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'tarefa_concluir_sem_codigo',
+    description:
+      `Conclui sem código uma tarefa que VOCÊ PEDIU e que o responsável terminou sem editar código (o aviso "sem código" a trouxe), quando a resposta dele JÁ RESOLVE o pedido: a resposta era a entrega, o pedido já estava atendido ou a premissa era falsa. O card vai para Finalizado como concluído (não como falha), grava o motivo (até ${CLOSE_REASON_MAX} caracteres) como resolução, e libera quem depende dele; sem revisão, mescla nem commit. Só vale com o card marcado "sem código" em Fazendo (409 sem a marca) e só para quem pediu a tarefa (403 nos outros, e em projeto que reserva o "pronto" ao dono). Se a resposta NÃO resolve o pedido, use tarefa_cancelar. É a mesma rota que o curl \`POST .../tasks/<id>/close-no-code\`.`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tarefa: { type: 'string', description: 'O id da tarefa (como t-1a2b3c), o que o aviso "sem código" mostra.' },
+        motivo: { type: 'string', description: `Por que a resposta já resolve o pedido, em uma frase (até ${CLOSE_REASON_MAX} caracteres).` },
+      },
+      required: ['tarefa', 'motivo'],
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
