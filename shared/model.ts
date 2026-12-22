@@ -1104,7 +1104,7 @@ export interface Task {
   reviewerWait?: TaskReviewerWait;
   /** Quantas vezes o encaminhamento de quem pediu (devolver ao revisor, ou pedir a outro) já foi usado nesta tarefa: no teto, a próxima espera vai direto ao usuário (sem ciclo). Ausente = nenhuma. */
   reviewerForwards?: number;
-  /** Reprovações que devolveram a tarefa para ajuste (manuais ou automáticas). Ausente = nenhuma. */
+  /** Reprovações que devolveram a tarefa para ajuste (manuais ou automáticas), uma por reprovação e não por entrega: duas revisões da mesma entrega somam 2. Ausente = nenhuma. */
   reworkRounds?: number;
   /** As últimas reprovações com os 🔴 e a resposta do executor (ver `Rejection`); o pedido de revisão da rodada seguinte as leva. Só o servidor grava. */
   rejections?: Rejection[];

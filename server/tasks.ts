@@ -6496,9 +6496,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
 
   /**
    * A revisão respondeu: anota o veredito (APROVADO ou REPROVADO, na primeira linha). Só a revisão
-   * atual da tarefa conta, e só com o revisor marcado nela (pela revisão automática ou pelo pedido do
-   * quadro, com `assign`) é que o veredito move a tarefa: aprovada vai para pronto; reprovada, os
-   * ajustes voltam para a conversa de trabalho.
+   * atual da tarefa conta para aprovar, e só com o revisor marcado nela (pela revisão automática ou
+   * pelo pedido do quadro, com `assign`): aprovada vai para pronto. O REPROVADO de qualquer revisão da
+   * entrega (marcada ou não) move a tarefa: os ajustes voltam para a conversa de trabalho.
    */
   private async onReviewTurn(sessionId: string): Promise<void> {
     const where = await this.whereOwned(sessionId);
@@ -6575,7 +6575,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     await this.reject(projectId, current.id, reviewer, text, { sessionId, deliveryAt: now });
   }
 
-  /** O que o pedido de revisão citou como a entrega existe no repositório?O snapshot (`review.snapshot`) pelo ref e pelo sha; sem ele, o commit da entrega. Null: nada a conferir (entrega sem commit nem snapshot). */
+  /** O que o pedido de revisão citou como a entrega existe no repositório? O snapshot (`review.snapshot`) pelo ref e pelo sha; sem ele, o commit da entrega. Null: nada a conferir (entrega sem commit nem snapshot). */
   private async reviewRefOk(projectId: string, t: Task): Promise<boolean | null> {
     const dir = await this.deps.projectPath(projectId);
     if (!dir) return null;
@@ -6849,6 +6849,10 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     // Revisor ou limite de revisões decidindo com as provas ainda por rodar: recusado (409), quem chama decide o que fazer (ver `unprovenReason`).
     const unproven = await this.unprovenReason(dir, task);
     if (unproven) throw new TaskConflictError(unproven);
+    // Reprovação em paralelo guardada (executor ocupado ou projeto pausado) e a tarefa ainda em revisão: aprovar fecharia a tarefa e `withoutClosedHeld` descartaria o ajuste, que o executor nunca leria.
+    // Recusado (409, a nota fica no card): o ajuste é enviado, o executor responde e a entrega nova é revisada. Quem pediu a tarefa ainda a finaliza pela tela, sabendo disso. Não vale no limite de revisões (`cap`): é decisão dele.
+    const heldBy = cap ? undefined : heldOverlapBy(task);
+    if (heldBy) throw new TaskConflictError(`${heldBy} também reprovou esta entrega e o ajuste dele está guardado: aprovar descartaria o ajuste; segue em revisão até o executor recebê-lo`);
     // Card de worktree por card se acha pelo que gravou, com ou sem responsável: sem `staffId` não há como pular a conferência dele.
     const place = task.staffId || task.codeAt?.card ? await locateTaskCode(dir, task, !!profile?.worktree).catch(() => null) : null;
     const head = `[MyCo] Tarefa “${titleOf(task)}” (id ${task.id}): `;
@@ -12283,7 +12287,10 @@ const workEngineOf = (t: Task, sessionId: string, profile: StaffProfile | null):
  */
 const endsInDelivery = (t: Task, engine: Engine): boolean => t.status === 'doing' || (t.status === 'planning' && engine === 'codex');
 
-/** Uma reprovação que devolveu a tarefa para ajuste (ver `reject`). */
+/** Quem reprovou em paralelo (`Rejection.overlapped`) a entrega de agora, com o ajuste ainda guardado e sem resposta do executor (ver `approve`)? Devolve o nome dele. */
+const heldOverlapBy = (t: Task): string | undefined => (t.held?.length ? t.rejections?.find((r) => r.overlapped && !r.reply && r.deliveryAt === (t.delivery?.at ?? null))?.reviewer.name : undefined);
+
+/** Uma reprovação que devolveu a tarefa para ajuste (ver `reject`). Conta por reprovação, não por entrega: duas revisões da mesma entrega somam 2 (como as rodadas `Rejection.round` que o executor lê). */
 function rework(t: Task): Task {
   return { ...t, reworkRounds: (t.reworkRounds ?? 0) + 1 };
 }
