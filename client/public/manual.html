@@ -564,6 +564,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <li><a href="#contratar">Contratar</a></li>
         <li><a href="#cargos">Cargos prontos</a></li>
         <li><a href="#ficha">A ficha</a></li>
+        <li><a href="#navegador-gpt">Navegador do GPT</a></li>
         <li><a href="#execucao-remota">Execução remota (staging)</a></li>
         <li><a href="#pensador-executor">Pensador × executor</a></li>
         <li><a href="#autonomia">Autonomia</a></li>
@@ -1270,6 +1271,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
           <li><b class="ui">MCPs</b>: marque os que ele usa (<a href="#mcps">ver MCPs</a>).</li>
           <li><b class="ui">Servidores (SSH e FTP)</b>: clique em <b class="ui">+ dar acesso a servidores (SSH e FTP)</b> e marque as conexões que ele pode usar. A chave fica no seu computador; a ficha guarda só o nome da conexão.</li>
           <li><b class="ui">Usar o navegador (Claude in Chrome)</b>: usa o seu Chrome, com os seus logins. Envios, compras e formulários pedem o seu ok. Precisa da extensão instalada.</li>
+          <li><b class="ui">Sites liberados</b> (só no GPT, o motor Codex): aparece na aba <b class="ui">Projeto</b>, logo abaixo de <b class="ui">Usar o navegador</b>, com ele marcado. Escreva um domínio por linha (até 30); o texto de ajuda do campo resume as regras. Um domínio inválido mostra o erro embaixo do campo e a ficha não salva. Com o campo vazio, o GPT fica sem navegador. <a href="#navegador-gpt">Ver</a>.</li>
         </ul>
       </div>
     </div>
@@ -1326,6 +1328,21 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <p><b>Um deploy por vez (lock):</b> o servidor cria a pasta <code>~/.myco-staging.lock</code> do usuário da conexão e a mantém do deploy até o fim da checagem. Quem tentar subir enquanto outro roda recebe "em uso" com quem, a branch e o SHA, e espera. O lock vale entre funcionários e entre sessões, e é por usuário do servidor: duas conexões com o mesmo usuário no mesmo servidor compartilham o lock. Se um deploy morrer sem liberar, o lock expira sozinho depois do prazo do deploy + 20 s por tentativa de saúde + 2 min, e o próximo toma o lugar.</p>
     <p><b>Segurança do usuário de staging:</b> quem edita a configuração do staging ganha shell no servidor (o script e o comando de saúde rodam lá). Por isso ela fica fora do projeto e só a tela grava. Mesmo assim, um funcionário com terminal fora da sandbox poderia regravá-la. Mitigue no servidor: crie um usuário <b>só para staging</b>, sem root e sem <code>sudo</code>, com permissão só para rodar o script e mexer nas pastas do app. <b>Não o ponha no grupo <code>docker</code>: esse grupo equivale a root.</b> Se o deploy usa container, prefira Docker sem root (rootless) para esse usuário.</p>
     <p><b>Dica (Oracle Cloud, camada gratuita):</b> as máquinas Ampere gratuitas são <b>arm64</b>. Use imagens com <code>linux/arm64</code> (ou multi-arquitetura) e, se buildar em outra máquina, <code>docker buildx build --platform linux/arm64</code>; imagem só amd64 falha com <code>exec format error</code>.</p>
+  </article>
+
+  <article class="blk" id="navegador-gpt">
+    <h3>Navegador do GPT: só nos sites que você liberou</h3>
+    <p>Quem roda no GPT (Codex) e tem <b class="ui">Usar o navegador</b> marcado recebe um navegador do Claudio’s Club: um Chrome à parte, sem janela, sem login e sem os seus cookies, que <b>só abre os sites da lista</b> <b class="ui">Sites liberados</b> da ficha. Sem nenhum site na lista, ele <b>não recebe navegador</b> (a ficha diz o motivo).</p>
+    <div class="note warn"><svg class="i ico"><use href="#i-alert"/></svg><div><p><b>Mudou:</b> antes, o GPT com <b class="ui">Usar o navegador</b> marcado abria qualquer site. Agora fica sem o navegador até você liberar sites: abra a ficha e preencha a lista.</p></div></div>
+    <ul>
+      <li><b>Como escrever</b>: um domínio por linha, só o domínio (sem <code>https://</code>, caminho nem porta), até 30. <code>exemplo.com</code> abre <b>só esse endereço</b> (<code>www.exemplo.com</code> <b>não</b>); <code>*.exemplo.com</code> abre <b>todos os subdomínios</b>, mas não o <code>exemplo.com</code> em si (para os dois, liste os dois).</li>
+      <li><b>Não valem</b>: IP, <code>localhost</code>, nomes de rede local, <code>*</code> solto, <code>*.com</code>, <code>*.com.br</code> e <code>*.</code> sobre <code>github.io</code>, <code>blogspot.com</code>, <code>vercel.app</code> e semelhantes (cada cliente tem o seu subdomínio): para esses, liste o endereço exato do site. A lista desses serviços que o Claudio’s Club conhece é curta e não é completa: use <code>*.</code> só em domínio seu.</li>
+      <li><b>O que é recusado</b>: tudo fora da lista, <b>inclusive imagens, fontes, scripts e anúncios de outros endereços</b>, redirecionamentos para fora da lista e WebSocket; e sempre o seu computador e a sua rede local. Um site liberado só vale nas portas da web (80 e 443). Uma página pode abrir <b>quebrada</b> se depende de um serviço que você não liberou (uma CDN, por exemplo).</li>
+      <li><b>O que falta liberar</b>: quando algo é recusado, o resultado da ferramenta traz o <b>servidor e a porta</b> recusados (nunca o endereço completo), e o GPT avisa você. Libere se confiar.</li>
+      <li><b>Selo da ficha</b>: o GPT consegue gravar a própria ficha, então a lista e o <b class="ui">Usar o navegador</b> ficam guardados fora do projeto. O mesmo vale para o motor, a autonomia e o que a conversa recebe: <b class="ui">MCPs</b> e o acesso a cada um, <b class="ui">servidores</b> e escrita SSH, <b class="ui">Pode contratar subfuncionários</b>, a permissão de versionar, <b class="ui">Reporta a</b>, <b class="ui">Trabalhar numa worktree própria</b> e <b class="ui">Motor secundário</b>. Ficha mudada por fora do Claudio’s Club: a conversa não abre e a mensagem diz o que mudou; abra a ficha, confira e salve de novo (salvar pela tela confirma o que você vê). Renomear uma conexão ou apagar um gestor, que o próprio Club faz na ficha, não conta como mudança por fora.</li>
+      <li><b>Contratar</b>: quem o GPT contrata não tem navegador; ao trocar o motor para o Claude a lista é descartada; copiar a ficha para outro projeto leva a lista.</li>
+    </ul>
+    <div class="note warn"><svg class="i ico"><use href="#i-alert"/></svg><div><p><b>Limites.</b> A lista restringe <b>para onde o navegador vai</b>, mas <b>não impede vazamento para um site liberado</b>: o que o GPT abre ou digita ali chega ao site. Ela <b>não vale para a busca na web do GPT</b> (<code>web_search</code>) <b>nem para o Chrome do seu computador</b> (<b class="ui">Permitir que o GPT use meu Chrome</b>, com os seus logins), que seguem as regras próprias. O WebRTC é fechado por uma opção do Chrome, mas o efeito numa página real <b>não foi testado</b>, e tráfego UDP direto a um IP (como WebTransport) <b>não passa pelo filtro</b>: é um limite conhecido. Depois de uma recusa, a primeira navegação seguinte pode falhar com "interrupted by another navigation to chrome-error"; repetir o pedido resolve.</p></div></div>
   </article>
 
   <article class="blk" id="pensador-executor">

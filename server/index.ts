@@ -66,6 +66,7 @@ import { sweepFreelas } from './freelaSweep';
 import { CLUB_MCP_FILE, knownMcpNames, MCP_MIGRATION_FILE, McpError, mcpJsonWarnings } from './staff/mcp';
 import { createMcpLibrary } from './staff/mcpLibrary';
 import { migrateMcpsAtBoot as runMcpMigration } from './staff/mcpMigration';
+import { carrySeal } from './staff/seal';
 import { MCP_TOOLS_FILE } from './staff/mcpTools';
 import { CodexPasswordPolicy } from './codexPasswordPolicy';
 import { managerPlanItemIds, withInboxWait } from './inboxWait';
@@ -4127,7 +4128,12 @@ async function migrateMcpsAtBoot(): Promise<void> {
     projects,
     known: (p) => knownMcpNames(p.path, defaultLocations().configFile),
     list: listProjectStaff,
-    save: saveProfile,
+    // A conversão do nome antigo de MCP é do Club, não do dono: leva o selo da ficha do Codex junto (só se ela já batia com ele; ver seal.ts).
+    save: async (projectPath, p) => {
+      const before = await readProfile(projectPath, p.id);
+      await saveProfile(projectPath, p);
+      if (before) await carrySeal(path.join(MYCO_HOME, 'run'), projectPath, before, p);
+    },
   });
   if (r.clubError) console.warn(`[mcp] migração do registro não concluída (tenta de novo no próximo boot): ${r.clubError}`);
   if (r.club) {
