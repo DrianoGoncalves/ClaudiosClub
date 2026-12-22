@@ -3851,7 +3851,7 @@ async function getInbox(): Promise<InboxItem[]> {
     const w = where(c.sessionId, liveById.get(c.sessionId));
     if (hidden(w)) continue;
     const owner = boards.find((b) => b.p.id === w.projectId)?.tasks.find((t) => t.sessionId === c.sessionId);
-    const item = resolver.cap({ id: `cap:${c.sessionId}`, kind: 'error', ...w, summary: capText(c), at: c.at }, owner);
+    const item = resolver.cap({ id: `cap:${c.sessionId}`, kind: 'error', ...w, summary: capText(c), at: c.at, cap: { kind: c.kind, ...(owner && { taskId: owner.id }) } }, owner);
     if (item) out.push(item);
   }
   // Também as tarefas que só você destrava (ver ownAlerts): dúvida escalada ('question') e revisão ou ajuste parados ('stuck').

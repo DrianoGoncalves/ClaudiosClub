@@ -3317,6 +3317,11 @@ export interface InboxItem {
   summary: string;
   at: string | null;
   /**
+   * Aviso de teto do turno (`cap:<sessão>`): o tipo do teto e a tarefa da conversa, para a tela não ler a frase de `summary`.
+   * Ausente em servidor antigo (a tela cai na frase); `taskId` ausente = nenhuma tarefa do quadro tem esta conversa.
+   */
+  cap?: { kind: TurnCapHit['kind']; taskId?: string };
+  /**
    * Para onde a conversa rola ao clicar no aviso: o id do `ChatItem` que causou o aviso (o cartão de
    * permissão ou de plano; o balão da resposta onde a pergunta foi achada). Sem ele a conversa abre no fim.
    */
