@@ -417,6 +417,7 @@ describe('mescla automática na aprovação', () => {
     await fs.mkdir(path.dirname(hook), { recursive: true });
     await fs.writeFile(hook, '#!/bin/sh\necho "bloqueado pelo hook do teste" >&2\nexit 1\n');
     try {
+      await sleep(1100); // folga do mtime (ver `deliver`): sem ela o arquivo cai "antes" do começo da rodada e a entrega vira "sem código"
       await fs.writeFile(path.join(p.wts.get('ana-1')!, 'a.txt'), 'do A, rodada 2 (sem commit)\n');
       await p.svc.onTurnDone(a.work);
       await until(async () => {
