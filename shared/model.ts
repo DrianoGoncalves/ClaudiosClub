@@ -1048,6 +1048,10 @@ export interface Task {
    */
   followUps?: FollowUp[];
   /**
+   * Card nascido de um follow-up (`createFollowUpCard`): quem o criou e de qual. Sem critério de pronto, o card não começa (fica em Aguardar, com o motivo). Só o servidor grava.
+   */
+  followUp?: { taskId: string; followUpId: string };
+  /**
    * Chave de idempotência do POST que criou a tarefa (ver `TaskService.create`): quem pediu, a chave que mandou e a impressão do conteúdo. O mesmo
    * `by` + `key` com o mesmo `hash` devolve esta tarefa em vez de criar outra; com outro `hash`, 409. Só o servidor grava.
    */
@@ -1644,6 +1648,11 @@ export interface FollowUp {
   impact?: string;
   size?: 'small' | 'medium' | 'large';
   staffId?: string;
+  /**
+   * Critério de pronto sugerido por quem registrou (até 2000 caracteres, com as quebras de linha: itens numerados e checáveis). O card criado a partir dele herda o critério;
+   * quem converte pode trocá-lo. Ausente: o follow-up antigo, ou o de quem não mandou; o card nasce sem critério e não começa (Aguardar, com o motivo).
+   */
+  acceptance?: string;
   /** open: esperando a decisão; resolved: virou card ou foi descartado (ver `resolution`). */
   status: 'open' | 'resolved';
   /**
@@ -3148,6 +3157,8 @@ export interface InboxItem {
     size?: 'small' | 'medium' | 'large';
     staffId?: string;
     staffName?: string;
+    /** O critério de pronto sugerido pelo follow-up (ver `FollowUp.acceptance`), quando veio. */
+    acceptance?: string;
   };
   /**
    * Ação barrada numa conversa de tarefa (kind 'denied', ver `deniedInboxItem` em server/inboxItems.ts): uma regra de permissão negou uma ferramenta (plano, regra do Club,
