@@ -2050,6 +2050,8 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       // Um funcionário não aprova pedido de permissão (nem o dele, nem o de outro).
       if (!fromBrowser) throw new BadRequest('só pelo Claudio’s Club');
       const b = parse(PermissionBody, body);
+      // Cartão de plano de card que espera a decisão (não prende o funcionário): vai pela vez dele, não reanima o processo ao lado de outro card (ver `TaskService.answerPlanCard`). Recusa de vez segue o caminho comum.
+      if (!b.reject && (await tasks.answerPlanCard(sid!, b.requestId, { allow: b.allow, message: b.message, executeAs: b.executeAs }))) return { ok: true };
       return {
         ok: chats.answer(sid!, b.requestId, b.allow, {
           message: b.message,
