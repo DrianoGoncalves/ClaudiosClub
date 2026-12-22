@@ -3377,6 +3377,11 @@ export interface InboxItem {
      */
     planWait?: true;
     /**
+     * O revisor não achou o código da entrega (`Task.reviewMiss`, `SEM ENTREGA`; `humanAction` é 'review'): falha do Club, não do responsável. A tela troca a frase de "sem revisão" por esta;
+     * `reason` leva o que o revisor disse.
+     */
+    reviewMiss?: true;
+    /**
      * A tarefa em "revisão" espera a SUA aprovação (`Task.ownerGate`; `humanAction` é 'decide'): 'approved' = o revisor IA aprovou e falta você; 'no-reviewer' = a política de fluxo
      * manda a IA concluir e não há revisor configurado. A saída é "Aprovar" no card (ou reprovar/devolver).
      */
