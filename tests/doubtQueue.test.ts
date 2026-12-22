@@ -444,7 +444,7 @@ describe('(7) você responde antes do gestor: o gestor é avisado, sem acordar c
     const q = (await b.get(p)).question!;
     expect(q.managerSession).toBeTruthy();
     await b.svc.answerQuestion('p', p, null, { questionId: 'req-1', answers: { 'Qual banco?': 'Postgres' } }, true);
-    expect(b.h.passive).toEqual([warn(q.managerSession!, 'Postgres')]);
+    expect(b.h.passive).toEqual([warn(q.managerSession!, 'Qual banco?: Postgres')]);
   });
 
   it('dúvida escalada (o gestor não respondeu a tempo): o aviso também sai', async () => {
