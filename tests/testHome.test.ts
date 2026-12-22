@@ -12,7 +12,8 @@ describe('MYCO_HOME da bateria: pasta da rodada, nunca a ~/.myco real', () => {
     const run = path.dirname(home);
     expect(process.env.MYCO_HOME).toBe(MYCO_HOME);
     expect(home).not.toBe(path.join(os.homedir(), '.myco'));
-    expect(run.startsWith(path.resolve(os.tmpdir()) + path.sep)).toBe(true);
+    // Dentro dos testes, o os.tmpdir() já é a própria pasta da rodada (globalTmp.ts aponta TEMP para ela).
+    expect(run).toBe(path.resolve(os.tmpdir()));
     expect(path.basename(run).startsWith(TEST_RUN_PREFIX)).toBe(true);
   });
 
