@@ -108,7 +108,8 @@ describe.each(KINDS)('snapshot da entrega: worktree $kind', ({ make }) => {
     const wt = await make(dir, 't-snap03');
     const place: CodePlace = { where: 'worktree', path: wt.path, branch: wt.branch };
     const head = git(wt.path, 'rev-parse', 'HEAD');
-    await fs.writeFile(path.join(dir, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\necho "bloqueado pelo hook do teste" >&2\nexit 1\n');
+    // Executável: no Linux o git ignora hook sem o bit de execução (no Windows ele roda de qualquer jeito).
+    await fs.writeFile(path.join(dir, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\necho "bloqueado pelo hook do teste" >&2\nexit 1\n', { mode: 0o755 });
     await dirtyWork(wt.path);
 
     const out = await checkpointOutcome(place, 'Filtro de datas');
@@ -418,7 +419,7 @@ describe.each(KINDS)('revisor que não acha a entrega: worktree $kind', (kind) =
     await write(wt.path, 'a.ts', 'export const a = 2;\n');
     await b.svc.requestReview('p', id, 'rev-1', true, { assign: true, delivery: { at: '2026-01-01T00:00:00.000Z' } });
     // REPROVADO com o bloco de bloqueadores (o formato que a base exige: sem ele a reprovação é falha de protocolo, ver `recoverReview`).
-    b.texts.set('s-1', 'REPROVADO\n\n🔴 a.ts:1 — SEM ENTREGA do que foi pedido\n\n[BLOQUEADORES]\nR1 | a.ts:1 | falta o que foi pedido | rodar tests/a.test.ts e ficar verde\n[/BLOQUEADORES]');
+    b.texts.set('s-1', 'REPROVADO\n\n🔴 a.ts:1 — SEM ENTREGA do que foi pedido\n\n[BLOQUEADORES]\nR1 | a.ts:1 | falta o que foi pedido | rodar tests/a.test.ts e ficar verde | bug\n[/BLOQUEADORES]');
     await b.svc.onTurnDone('s-1');
     const after = await b.card(id);
     expect(after.reviewMiss).toBeUndefined();

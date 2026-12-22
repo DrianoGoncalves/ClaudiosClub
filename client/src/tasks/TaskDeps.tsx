@@ -1,7 +1,6 @@
 import { isClosed, satisfiesDependency, type Task, type TaskStatus } from '../../../shared/model';
 import { t } from '../i18n';
 import { SectionSummary } from './SectionSummary';
-import { waitClass } from './waitTone';
 
 // Dependências da tarefa ("Bloqueada por"): outras tarefas do mesmo projeto que precisam estar prontas antes.
 // O servidor recusa id que não existe e ciclo (a mensagem vem no erro de salvar); aqui só se escolhe numa lista.
@@ -23,10 +22,6 @@ export function openBlockers(task: Pick<Task, 'blockedBy'>, tasks: DepTask[]): D
  */
 export const shownBlockers = (blockers: DepTask[]): DepTask[] =>
   blockers.filter((o) => !(o.status === 'review' && o.review?.verdict === 'approved') || !!o.autoMerge?.stopped);
-
-const cancelledTag = (o: Pick<DepTask, 'status'>) => (o.status === 'cancelled' ? ` (${t('tasks.cancelledTag')})` : '');
-/** O nome da bloqueadora no selo e no detalhe: “Título”, e "(cancelada)" quando ela fechou sem entrega (não vai ficar pronta). */
-export const blockerName = (o: Pick<DepTask, 'title' | 'status'>) => `“${o.title}”${cancelledTag(o)}`;
 
 /** Mesmas tarefas, em qualquer ordem. */
 export const sameDeps = (a: string[], b: string[]) => a.length === b.length && a.every((id) => b.includes(id));
@@ -128,17 +123,5 @@ export function BlockedByField({
       <legend>{t('tasks.blockedBy')}</legend>
       {body}
     </fieldset>
-  );
-}
-
-/** Selo do cartão: "Esperando: A, B". Dois nomes à mostra (a cancelada leva "(cancelada)"); o resto vira "+N" (o title traz todos, com o id). */
-export function BlockedBadge({ blockers, warm }: { blockers: DepTask[]; warm?: boolean }) {
-  if (!blockers.length) return null;
-  const names = blockers.slice(0, 2).map(blockerName);
-  const more = blockers.length - names.length;
-  return (
-    <span className={`task-queue task-blocked${waitClass(warm)} small`} title={blockers.map((o) => `${o.title}${cancelledTag(o)} (${o.id})`).join('\n')}>
-      {t('tasks.blockedOn', { names: names.join(', ') + (more > 0 ? ` +${more}` : '') })}
-    </span>
   );
 }
