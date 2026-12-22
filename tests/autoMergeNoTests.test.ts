@@ -4,13 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { FlowPolicies } from '../server/flowPolicy';
-import { TaskService, readTasks } from '../server/tasks';
+import { TaskService, ownAlerts, readTasks, stuckReason } from '../server/tasks';
+import { mergeNoticeOf } from '../shared/mergeNotice';
 import { FLOW_PRESETS, type StaffProfile, type Task } from '../shared/model';
 import { removeTemp } from './support/tmp';
 
-// t-70bf0a: a mescla automática parada por falta de testes (`no-tests`) retoma sozinha no tick quando o projeto passa a ter comando de teste ou a deixar os testes para o CI do GitHub
-// (modo CI, server/ciMode.ts), uma vez por parada. Sem testes e sem o modo CI, continua parada, sem nota repetida e sem olhar o projeto quando não há card parado assim. Git, worktree de card e `npm test`
-// de verdade; só as conversas são falsas. `detectTest` passa por uma sonda que conta as chamadas do `TaskService`.
+// t-70bf0a + t-fd91d5: projeto sem comando de testes nem modo CI (server/ciMode.ts): a mescla automática nem é tentada; o card fica em mescla manual (`Task.mergeNotice`), sem parada nem alerta, e a parada
+// antiga por falta de testes migra para isso no tick. Quando o projeto passa a ter comando de teste ou a deixar os testes para o CI do GitHub, a mescla é pedida de novo (uma vez). Sem nota repetida e sem olhar
+// o projeto quando não há card nessa situação. Git, worktree de card e `npm test` de verdade; só as conversas são falsas. `detectTest` passa por uma sonda que conta as chamadas do `TaskService`.
 vi.setConfig({ testTimeout: 600_000, hookTimeout: 60_000 });
 delete process.env.MYCO_CARD_WORKTREE_DEFAULT; // padrão de produção: worktree por card ligada
 
@@ -103,8 +104,8 @@ async function proj(name: string, opts: { ci?: boolean } = {}) {
   await setTests(true); // o card é entregue e revisado como num projeto com testes; os testes saem depois
   git(dir, 'add', '.');
   git(dir, 'commit', '-qm', 'início', '--allow-empty');
-  /** O card entregue e aprovado pelo Rui: fica em Revisão esperando a mescla, sem `autoMerge`. */
-  const approved = async (staffId: string, title: string, files: Record<string, string>) => {
+  /** O card entregue e aprovado pelo Rui, sem conferir o desfecho: com a conclusão por IA ligada (`on`), a aprovação já decide se pede a mescla. */
+  const deliver = async (staffId: string, title: string, files: Record<string, string>) => {
     const t = (await svc.create('p', { title, staffId, reviewerId: 'rev-1' }))!;
     await svc.start('p', t.id);
     const card = await get(t.id);
@@ -116,7 +117,11 @@ async function proj(name: string, opts: { ci?: boolean } = {}) {
     texts.set(review, 'APROVADO\n\nTudo conferido.');
     await svc.onTurnDone(review);
     await svc.mergesSettled();
-    const out = await get(t.id);
+    return get(t.id);
+  };
+  /** O card entregue e aprovado pelo Rui: fica em Revisão esperando a mescla, sem `autoMerge`. */
+  const approved = async (staffId: string, title: string, files: Record<string, string>) => {
+    const out = await deliver(staffId, title, files);
     expect(out).toMatchObject({ status: 'review' });
     expect(out.autoMerge).toBeUndefined();
     return out;
@@ -134,45 +139,78 @@ async function proj(name: string, opts: { ci?: boolean } = {}) {
     await svc.mergesSettled();
   };
   const notes = (t: Task) => t.history.map((h) => h.note ?? '');
-  const resumes = (t: Task) => notes(t).filter((x) => x.startsWith('mescla automática retomada')).length;
-  return { dir, state, get, approved, ask, patch, setTests, stopWith, on, tick, sweep, notes, resumes };
+  return { dir, state, get, deliver, approved, ask, patch, setTests, stopWith, on, tick, sweep, notes };
 }
 
-describe('mescla parada por falta de testes (t-70bf0a)', () => {
-  it('o projeto ganha comando de teste: a parada (gravada ou antiga, só com o texto) retoma uma vez no tick, sem nota repetida antes disso', async () => {
+describe('projeto sem testes: mescla manual, sem parada nem alerta (t-fd91d5, parte da t-70bf0a)', () => {
+  it('aprovação com a conclusão por IA ligada e sem testes: não arma nem tenta a mescla; o card guarda o aviso de mescla manual e nada acende na caixa', async () => {
+    const p = await proj('aprova-sem-testes');
+    await p.setTests(false);
+    await p.on();
+    const a = await p.deliver('ana-1', 'A', { 'a.txt': 'do A\n' });
+    expect(a).toMatchObject({ status: 'review', mergeNotice: { state: 'manual', code: 'no-tests', title: 'Mescla manual (projeto sem testes)', actions: ['merge-by-card'], deliveryAt: a.delivery!.at } });
+    expect(a.autoMerge).toBeUndefined();
+    expect(a.merged).toBeUndefined();
+    expect(p.notes(a)).toContain('aprovada por Rui; mescla manual (projeto sem testes)');
+    expect(stuckReason(a)).toBeNull();
+    expect(ownAlerts([a])).toEqual([]);
+
+    await p.tick();
+    await p.tick();
+    const t = await p.get(a.id);
+    expect(t).toMatchObject({ status: 'review', mergeNotice: { code: 'no-tests' } });
+    expect(t.autoMerge).toBeUndefined();
+    expect(t.history.length).toBe(a.history.length); // sem nota repetida a cada tick
+    await expect(fs.stat(path.join(p.dir, 'a.txt'))).rejects.toThrow(); // nada foi mesclado
+  });
+
+  it('projeto com testes: a aprovação pede a mescla, os testes rodam e o card vai a pronto, sem aviso de mescla manual (comportamento de sempre)', async () => {
+    const p = await proj('aprova-com-testes');
+    await p.on();
+    const a = await p.deliver('ana-1', 'A', { 'a.txt': 'do A\n' });
+    await until(async () => (await p.get(a.id)).status === 'done');
+    const t = await p.get(a.id);
+    expect(t.merged).toBeTruthy();
+    expect(t.mergeNotice).toBeUndefined();
+    expect(p.notes(t).some((x) => x.includes('mescla manual'))).toBe(false);
+    expect(await fs.readFile(path.join(p.dir, 'a.txt'), 'utf8')).toBe('do A\n');
+  });
+
+  it('o card armado antes e a parada antiga por falta de testes viram mescla manual no tick (sem alerta); o projeto que ganha testes pede a mescla de novo, uma vez, sem aviso sobrando', async () => {
     const p = await proj('ganha-testes');
     const a = await p.approved('ana-1', 'A', { 'a.txt': 'do A\n' });
     const b = await p.approved('bia-1', 'B', { 'b.txt': 'do B\n' });
     await p.setTests(false);
     await p.on();
-    await p.patch(a.id, { autoMerge: p.ask(a) });
-    await p.sweep(); // a recusa real do `mergeCode`: grava o código
-    expect((await p.get(a.id)).autoMerge?.stopped).toMatchObject({ code: 'no-tests', detail: expect.stringMatching(/^não achei testes neste projeto/) });
-    await p.stopWith(b, NO_TESTS_TEXT); // parada antiga: só o detail
-
-    await p.tick(); // continua sem testes e sem CI: parado, sem nota nova
+    await p.patch(a.id, { autoMerge: p.ask(a) }); // armado antes de a aprovação conferir os testes
+    await p.sweep();
+    await p.stopWith(b, NO_TESTS_TEXT); // parada antiga: só o detail (caso do card parado com alerta aceso)
+    expect(ownAlerts([await p.get(b.id)]).length).toBe(1);
     await p.tick();
+    await p.tick();
+
     for (const c of [a, b]) {
       const t = await p.get(c.id);
-      expect(t).toMatchObject({ status: 'review', autoMerge: { stopped: { detail: expect.stringMatching(/^não achei testes/) } } });
-      expect(p.resumes(t)).toBe(0);
+      expect(t).toMatchObject({ status: 'review', mergeNotice: { state: 'manual', code: 'no-tests' } });
+      expect(t.autoMerge).toBeUndefined();
+      expect(stuckReason(t)).toBeNull();
+      expect(ownAlerts([t])).toEqual([]);
+      expect(p.notes(t).filter((x) => x === 'mescla automática não tentada: mescla manual (projeto sem testes)').length).toBe(1);
     }
-    expect(p.notes(await p.get(a.id)).filter((x) => x.startsWith('mescla automática parou')).length).toBe(1);
 
     await p.setTests(true);
     await p.tick();
     await until(async () => (await p.get(a.id)).status === 'done' && (await p.get(b.id)).status === 'done');
-
     for (const c of [a, b]) {
       const t = await p.get(c.id);
       expect(t.merged).toBeTruthy();
-      expect(p.notes(t)).toContain('mescla automática retomada: o projeto passou a ter comando de testes (a mescla segue exigindo testes verdes)');
-      expect(p.resumes(t)).toBe(1);
+      expect(t.mergeNotice).toBeUndefined();
+      expect(p.notes(t).filter((x) => x.startsWith('mescla automática pedida')).length).toBe(1);
     }
     expect(await fs.readFile(path.join(p.dir, 'a.txt'), 'utf8')).toBe('do A\n');
   });
 
-  it('sem card parado por falta de testes o tick não olha o projeto (nem detectTest nem o modo CI); parada por outro motivo não retoma', async () => {
+  it('sem card parado por falta de testes o tick não olha o projeto (nem detectTest nem o modo CI); parada por outro motivo não retoma nem vira mescla manual', async () => {
     const p = await proj('ocioso');
     const start = probe.detect; // a sonda é do arquivo todo: conta só o que este teste fez
     await p.tick();
@@ -186,6 +224,7 @@ describe('mescla parada por falta de testes (t-70bf0a)', () => {
     expect(probe.detect).toBe(detects);
     expect(p.state.asked).toBe(0);
     expect(await p.get(a.id)).toMatchObject({ status: 'review', autoMerge: { stopped: { detail: CONFLICT_TEXT } } });
+    expect((await p.get(a.id)).mergeNotice).toBeUndefined();
 
     // Com o card parado por falta de testes, aí sim a conferência roda.
     await p.stopWith(a, NO_TESTS_TEXT);
@@ -193,7 +232,7 @@ describe('mescla parada por falta de testes (t-70bf0a)', () => {
     expect(probe.detect).toBeGreaterThan(detects);
   });
 
-  it('modo CI sem comando de teste: a mescla entra e o card diz que os testes ficaram para o CI; a parada antiga retoma quando o modo volta a ser CI, sem nota a cada tick', async () => {
+  it('modo CI sem comando de teste: a mescla entra (não é mescla manual); sem o modo CI o card vira mescla manual, e quando o modo volta a ser CI a mescla é pedida de novo, sem nota a cada tick', async () => {
     const p = await proj('ci', { ci: true });
     const a = await p.approved('ana-1', 'A', { 'a.txt': 'do A\n' });
     const b = await p.approved('bia-1', 'B', { 'b.txt': 'do B\n' });
@@ -205,41 +244,56 @@ describe('mescla parada por falta de testes (t-70bf0a)', () => {
     const done = await p.get(a.id);
     expect(done).toMatchObject({ status: 'done' });
     expect(done.merged).toBeTruthy();
+    expect(done.mergeNotice).toBeUndefined();
     expect(p.notes(done).some((x) => /^mesclado em work \(\w+\); testes: ficaram para o CI do GitHub/.test(x))).toBe(true);
     expect(await fs.readFile(path.join(p.dir, 'a.txt'), 'utf8')).toBe('do A\n');
 
-    p.state.ci = false; // modo local (sem workflow, testarLocal, branch protegido ou testes locais temporários): a mescla recusaria de novo
+    p.state.ci = false; // modo local (sem workflow, testarLocal, branch protegido ou testes locais temporários): a mescla recusaria
     await p.stopWith(b, NO_TESTS_TEXT);
-    const before = (await p.get(b.id)).history.length;
+    await p.tick();
+    const manual = await p.get(b.id);
+    expect(manual).toMatchObject({ status: 'review', mergeNotice: { state: 'manual', code: 'no-tests' } });
+    expect(manual.autoMerge).toBeUndefined();
     await p.tick();
     await p.tick();
-    expect(p.state.asked).toBeGreaterThan(0);
-    expect(await p.get(b.id)).toMatchObject({ status: 'review', autoMerge: { stopped: { detail: NO_TESTS_TEXT } } });
-    expect((await p.get(b.id)).history.length).toBe(before);
+    expect((await p.get(b.id)).history.length).toBe(manual.history.length);
 
     p.state.ci = true; // o modo voltou a ser CI
     await p.tick();
     await until(async () => (await p.get(b.id)).status === 'done');
     const t = await p.get(b.id);
-    expect(p.notes(t)).toContain('mescla automática retomada: o projeto passou a deixar os testes para o CI do GitHub (modo CI do projeto)');
+    expect(t.mergeNotice).toBeUndefined();
+    expect(p.notes(t).filter((x) => x.startsWith('mescla automática pedida')).length).toBe(1);
     expect(p.notes(t).some((x) => x.includes('testes: ficaram para o CI do GitHub'))).toBe(true);
-    expect(p.resumes(t)).toBe(1);
   });
 
-  it('modo local sem comando de teste: a mescla para por falta de testes (com o código) e continua parada nos ticks', async () => {
+  it('modo local sem comando de teste: a mescla nem é tentada (o card vira mescla manual, com o código intacto no principal) e continua assim nos ticks', async () => {
     const p = await proj('local');
     const a = await p.approved('ana-1', 'A', { 'a.txt': 'do A\n' });
     await p.setTests(false);
     await p.on();
     await p.patch(a.id, { autoMerge: p.ask(a) });
     await p.sweep();
-    expect((await p.get(a.id)).autoMerge?.stopped).toMatchObject({ code: 'no-tests' });
+    const first = await p.get(a.id);
+    expect(first).toMatchObject({ status: 'review', mergeNotice: { state: 'manual', code: 'no-tests' } });
+    expect(first.autoMerge).toBeUndefined();
     await p.tick();
     await p.tick();
     const t = await p.get(a.id);
-    expect(t).toMatchObject({ status: 'review', autoMerge: { stopped: { code: 'no-tests' } } });
-    expect(p.resumes(t)).toBe(0);
+    expect(t.history.length).toBe(first.history.length);
+    expect(ownAlerts([t])).toEqual([]);
     await expect(fs.stat(path.join(p.dir, 'a.txt'))).rejects.toThrow();
   });
-});
 
+  it('a mescla automática que para por outro motivo grava o aviso com o motivo e as ações (stopped.code), e a caixa segue avisando', async () => {
+    const p = await proj('para-politica');
+    const a = await p.approved('ana-1', 'A', { 'a.txt': 'do A\n' });
+    await p.patch(a.id, { autoMerge: p.ask(a) }); // a política não manda a IA concluir (não escolhida): `autoMergeOne` para por política
+    await p.sweep();
+    const t = await p.get(a.id);
+    expect(t.autoMerge?.stopped).toMatchObject({ code: 'policy' });
+    expect(t.mergeNotice).toMatchObject({ state: 'stopped', code: 'policy', actions: ['merge-by-card'], deliveryAt: t.delivery!.at, since: t.autoMerge!.stopped!.at, detail: expect.stringMatching(/^a política de fluxo/) });
+    expect(mergeNoticeOf(t)).toEqual(t.mergeNotice);
+    expect(ownAlerts([t]).length).toBe(1);
+  });
+});

@@ -1195,6 +1195,11 @@ export interface Task {
    */
   autoMerge?: TaskAutoMerge;
   /**
+   * O que a mescla desta entrega espera do dono, em linguagem de usuário, para a tela mostrar uma faixa (ver `TaskMergeNotice` e `shared/mergeNotice.ts`). Só o servidor grava; vale para a entrega
+   * `deliveryAt` e some com a entrega nova, a saída de "revisão" e a retomada da mescla.
+   */
+  mergeNotice?: TaskMergeNotice;
+  /**
    * O fim de turno do card (em "fazendo") achou agent ou comando ainda rodando em segundo plano: não é entrega. Sem revisão, sem resumo gravado e sem aviso a quem pediu; o card
    * segue em "fazendo" (e ocupando o funcionário) até o turno que vem depois do término. Vencido o prazo (`BACKGROUND_WAIT_MS`) sem o segundo plano terminar, a entrega segue como
    * sempre, com uma nota no histórico (`expiredAt`). Sai quando o card sai de "fazendo" ou quando o fim de turno acha o segundo plano vazio. Só o servidor grava.
@@ -1479,6 +1484,27 @@ export interface ReviewStages {
   merge: ReviewStageResult;
   approved: boolean;
   mergeWait?: 'open-card' | 'main-dirty' | 'retry' | 'main-red' | 'stopped';
+}
+
+/**
+ * O motivo de a mescla desta entrega ficar com o dono. `no-tests`: projeto sem comando de testes (nem modo CI): a mescla automática nem é tentada, e o dono mescla pelo card. `policy`, `worktree-changed`,
+ * `no-delivery` e `other`: a mescla automática parou (`TaskAutoMerge.stopped`). Aditivo: os motivos de espera e de devolução (principal sujo, card no caminho, conflito, teste vermelho) entram aqui quando a faixa da tela os mostrar.
+ */
+export type MergeNoticeCode = 'no-tests' | 'policy' | 'worktree-changed' | 'no-delivery' | 'other';
+/** O que o dono pode fazer: `merge-by-card` = mesclar pelo botão do card (sem testes, o Club pede a confirmação); `redeliver` = o responsável entrega de novo com o commit. */
+export type MergeNoticeAction = 'merge-by-card' | 'redeliver';
+/** O aviso de mescla do card (`Task.mergeNotice`): `manual` = a mescla nem foi tentada (é do dono por desenho, sem alerta); `stopped` = a mescla automática parou (a caixa também avisa). */
+export interface TaskMergeNotice {
+  state: 'manual' | 'stopped';
+  code: MergeNoticeCode;
+  /** Frase curta para a faixa (da tabela de `shared/mergeNotice.ts`). */
+  title: string;
+  /** O motivo por extenso, texto puro (na parada, o `stopped.detail`). */
+  detail: string;
+  actions: MergeNoticeAction[];
+  since: string;
+  /** A entrega (`Task.delivery.at`) a que o aviso pertence; null = sem entrega gravada. */
+  deliveryAt: string | null;
 }
 
 /** A mescla automática de uma entrega aprovada (`Task.autoMerge`). */

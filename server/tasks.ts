@@ -54,6 +54,7 @@ import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf
 import { UsageStopError } from './usageStop';
 import { AUTO_MERGE_MAX_TRIES, AUTO_MERGE_TIMEOUT_MAX_TRIES, BACKGROUND_WAIT_MS, ESCALATE_AFTER_MS, HELD_MAX_FAILS, OUTCOME_HOLD_MAX_MS, PERMISSION_STUCK_MS, PROOF_MAX_TRIES, PermanentError, REASK_AFTER_MS, REVIEW_WAIT_MS, failedRetry, isTransient, nextRetry, queuedRetry, retryDue } from './retryPolicy';
 import { BLOCKERS_FORMAT, BLOCKERS_MAX, CONTEST_FORMAT, REJECTIONS_MAX, REPLY_MAX, citedIds, contestItems, demotedLine, doubtIsAboutRejection, fitReviewText, keptContestIds, nextBlockerId, ownerItemsOf, parseBlockers, parseContestAnswer, priorBlockers, splitBlockers, type ParsedBlock, type SplitBlockers } from './reviewBlockers';
+import { buildMergeNotice, stopNoticeCode } from '../shared/mergeNotice';
 import type { CommitLeftovers, CommitLeftoversDone, DeliveryPhase, DeliveryProofs, FlowGates, FlowPolicy, HeavyQueueWho, QueueColumn, QueueDelivery, QueueReview, QueueWait, Rejection, ReviewBase, ReviewBlocker, StaffQueue, TaskAutoMerge, TaskCommitLeft, TaskContest, TaskContestItem, TaskImpasse, TaskOwnerGate, TaskPlanAi, TaskPlanApproval, TaskProofWait } from '../shared/model';
 import { FlowPolicyInput, applyFlowInput, legacyPolicy, ownerGateOf, type FlowPolicies } from './flowPolicy';
 import { DEFAULT_TASK_LIMITS, isTaskBudgetReason, taskBudgetReason, type TaskBudgets, type TaskBudgetUsage } from './taskBudgets';
@@ -6874,19 +6875,22 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     // Card de worktree sem nenhuma mudança de código não tem o que juntar (ver `cardEmpty`): a aprovação o leva direto a "pronto".
     const toMerge = place?.where === 'worktree' && !task.merged && !(await this.cardEmpty(dir, task, place));
     // Conclusão por IA escolhida pelo dono e o código numa worktree por mesclar: a aprovação pede a mescla automática (ver `mergeSoon`) na mesma gravação da nota, sem esperar o clique.
-    const auto = toMerge && !owner && (await this.autoMergeOn(projectId));
+    const wantsAuto = toMerge && !owner && (await this.autoMergeOn(projectId));
+    // Projeto sem comando de testes nem modo CI: a mescla automática exigiria testes e recusaria na hora (e deixava um alerta aceso até o card sair de revisão). Nem é pedida: o card fica marcado como mescla manual.
+    const manual = wantsAuto && !(await this.testsNow(projectId, dir));
+    const auto = wantsAuto && !manual;
     const accept = (t: Task): Task => (cap ? { ...t, capWait: undefined, capAccepted: cap.accepted } : t);
     if (toMerge || owner) {
       let wrote = false;
       const note = toMerge
-        ? `${word} por ${reviewer}; ${auto ? 'a mescla automática vem a seguir' : `falta mesclar${owner ? ' (e a sua aprovação)' : ''}`}`
+        ? `${word} por ${reviewer}; ${auto ? 'a mescla automática vem a seguir' : manual ? 'mescla manual (projeto sem testes)' : `falta mesclar${owner ? ' (e a sua aprovação)' : ''}`}`
         : `${word} por ${reviewer}; falta sua aprovação`;
       const out = await this.change(projectId, taskId, (t) => {
         if (!current(t)) return t;
         wrote = true;
         const gated = owner ? withOwnerGate(accept(t), 'approved', cap ? `${reviewer} (trade-off)` : reviewer) : accept(t);
         const since = new Date().toISOString();
-        const asked: Task = auto ? { ...gated, autoMerge: { verdict: { sessionId: verdict.sessionId, deliveryAt: verdict.deliveryAt }, sha: deliveredAt(t), by: reviewer, since } } : gated;
+        const asked: Task = auto ? { ...gated, autoMerge: { verdict: { sessionId: verdict.sessionId, deliveryAt: verdict.deliveryAt }, sha: deliveredAt(t), by: reviewer, since } } : manual ? withManualNoTests(gated, since) : gated;
         const noteOf = noted(asked, note);
         return auto ? withoutStaleMergeBounce(noteOf, since, 'devolução da mescla anterior descartada: a mescla automática foi pedida de novo') : noteOf;
       });
@@ -6896,7 +6900,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         return true;
       }
       // Quem decidiu o limite já sabe (a resposta do pedido dele diz): o aviso de "aprovada na sua revisão" é só do revisor que também pediu.
-      if (selfReview(task) && !cap) await this.tellRequester(projectId, task, toMerge ? `${head}aprovada; falta mesclar a worktree.` : `${head}aprovada na sua revisão; falta a aprovação do dono (política de fluxo do projeto).`);
+      if (selfReview(task) && !cap) await this.tellRequester(projectId, task, toMerge ? `${head}aprovada; ${manual ? 'mescla manual (projeto sem testes): mescle pelo card.' : 'falta mesclar a worktree.'}` : `${head}aprovada na sua revisão; falta a aprovação do dono (política de fluxo do projeto).`);
       if (owner && out) this.warnDependents(projectId, taskId, stuckReason(out));
       return true;
     }
@@ -7221,7 +7225,11 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
             // Só aqui, com card parado por falta de testes: sem ele, o tick não olha o projeto. A mescla segue exigindo testes verdes (ou o CI do GitHub, no modo CI), nunca os pula.
             testable ??= this.testsNow(projectId, dir);
             const found = await testable;
-            if (!found) continue;
+            if (!found) {
+              // A parada antiga por falta de testes (caso de card aprovado antes de a mescla manual existir): vira mescla manual, sem alerta. Roda uma vez: depois o card não tem mais `autoMerge`.
+              await this.change(projectId, t.id, (x) => (x.status === 'review' && x.autoMerge?.stopped?.at === at ? noted(withManualNoTests({ ...x, autoMerge: undefined }, new Date().toISOString()), 'mescla automática não tentada: mescla manual (projeto sem testes)') : x));
+              continue;
+            }
             sig = at;
             note = found === 'local' ? 'mescla automática retomada: o projeto passou a ter comando de testes (a mescla segue exigindo testes verdes)' : 'mescla automática retomada: o projeto passou a deixar os testes para o CI do GitHub (modo CI do projeto)';
           } else {
@@ -7243,7 +7251,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
           resumed = { code, sig, at: new Date().toISOString() };
         }
         const out = await this.change(projectId, t.id, (x) =>
-          x.status === 'review' && x.autoMerge?.stopped?.at === at ? noted({ ...x, autoMerge: { ...x.autoMerge, stopped: undefined, retry: undefined, wait: undefined, merging: undefined, ...(resumed ? { resumed } : {}) } }, note) : x,
+          x.status === 'review' && x.autoMerge?.stopped?.at === at ? noted({ ...x, mergeNotice: undefined, autoMerge: { ...x.autoMerge, stopped: undefined, retry: undefined, wait: undefined, merging: undefined, ...(resumed ? { resumed } : {}) } }, note) : x,
         );
         touched ||= !!out?.autoMerge && !out.autoMerge.stopped;
         continue;
@@ -7254,7 +7262,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const key = `${projectId}:${t.id}`;
       // Sem o HEAD (git não respondeu) não há assinatura: confere, dentro do teto, e tenta de novo na rodada seguinte.
       const signature = mainHead ? [mainHead, t.delivery?.at ?? '', r.sessionId, on ? 'ai' : owner ? 'owner' : 'other'].join('|') : null;
-      if (onlyChanged && signature && this.mergeChecked.get(key) === signature) continue;
+      // O card em mescla manual por falta de testes é conferido a cada rodada (a assinatura não vê o projeto ganhar testes): uma leitura de `testsNow` por rodada, partilhada entre os cards.
+      const manualCard = manualNoTests(t);
+      if (onlyChanged && signature && !manualCard && this.mergeChecked.get(key) === signature) continue;
       if (onlyChanged && ++looked > MERGE_RECONCILE_PER_TICK) break;
       const verdict: Verdict = { sessionId: r.sessionId, deliveryAt: t.delivery?.at ?? null };
       const sha = deliveredAt(t);
@@ -7268,17 +7278,26 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       let conclusive = already !== undefined;
       // (2) Aprovado antes de a conclusão por IA ser ligada: entra na mescla automática. O mesmo que `approve` olha: o código está numa worktree por mesclar (card de análise, sem mudança, não tem o que juntar).
       // Com devolução da mescla guardada, não pede de novo: a devolução espera o responsável; pedir agora a descartaria e entraria em loop (suíte de 25 min a cada volta).
-      if (on && !already && !t.held?.some((m) => m.mergeBounce)) {
+      if ((on || manualCard) && !already && !t.held?.some((m) => m.mergeBounce)) {
         const profile = await this.deps.readProfile(projectId, t.staffId!).catch(() => null);
         const place = await locateTaskCode(dir, t, !!profile?.worktree).catch(() => null);
         if (place?.where === 'worktree' && !(await this.cardEmpty(dir, t, place))) {
-          const by = (await this.deps.readProfile(projectId, r.staffId).catch(() => null))?.name ?? 'o revisor';
-          const out = await this.change(projectId, t.id, (x) => {
-            if (!(approvedIdle(x) && isVerdictOf(x, verdict)) || x.held?.some((m) => m.mergeBounce)) return x;
-            const since = new Date().toISOString();
-            return withoutStaleMergeBounce(noted({ ...x, autoMerge: { verdict, sha: deliveredAt(x), by, since } }, 'mescla automática pedida: aprovada antes de a conclusão por IA ser ligada'), since, 'devolução da mescla anterior descartada: a mescla automática foi pedida de novo');
-          });
-          touched ||= !!out?.autoMerge;
+          // Sem testes (nem modo CI) a mescla automática nem é pedida: o card fica em mescla manual, sem parada nem alerta. O projeto que ganha testes tira o aviso e, com a conclusão por IA ligada, pede a mescla.
+          testable ??= this.testsNow(projectId, dir);
+          const found = await testable;
+          if (!found) {
+            if (on && !manualCard) await this.change(projectId, t.id, (x) => (approvedIdle(x) && isVerdictOf(x, verdict) ? noted(withManualNoTests(x, new Date().toISOString()), 'mescla automática não tentada: mescla manual (projeto sem testes)') : x));
+          } else if (!on) {
+            await this.change(projectId, t.id, (x) => (manualNoTests(x) ? { ...x, mergeNotice: undefined } : x));
+          } else {
+            const by = (await this.deps.readProfile(projectId, r.staffId).catch(() => null))?.name ?? 'o revisor';
+            const out = await this.change(projectId, t.id, (x) => {
+              if (!(approvedIdle(x) && isVerdictOf(x, verdict)) || x.held?.some((m) => m.mergeBounce)) return x;
+              const since = new Date().toISOString();
+              return withoutStaleMergeBounce(noted({ ...x, mergeNotice: undefined, autoMerge: { verdict, sha: deliveredAt(x), by, since } }, 'mescla automática pedida: aprovada antes de a conclusão por IA ser ligada'), since, 'devolução da mescla anterior descartada: a mescla automática foi pedida de novo');
+            });
+            touched ||= !!out?.autoMerge;
+          }
           conclusive = true;
         }
       }
@@ -7382,6 +7401,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     }
     // O pedido do dono ("Aprovar entrega") não depende da política de conclusão: o clique é a aprovação.
     if (!am.byOwner && !(await this.autoMergeOn(projectId))) return () => this.stopMerge(projectId, task, am, POLICY_STOP, null, 'policy');
+    // Sem comando de testes nem modo CI (o card foi armado antes de a aprovação checar isto): não há o que tentar, e a mescla é do dono, sem parada nem alerta. O pedido do dono segue: o `mergeCode` recusa e cai no mesmo desfecho.
+    if (!am.byOwner && !(await this.testsNow(projectId, dir))) return () => this.manualMerge(projectId, taskId, am);
     if (!am.sha) return () => this.stopMerge(projectId, task, am, 'a entrega não tem commit gravado: a mescla automática foi recusada (não leva o branch inteiro)');
     const profile = task.staffId ? await this.deps.readProfile(projectId, task.staffId) : null;
     const place = await locateTaskCode(dir, task, !!profile?.worktree).catch(() => null);
@@ -7444,8 +7465,10 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const out = tests?.output.trim() ? `\n\n${untrustedBlock(tests.output)}\n\n` : ' ';
       return this.bounceMerge(projectId, task, am, 'os testes ficaram vermelhos com a mescla', `a mescla automática falhou: os testes ficaram vermelhos com o seu código sobre o principal de agora. Nada foi mesclado. A saída:${out}Corrija (traga o branch principal para a sua worktree, se preciso), rode os testes e entregue de novo.`, tests);
     }
-    // Recusa que repetir não muda (sem commit de entrega, sem testes no projeto): para na hora, sem tentativas.
-    if (err instanceof CodeError && (err.code === 'no-delivery' || err.code === 'no-tests')) return this.stopMerge(projectId, task, am, err.code === 'no-tests' ? `${detail} (a mescla automática exige testes verdes e nunca os pula)` : detail, tests, err.code === 'no-tests' ? 'no-tests' : err.message === WORKTREE_CHANGED ? 'worktree' : undefined);
+    // Sem testes no projeto: a mescla é do dono, sem parada nem alerta (a regra de nunca pular testes não muda).
+    if (err instanceof CodeError && err.code === 'no-tests') return this.manualMerge(projectId, task.id, am);
+    // Recusa que repetir não muda (sem commit de entrega): para na hora, sem tentativas.
+    if (err instanceof CodeError && err.code === 'no-delivery') return this.stopMerge(projectId, task, am, detail, tests, err.message === WORKTREE_CHANGED ? 'worktree' : undefined);
     // Principal com mudança sem commit num arquivo que a mescla altera (ou uma mescla do dono em andamento): causa que sai sozinha quando o dono commita ou guarda, então espera sem contar tentativa
     // nem parar no teto; a mescla roda quando ficar limpo (o tick, o fim de cada commit automático). Nunca vira parada definitiva.
     if (err instanceof CodeError && err.code === 'main-dirty') return this.waitDirty(projectId, task, am, await this.dirtyDetail(projectId, err, task));
@@ -7562,12 +7585,25 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (stopped) await this.announceMergeStopped(projectId, stopped);
   }
 
+  /**
+   * Projeto sem testes (nem modo CI): a mescla automática não é tentada. A marca `autoMerge` sai e o card fica em "revisão" como mescla manual (`Task.mergeNotice`), sem `stopped`, então sem item na caixa,
+   * sem aviso aos dependentes nem a quem pediu. Quando o projeto ganha testes ou o modo CI, `reconcileMerges` pede a mescla de novo.
+   */
+  private async manualMerge(projectId: string, taskId: string, am: TaskAutoMerge): Promise<void> {
+    await this.change(projectId, taskId, (t) => {
+      if (!stillAsked(t, am)) return t;
+      return noted(withManualNoTests({ ...t, autoMerge: undefined }, new Date().toISOString()),'mescla automática não tentada: mescla manual (projeto sem testes)');
+    });
+  }
+
   /** A mescla automática parou: o card fica em "revisão" com o motivo (a caixa mostra), os dependentes e quem pediu sabem. */
   private async stopMerge(projectId: string, task: Task, am: TaskAutoMerge, detail: string, tests: TestRun | null = null, code?: StopCode): Promise<void> {
     let stopped = null as Task | null;
     await this.change(projectId, task.id, (t) => {
       if (!stillAsked(t, am) || t.autoMerge!.stopped) return t;
-      return (stopped = noted({ ...(tests ? withMergeTests(t, tests) : t), autoMerge: { ...t.autoMerge!, merging: undefined, wait: undefined, stopped: { detail, at: new Date().toISOString(), ...(code ? { code } : {}) } } }, `mescla automática parou: ${detail}`));
+      const at = new Date().toISOString();
+      const notice = buildMergeNotice(stopNoticeCode(code, !t.autoMerge!.sha), detail, at, t.delivery?.at ?? null);
+      return (stopped = noted({ ...(tests ? withMergeTests(t, tests) : t), mergeNotice: notice, autoMerge: { ...t.autoMerge!, merging: undefined, wait: undefined, stopped: { detail, at, ...(code ? { code } : {}) } } }, `mescla automática parou: ${detail}`));
     });
     if (stopped) await this.announceMergeStopped(projectId, stopped);
   }
@@ -8931,7 +8967,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const note = `reprovada por você (dono): ${untrustedLine(input.reason, 200)}`;
       const current = (t: Task) => ownerRejectBlock(t, input.deliveryAt) === null && !mine(t);
       // O limite, a espera pelo dono e a aprovação pendente eram desta entrega, e a decisão agora é outra.
-      const settled = (t: Task): Task => ({ ...t, capWait: undefined, ownerGate: undefined, autoMerge: undefined, proofWait: undefined, reviewRetry: undefined });
+      const settled = (t: Task): Task => ({ ...t, capWait: undefined, ownerGate: undefined, autoMerge: undefined, mergeNotice: undefined, proofWait: undefined, reviewRetry: undefined });
       // Com o projeto pausado, ou o responsável em outra tarefa, o ajuste fica guardado (`auto`) e a tarefa segue em revisão até o envio, como a reprovação de um revisor.
       if (await this.hold(target, { text: msg, auto: true })) {
         const kept = await this.change(projectId, taskId, (t) => (current(t) ? withRejection(noted(settled(t), note), rejection) : t));
@@ -11627,7 +11663,7 @@ const supersedeReview = (t: Task): Task => {
   // A espera pela aprovação do dono era da entrega que acabou (ver `Task.ownerGate`): a entrega nova é revisada de novo.
   // A aprovação (e a mescla automática que ela pediu, ver `Task.autoMerge`) era da entrega que acabou: entrega nova invalida as duas.
   // O limite de revisões (`Task.capWait`) e a entrega aceita nele (`Task.capAccepted`) também eram da entrega que acabou.
-  const open = t.ownerGate || t.autoMerge || t.capWait || t.capAccepted || t.proofWait ? { ...t, ownerGate: undefined, autoMerge: undefined, capWait: undefined, capAccepted: undefined, proofWait: undefined } : t;
+  const open = t.ownerGate || t.autoMerge || t.mergeNotice || t.capWait || t.capAccepted || t.proofWait ? { ...t, ownerGate: undefined, autoMerge: undefined, mergeNotice: undefined, capWait: undefined, capAccepted: undefined, proofWait: undefined } : t;
   return open.review && !open.review.superseded ? { ...open, review: { ...open.review, superseded: true } } : open;
 };
 
@@ -12180,6 +12216,14 @@ const MERGE_RECONCILE_PER_TICK = 4;
 /** Aprovado e parado em "revisão": veredito vigente aprovado e aplicado, sem mescla pedida nem feita, sem esperar o dono (`ownerGate`) nem a decisão do limite de revisões (`capWait`). Só o que está gravado: sem git. */
 const approvedIdle = (x: Task): boolean => x.status === 'review' && !x.autoMerge && !x.merged && !x.ownerGate && !x.capWait && !!x.staffId && reviewerApproves(liveReview(x)) && decided(x);
 
+/** O card fica marcado como mescla manual por falta de testes (`Task.mergeNotice`, sem `autoMerge`: nada de parada nem alerta). A mescla pelo botão do card segue pedindo a confirmação "sem testes". */
+const withManualNoTests = (t: Task, since: string): Task => ({
+  ...t,
+  mergeNotice: buildMergeNotice('no-tests', 'o projeto não tem comando de testes (npm test, composer test ou phpunit) nem o modo CI: a mescla automática exige testes verdes e nunca os pula, então a mescla é sua, pelo card', since, t.delivery?.at ?? null),
+});
+/** O aviso de mescla manual por falta de testes ainda vale para esta entrega? */
+const manualNoTests = (t: Task): boolean => t.mergeNotice?.code === 'no-tests' && t.mergeNotice.state === 'manual' && t.mergeNotice.deliveryAt === (t.delivery?.at ?? null);
+
 /** A mescla do card espera o principal ficar verde (`autoMerge.wait.why === 'main-red'`): os testes que falharam já falham sem o card. */
 const mainRedWait = (t: Task) => (t.status === 'review' && t.autoMerge && !t.autoMerge.stopped && t.autoMerge.wait?.why === 'main-red' ? t.autoMerge.wait : undefined);
 
@@ -12639,7 +12683,7 @@ function moved(t: Task, status: TaskStatus, by: 'you' | 'auto', note?: string): 
   // `parkedBy` (quem parou o card: o solicitante) também era de lá.
   const leavesWait = t.status === 'waiting' ? { waitReason: null, engineStop: undefined, waitCut: undefined, impasse: undefined, parkedBy: undefined } : {};
   // A espera pelas provas (proofWait) também era da entrega que estava em revisão.
-  const leavesReview = t.status === 'review' && (t.reviewRetry || t.ownerGate || t.autoMerge || t.capWait || t.proofWait) ? { reviewRetry: undefined, ownerGate: undefined, autoMerge: undefined, capWait: undefined, proofWait: undefined } : {};
+  const leavesReview = t.status === 'review' && (t.reviewRetry || t.ownerGate || t.autoMerge || t.mergeNotice || t.capWait || t.proofWait) ? { reviewRetry: undefined, ownerGate: undefined, autoMerge: undefined, mergeNotice: undefined, capWait: undefined, proofWait: undefined } : {};
   // A ciência do corte era para a retomada na fila (em "a fazer"): em outra coluna já não vale.
   // O mesmo vale para a volta de Revisão (`returned`) e para a continuação pelo botão do teto de minutos (`capGuide`): a retomada as leva, e depois dela o card já não está "a fazer".
   const leavesTodo = status !== 'todo' && (t.cutAck || t.returned || t.capGuide) ? { cutAck: undefined, returned: undefined, capGuide: undefined } : {};
