@@ -66,6 +66,7 @@ import { sweepFreelas } from './freelaSweep';
 import { CLUB_MCP_FILE, knownMcpNames, MCP_MIGRATION_FILE, McpError, mcpJsonWarnings } from './staff/mcp';
 import { createMcpLibrary } from './staff/mcpLibrary';
 import { migrateMcpsAtBoot as runMcpMigration } from './staff/mcpMigration';
+import { carrySeal } from './staff/seal';
 import { MCP_TOOLS_FILE } from './staff/mcpTools';
 import { CodexPasswordPolicy } from './codexPasswordPolicy';
 import { managerPlanItemIds, withInboxWait } from './inboxWait';
@@ -133,7 +134,7 @@ import { ProjectPauses } from './projectPause';
 import { ReleaseError, ReleaseService, type ReleaseDeps } from './release';
 import { createSafeTools, githubRepoOf } from './staff/gitSafe';
 import { CiService } from './ciStatus';
-import { CiPusher } from './ciPush';
+import { CiPusher, withCiState } from './ciPush';
 import { GithubCiInput, GithubCiSettings, testarLocalOf } from './githubCiSetting';
 import { pushAllowed, resolveCiMode, type CiModeDeps } from './ciMode';
 import { DeployError, DeployService } from './deploy';
@@ -2090,7 +2091,8 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   ['GET', /^\/api\/tasks\/summary$/, () => tasks.summary()],
   // Com `inboxWait`: o card parado esperando um item da caixa (derivado, ver server/inboxWait.ts).
   // E `commitLeft`: o estado do aviso de commit parcial do card (waiting, ready ou failed; derivado, ver server/commitLeft.ts).
-  ['GET', new RegExp(`^/api/projects/${ID}/tasks$`), async ({ params: [id] }) => nowOf(id!, await tasks.withReviewStage(id!, await tasks.commitLeftOf(id!, withInboxWait(await tasks.list(id!), id!, chats.attention()))))],
+  // `withCiState` por último: o estado do CI do GitHub por card vem da memória do CiPusher (nada de GitHub nem de I/O por card) e muda sem o card mudar; a tela relê a lista a cada 5 s.
+  ['GET', new RegExp(`^/api/projects/${ID}/tasks$`), async ({ params: [id] }) => withCiState(await nowOf(id!, await tasks.withReviewStage(id!, await tasks.commitLeftOf(id!, withInboxWait(await tasks.list(id!), id!, chats.attention())))), await ciPusher.cardStates(id!))],
   // Refazer o commit das sobras de uma tarefa pronta (ver `TaskService.redoLeftovers`): o GET mostra os arquivos, o diff e o `digest`; o POST `{ digest }` faz o commit complementar. Só pela tela
   // (o serviço responde 403 a quem não é a tela; o gate já barra o POST de funcionário e as rotas nem estão na lista de apiPolicy.ts). 404 se o projeto ou a tarefa não existem; 409 com o motivo se não dá.
   // O GET confere o cookie do pareamento (`paired`), como /api/consult/links: o navegador não manda Origin num GET do próprio site, então `fromBrowser` era sempre
@@ -2397,6 +2399,16 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     'POST',
     new RegExp(`^/api/projects/${ID}/tasks/${ID}/order$`),
     ({ params: [id, taskId], body, fromBrowser, caller }) => tasks.reorder(id!, taskId!, caller, fromBrowser, body),
+  ],
+  // Mover o card que ele pediu entre Aguardar e A fazer (`{ to: 'waiting' | 'todo' }`), só quem o pediu, com o token da conversa dele; só o card que nunca começou e que o próprio solicitante parou
+  // (o parado pelo sistema ou pelo dono é 409). As outras colunas ficam fora (409). A tela muda a coluna pelo POST da tarefa, não por aqui.
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/tasks/${ID}/move$`),
+    ({ params: [id, taskId], body, fromBrowser, caller }) => {
+      if (fromBrowser) throw new BadRequest('a tela muda a coluna pelo cartão; esta rota é do funcionário que pediu a tarefa');
+      return tasks.moveFrom(id!, taskId!, caller, body);
+    },
   ],
   // Card sem código (`Task.noCode`): quem pediu manda revisar mesmo assim (o usuário pelo Claudio’s Club, o gestor com o token da conversa dele).
   [
@@ -4133,7 +4145,12 @@ async function migrateMcpsAtBoot(): Promise<void> {
     projects,
     known: (p) => knownMcpNames(p.path, defaultLocations().configFile),
     list: listProjectStaff,
-    save: saveProfile,
+    // A conversão do nome antigo de MCP é do Club, não do dono: leva o selo da ficha do Codex junto (só se ela já batia com ele; ver seal.ts).
+    save: async (projectPath, p) => {
+      const before = await readProfile(projectPath, p.id);
+      await saveProfile(projectPath, p);
+      if (before) await carrySeal(path.join(MYCO_HOME, 'run'), projectPath, before, p);
+    },
   });
   if (r.clubError) console.warn(`[mcp] migração do registro não concluída (tenta de novo no próximo boot): ${r.clubError}`);
   if (r.club) {
