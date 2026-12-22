@@ -1341,6 +1341,11 @@ export interface Task {
    * quando o item é resolvido, dispensado ou deixa de valer. Ausente = nada o prende (um aviso na caixa que não trava o card não conta). Com mais de um item, vale o de maior prioridade.
    */
   inboxWait?: InboxWait;
+  /**
+   * Só na listagem leve (`GET .../tasks?lite=1`, ver server/taskView.ts): a tarefa fechada veio com o texto pesado cortado (saída de teste, notas do histórico, resumo da entrega, texto longo
+   * dos campos e dos follow-ups). A forma é a mesma, mas é uma prévia: quem edita ou mostra o detalhe pede a tarefa inteira (`?ids=`). Ausente = a tarefa está inteira.
+   */
+  lite?: true;
 }
 
 /**

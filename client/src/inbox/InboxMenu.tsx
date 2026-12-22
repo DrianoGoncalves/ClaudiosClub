@@ -137,13 +137,16 @@ export function InboxMenu({
   const waiting = inbox.commitWaiting;
   // O follow-up pede a tarefa de origem (Finalizado?, o responsável dela, o texto inteiro) e o atalho "Delegar revisão" o estado da revisão (status, quem revisou):
   // lê o quadro dos projetos que têm um desses itens, só com o menu aberto.
-  const fuProjects = inbox.items.filter((i) => (i.kind === 'followUp' && i.followUp) || stuckOf(i)?.humanAction === 'review').map((i) => i.projectId);
-  const fuTasks = useProjectTasks(fuProjects, open && fuProjects.length > 0, initialTasks);
+  const fuWants = inbox.items.flatMap((i) => {
+    const taskId = i.kind === 'followUp' && i.followUp ? i.followUp.taskId : stuckOf(i)?.humanAction === 'review' ? stuckOf(i)!.taskId : null;
+    return taskId ? [{ projectId: i.projectId, taskId }] : [];
+  });
+  const fuTasks = useProjectTasks(fuWants, open, initialTasks);
 
-  /** Lê o quadro do projeto (para achar quem espera a tarefa) e abre o diálogo de cancelar a tarefa `taskId` do item. */
+  /** Lê a lista leve do quadro (para achar quem espera a tarefa; só as abertas importam e vêm inteiras) e abre o diálogo de cancelar a tarefa `taskId` do item. */
   const askCancel = (item: InboxItem, taskId: string) =>
     run(item, async () => {
-      const tasks = (await api.tasks(item.projectId)) ?? [];
+      const tasks = (await api.tasks(item.projectId, { lite: true })) ?? [];
       const task = tasks.find((x) => x.id === taskId);
       // Sumiu ou já fechou entre a leitura da caixa e o clique: `run` relê a caixa e o item se vai.
       if (task && !isClosed(task)) setClosing({ item, task, tasks });
@@ -153,7 +156,7 @@ export function InboxMenu({
   const giveBack = (item: InboxItem, taskId: string) =>
     run(item, async () => {
       setHeldNote(null);
-      const task = ((await api.tasks(item.projectId)) ?? []).find((x) => x.id === taskId);
+      const task = ((await api.tasks(item.projectId, { ids: [taskId] })) ?? []).find((x) => x.id === taskId);
       const body = giveBackBody(task);
       if (!body) throw new Error(t('tasks.noCodeNoSession'));
       const held = giveBackHeldNote(await withUsageConfirm((force) => api.chatSend(item.projectId, { ...body, force })));

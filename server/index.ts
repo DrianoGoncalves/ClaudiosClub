@@ -167,7 +167,8 @@ import { lastRetentionRun, nextRetentionDelay, retentionPreview, runRetentionSwe
 import { editPersonMemory, parsePersonalEdit, readPersonMemory, readPersonMemoryVersion, savePersonMemory } from './staff/personalMemory';
 import { memoryReviewAccessError, memoryReviewOf } from './staff/memoryReview';
 import { writeOwnerFile } from './ownerEdits';
-import { START_DEADLINE_MS, TaskBusyError, TaskConflictError, TaskError, TaskForbiddenError, TaskService, cancelRequest, commitAlerts, deleteRequest, followUpAlerts, notStartedTasks, ownAlerts, readTasks, reasonRequest, stuckDependencies, stuckState } from './tasks';
+import { liteTask, parseIds, pickTasks } from './taskView';
+import { SAFE_ID, START_DEADLINE_MS, TaskBusyError, TaskConflictError, TaskError, TaskForbiddenError, TaskService, cancelRequest, commitAlerts, deleteRequest, followUpAlerts, notStartedTasks, ownAlerts, readTasks, reasonRequest, stuckDependencies, stuckState } from './tasks';
 import { retainedSessionIds } from './retention';
 import { listRoles, removeRole, restoreBuiltins, RoleError, saveRole, setDefaultRole } from './roles';
 import { ROOT } from './root';
@@ -2018,7 +2019,21 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   ['GET', /^\/api\/tasks\/summary$/, () => tasks.summary()],
   // Com `inboxWait`: o card parado esperando um item da caixa (derivado, ver server/inboxWait.ts).
   // E `commitLeft`: o estado do aviso de commit parcial do card (waiting, ready ou failed; derivado, ver server/commitLeft.ts).
-  ['GET', new RegExp(`^/api/projects/${ID}/tasks$`), async ({ params: [id] }) => tasks.withReviewStage(id!, await tasks.commitLeftOf(id!, withInboxWait(await tasks.list(id!), id!, chats.attention())))],
+  // Três formas (ver server/taskView.ts e SPEC, Desempenho, regra 4): sem parâmetro, a lista inteira (gestores, extensão); `?lite=1`, a lista com o texto das fechadas cortado (o quadro);
+  // `?ids=a,b` e/ou `?session=<conversa>`, só essas tarefas, inteiras (conversa, caixa, detalhe do card). Os filtros rodam depois das mesmas derivações, então o campo derivado é o mesmo.
+  [
+    'GET',
+    new RegExp(`^/api/projects/${ID}/tasks$`),
+    async ({ params: [id], url }) => {
+      const ids = parseIds(url.searchParams.get('ids'), SAFE_ID);
+      const session = url.searchParams.get('session');
+      if (!ids || (session && session.length > 100)) throw new BadRequest('ids ou session inválidos');
+      const list = await tasks.withReviewStage(id!, await tasks.commitLeftOf(id!, withInboxWait(await tasks.list(id!), id!, chats.attention())));
+      if (!list) return list;
+      if (url.searchParams.has('ids') || session) return pickTasks(list, { ids, session });
+      return url.searchParams.get('lite') === '1' ? list.map(liteTask) : list;
+    },
+  ],
   // Refazer o commit das sobras de uma tarefa pronta (ver `TaskService.redoLeftovers`): o GET mostra os arquivos, o diff e o `digest`; o POST `{ digest }` faz o commit complementar. Só pela tela
   // (o serviço responde 403 a quem não é a tela; o gate já barra o POST de funcionário e as rotas nem estão na lista de apiPolicy.ts). 404 se o projeto ou a tarefa não existem; 409 com o motivo se não dá.
   // O GET confere o cookie do pareamento (`paired`), como /api/consult/links: o navegador não manda Origin num GET do próprio site, então `fromBrowser` era sempre

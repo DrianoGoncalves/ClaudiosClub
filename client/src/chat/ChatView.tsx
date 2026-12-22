@@ -115,7 +115,7 @@ export function ChatView({ projectId, sessionId, staffId, name, autonomy, disabl
   const followUps = useMemo(() => (onInboxChanged ? followUpNoticesFor(inbox, chat.sessionId ?? sessionId) : []), [inbox, onInboxChanged, chat.sessionId, sessionId]);
   // As mesmas tarefas dão o balão "Aberta pela tarefa" no topo (a tarefa da conversa vem de `Task.sessions`); uma leitura só para os dois usos.
   const openedSession = chat.sessionId ?? sessionId;
-  const fuTasks = useProjectTasks([projectId, ...followUps.map((i) => i.projectId)], followUps.length > 0 || !!openedSession);
+  const fuTasks = useProjectTasks([{ projectId, session: openedSession }, ...followUps.map((i) => ({ projectId: i.projectId, taskId: i.followUp!.taskId }))]);
   const openedBy = useMemo(() => taskOfSession(fuTasks.byProject.get(projectId), openedSession), [fuTasks.byProject, projectId, openedSession]);
   const [fuGone, setFuGone] = useState<string | null>(null);
   const [fuDone, setFuDone] = useState<string | null>(null);
