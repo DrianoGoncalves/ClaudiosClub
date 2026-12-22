@@ -87,6 +87,24 @@ A fila de cada funcionário anda na ordem em que os cartões entraram, até algu
 - Se a ordem mudou enquanto você olhava (o quadro relê a cada 5 segundos), o Club recusa o que já não vale ("já é o primeiro da fila", "a tarefa saiu da fila") e a mensagem aparece no quadro; nada é movido pela metade.
 - Ao tirar o cartão da fila, mudar de coluna ou trocar o responsável, ele perde a posição e, ao voltar, entra no fim.
 
+## Mover entre Aguardar e A fazer (o gestor)
+
+O gestor que pediu um cartão pode movê-lo entre **Aguardar** e **A fazer**, sem esperar por você. Antes, o cartão criado parado (sem **começar**) só andava quando você o arrastava, e a fila do funcionário ficava presa. As outras colunas continuam só suas.
+
+| Quem | O que pode |
+| --- | --- |
+| **Você** | Qualquer cartão, em qualquer coluna, pelo quadro. Nada mudou. |
+| **O gestor** (o funcionário que pediu o cartão) | Só os cartões que ele pediu, só entre **Aguardar** e **A fazer** (nos dois sentidos), e só os que ainda **não começaram** (sem conversa, plano, entrega nem histórico de trabalho). |
+| **Os demais** (quem faz a tarefa, o revisor, outro gestor) | Nada. |
+
+- **De Aguardar para A fazer**: só se foi o próprio gestor quem deixou o cartão parado: criado sem começar, ou levado por ele a **Aguardar**. Ele segue o caminho normal de **Começar**: começa na hora ou entra na fila do funcionário, e respeita dependências (**Esperando: …**), dúvida aberta, projeto pausado, versão em preparo e o limite de consumo (fica na fila e tenta de novo).
+- **De A fazer para Aguardar**: o cartão sai da fila do funcionário e fica parado, como se ele o tivesse criado sem começar.
+- **O que só você move**: cartão que foi para **Aguardar** por outro motivo (impasse de revisão, ação cortada ou de efeito incerto, erro do motor, plano recusado, limite de consumo, conversa caída) ou porque você o deixou lá; o cartão que você criou (inclusive o de follow-up decidido por você, o criado pela extensão do Chrome e o **Manual e doc da versão**, que entra na fila sozinho). O gestor recebe uma recusa com o motivo.
+- **O que não existe por aqui**: **Planejando**, **Fazendo**, **Revisão**, **Finalizado** e **Cancelada**. Passar por elas sem revisão é caminho só seu. Para tirar do trabalho um cartão que já começou, o gestor usa o **pedido de cancelamento** (capítulo abaixo).
+- **Histórico**: cada movimento deixa uma nota com o nome do gestor ("movida de Aguardar para A fazer por Gio (quem pediu a tarefa)"), no mesmo selo "automático" dos avisos do Club.
+- Cartão parado em **Aguardar** há tempo, de antes desta regra e sem outra marca, vale a mesma conta: se foi criado pelo gestor e ninguém mais mexeu, ele ainda o move.
+- Para o gestor, no Claude é a ferramenta `tarefa_mover` do MCP de tarefa, e no Codex a mesma rota (`POST /tasks/{id}/move`) pelo terminal; as duas estão explicadas na ficha dele, em **Sua equipe**. A edição da tarefa (título, descrição, critério) segue sem mudar de coluna.
+
 ## Pausar o projeto
 
 Fila grande e você quer o time parado para focar em outro projeto? **Pausar projeto** segura tudo o que começaria sozinho, em um clique (mais a confirmação).
@@ -559,7 +577,7 @@ Cancelar fecha a tarefa sem entrega: ela não conta como pronta, o histórico e 
 | --- | --- |
 | **Você** | Qualquer tarefa que não esteja pronta nem cancelada, pelo botão **Cancelar tarefa** no detalhe. O motivo é opcional, e para cada tarefa que espera por ela você escolhe **Liberar**, **Cancelar junto** ou **Continuar esperando**. |
 | **O funcionário que faz a tarefa** | A própria, e só pela conversa da tarefa (por exemplo, quando você pede lá). Também aceita o pedido de cancelamento (abaixo), cancelando, ou o recusa dizendo por quê. |
-| **Quem pediu a tarefa** (o gestor) | A que **nunca começou** (sem conversa, plano, entrega nem ajuste guardado: em **Aguardar** ou **A fazer** sem ter andado), direto e com motivo obrigatório. A que **já começou** ele não cancela: pede o cancelamento a quem a faz. |
+| **Quem pediu a tarefa** (o gestor) | A que **nunca começou** (sem conversa, plano, entrega nem ajuste guardado: em **Aguardar** ou **A fazer** sem ter andado), direto e com motivo obrigatório. A que **já começou** ele não cancela: pede o cancelamento a quem a faz. Mover o cartão entre **Aguardar** e **A fazer** também é dele (veja **Mover entre Aguardar e A fazer**). |
 | **O revisor e qualquer outro funcionário** | Nada. Não há botão de cancelar para eles. |
 
 O botão **Cancelar tarefa** e o diálogo dele não mudaram: é o único caminho da tela, e fica disponível em toda tarefa aberta, mesmo com um pedido de cancelamento esperando.

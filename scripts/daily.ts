@@ -155,15 +155,18 @@ function ensureLink(): void {
 
 async function start(opts: { offerMod: boolean }): Promise<void> {
   ensureLink();
+  // As duas saídas sem subir vão também para o log: pelo botão Iniciar (sem janela), o console não é visto por ninguém.
   const running = runningDaemon();
   if (running) {
     console.log(`O Claudio’s Club já está rodando em segundo plano: ${url}`);
+    appendLog('start', `não subi: o vigia registrado (pid ${running}) parece vivo`);
     return;
   }
   // Sem vigia registrado, mas a porta já responde: um Claudio’s Club sem o arquivo do vigia (o daily:stop antigo o apagava por engano, ou foi subido à mão).
   // Um vigia novo só ficaria em "porta ocupada" com o antigo no ar.
   if (await isUp()) {
     console.log(`O Claudio’s Club já responde em ${url}, sem vigia registrado. Não subi outro. Para reiniciar, encerre o que está rodando antes.`);
+    appendLog('start', 'não subi: a porta já responde, sem vigia registrado');
     return;
   }
   if (opts.offerMod) await offerModInstall();

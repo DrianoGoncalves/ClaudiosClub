@@ -27,6 +27,8 @@ const STAFF_POSTS: RegExp[] = [
   new RegExp(`^/api/projects/${ID}/tasks/${ID}/cancel-request(?:/refuse)?$`),
   // Ordem da fila: o gestor sobe ou desce os cards que pediu, e o responsável só sugere (a rota confere o token, quem pediu e quem faz; o resto é 403).
   new RegExp(`^/api/projects/${ID}/tasks/${ID}/order$`),
+  // Mover o card que pediu entre Aguardar e A fazer (quem pediu, com o token; a rota confere que é ele, que o card nunca começou e que foi ele quem o parou; as outras colunas ficam de fora).
+  new RegExp(`^/api/projects/${ID}/tasks/${ID}/move$`),
   // Follow-up de revisão: quem revisou (ou fez) a tarefa registra o ajuste posterior (a rota confere o token e que ele revisou ou faz a tarefa), e o gestor que pediu a tarefa o
   // decide: virou card ou descartado (a rota confere o token e quem pediu; o autor e o resto levam 403). Registrar não cria card nem muda a tarefa.
   new RegExp(`^/api/projects/${ID}/tasks/${ID}/followup$`),

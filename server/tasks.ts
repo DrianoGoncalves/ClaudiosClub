@@ -371,6 +371,9 @@ export const TaskStaffEdit = TaskPatch.pick({ title: true, description: true, ac
   staffId: z.string({ message: 'staffId: o id de quem vai fazer a tarefa' }).regex(SAFE_ID, 'staffId inválido').optional(),
 });
 
+/** O corpo de `POST .../tasks/:id/move` (ver `TaskService.moveFrom`): a coluna de destino. Só `waiting` e `todo` valem; as outras colunas são recusadas pelo serviço, com o motivo. */
+export const TaskMoveBody = z.object({ to: z.enum(TASK_STATUSES, { message: `to: ${TASK_STATUSES.join(', ')}` }) });
+
 /** Teto da posição pedida (o quadro não tem fila de funcionário tão grande); a posição acima do tamanho da fila é recusada pelo serviço. */
 const QUEUE_POSITION_MAX = 500;
 /** Motivo da sugestão de ordem: uma linha, até este tamanho. */
@@ -1215,6 +1218,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     // API), e não para a mais recente dele, que pode ser outro assunto.
     const task: Task = {
       ...(manager && { requestedBy: manager.id, requestedSession: requestedSession ?? this.deps.requesterSession?.(projectId, manager.id) ?? null }),
+      // Quem a pediu e a deixou parada em Aguardar a move para "a fazer" depois (ver `moveFrom`). Pelo dono (sem `manager`) ou pelo sistema, não há marca.
+      ...(manager && !input.start && { parkedBy: manager.id }),
       id: `t-${randomBytes(3).toString('hex')}`,
       title: input.title,
       description: input.description,
@@ -1954,6 +1959,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const initial: TaskStatus = input.start ? 'todo' : 'waiting';
     const card: Task = {
       ...(manager && { requestedBy: manager.id, requestedSession: caller?.sessionId ?? this.deps.requesterSession?.(projectId, manager.id) ?? null }),
+      // Decidido pelo gestor que pediu o card de origem e parado por ele (`start: false`): ele o move depois. Decidido pelo dono (tela) não tem `requestedBy` nem marca.
+      ...(manager && !input.start && { parkedBy: manager.id }),
       id: `t-${randomBytes(3).toString('hex')}`,
       title: input.title ?? current.title ?? gist(current.text, 120),
       description: `${(input.description ?? current.text).slice(0, 8000 - origin.length - 2)}\n\n${origin}`,
@@ -2179,6 +2186,55 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     // Quem perdeu a tarefa, quem a ganhou e o dono dela (se saiu uma dependência): quem estiver livre pega a vez (o `takeNext` confere fila e ocupação).
     for (const s of new Set([done.before.staffId, done.out.staffId])) if (s) void this.kick(projectId, s);
     return done.out;
+  }
+
+  /**
+   * Quem pediu o card (`requestedBy`, com o token da conversa dele) o move entre Aguardar e A fazer, nos dois sentidos. Corpo: `TaskMoveBody`. Só isso: as outras colunas e as demais
+   * pessoas ficam de fora (403 para quem não pediu; 409, com o motivo, para o resto). Recusa, na gravação (na vez do responsável, como o cancelamento direto):
+   *   - destino ou origem fora de Aguardar/A fazer, ou o card já na coluna pedida;
+   *   - card que já começou (`neverStarted`: conversa, tentativa, entrega, histórico…);
+   *   - Aguardar → A fazer de card que NÃO foi o solicitante quem parou (`requesterParked`): parado pelo sistema (impasse, ação cortada, consumo, recusa de plano, conversa caída…) ou pelo dono.
+   * Para A fazer segue o caminho normal (`start`: fila do responsável, `blockedBy`, dúvida aberta, pausa, versão e consumo); para Aguardar sai da fila e a marca `parkedBy` diz que foi ele.
+   * O histórico leva o nome de quem moveu (`staffId` na entrada; `by` segue 'auto'). Tarefa que não existe: null.
+   */
+  async moveFrom(projectId: string, taskId: string, caller: Caller | null, body: unknown): Promise<Task | null> {
+    const me = staffOfCaller(caller, projectId, 'move o card entre Aguardar e A fazer; o usuário move pelo Claudio’s Club');
+    const { to } = parseOr(TaskMoveBody, body ?? {});
+    if (to !== 'waiting' && to !== 'todo')
+      throw new TaskConflictError(`só se move entre Aguardar e A fazer (pediu “${COLUMN_NAME[to]}”): as outras colunas passam pela revisão e são do usuário, pelo Claudio’s Club`);
+    const dir = await this.deps.projectPath(projectId);
+    const first = dir ? (await readTasks(dir)).find((t) => t.id === taskId) : undefined;
+    if (!first) return null;
+    if (first.requestedBy !== me) throw new TaskForbiddenError('só quem pediu a tarefa a move entre Aguardar e A fazer; o usuário move pelo Claudio’s Club');
+    const mine = await this.staffOrThrow(projectId, me);
+    const seen: { before?: Task } = {};
+    const run = (gate: DeadlineGate) =>
+      this.changeGated(gate, projectId, taskId, (t) => {
+        // Daqui para baixo vale o que está gravado agora: a partida, a tela ou o sistema podem ter mexido desde a leitura.
+        if (t.requestedBy !== me) throw new TaskForbiddenError('só quem pediu a tarefa a move entre Aguardar e A fazer; o usuário move pelo Claudio’s Club');
+        const refusal = moveRefusal(t, to);
+        if (refusal) throw new TaskConflictError(refusal);
+        seen.before = t;
+        const note = `movida de ${COLUMN_NAME[t.status]} para ${COLUMN_NAME[to]} por ${mine.name} (quem pediu a tarefa)`;
+        // Para Aguardar sai da fila (sem a ordem, a tentativa e a espera que a fila deixou); a marca diz que foi o solicitante quem parou. Para A fazer a marca sai em `moved`.
+        const next = to === 'waiting' ? { ...t, queuedAt: null, queuedForce: false, queueRank: undefined, resourceWait: null, startRetry: undefined, unqueued: undefined, parkedBy: me } : { ...t, unqueued: undefined };
+        return movedByStaff(next, to, me, note);
+      });
+    const out = await this.lockedWithDeadline(projectId, first.staffId, run, { op: `mover ${taskId}`, refused: 'a mudança de coluna NÃO foi gravada', deadlineMs: this.lockDeadline() });
+    if (!out) return null;
+    // Quem estava com a vez pode pegar a próxima (o card saiu da fila dele).
+    if (to === 'waiting' && seen.before?.staffId) void this.kick(projectId, seen.before.staffId);
+    // "A fazer" com responsável começa na hora (ou entra na fila dele), como "Começar" e como o `update`: bloqueio, dúvida, pausa, versão e consumo ficam com o `start`.
+    if (to === 'todo' && out.staffId && !out.sessionId && !out.queuedAt) {
+      try {
+        return (await this.start(projectId, taskId, false, { deadlineMs: START_DEADLINE_MS })) ?? out;
+      } catch (err) {
+        // O card já foi gravado em "a fazer": quem não consegue começar (TaskError) não desfaz a mudança; a varredura do tick o põe na fila.
+        if (!(err instanceof TaskError)) throw err;
+        return out;
+      }
+    }
+    return out;
   }
 
   /**
@@ -11675,6 +11731,41 @@ function neverStarted(t: Task): boolean {
   return !t.history.some((h) => h.status === 'planning' || h.status === 'doing' || h.status === 'review' || h.status === 'done');
 }
 
+/**
+ * O card em Aguardar foi parado pelo PRÓPRIO solicitante (`requestedBy`), e não pelo sistema nem pelo dono? É a condição de ele o mover de volta (`TaskService.moveFrom`).
+ * A marca é `parkedBy` (gravada na criação com `start: false` e no movimento dele). Qualquer sinal de parada do sistema (`waitReason`, `engineStop`, `waitCut`, `impasse`,
+ * `planWait`, dúvida aberta) tira a elegibilidade mesmo com a marca: o dono ou o sistema anotou o card depois. Sem a marca (card de antes dela), só o caso limpo: o histórico é a
+ * criação pelo gestor ("pedida por …") e, no máximo, edições dele ("editada por …"), tudo em Aguardar e sem movimento de coluna. O card criado pelo dono, pela extensão do Chrome ou
+ * pela versão (manual e doc) não tem `requestedBy`; o de follow-up decidido pelo dono também não.
+ */
+function requesterParked(t: Task): boolean {
+  if (t.status !== 'waiting' || !t.requestedBy) return false;
+  if (t.waitReason || t.engineStop || t.waitCut || t.impasse || t.planWait || t.question?.status === 'open' || t.question?.status === 'escalated') return false;
+  if (t.parkedBy) return t.parkedBy === t.requestedBy;
+  const [created, ...rest] = t.history;
+  if (!created || created.status !== 'waiting' || created.by !== 'auto' || !created.note?.startsWith('pedida por ')) return false;
+  return rest.every((h) => h.status === 'waiting' && h.by === 'auto' && !!h.note?.startsWith('editada por '));
+}
+
+/** O que impede `me` (quem pediu `t`) de levar o card para `to` (Aguardar ou A fazer), em uma frase com o caminho; vazio se pode. Ver `TaskService.moveFrom`. */
+function moveRefusal(t: Task, to: 'waiting' | 'todo'): string {
+  if (t.status !== 'waiting' && t.status !== 'todo')
+    return `a tarefa está em “${COLUMN_NAME[t.status]}”: só se move entre Aguardar e A fazer; as outras colunas passam pela revisão e são do usuário, pelo Claudio’s Club`;
+  if (t.status === to) return `a tarefa já está em “${COLUMN_NAME[to]}”`;
+  if (!neverStarted(t)) return 'a tarefa já começou (ou já teve conversa): quem a faz decide, e a coluna é do usuário, pelo Claudio’s Club. Para tirá-la do trabalho, peça o cancelamento';
+  if (t.status === 'waiting' && !requesterParked(t)) {
+    const why = t.waitReason ? `: ${untrustedLine(t.waitReason)}` : '';
+    return `a tarefa não foi parada por você em Aguardar (foi o sistema ou o usuário${why}): só o usuário a move, pelo Claudio’s Club`;
+  }
+  return '';
+}
+
+/** `moved` com o funcionário que mudou a coluna gravado na entrada do histórico (`staffId`); `by` segue 'auto' (a tela lê só 'you' e 'auto'). */
+function movedByStaff(t: Task, status: TaskStatus, staffId: string, note: string): Task {
+  const out = moved(t, status, 'auto', note);
+  return out === t ? out : { ...out, history: out.history.map((h, i) => (i === out.history.length - 1 ? { ...h, staffId } : h)) };
+}
+
 /** O pedido de cancelamento precisa ser (re)entregue? Esperando decisão, tarefa aberta com responsável e conversa, e ainda não entregue nesta conversa neste processo. */
 function cancelDeliveryDue(t: Task, bootedAt: number): boolean {
   const cr = t.cancelRequest;
@@ -12460,7 +12551,8 @@ function moved(t: Task, status: TaskStatus, by: 'you' | 'auto', note?: string): 
   const history = [...t.history, { at, status, by, ...(note && { note: maskSecretQuery(note) }) }].slice(-MAX_HISTORY);
   const waitReason = status === 'waiting' && t.waitReason ? { waitReason: maskSecretQuery(t.waitReason) } : {};
   // Saiu de Aguardar: o motivo era de lá, e a parada presumida (`waitCut`) e o impasse de revisão (`impasse`) também. Saiu de revisão: o retry da revisão automática era da entrega que acabou.
-  const leavesWait = t.status === 'waiting' ? { waitReason: null, engineStop: undefined, waitCut: undefined, impasse: undefined } : {};
+  // `parkedBy` (quem parou o card: o solicitante) também era de lá.
+  const leavesWait = t.status === 'waiting' ? { waitReason: null, engineStop: undefined, waitCut: undefined, impasse: undefined, parkedBy: undefined } : {};
   // A espera pelas provas (proofWait) também era da entrega que estava em revisão.
   const leavesReview = t.status === 'review' && (t.reviewRetry || t.ownerGate || t.autoMerge || t.capWait || t.proofWait) ? { reviewRetry: undefined, ownerGate: undefined, autoMerge: undefined, capWait: undefined, proofWait: undefined } : {};
   // A ciência do corte era para a retomada na fila (em "a fazer"): em outra coluna já não vale.

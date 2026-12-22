@@ -64,6 +64,18 @@ export interface GithubCiView {
   cardsSinceGreen: number;
 }
 
+/**
+ * O CI do GitHub de um card mesclado no modo CI (ver server/ciPush.ts `cardStates`), só na listagem do quadro (derivado, não gravado). `queued`: mesclado, ainda não empurrado; `running`: empurrado,
+ * CI sem resultado; `success`/`failure`: resultado do CI (falha de teste); `infra`: o CI não rodou até o fim (cancelado, tempo esgotado, cobrança, sem resposta) e o card recebeu a prova local.
+ * `url`: a checagem no GitHub (só https://github.com/…), quando o GitHub já a mostrou. `sha`: o commit empurrado (ausente em `queued`). `at`: desde quando está neste estado.
+ */
+export interface TaskCi {
+  state: 'queued' | 'running' | 'success' | 'failure' | 'infra';
+  url?: string;
+  sha?: string;
+  at: string;
+}
+
 /** Uma check run do GitHub, como a API devolve. */
 export interface CheckRun {
   name: string;

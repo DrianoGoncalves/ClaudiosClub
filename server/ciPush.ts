@@ -1,7 +1,8 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import type { CiStatus, GithubCiView } from '../shared/ci';
+import type { CiStatus, GithubCiView, TaskCi } from '../shared/ci';
+import type { Task } from '../shared/model';
 import type { GitRun } from './autoCommit';
 import { writeAtomic } from './atomicWrite';
 import { assertSafeConfig, GitMcpError, isProtectedBranch, isTransientGitError, validBranchName, withNetworkRetry, type RetryOptions } from './staff/gitSafe';
@@ -33,6 +34,8 @@ export const PUSH_FALLBACK_MS = 20 * 60_000;
 const TOLD_TTL_MS = 6 * 60 * 60_000;
 /** Os cards lembrados desde o último verde (e o teto de cada lote). */
 const CARDS_MAX = 50;
+/** Os resultados de CI lembrados por card (o mais antigo sai primeiro). */
+const RESULTS_MAX = CARDS_MAX * 4;
 const NOTICE_MAX = 480;
 const SHA = /^[0-9a-f]{40}$/;
 const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
@@ -45,7 +48,9 @@ const Rec = z.object({
   pending: z.object({ since: z.string(), base: z.string() }).optional(),
   lastPushAt: z.string().optional(),
   /** O commit empurrado em acompanhamento e os cards do lote dele (os mesclados sem teste na máquina). */
-  watching: z.object({ sha: z.string().regex(SHA), branch: z.string(), since: z.string(), ids: z.array(z.string()).max(CARDS_MAX).default([]) }).optional(),
+  watching: z.object({ sha: z.string().regex(SHA), branch: z.string(), since: z.string(), ids: z.array(z.string()).max(CARDS_MAX).default([]), url: z.string().max(300).optional() }).optional(),
+  /** O resultado do CI por card (o que o quadro mostra, ver `cardStates`): fica até o card entrar em outro lote. */
+  results: z.record(z.string(), z.object({ state: z.enum(['success', 'failure', 'infra']), sha: z.string().regex(SHA), at: z.string(), url: z.string().max(300).optional() })).default({}),
   lastGreen: z.string().regex(SHA).optional(),
   cards: z.array(z.object({ id: z.string().nullable(), title: z.string().max(200), at: z.string() })).max(CARDS_MAX).default([]),
   /** Os cards mesclados no modo CI desde o último push: o próximo lote. */
@@ -119,6 +124,9 @@ const safe = (text: string, max = 200): string =>
     max,
   );
 const firstLine = (err: unknown): string => safe(String((err as Error)?.message ?? err).split(/\r?\n/).find((l) => l.trim()) ?? '', 200);
+
+/** O link da checagem que importa: a que falhou, senão a que ainda roda, senão a primeira com link (o adaptador já só deixa passar https://github.com/…). */
+const linkOf = (st: CiStatus): string | undefined => (st.checks.find((c) => c.state === 'failure' && c.url) ?? st.checks.find((c) => c.state === 'pending' && c.url) ?? st.checks.find((c) => c.url))?.url ?? undefined;
 
 /** Por que o push falhou, pelo texto do git (a ordem importa: "Could not read from remote repository" aparece também na falta de permissão). */
 function reasonOf(err: unknown): Reason {
@@ -291,6 +299,8 @@ export class CiPusher {
         if (rec.cards.length > CARDS_MAX) rec.cards.splice(0, rec.cards.length - CARDS_MAX);
         // Só o card mesclado SEM teste na máquina entra no lote: é ele que precisa do CI (ou da prova local, se o CI não rodar).
         if (m.ci && m.taskId && !rec.batch.includes(m.taskId)) rec.batch = [...rec.batch, m.taskId].slice(-CARDS_MAX);
+        // Um run novo para o card: o resultado do anterior sai (o quadro mostra "aguardando push" e, se o lote cair na prova local, nada).
+        if (m.taskId) delete rec.results[m.taskId];
         rec.pending = { since: rec.pending?.since ?? this.iso(), base: m.base };
         await this.save(projectId, rec);
         this.active.add(projectId);
@@ -470,7 +480,14 @@ export class CiPusher {
       rec.watching = undefined;
       await this.save(projectId, rec);
     };
+    // O link da checagem vem na resposta que o acompanhamento já pediu (nada de chamada a mais ao GitHub); gravado quando muda, para o quadro mostrar enquanto roda.
+    const link = linkOf(st);
+    if (link && link !== w.url && (st.state === 'pending' || st.state === 'none')) {
+      w.url = link;
+      await this.save(projectId, rec);
+    }
     if (st.state === 'success') {
+      this.record(rec, w, 'success', link);
       rec.lastGreen = w.sha;
       rec.cards = [];
       await this.ciIsBack(projectId, rec, where);
@@ -479,6 +496,7 @@ export class CiPusher {
     }
     if (st.state === 'failure') {
       const diag = (await this.deps.diagnose?.(projectId, st).catch(() => null)) ?? { kind: 'test' as const, reason: 'falha de teste' };
+      this.record(rec, w, diag.kind === 'test' ? 'failure' : 'infra', link);
       if (diag.kind === 'billing') {
         const repo = await this.deps.repoOf(projectId).catch(() => null);
         if (repo) await this.setBilling(repo.owner, true);
@@ -497,10 +515,12 @@ export class CiPusher {
     }
     if (st.state === 'unavailable') {
       if (age < UNAVAILABLE_MS) return;
+      this.record(rec, w, 'infra', w.url);
       await this.fallback(projectId, rec, 'unavailable', `Não dá para acompanhar o CI de ${where} daqui: ${safe(st.reason ?? 'o GitHub não respondeu', 160)}.`, w.ids);
       return done();
     }
     if (st.state === 'none' && age >= NO_CI_MS) {
+      this.record(rec, w, 'infra');
       await this.fallback(
         projectId,
         rec,
@@ -512,9 +532,18 @@ export class CiPusher {
       return done();
     }
     if (st.state === 'pending' && age >= STUCK_MS) {
+      this.record(rec, w, 'infra', link);
       await this.fallback(projectId, rec, 'stuck', `O CI de ${where} não terminou em ${Math.round(STUCK_MS / 60_000)} minutos (fila do GitHub ou run parado): parei de esperar.`, w.ids, `stuck:${w.sha}`);
       return done();
     }
+  }
+
+  /** O resultado do CI do commit em acompanhamento para cada card do lote (o quadro lê em `cardStates`). O chamador grava o estado. */
+  private record(rec: Rec, w: NonNullable<Rec['watching']>, state: 'success' | 'failure' | 'infra', url?: string): void {
+    const link = url ?? w.url;
+    for (const id of w.ids) rec.results[id] = { state, sha: w.sha, at: this.iso(), ...(link && { url: link }) };
+    const over = Object.keys(rec.results).length - RESULTS_MAX;
+    if (over > 0) for (const id of Object.keys(rec.results).sort((a, b) => Date.parse(rec.results[a]!.at) - Date.parse(rec.results[b]!.at)).slice(0, over)) delete rec.results[id];
   }
 
   private async note(projectId: string, ids: string[], text: string): Promise<void> {
@@ -541,6 +570,23 @@ export class CiPusher {
     return clip(`${head} Cards mesclados desde o último verde: ${items.join(', ')}${more > 0 ? ` e mais ${more}` : ''}.`, NOTICE_MAX + 20);
   }
 
+  /**
+   * O CI de cada card mesclado no modo CI, para o quadro. Só o que já está em memória (`load` lê o arquivo do projeto uma vez e guarda): nenhuma chamada ao GitHub, ao git nem I/O por card.
+   * `queued` (no lote, sem push) vence `running` (empurrado, sem resultado), que vence o resultado guardado. Card que não aparece não tem CI. Não lança.
+   */
+  async cardStates(projectId: string): Promise<Map<string, TaskCi>> {
+    const out = new Map<string, TaskCi>();
+    try {
+      const rec = await this.load(projectId);
+      for (const [id, r] of Object.entries(rec.results)) out.set(id, { state: r.state, sha: r.sha, at: r.at, ...(r.url && { url: r.url }) });
+      if (rec.watching) for (const id of rec.watching.ids) out.set(id, { state: 'running', sha: rec.watching.sha, at: rec.watching.since, ...(rec.watching.url && { url: rec.watching.url }) });
+      for (const id of rec.batch) out.set(id, { state: 'queued', at: rec.pending?.since ?? rec.lastPushAt ?? this.iso() });
+    } catch {
+      // Sem o estado, o quadro sai sem o campo.
+    }
+    return out;
+  }
+
   /** O que a tela mostra do push e do CI. Não lança. */
   async view(projectId: string): Promise<CiPushView> {
     const rec = await this.load(projectId).catch(() => Rec.parse({ v: 1 }));
@@ -558,4 +604,10 @@ export class CiPusher {
       temporary: await this.temporary(projectId),
     };
   }
+}
+
+/** A lista do quadro com o `ci` dos cards que têm estado (ver `CiPusher.cardStates`). Sem nenhum, devolve a mesma lista; o card sem estado sai como veio. */
+export function withCiState(list: Task[] | null, states: ReadonlyMap<string, TaskCi>): Task[] | null {
+  if (!list || !states.size) return list;
+  return list.map((t) => (states.has(t.id) ? { ...t, ci: states.get(t.id)! } : t));
 }

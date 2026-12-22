@@ -25,6 +25,7 @@ import { MAX_INPUT_BYTES, PORTRAIT_MAX, shrinkImage } from '../lib/shrinkImage';
 import { ProtocolBadge } from '../office/ProtocolBadge';
 import { rosterRows } from './agentRoles';
 import { BrowserCheck } from './BrowserCheck';
+import { BrowserSitesField, parseBrowserSites } from './BrowserSitesField';
 import { CopyFromCompany } from './CopyFromCompany';
 import { differingFields, PERSON_FIELD_LABEL } from './directory';
 import { FallbackField } from './FallbackField';
@@ -182,6 +183,8 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
   // Conexões SSH de `servers` com escrita liberada (o Codex roda comandos livres só nelas); desmarcar o servidor tira daqui também.
   const [sshWrite, setSshWrite] = useState<string[]>(editing?.sshWrite ?? []);
   const [browser, setBrowser] = useState(editing?.browser ?? true);
+  // Só no Codex: os sites que o navegador limpo pode abrir, um por linha (a validação é a de shared/browserSites.ts).
+  const [browserSites, setBrowserSites] = useState((editing?.browserSites ?? []).join('\n'));
   const [serverList, setServerList] = useState<ServerInfo[] | null>(null);
   // O campo só aparece para quem é de infra (cargo pronto) ou já tem servidores.
   const [showServers, setShowServers] = useState((editing?.servers.length ?? 0) > 0);
@@ -440,6 +443,11 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
       setTab('sheet');
       return setError(noName ? (full ? t('staff.errNameRole') : t('staff.errChooseRoleName')) : t('staff.errMission'));
     }
+    const sitesParsed = codex && browser ? parseBrowserSites(browserSites) : null;
+    if (sitesParsed && !sitesParsed.ok) {
+      setTab('project');
+      return setError(sitesParsed.error);
+    }
     const fallbackIssue = showFallback ? fallbackProblem(fallback) : null;
     if (fallbackIssue) {
       setTab('sheet');
@@ -479,6 +487,8 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
       servers,
       sshWrite: sshWrite.filter((n) => servers.includes(n)),
       browser,
+      // Só o Codex leva a lista (sem navegador, vazia); no Claude o campo nem existe.
+      ...(codex ? { browserSites: sitesParsed?.ok ? sitesParsed.sites : [] } : {}),
       // Claude fica sem o campo (a ficha igual à de sempre); o Codex vai explícito, e quem volta dele ao Claude também.
       ...(sendEngine ? { engine: sendEngine } : {}),
       // Ligado manda o secundário; desligado tira o que a ficha tinha (`null`); campo escondido não manda (mantém).
@@ -1046,6 +1056,7 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
             {browser && <BrowserCheck />}
           </>
         )}
+        {codex && browser && <BrowserSitesField value={browserSites} onChange={setBrowserSites} />}
         {/* Só o proxy do navegador limpo fica aberto na conversa; o navegador de verdade só sobe quando é usado (server/navegadorMcp.ts). */}
         <WeightFlags ctx={weightCtx} ids={['browser']} />
         {/* Um seletor só: o Claude in Chrome e o Chrome do GPT são o mesmo navegador (vale o mais restritivo). */}
