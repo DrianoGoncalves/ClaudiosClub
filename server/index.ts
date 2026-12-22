@@ -82,7 +82,7 @@ import { convertStaffSkills, migrateLibraryToGlobal } from './skillMigration';
 import { migrateProjectAgents } from './staff/presetMigration';
 import { skillSourcesOf } from './skillAccess';
 import { applyUpdate, checkUpdate, GitHubInstallBatchInput, GitHubInstallInput, GitHubPreviewInput, GitHubSkillInput, GitHubStatusQuery, GitHubUpdateInput, githubSkillsIn, installBatch, installSkill, previewSkill, rollback, SkillConflictError, UpdateChecker, type InstallTarget } from './skillInstall';
-import { GitHubError, GitHubRateLimited, githubActions, githubCi } from './adapters/github/client';
+import { GitHubError, GitHubRateLimited, githubActions, githubBilling, githubCi } from './adapters/github/client';
 import { FileError, projectImageUrl, readAccountRules, readProjectImage, saveAccountRules, saveProjectImage } from './files';
 import { createGuide, GuideExistsError, guideStatus, readShowcase } from './projectGuide';
 import { GuidesPatchSchema, guidesStatus, projectGuides } from './docGuides';
@@ -133,6 +133,7 @@ import { ProjectPauses } from './projectPause';
 import { ReleaseError, ReleaseService, type ReleaseDeps } from './release';
 import { createSafeTools, githubRepoOf } from './staff/gitSafe';
 import { CiService } from './ciStatus';
+import { ActionsMeter } from './actionsMeter';
 import { CiPusher } from './ciPush';
 import { GithubCiInput, GithubCiSettings, testarLocalOf } from './githubCiSetting';
 import { pushAllowed, resolveCiMode, type CiModeDeps } from './ciMode';
@@ -939,6 +940,23 @@ const ciPusher = new CiPusher({
   isPrivate: (projectId) => ci.isPrivate(projectId),
   localProof: (projectId, ids, reason) => tasks.ciLocalProof(projectId, ids, reason),
   noteCards: (projectId, ids, note) => tasks.ciNote(projectId, ids, note),
+  notify: (projectId, text) => releases.addNotice(projectId, text),
+});
+// Medidor de minutos do GitHub Actions (opt-in; ver server/actionsMeter.ts). Os projetos com o dono do repositório e se é privado (a privacidade vem do CI, guardada 24 h); o worktree fica de fora.
+const actionsMeter = new ActionsMeter({
+  stateFile: path.join(MYCO_HOME, 'actions-meter.json'),
+  enabled: async () => (await readConfig()).actionsMeter,
+  client: githubBilling,
+  token: githubToken,
+  projects: async () =>
+    Promise.all(
+      (await projectsLite())
+        .filter((p) => p.exists && !p.worktreeOf)
+        .map(async (p) => {
+          const repo = await ciRepoOf(p.id);
+          return { id: p.id, owner: repo?.owner ?? null, isPrivate: repo ? await ci.isPrivate(p.id) : null };
+        }),
+    ),
   notify: (projectId, text) => releases.addNotice(projectId, text),
 });
 /** O CI do GitHub do projeto para a tela: o modo, o `testarLocal` e o push e o CI (ver shared/ci.ts `GithubCiView`). */
@@ -3431,9 +3449,14 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       if (!fromBrowser) throw new BadRequest('só pelo Claudio’s Club');
       const patch = ConfigPatch.safeParse(body);
       if (!patch.success) throw new BadRequest(patch.error.issues[0]?.message ?? 'configuração inválida');
-      return updateConfig(patch.data);
+      const next = await updateConfig(patch.data);
+      // Ligar o medidor pede o escopo `user` ao gh, se faltar (em segundo plano: a resposta não espera o gh).
+      if (patch.data.actionsMeter === true) void actionsMeter.onEnable().catch(() => {});
+      return next;
     },
   ],
+  // Medidor do Actions (ver server/actionsMeter.ts): só o estado guardado; a ida ao GitHub roda por trás, com prazo.
+  ['GET', /^\/api\/actions-meter$/, () => actionsMeter.view()],
   // Retenção (etapa 2): a prévia só lê; ligar a exclusão exige o navegador (ver retentionSweep.ts); desligar é sempre permitido.
   ['GET', /^\/api\/retention\/preview$/, () => retentionPreview(retentionDeps)],
   ['POST', /^\/api\/retention\/enable$/, ({ fromBrowser }) => setRetentionDeletion(true, { fromBrowser })],
