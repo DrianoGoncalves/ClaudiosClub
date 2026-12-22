@@ -189,6 +189,7 @@ import { conversationScopes, reapChatScopes } from './scopeCommand';
 import { CLUB_PORT, registerClubServer } from './clubAddress';
 import { Pairing } from './pairing';
 import { vaultBoot } from './secretVault';
+import { chromeTokenStatus, removeChromeToken, saveChromeToken } from './staff/chromeToken';
 import type { LimitHit } from './chat/usageLimit';
 import { collectGit } from './fallbackHandoff';
 import { DirectFallback, ownerMaySwitch, restoreDirectFallbacks } from './directFallback';
@@ -3263,6 +3264,10 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     },
   ],
   ['GET', /^\/api\/config$/, () => readConfig()],
+  // Token da extensão do Chrome (opcional, no cofre; ver server/staff/chromeToken.ts): a leitura diz só se está configurado; o valor nunca sai do servidor.
+  ['GET', /^\/api\/config\/chrome-token$/, () => chromeTokenStatus()],
+  ['POST', /^\/api\/config\/chrome-token$/, ({ body, fromBrowser }) => saveChromeToken(body, fromBrowser)],
+  ['POST', /^\/api\/config\/chrome-token\/delete$/, ({ fromBrowser }) => removeChromeToken(fromBrowser)],
   // Sinal de presença da aba (a tela manda a cada ~15 s e, ao sair, com `leaving`; ver tabPresence.ts). Só o navegador pareado: a extensão, o funcionário
   // e a sandbox do Codex não são aba (gate.ts: POST fora de `staffMayPost` é 400 sem a tela, e a extensão só alcança a lista dela).
   [
