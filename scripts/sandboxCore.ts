@@ -108,8 +108,6 @@ export function sandboxEnv(base: NodeJS.ProcessEnv, root: string, ports: { serve
     MYCO_CLAUDE_CONFIG: path.join(root, 'claude.json'),
     // Cookie próprio da prova: o `myco_pair` vale por host, e o navegador do dono usa o mesmo host (claudio.localhost).
     MYCO_PAIR_COOKIE: PAIR_COOKIE_PROVA,
-    // Cookie próprio da prova: o `myco_pair` vale por host, e o navegador do dono usa o mesmo host (claudio.localhost).
-    MYCO_PAIR_COOKIE: PAIR_COOKIE_PROVA,
     MYCO_PORT: String(ports.server),
     MYCO_VITE_PORT: String(ports.vite),
     UV_THREADPOOL_SIZE: base.UV_THREADPOOL_SIZE || '16',
