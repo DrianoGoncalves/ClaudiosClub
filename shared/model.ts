@@ -1074,8 +1074,14 @@ export interface Task {
    * `by` + `key` com o mesmo `hash` devolve esta tarefa em vez de criar outra; com outro `hash`, 409. Só o servidor grava.
    */
   createKey?: { by: string; key: string; hash: string };
-  /** Mudanças de coluna, a mais recente por último (no máximo 30). */
-  history: Array<{ at: string; status: TaskStatus; by: 'you' | 'auto'; note?: string }>;
+  /** Mudanças de coluna, a mais recente por último (no máximo 30). `staffId`: o funcionário que fez a mudança, quando foi um (quem pediu o card movendo-o, ver `TaskService.moveFrom`); `by` segue 'auto'. */
+  history: Array<{ at: string; status: TaskStatus; by: 'you' | 'auto'; note?: string; staffId?: string }>;
+  /**
+   * Quem parou o card em Aguardar, quando foi o próprio solicitante: o gestor que o criou com `start: false` ou que o moveu para lá (`TaskService.moveFrom`). É o que o deixa
+   * mover o card de volta; parado pelo sistema (impasse, ação cortada, consumo, recusa de plano…) ou pelo dono, a marca não existe e só o dono move. Some ao sair de Aguardar.
+   * Só o servidor grava: nenhuma edição (tela ou API) aceita este campo.
+   */
+  parkedBy?: string;
   /** Revisão pedida a outro funcionário (a conversa dele). */
   review?: TaskHandoff | null;
   /** Revisor automático: quando a tarefa é entregue, ele revisa sozinho; null/ausente = sem revisão automática. */
