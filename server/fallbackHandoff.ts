@@ -35,13 +35,14 @@ export interface HandoffInput {
    * secundário e o principal (`to`) já está liberado, então a tarefa volta a ele (sem `resetsAt`). 'engine-off': o motor dela (o Codex) foi desligado
    * nas configurações, e a tarefa passa ao secundário (sem `resetsAt`).
    */
-  from: { engine: Engine; reason: 'limit' | 'back' | 'lost' | 'engine-off'; resetsAt: number | null };
+  from: { engine: Engine; reason: 'limit' | 'back' | 'lost' | 'round' | 'engine-off'; resetsAt: number | null };
   to: { engine: Engine; model: string };
   /**
    * O estado do card que a conversa perdida levava na cabeça (`reason: 'lost'`): plano aprovado, última entrega, último motivo de volta, branch/worktree e commit da entrega. Um bloco por
-   * item, em texto do funcionário (vai delimitado); o que está vazio nem vem.
+   * item, em texto do funcionário (vai delimitado); o que está vazio nem vem. `max`: o teto do bloco, quando não é o `MAX_CARD`.
+   * `reason: 'round'` (a rodada de ajuste de uma reprovação, ver `roundCardOf`): o mesmo, sem "onde a conversa anterior parou" (o relatório da entrega, vindo do card, já é isso).
    */
-  card?: Array<{ title: string; text: string }>;
+  card?: Array<{ title: string; text: string; max?: number }>;
   /** Mensagens do dono/gestor depois do pedido inicial (correções, restrições), da mais antiga para a mais nova. */
   userMessages: string[];
   lastAssistantText: string | null;
@@ -183,6 +184,9 @@ function sections(i: HandoffInput, now: number): Block[] {
       : from.reason === 'engine-off'
       ? `A conversa anterior rodava no motor ${ENGINE_NAME[from.engine]}, que está desligado nas configurações e não abre agora. ` +
         `O trabalho segue aqui, em conversa nova, no motor ${ENGINE_NAME[to.engine]} (o secundário da ficha, modelo ${to.model}). `
+      : from.reason === 'round'
+      ? `Esta é a rodada de ajuste desta tarefa depois de uma reprovação. A conversa da entrega anterior foi encerrada para o ajuste começar limpo, sem o contexto acumulado dela nem o viés da abordagem que foi reprovada: ` +
+        `o que ela fez está no código (branch, pasta e commit abaixo) e no relatório dela. O trabalho segue aqui, em conversa nova, no motor ${ENGINE_NAME[to.engine]} (modelo ${to.model}). `
       : from.reason === 'back'
       ? `A conversa anterior rodava no motor ${ENGINE_NAME[from.engine]} (o secundário da ficha) porque o motor ${ENGINE_NAME[to.engine]} tinha batido no limite de uso; ` +
         `o limite baixou. O trabalho volta para o motor ${ENGINE_NAME[to.engine]}, em conversa nova (modelo ${to.model}). `
@@ -208,9 +212,10 @@ function sections(i: HandoffInput, now: number): Block[] {
       .join('\n\n'),
     fenced: true,
   });
-  blocks.push(ownerBlock(i.userMessages, 'Correções do dono (depois do pedido)', 'Nenhuma, além do pedido.'));
-  for (const c of i.card ?? []) if (c.text.trim()) blocks.push({ title: c.title, text: clip(c.text.trim(), MAX_CARD), fenced: true });
-  blocks.push(lastBlock(i.lastAssistantText));
+  const round = from.reason === 'round';
+  blocks.push(ownerBlock(i.userMessages, round ? 'Mensagens de quem pediu e do dono (depois do pedido)' : 'Correções do dono (depois do pedido)', 'Nenhuma, além do pedido.'));
+  for (const c of i.card ?? []) if (c.text.trim()) blocks.push({ title: c.title, text: clip(c.text.trim(), c.max ?? MAX_CARD), fenced: true });
+  if (!round) blocks.push(lastBlock(i.lastAssistantText));
   blocks.push(...gitBlocks(i.git));
   if (i.notes?.length) blocks.push({ title: 'Avisos da conversa anterior', text: i.notes.join('\n'), fenced: false });
   return blocks;
@@ -239,7 +244,9 @@ export function buildHandoff(input: HandoffInput, now = Date.now()): string {
   // Reserva o espaço das instruções e da marca de "ficou coisa de fora".
   const out = fitBlocks(sections(input, now), MAX_TOTAL - end.length - 2 - CUT.length - 2);
   const message = input.message?.trim();
-  return [...out, end, ...(message ? [`## Retomada: o que chegou agora\n\n${message}`] : [])].join('\n\n');
+  // A mensagem é sempre o último bloco, inteira: na rodada de ajuste é o texto que o fluxo da reprovação monta (os 🔴, a exigência de premissa, o formato da resposta), sem tratamento próprio.
+  const head = input.from.reason === 'round' ? 'Reprovação desta rodada: o que fazer agora' : 'Retomada: o que chegou agora';
+  return [...out, end, ...(message ? [`## ${head}\n\n${message}`] : [])].join('\n\n');
 }
 
 // ---- Conversa direta (sem tarefa) ----------------------------------------------------------------------------------
