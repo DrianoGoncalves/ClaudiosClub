@@ -8,14 +8,14 @@ import { ROOT } from '../root';
 // MCP de tarefa do Claudio’s Club: um servidor stdio (JSON-RPC por linha) que a conversa do Claude sobe para cancelar uma tarefa sem passar pelo terminal. O curl
 // para `.../tasks/<id>/cancel` é negado como "destrutivo" pelo classificador do modo auto (e vira pedido de permissão nos outros modos), e o card que todos
 // concordam em cancelar ficava preso. Este MCP é só OUTRO CAMINHO para as MESMAS rotas HTTP (`cancel`, `cancel-request`, `cancel-request/refuse` e `review-limit`,
-// a decisão de quem pediu quando a tarefa bate o limite de revisões automáticas, que também pode cancelar, e `impasse`, a decisão de quem pediu sobre o card em Aguardar por impasse de revisão), com o
+// a decisão de quem pediu quando a tarefa bate o limite de revisões automáticas, que também pode cancelar, `impasse`, a decisão de quem pediu sobre o card em Aguardar por impasse de revisão, e `move`, quem pediu o card o leva entre Aguardar e A fazer), com o
 // `MYCO_TOKEN` da própria conversa: quem decide é o servidor (token, quem pediu, responsável atual, pedido pending, coluna), e o erro dele (403, 409…) volta
 // como está. O MCP não escolhe quem é: o token sai do ambiente que o Club deu à conversa, nunca do modelo nem da linha de comando.
 //
 // Sem o SDK oficial de propósito (ver ftpMcp.ts): o protocolo usado é pequeno: initialize, ping, tools/list e tools/call.
 
 export { TAREFA_MCP_NAME };
-export const TAREFA_TOOLS = ['tarefa_cancelar', 'tarefa_pedir_cancelamento', 'tarefa_recusar_cancelamento', 'tarefa_decidir_limite', 'tarefa_decidir_impasse'] as const;
+export const TAREFA_TOOLS = ['tarefa_cancelar', 'tarefa_pedir_cancelamento', 'tarefa_recusar_cancelamento', 'tarefa_decidir_limite', 'tarefa_decidir_impasse', 'tarefa_mover'] as const;
 export type TarefaTool = (typeof TAREFA_TOOLS)[number];
 
 const VERSION = '1.0.0';
@@ -42,7 +42,13 @@ const ROUTE: Record<TarefaTool, { path: string; what: string }> = {
   tarefa_recusar_cancelamento: { path: 'cancel-request/refuse', what: 'da recusa' },
   tarefa_decidir_limite: { path: 'review-limit', what: 'da decisão' },
   tarefa_decidir_impasse: { path: 'impasse', what: 'da decisão' },
+  tarefa_mover: { path: 'move', what: 'da mudança de coluna' },
 };
+
+/** As colunas de `tarefa_mover` (`para`) e o valor que a rota espera (`to`). Só estas duas: as outras são do usuário. */
+const MOVE_TARGETS = { aguardar: 'waiting', 'a-fazer': 'todo' } as const;
+type MoveTarget = keyof typeof MOVE_TARGETS;
+const isMoveTarget = (v: unknown): v is MoveTarget => typeof v === 'string' && Object.hasOwn(MOVE_TARGETS, v);
 
 /** As decisões do impasse de revisão (`decisao`) e o valor que a rota espera; o motivo (`texto`) é o mesmo nas duas. */
 const IMPASSE_DECISIONS = { aceitar: 'accept', devolver: 'return' } as const;
@@ -86,14 +92,21 @@ function apiBase(api: string): string {
 }
 
 /** O que a resposta de sucesso diz da tarefa, numa linha (nunca a tarefa inteira). */
-function summaryOf(tool: TarefaTool, id: string, body: unknown, decision?: LimitDecision | ImpasseDecision): string {
+function summaryOf(tool: TarefaTool, id: string, body: unknown, decision?: LimitDecision | ImpasseDecision | MoveTarget): string {
   const raw = body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
   const t = (raw.task && typeof raw.task === 'object' ? raw.task : raw) as { status?: unknown; cancelRequest?: { status?: unknown } };
   const status = typeof t.status === 'string' ? t.status : '?';
   const cr = typeof t.cancelRequest?.status === 'string' ? t.cancelRequest.status : null;
-  const limit = { aceitar: 'limite de revisões: aceita com trade-off', reabrir: 'limite de revisões: reaberta com a sua instrução', cancelar: 'limite de revisões: cancelada', devolver: '' }[decision ?? 'cancelar'];
+  const limit = { aceitar: 'limite de revisões: aceita com trade-off', reabrir: 'limite de revisões: reaberta com a sua instrução', cancelar: 'limite de revisões: cancelada', devolver: '', aguardar: '', 'a-fazer': '' }[decision ?? 'cancelar'];
   const impasse = decision === 'devolver' ? 'impasse de revisão: itens devolvidos ao responsável' : 'impasse de revisão: o responsável tem razão, aprovação em curso';
-  const head = { tarefa_cancelar: 'cancelada', tarefa_pedir_cancelamento: 'pedido de cancelamento enviado', tarefa_recusar_cancelamento: 'recusa gravada', tarefa_decidir_limite: limit, tarefa_decidir_impasse: impasse }[tool];
+  const head = {
+    tarefa_cancelar: 'cancelada',
+    tarefa_pedir_cancelamento: 'pedido de cancelamento enviado',
+    tarefa_recusar_cancelamento: 'recusa gravada',
+    tarefa_decidir_limite: limit,
+    tarefa_decidir_impasse: impasse,
+    tarefa_mover: decision === 'aguardar' ? 'movida para Aguardar' : 'movida para A fazer',
+  }[tool];
   return `${head}: ${id} (status ${status}${cr ? `; pedido de cancelamento ${cr}` : ''})`;
 }
 
@@ -117,9 +130,13 @@ export function createTarefaMcp(opts: TarefaMcpOptions) {
     const id = typeof args.tarefa === 'string' ? args.tarefa.trim() : '';
     if (!SAFE_ID.test(id) || id.length > 40) throw new TarefaError('informe o id da tarefa (`tarefa`, o id que o aviso mostra, como t-1a2b3c)');
     // O limite de revisões leva a decisão e o texto que ela pede (`LIMIT_DECISIONS`); as outras três levam só o motivo.
-    let decision: LimitDecision | ImpasseDecision | undefined;
+    let decision: LimitDecision | ImpasseDecision | MoveTarget | undefined;
     let payload: Record<string, string>;
-    if (tool === 'tarefa_decidir_limite') {
+    if (tool === 'tarefa_mover') {
+      if (!isMoveTarget(args.para)) throw new TarefaError('informe a coluna (`para`: aguardar ou a-fazer); as outras colunas são do usuário');
+      decision = args.para;
+      payload = { to: MOVE_TARGETS[decision] };
+    } else if (tool === 'tarefa_decidir_limite') {
       if (!isLimitDecision(args.decisao)) throw new TarefaError('informe a decisão (`decisao`: aceitar, reabrir ou cancelar)');
       decision = args.decisao;
       const d = LIMIT_DECISIONS[decision];
@@ -199,7 +216,7 @@ export function createTarefaMcp(opts: TarefaMcpOptions) {
           protocolVersion: typeof asked === 'string' && PROTOCOLS.includes(asked) ? asked : PROTOCOLS[0],
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: TAREFA_MCP_NAME, version: VERSION },
-          instructions: 'Cancela a tarefa que é sua (ou que você pediu e nunca começou), pede o cancelamento de uma que você pediu e já começou, recusa um pedido de cancelamento, decide a tarefa que você pediu e bateu o limite de revisões automáticas, ou decide a que você pediu e parou em Aguardar por impasse de revisão. O Claudio’s Club confere quem você é; o erro dele volta como está.',
+          instructions: 'Cancela a tarefa que é sua (ou que você pediu e nunca começou), pede o cancelamento de uma que você pediu e já começou, recusa um pedido de cancelamento, decide a tarefa que você pediu e bateu o limite de revisões automáticas, decide a que você pediu e parou em Aguardar por impasse de revisão, ou move entre Aguardar e A fazer a que você pediu e parou. O Claudio’s Club confere quem você é; o erro dele volta como está.',
         });
       }
       case 'ping':
@@ -277,6 +294,20 @@ export const TOOLS = [
         texto: { type: 'string', description: 'O motivo da decisão, em poucas frases (com devolver, o responsável o lê).' },
       },
       required: ['tarefa', 'decisao', 'texto'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'tarefa_mover',
+    description:
+      'Move uma tarefa que VOCÊ PEDIU entre Aguardar e A fazer (`para`: "aguardar" ou "a-fazer"), sem pedir ao usuário. Só vale para a tarefa que nunca começou (sem conversa) e, ao ir para A fazer, só se foi VOCÊ quem a deixou em Aguardar (criada com start false, ou movida por você): o que foi parado pelo sistema (impasse, ação cortada, consumo, plano recusado, conversa caída) ou pelo usuário só ele move (409 com o motivo). Ir para A fazer entra na fila de quem faz (respeita blockedBy, dúvida aberta e o limite de consumo); ir para Aguardar tira da fila. As outras colunas (Planejando, Fazendo, Revisão, Finalizado, Cancelada) não se movem por aqui. Tarefa que você não pediu dá 403. É a mesma rota que o curl `POST .../tasks/<id>/move` com {"to": "waiting" | "todo"}.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tarefa: { type: 'string', description: 'O id da tarefa (como t-1a2b3c) que você pediu.' },
+        para: { type: 'string', enum: Object.keys(MOVE_TARGETS), description: 'aguardar (tira da fila) ou a-fazer (entra na fila de quem faz).' },
+      },
+      required: ['tarefa', 'para'],
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
