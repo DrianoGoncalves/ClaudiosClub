@@ -2675,7 +2675,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <div class="split">
       <ul>
         <li>Na ficha do funcionário, campo <b class="ui">Motor</b>: <b class="ui">Claude</b> ou <b class="ui">Codex (GPT)</b>.</li>
-        <li>O <b>Codex (GPT)</b> roda numa <b>sandbox</b>: só o projeto, e o terminal não tem internet. A busca na web fica com <b class="ui">Permitir acesso à internet</b> (ligada por padrão), que vale também para o <code>perguntar_gpt</code>. Precisa de <b class="ui">Usar o Codex (GPT)</b> ligado. Com ele desligado, a conversa de quem roda no Codex <b>não abre</b>.</li>
+        <li>O <b>Codex (GPT)</b> roda numa <b>sandbox</b>: só o projeto, e o terminal não tem internet. A busca na web fica com <b class="ui">Permitir acesso à internet</b> (ligada por padrão), que vale também para o <code>perguntar_gpt</code>. Precisa de <b class="ui">Usar o Codex (GPT)</b> ligado. Com ele desligado, quem roda no Codex e tem o <b>Claude como motor secundário</b> na ficha segue no Claude (tarefa e conversa direta); sem esse secundário, a conversa <b>não abre</b>.</li>
         <li>Quem tem <b>servidor</b> na ficha não pode rodar no Codex. Para escolher o Codex, tire os servidores na aba <b class="ui">Projeto</b>.</li>
       </ul>
       <figure class="mock panel" role="img" aria-label="Campo Motor da ficha com Claude e Codex (GPT)">
@@ -2769,6 +2769,16 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         </div>
       </figure>
     </div>
+    <h4>Codex desligado: o secundário Claude assume</h4>
+    <p class="st">Vale para qualquer projeto e ficha com o <b>Codex como motor principal</b> e o <b>Claude como secundário</b>. Com <b class="ui">Usar o Codex (GPT)</b> desligado nas configurações:</p>
+    <ul>
+      <li><b>Tarefa nova:</b> começa direto no Claude, sem esperar limite nenhum. O cartão ganha o selo <b class="ui">no secundário: Claude · {modelo}</b> e o <b class="ui">Histórico</b> anota “Codex desligado nas configurações: começou no motor secundário (Claude)”.</li>
+      <li><b>Tarefa que já estava no Codex:</b> o turno que está rodando termina onde está. Na próxima retomada (ajuste guardado, vez na fila, resposta de dúvida, ajuste depois de reprovação, retomada depois de reinício), ela passa para uma <b>conversa nova no Claude</b>, com o resumo da anterior, e o Histórico anota “Codex desligado nas configurações: passou para o motor secundário (Claude) em conversa nova, com o resumo da anterior”. Mensagem com imagem vai sem ela, com aviso.</li>
+      <li><b>Conversa direta</b> (você escrevendo pela tela): vai para uma conversa nova no Claude, com o aviso <b class="ui">Conversa em outro motor</b>; vale também para conversa nova. Mensagem de outro funcionário (pela API) não troca.</li>
+      <li>A trava de consumo que vale é a do Claude. Se ela barrar, a tarefa espera na fila com o motivo.</li>
+      <li><b>Religou o Codex:</b> na próxima retomada a tarefa volta ao Codex, em conversa nova (nota “motor principal liberado: voltou ao Codex…”), como quando o limite volta. Enquanto ele estiver desligado, ela fica no Claude. Ligar e desligar sem retomada no meio não muda nada.</li>
+      <li><b>Ficha sem o Claude como secundário:</b> nada muda. A conversa não abre, e a mensagem diz para ligar o Codex ou trocar o motor da ficha. O Club não põe um Claude “padrão” no lugar.</li>
+    </ul>
   </article>
 
   <article class="blk" id="codex-opiniao">
@@ -2955,7 +2965,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <div class="note warn"><svg class="i ico"><use href="#i-alert"/></svg><div><p>A segunda opinião <b>envia o diff para a OpenAI</b>.</p></div></div>
       </li>
       <li>
-        <p class="st">Com o Codex <b>desligado</b>, as conversas de quem roda no Codex <b>não abrem</b>. Se a ficha já é do Claude, o que você escrever numa conversa antiga do Codex segue numa <b>conversa nova no Claude</b>, com o resumo da antiga (se a antiga não tinha mensagem nenhuma, a nova traz só o aviso e a sua mensagem; aviso <b class="ui">Conversa em outro motor</b>). A antiga fica no histórico. Conversa de tarefa não muda: a mensagem diz que ela abriu no Codex.</p>
+        <p class="st">Com o Codex <b>desligado</b>, quem roda no Codex e tem o <b>Claude como motor secundário</b> na ficha segue no Claude: a tarefa começa e retoma numa conversa nova nele, e o que você escrever na conversa direta (nova ou antiga) também; ligado de novo, a próxima retomada da tarefa volta ao Codex. Sem esse secundário, as conversas de quem roda no Codex <b>não abrem</b>. Se a ficha já é do Claude, o que você escrever numa conversa antiga do Codex segue numa <b>conversa nova no Claude</b>, com o resumo da antiga (se a antiga não tinha mensagem nenhuma, a nova traz só o aviso e a sua mensagem; aviso <b class="ui">Conversa em outro motor</b>). A antiga fica no histórico. Conversa de tarefa não muda: a mensagem diz que ela abriu no Codex.</p>
       </li>
     </ol>
   </article>
@@ -3439,7 +3449,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       </li>
       <li>
         <p class="pb"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span>A conversa de um funcionário com motor Codex não abre</span></p>
-        <p class="fx"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span><b class="ui">Usar o Codex (GPT)</b> está desligado. Ligue-o em <b class="ui">Geral</b>. Se a ficha já é do Claude, escreva na conversa: ela segue numa conversa nova no Claude (aviso <b class="ui">Conversa em outro motor</b>).</span></p>
+        <p class="fx"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span><b class="ui">Usar o Codex (GPT)</b> está desligado. Ligue-o em <b class="ui">Geral</b>. Se a ficha tem o Claude como motor secundário, a tarefa e a conversa direta já seguem no Claude sozinhas (aviso <b class="ui">Conversa em outro motor</b> na conversa direta). Se a ficha já é do Claude, escreva na conversa: ela segue numa conversa nova no Claude.</span></p>
       </li>
       <li>
         <p class="pb"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span>No Windows, aparece “O terminal dos funcionários no Codex não funciona nesta máquina” (ou o funcionário do Codex diz que o terminal está bloqueado)</span></p>

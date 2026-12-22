@@ -1669,9 +1669,9 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
         const priority = b.priority ?? (await readConfig()).sendWhileBusy;
         return directFallback.switchOnLimit({ projectId: pid!, sessionId: b.sessionId, staffId: b.staffId!, text: b.text, priority, images: b.images, files: b.files, barred });
       }
-      // Conversa que abriu no Codex, com o Codex desligado, e a ficha no Claude: o dono pela tela segue numa conversa nova no Claude
-      // (ver directFallback.ts). Sem troca, o envio segue e a conversa dá o erro dela.
-      if (fromBrowser && b.sessionId && b.staffId) {
+      // Com o Codex desligado: conversa que abriu nele e a ficha no Claude, ou ficha do Codex com secundário Claude (a nova também): o dono pela tela segue numa
+      // conversa nova no Claude (ver directFallback.ts). Sem troca, o envio segue e a conversa dá o erro dela. Só o dono pela tela: a API (gestor, funcionário) nunca troca.
+      if (fromBrowser && b.staffId) {
         const priority = b.priority ?? (await readConfig()).sendWhileBusy;
         const moved = await directFallback.switchOffEngine({ projectId: pid!, sessionId: b.sessionId, staffId: b.staffId, text: b.text, priority, images: b.images, files: b.files, force: b.force });
         if (moved) return moved;
