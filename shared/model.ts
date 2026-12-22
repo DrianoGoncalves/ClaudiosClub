@@ -1,5 +1,6 @@
 // Modelo de dados exposto pela API, preenchido a partir do Claude Code (via adaptador).
 
+import type { TaskCi } from './ci';
 import type { Personality } from './personality';
 
 export type LinkKind = 'file' | 'symlink' | 'hardlink';
@@ -1119,6 +1120,8 @@ export interface Task {
   deploy?: TaskHandoff | null;
   /** A worktree foi mesclada no projeto. */
   merged?: { at: string; sha: string; branch: string; base: string } | null;
+  /** Só na listagem do quadro (derivado, não gravado): o CI do GitHub do commit que levou este card ao GitHub, no modo CI. Ausente = sem CI (ver `TaskCi`). */
+  ci?: TaskCi;
   /**
    * Onde o código DESTE card é escrito, gravado quando a conversa de trabalho abre (ver `TaskService.startNow`): `project` = o checkout principal; `worktree` = a do funcionário,
    * no `branch`. A mescla e a aprovação decidem por isto, não pela worktree que o funcionário tem agora (ela pode ter sido criada depois, para outro card). Ausente (card
