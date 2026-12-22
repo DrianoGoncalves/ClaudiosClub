@@ -23,7 +23,7 @@ import { MAX_CHATS_MAX, RAM_GB_MAX, normalizeMaxChats, normalizeRamGb } from './
 import { RETENTION_DAYS_MAX, normalizeRetentionDays, previewFor, previewTotal, retentionOrderBroken, skippedProjects } from './retention';
 import { TURN_MINUTES_MAX, TURN_TOOLS_MAX, normalizeTurnMinutes, normalizeTurnTools } from './turnCap';
 import { askConfirm, isInsideDialog } from '../lib/dialogStore';
-import { SIMPLE_GROUPS, SimpleList, simpleInfo, type SimpleInfo } from './SettingsSimple';
+import { SIMPLE_GROUPS, SettingBadge, SimpleList, simpleInfo, type SimpleInfo } from './SettingsSimple';
 import { ProfilePicker } from './ProfilePicker';
 import type { ProfileValues } from '../../../shared/configProfiles';
 
@@ -137,6 +137,8 @@ interface SettingBase {
   keywords?: string;
   /** Selo ao lado do título (ex.: "em uso agora"). */
   badge?: string;
+  badgeHint?: string;
+  badgeTone?: 'warn';
   /** Liga/desliga: a descrição vira o rótulo da caixinha, como no VS Code. */
   toggle?: { checked: boolean; onChange: (v: boolean) => void; disabled?: boolean };
   control?: ReactNode;
@@ -388,7 +390,7 @@ function SettingRow({ setting: s }: { setting: Setting }) {
     <div className="setting" id={`setting-${s.id}`}>
       <div className="setting-title">
         {s.title}
-        {s.badge && <span className="badge">{s.badge}</span>}
+        <SettingBadge item={s} />
       </div>
       {s.toggle ? (
         <>
@@ -960,6 +962,9 @@ function buildSettings(
       title: t('toolbar.optimizeTitle'),
       description: t('toolbar.optimizeDesc'),
       keywords: t('toolbar.optimizeKeywords'),
+      badge: t('toolbar.betaBadge'),
+      badgeHint: t('toolbar.optimizeBetaHint'),
+      badgeTone: 'warn',
       toggle: { checked: p.optimizeQuota, onChange: (v) => void api.saveConfig({ optimizeQuota: v }).then(p.onConfig, () => {}) },
       simple: simpleInfo('usage', 'optimizeQuota'),
     });

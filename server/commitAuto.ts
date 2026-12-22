@@ -18,7 +18,30 @@ const blockersOf = (l: TaskCommitLeft): string[] => (l.by ?? '').split(', ').fil
 /** O aviso de `t` ainda é do automático: entrega atual pronta e com sobras, que o dono não ignorou, e que o automático ainda não tentou para estas sobras (uma tentativa por `leftKey`, sem laço). */
 function due(t: Task, ctx: AutoCtx): boolean {
   const c = t.commit;
-  return t.status === 'done' && !t.merged && !!c && c.for === ctx.doneAt(t) && c.alert && !c.ack && c.status !== 'failed' && c.left.length > 0 && c.auto?.key !== leftKey(c);
+  return t.status === 'done' && !t.merged && !!c && c.for === ctx.doneAt(t) && c.alert && !c.ack && c.status !== 'failed' && c.left.length > 0 && !c.deferred && c.auto?.key !== leftKey(c);
+}
+
+/** De quanto em quanto tempo o Club confere um commit adiado por motivo que só você resolve (`owner`, `staged`, `conflict`, `blocked`): o que depende de um card terminar não espera este prazo. */
+export const DEFER_RETRY_MS = 10 * 60_000;
+
+/**
+ * O commit ADIADO da tarefa (`TaskCommit.deferred`) pode ser tentado de novo agora? Só o que o quadro diz, sem git (a conferência de verdade é o `commitDone`, na vez do projeto). Pronta, da entrega atual, fora da fila
+ * do commit. Com arquivo barrado por card (`shared`): só quando TODOS os cards que o barravam terminaram (prontos e com o commit deles já feito; cancelado fica com você, pode ter deixado mudança no disco). Sem
+ * isso (motivos que só você resolve), de tempos em tempos (`DEFER_RETRY_MS`), para pegar o arquivo que você commitou, desfez ou destagiou.
+ */
+export function deferredReady(t: Task, all: readonly Task[], ctx: AutoCtx, now: number): boolean {
+  const c = t.commit;
+  if (t.status !== 'done' || t.merged || !c?.deferred || c.for !== ctx.doneAt(t) || ctx.busy(t.id)) return false;
+  const blockers = new Set(c.left.flatMap((l) => (l.why === 'shared' ? blockersOf(l) : [])));
+  if (blockers.size) {
+    for (const id of blockers) {
+      const b = all.find((o) => o.id === id);
+      // Apagada (some do quadro) não barra; pronta barra até o commit dela sair (senão o automático correria à frente dele).
+      if (b && !(b.status === 'done' && (!!b.merged || (!!b.commit && b.commit.for === ctx.doneAt(b))) && !ctx.busy(b.id))) return false;
+    }
+    return true;
+  }
+  return now - Date.parse(c.at) >= DEFER_RETRY_MS;
 }
 
 /**

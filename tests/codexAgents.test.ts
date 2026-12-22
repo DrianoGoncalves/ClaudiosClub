@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AgentSource } from '../server/adapters/claude/agentWrite';
 import { buildCodexArgs, codexAgentArgs, tomlString, type CodexAgentRole } from '../server/chat/codexArgs';
+import { SUBAGENT_BASE_RULES } from '../server/deliveryRules';
 import { codexEffortOf, isReadOnlyAgent, renderCodexAgentToml, resolveCodexAgents, writeCodexAgents } from '../server/staff/codexAgents';
 import { renderFicha, type FichaContext } from '../server/staff/ficha';
 import type { StaffProfile } from '../shared/model';
@@ -85,13 +86,24 @@ describe('renderCodexAgentToml', () => {
     const prompt = 'Diga "oi"\nTrês aspas: """ fim\nCaminho C:\\x\\y\n\tTab';
     const toml = renderCodexAgentToml(source({ prompt, tools: ['Edit'] }));
     const line = toml.split('\n').find((l) => l.startsWith('developer_instructions = '))!;
-    expect(line).toBe(`developer_instructions = ${tomlString(prompt)}`);
+    expect(line).toBe(`developer_instructions = ${tomlString(`${prompt}\n\n${SUBAGENT_BASE_RULES}`)}`);
     expect(line).not.toContain('"""');
     expect(line).toContain('\\n');
     expect(line).toContain('\\\\x\\\\y');
     // Nenhuma quebra de linha crua dentro do valor: cada chave ocupa exatamente uma linha.
     expect(toml.split('\n').filter(Boolean)).toHaveLength(4);
     expect(toml.endsWith('\n')).toBe(true);
+  });
+
+  it('as regras-base do Club entram em todo TOML, logo depois do prompt; a nota "só leia" vem depois delas', () => {
+    const ro = renderCodexAgentToml(source({ prompt: 'Procure.', tools: ['Read'] }));
+    const instructions = ro.split('\n').find((l) => l.startsWith('developer_instructions = '))!;
+    expect(instructions).toContain('"Procure.\\n\\nRegras-base');
+    expect(ro.indexOf('Regras-base')).toBeGreaterThan(ro.indexOf('Procure.'));
+    expect(ro.indexOf('só leia')).toBeGreaterThan(ro.indexOf('DÚVIDA:'));
+    const rw = renderCodexAgentToml(source({ prompt: 'Edite.', tools: ['Edit'] }));
+    expect(rw).toContain('Regras-base');
+    expect(rw).not.toContain('só leia');
   });
 
   it('a frase "só leia" entra só no agent sem ferramenta de escrita', () => {
@@ -133,7 +145,7 @@ describe('writeCodexAgents', () => {
     expect(r.roles).toEqual([{ name: 'executor', description: 'desc de faz o trabalho', configFile: path.join(outDir, 'executor.toml') }]);
     const toml = await fs.readFile(r.roles[0]!.configFile, 'utf8');
     expect(toml).toContain('name = "executor"');
-    expect(toml).toContain('developer_instructions = "faz o trabalho"');
+    expect(toml).toContain(`developer_instructions = ${tomlString(`faz o trabalho\n\n${SUBAGENT_BASE_RULES}`)}`);
     expect(toml).toContain('model_reasoning_effort = "medium"');
     expect(toml).not.toMatch(/^model =/m);
   });
@@ -314,8 +326,8 @@ describe('ficha do Codex com agents', () => {
     expect(text).toContain('## Agents indicados');
     expect(text).toContain('Agents: executor, revisor.');
     expect(text).toContain('Não encontrados no projeto: pesquisador');
-    expect(text).toContain('## Roteiro: Portão de revisão');
-    expect(text).toContain('1. Planeje e delegue as tarefas ao agent `executor`.');
+    expect(text).toContain('## Roteiro: Quality Review');
+    expect(text).toContain('1. Planeje e delegue as tarefas: o trabalho mecânico, sem julgamento (busca e troca, transformação determinística, rodar um comando), ao agent `executor-rapido` (esforço baixo); o que pede implementação ou julgamento, ao agent `executor` (esforço médio).');
     expect(text).toContain('spawn_agent');
     expect(text).toContain('fork_turns');
     expect(text).toContain('wait_agent');

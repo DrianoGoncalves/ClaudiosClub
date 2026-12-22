@@ -27,6 +27,8 @@ export interface CodexStatus {
   available: boolean;
   /** Por que não dá para usar (sem o CLI, sem login). */
   reason: string | null;
+  /** A consulta falhou e não há estado bom antes: não é "sem login", fica neutro. */
+  unknown?: boolean;
 }
 
 export interface SecondOpinionInput {
@@ -37,6 +39,8 @@ export interface SecondOpinionInput {
 }
 
 const STATUS_TTL = 5 * 60_000;
+/** Consulta do login que falhou (timeout, processo morto, saída sem resposta clara): fica pouco tempo guardada. */
+const STATUS_FAIL_TTL = 30_000;
 // Uma revisão pequena levou ~4 min no Codex CLI 0.165 (ele pensa bastante): folga até 8.
 const REVIEW_TIMEOUT = 8 * 60_000;
 const MAX_DIFF = 120_000;
@@ -86,7 +90,9 @@ export function defaultRunner(): CodexRunner {
 }
 
 export class CodexAdapter {
-  private status: { at: number; value: CodexStatus } | null = null;
+  private status: { at: number; ttl: number; value: CodexStatus } | null = null;
+  /** Última resposta clara do `login status` (logado, sem login ou sem CLI): a consulta que falha volta a ela. */
+  private lastKnown: CodexStatus | null = null;
   private failures = 0;
   private openUntil = 0;
 
@@ -95,20 +101,31 @@ export class CodexAdapter {
     private readonly opts: { tmpRoot?: string; sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
   ) {}
 
-  /** Instalado e com login? `codex login status` sai com 0 quando há credencial. Guardado por 5 min. */
+  /**
+   * Instalado e com login? `codex login status` sai com 0 quando há credencial. "Sem login" só com a saída que diz "Not logged in";
+   * timeout, processo morto ou saída sem resposta clara não é deslogado: mantém a última resposta boa (ou neutro, sem nenhuma), por 30 s.
+   */
   async check(fresh = false): Promise<CodexStatus> {
     const now = this.now();
-    if (!fresh && this.status && now - this.status.at < STATUS_TTL) return this.status.value;
+    if (!fresh && this.status && now - this.status.at < this.status.ttl) return this.status.value;
     const r = await this.run(['login', 'status'], '', 15_000);
     // Sem o CLI: ENOENT sem shell; pelo cmd do Windows, saída 9009 (no sh, 127), com a mensagem na
     // página de código do console (o texto pode chegar com acento quebrado).
-    const value: CodexStatus =
+    const known: CodexStatus | null =
       r.spawnError?.code === 'ENOENT' || r.code === 9009 || r.code === 127 || /not recognized|reconhecido|command not found/i.test(r.stderr)
         ? { available: false, reason: 'o Codex CLI não está instalado: ligue o Codex nas Configurações do Claudio’s Club' }
         : r.code === 0
           ? { available: true, reason: null }
-          : { available: false, reason: 'o Codex CLI está sem login: entre nele pelo Claudio’s Club' };
-    this.status = { at: now, value };
+          : /not logged in/i.test(`${r.stdout}\n${r.stderr}`)
+            ? { available: false, reason: 'o Codex CLI está sem login: entre nele pelo Claudio’s Club' }
+            : null;
+    if (known) {
+      this.lastKnown = known;
+      this.status = { at: now, ttl: STATUS_TTL, value: known };
+      return known;
+    }
+    const value = this.lastKnown ?? { available: false, reason: 'não consegui confirmar o login do Codex agora', unknown: true };
+    this.status = { at: now, ttl: STATUS_FAIL_TTL, value };
     return value;
   }
 

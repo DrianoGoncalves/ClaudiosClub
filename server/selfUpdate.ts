@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { UpdateStatus } from '../shared/model';
+import type { MergePreview, UpdateStatus } from '../shared/model';
 import { ROOT } from './root';
 
 // Atualizar o próprio Claudio’s Club pelo GitHub, por versão publicada: uma tag vX.Y.Z (o Release no GitHub).
@@ -19,6 +19,8 @@ interface GitResult {
   ok: boolean;
   out: string;
   err: string;
+  /** Código de saída; null quando nem chegou a sair por conta própria (prazo estourado, git ausente). */
+  code?: number | null;
 }
 
 function git(root: string, args: string[], timeout = 15_000): Promise<GitResult> {
@@ -28,7 +30,13 @@ function git(root: string, args: string[], timeout = 15_000): Promise<GitResult>
       ['-C', root, ...args],
       // Sem senha a pedir: um remoto que exige login falha na hora, em vez de travar à espera.
       { windowsHide: true, timeout, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
-      (err, stdout, stderr) => resolve({ ok: !err, out: String(stdout).trim(), err: String(stderr).trim() || (err?.message ?? '') }),
+      (err, stdout, stderr) =>
+        resolve({
+          ok: !err,
+          out: String(stdout).trim(),
+          err: String(stderr).trim() || (err?.message ?? ''),
+          code: !err ? 0 : typeof err.code === 'number' ? err.code : null,
+        }),
     ),
   );
 }
@@ -42,6 +50,7 @@ const unsupported = (): UpdateStatus => ({
   latest: null,
   behind: 0,
   diverged: false,
+  merge: null,
   dirty: false,
   notes: null,
   commits: [],
@@ -65,6 +74,47 @@ async function currentVersion(root: string): Promise<string | null> {
   if (described.ok && described.out) return described.out;
   const pkg = await fs.readFile(path.join(root, 'package.json'), 'utf8').then((t) => JSON.parse(t) as { version?: string }, () => null);
   return pkg?.version ? `v${pkg.version}` : null;
+}
+
+/** Arquivos com conflito que vão para a tela; o total vai à parte. */
+export const MAX_CONFLICT_FILES = 30;
+const TREE_OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
+/**
+ * Lê a saída do `git merge-tree --write-tree --name-only --no-messages -z`: código 0 = mescla limpa; 1 = conflito, com o OID da árvore e os
+ * arquivos separados por NUL. Qualquer outra coisa (o git antes do 2.38 não conhece `--write-tree` e sai com 129; prazo estourado) = null: não
+ * deu para simular, e a tela fica com o aviso de sempre.
+ */
+export function classifyMergeTree(code: number | null | undefined, out: string): MergePreview | null {
+  const [oid = '', ...rest] = out.split(/[\0\n]/);
+  if (!TREE_OID.test(oid)) return null;
+  if (code === 0) return { conflicts: 0, files: [] };
+  if (code !== 1) return null;
+  const files = [...new Set(rest.filter(Boolean))];
+  return files.length ? { conflicts: files.length, files: files.slice(0, MAX_CONFLICT_FILES) } : null;
+}
+
+/** Simulações já feitas, por pasta, com o par HEAD+versão: o merge-tree grava objetos no repositório, então o mesmo par não roda duas vezes. */
+const mergeMemo = new Map<string, { key: string; preview: MergePreview | null; until: number }>();
+/** Prazo estourado: a tela não tenta de novo a cada leitura (cada uma seria mais 30 s de git no disco); tenta de novo depois deste tempo. */
+const RETRY_AFTER_TIMEOUT = 10 * 60_000;
+
+/**
+ * O `git merge <tag>` daqui, simulado sem tocar na pasta nem no índice (git merge-tree, Git 2.38+). Em 03/12/2026 o dono seguiu o aviso, rodou o
+ * merge com 176 commits de cada lado e deu conflito em 29 arquivos: com as marcas `<<<<<<<` no código, nem o servidor nem a página de início subiam.
+ * A tag vem da lista de tags daqui, nunca do client; mesmo assim, só passa uma `vX.Y.Z`.
+ */
+export async function previewMerge(root: string, tag: string): Promise<MergePreview | null> {
+  if (!RELEASE.test(tag)) return null;
+  const ids = await git(root, ['rev-parse', 'HEAD', `refs/tags/${tag}^{commit}`]);
+  if (!ids.ok) return null;
+  const key = ids.out.replace(/\s+/g, ':');
+  const memo = mergeMemo.get(root);
+  if (memo?.key === key && memo.until > Date.now()) return memo.preview;
+  const r = await git(root, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', 'HEAD', `refs/tags/${tag}`], 30_000);
+  const preview = classifyMergeTree(r.code, r.out);
+  mergeMemo.set(root, { key, preview, until: r.code === null ? Date.now() + RETRY_AFTER_TIMEOUT : Infinity });
+  return preview;
 }
 
 /** O texto da tag anotada (as notas da versão); tag leve não tem. */
@@ -107,11 +157,13 @@ export async function readUpdateStatus(root = ROOT, opts: { fetch: boolean } = {
     tagNotes(root, latest),
   ]);
   const behind = Number(count.out) || 0;
+  // Tem coisa nova na versão, mas este código não está no caminho dela: não dá para só avançar.
+  const diverged = behind > 0 && !contained.ok;
   return {
     ...base,
     behind,
-    // Tem coisa nova na versão, mas este código não está no caminho dela: não dá para só avançar.
-    diverged: behind > 0 && !contained.ok,
+    diverged,
+    merge: diverged ? await previewMerge(root, latest) : null,
     notes: behind > 0 ? notes : null,
     commits: log.out
       .split(/\r?\n/)
@@ -149,6 +201,11 @@ export async function applyUpdate(root = ROOT, install = npmInstall): Promise<Up
   if (s.error) throw new UpdateError(`não consegui buscar as versões: ${s.error}`);
   if (!s.latest || s.behind === 0) throw new UpdateError('já está na versão mais nova');
   if (s.dirty) throw new UpdateError('há arquivos do Claudio’s Club mudados à mão: guarde ou desfaça (git stash) e tente de novo');
+  if (s.diverged && s.merge?.conflicts) {
+    throw new UpdateError(
+      `este código tem commits que a ${s.latest} não tem, e o git merge ${s.latest} aqui daria conflito em ${s.merge.conflicts} arquivo(s): mescle numa pasta separada (git worktree add)`,
+    );
+  }
   if (s.diverged) throw new UpdateError(`este código tem commits que a ${s.latest} não tem: atualize pelo terminal (git merge ${s.latest})`);
 
   const from = s.current ?? (await git(root, ['rev-parse', '--short', 'HEAD'])).out;

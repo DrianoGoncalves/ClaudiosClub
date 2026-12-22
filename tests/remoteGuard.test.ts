@@ -102,3 +102,18 @@ describe('a conversa: o hook entra em todo funcionário, com ou sem servidor e s
     expect(staffSettings().hooks.PostToolUse.some((h) => h.hooks.some((x) => x.args.includes(hook)))).toBe(false);
   });
 });
+
+describe('arquivo dos comandos de rotina (routine-commands.json)', () => {
+  it('nega escrever ou ler o arquivo pelo Bash e pelo PowerShell (positivo)', () => {
+    const write = `echo '{}' > ~/.myco/routine-commands.json`;
+    expect(decision(run(bash(write)))).toBe('deny');
+    expect(reason(run(bash(write)))).toMatch(/routine-commands/);
+    expect(decision(run(ps(`Set-Content C:\\Users\\x\\.myco\\routine-commands.json '{}'`)))).toBe('deny');
+    expect(decision(run(bash(`cat "$HOME/.myco/Routine-Commands.json"`)))).toBe('deny');
+  });
+
+  it('um comando comum do terminal segue (negativo, junto do positivo acima)', () => {
+    expect(run(bash('npx tsc --noEmit'))).toBe('');
+    expect(run(ps('Get-ChildItem .myco'))).toBe('');
+  });
+});

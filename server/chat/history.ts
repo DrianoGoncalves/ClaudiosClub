@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import type { ChatItem, ContextUsage } from '../../shared/model';
 import { tryJson } from '../adapters/claude/fsutil';
 import { contextWindowFor } from '../adapters/claude/pricing';
-import { hasStaffNotice, inputText, isInjectedUserText, resultText, stripCheckpoint, toolSummary } from './items';
+import { inputText, isInjectedUserText, resultText, staffNoticeText, staffSenderName, stripCheckpoint, toolSummary } from './items';
 
 // Histórico da conversa a partir do transcript (~/.claude/projects/.../<sessão>.jsonl).
 // Transcripts passam de MB: lê só o final e devolve as últimas mensagens.
@@ -67,7 +67,9 @@ export async function readHistory(
       const images = blocks.filter((b) => b.type === 'image').length;
       const docs = blocks.filter((b) => b.type === 'document').map((b) => (typeof b.title === 'string' ? b.title : 'arquivo'));
       const texts = blocks.filter((b) => b.type === 'text' && typeof b.text === 'string' && !isInjectedUserText(b.text as string));
-      const fromStaff = hasStaffNotice(blocks) ? { fromStaff: true } : {};
+      const staffNotice = staffNoticeText(blocks);
+      const sender = staffSenderName(staffNotice);
+      const fromStaff = staffNotice !== undefined ? { fromStaff: true, ...(sender && { fromStaffName: sender }) } : {};
       if ((images || docs.length) && !texts.length) put({ kind: 'user', id: `u:${at}:${items.length}`, text: '', at, ...(images && { images }), ...(docs.length && { files: docs }), ...uuid, ...fromStaff });
       texts.forEach((b, i) =>
         put({

@@ -19,6 +19,7 @@ const LEGACY_TEST_DIRS: RegExp[] = [
   /^myco-gitmcp(-launch|-e2e)?-[A-Za-z0-9]{6}$/,
   /^mcp-tree-[A-Za-z0-9]{6}$/,
   /^myco-(copy|mcpaccess|staff|gitmcp)-home-\d+-\d+$/,
+  /^myco-(term|staff|reviewstuck|delivq|codex-staff|resolved|unc|turn-retry|entrega-invalida|resume|rounds|autocard|rejection|tasks|memoria|close|autocommit|planfirst|nocode|parity)-[A-Za-z0-9]{6}$/,
 ];
 const RUN_DIR = /^myco-testrun-(?:(\d+)-)?[A-Za-z0-9]{6}$/;
 

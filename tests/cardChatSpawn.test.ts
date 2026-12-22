@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ToolAdapter } from '../server/adapters/types';
 import { cardWorktreeFor, ensureCardWorktree } from '../server/cardWorktree';
+import { REVIEW_DENIED } from '../server/staff/ficha';
 import { StaffService, type StaffServiceOptions } from '../server/staff/service';
 import { readProfile } from '../server/staff/store';
 import type { AccountUsage, Project } from '../shared/model';
@@ -86,5 +87,54 @@ describe('a conversa do card abre na worktree do card (Claude e Codex)', () => {
     const place = cardWorktreeFor(projectPath, 't-spawn-rita');
     const spawn = (await svc.chatSpawn('proj-id', null, p.id, undefined, undefined, true, undefined, place))!;
     expect(spawn.cwd).toBe(projectPath);
+  });
+});
+
+// t-ad0859: o revisor não achava o código da entrega porque a worktree dela não era uma pasta que a conversa dele lesse. Ela entra por `--add-dir` (só leitura): a revisão segue sem as ferramentas de edição.
+describe('revisão de card: a worktree da entrega entra só para ler', () => {
+  const after = (args: string[], flag: string) => {
+    const at = args.indexOf(flag);
+    const out: string[] = [];
+    for (let i = at + 1; at >= 0 && i < args.length && !args[i]!.startsWith('--'); i++) out.push(args[i]!);
+    return out;
+  };
+
+  it('Claude: --add-dir leva a pasta; Edit, Write, MultiEdit e NotebookEdit seguem negados nela e em toda pasta; fica na sessão e vale ao reabrir', async () => {
+    const svc = service();
+    const p = (await svc.hire('proj-id', { ...base, name: 'Rosa' }, true))!.profile;
+    const card = await ensureCardWorktree(projectPath, 't-spawn-ro');
+    const spawn = (await svc.chatSpawn('proj-id', null, p.id, undefined, undefined, true, undefined, { path: card.path, branch: card.branch }))!;
+
+    expect(spawn.cwd).toBe(projectPath); // a revisão não abre na pasta do card
+    expect(after(spawn.args, '--add-dir')).toContain(card.path);
+    const denied = after(spawn.args, '--disallowedTools')[0]!.split(',');
+    for (const tool of REVIEW_DENIED) expect(denied).toContain(tool); // sem escrita: o revisor não edita o trabalho do responsável
+    const allowed = after(spawn.args, '--allowedTools').flatMap((a) => a.split(','));
+    for (const tool of REVIEW_DENIED) expect(allowed).not.toContain(tool);
+    const saved = (await readProfile(projectPath, p.id))!.sessions.find((s) => s.id === spawn.sessionId);
+    expect(saved).toMatchObject({ readOnly: true, readDirs: [card.path] });
+
+    // Reabrir (a conversa de revisão que o Club re-pede ou retoma) mantém a leitura e a negação de edição, sem `place`.
+    const reopened = (await svc.chatSpawn('proj-id', spawn.sessionId, p.id))!;
+    expect(after(reopened.args, '--add-dir')).toContain(card.path);
+    for (const tool of REVIEW_DENIED) expect(after(reopened.args, '--disallowedTools')[0]!.split(',')).toContain(tool);
+  });
+
+  it('só pasta de worktree do projeto entra: caminho de fora de `.claude/worktrees` (ou a própria raiz do projeto) é ignorado', async () => {
+    const svc = service();
+    const p = (await svc.hire('proj-id', { ...base, name: 'Rafa' }, true))!.profile;
+    for (const outside of [root, projectPath, path.join(projectPath, '.claude', 'worktrees', 'a', 'b'), path.join(projectPath, '.claude', 'worktrees', '..', '..', '..')]) {
+      const spawn = (await svc.chatSpawn('proj-id', null, p.id, undefined, undefined, true, undefined, { path: outside, branch: 'x' }))!;
+      expect(after(spawn.args, '--add-dir')).not.toContain(outside);
+      expect((await readProfile(projectPath, p.id))!.sessions.find((s) => s.id === spawn.sessionId)?.readDirs).toBeUndefined();
+    }
+  });
+
+  it('conversa de trabalho (não é revisão) não ganha `readDirs`', async () => {
+    const svc = service();
+    const p = (await svc.hire('proj-id', { ...base, name: 'Rute' }, true))!.profile;
+    const card = await ensureCardWorktree(projectPath, 't-spawn-rw');
+    const spawn = (await svc.chatSpawn('proj-id', null, p.id, undefined, undefined, false, undefined, { path: card.path, branch: card.branch }))!;
+    expect((await readProfile(projectPath, p.id))!.sessions.find((s) => s.id === spawn.sessionId)?.readDirs).toBeUndefined();
   });
 });

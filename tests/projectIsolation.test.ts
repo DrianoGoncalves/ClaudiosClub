@@ -104,12 +104,13 @@ const STAFF_ROUTES = [
   '/api/projects/p1/tasks/t1/followup/f1/card',
   '/api/projects/p1/tasks/t1/review-anyway',
   '/api/projects/p1/tasks/t1/review-limit',
+  '/api/projects/p1/tasks/t1/impasse',
 ];
 
 describe('POST de funcionário: o token é do projeto da URL', () => {
   it('a lista de teste cobre todas as rotas de funcionário', () => {
     for (const p of STAFF_ROUTES) expect(staffMayPost(p), p).toBe(true);
-    expect(STAFF_ROUTES).toHaveLength(17);
+    expect(STAFF_ROUTES).toHaveLength(18);
   });
 
   it('token de OUTRO projeto é 403 em toda rota de funcionário, com o que fazer; o do mesmo projeto passa como antes', async () => {
@@ -561,6 +562,22 @@ describe('o caso do hold: nada é gravado na tarefa de outro projeto', () => {
     for (const later of ['tasks.mayAskRequester(', 'requesterAskLimiter.check', 'checkReach(caller', 'staffSendRate.count', 'tasks.hold(', 'chats.send(', 'chats.sendFromUser(']) {
       expect(proof, later).toBeLessThan(at(later));
       expect(staffCheck, later).toBeLessThan(at(later));
+    }
+  });
+
+  it('o despertador (wake e wake/cancel) prova a conversa do URL antes de agendar, cancelar ou ler (ordem no código)', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.ts'), 'utf8');
+    for (const route of ['^/api/projects/${ID}/chat/${ID}/wake$`', '^/api/projects/${ID}/chat/${ID}/wake/cancel$`']) {
+      const from = src.indexOf(route);
+      expect(from, route).toBeGreaterThan(-1);
+      const body = src.slice(from, from + 1000);
+      const proof = body.indexOf("assertSessionOf(caller, 'POST', url, pid!, sid!)");
+      expect(proof, route).toBeGreaterThan(-1);
+      // Depois da prova do projeto, a própria conversa do token (403 se for de outra: ver wakeAccess.test.ts).
+      const own = body.indexOf('wakeOwnedBy(caller, sid!)');
+      expect(own, route).toBeGreaterThan(proof);
+      expect(own, route).toBeLessThan(body.indexOf('checkReach('));
+      expect(proof, route).toBeLessThan(body.indexOf('chats.'));
     }
   });
 

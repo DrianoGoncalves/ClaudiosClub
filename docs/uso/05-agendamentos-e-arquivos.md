@@ -87,7 +87,7 @@ Ficam embaixo das rotinas, em "Despertadores e “continue” (n)". Some quando 
 | Tipo | O que é |
 | --- | --- |
 | **Despertador** | Pedido pelo próprio funcionário. Na hora marcada ele recebe a mensagem e volta ao trabalho. |
-| **Continuar após o limite** | Automático. O limite de uso da assinatura acabou no meio de uma conversa. O "continue" é enviado quando o limite voltar. |
+| **Continuar após o limite** | Automático. O limite de uso da assinatura acabou no meio de uma conversa. O "continue" é enviado quando o limite voltar. Se o projeto estiver pausado nessa hora, o aviso diz que ele sai quando a pausa acabar (sem horário), e sai na primeira conferência depois da pausa. |
 
 Cada item mostra quem (o nome do funcionário; **Freela** para conversa sem ficha), a hora ("às HH:MMh", com a data se for outro dia), a contagem regressiva ("em 4min 05s", "agora") e o texto do despertador, ou "(sem mensagem)" se estiver vazio.
 
@@ -133,9 +133,23 @@ Para o terminal, o painel do projeto tem o botão **Abrir terminal** (ícone de 
 - É permanente: não vai para a lixeira. Numa pasta, apaga tudo o que está dentro.
 - Não apaga: segredos (`.env` e parecidos), `.git`, `node_modules` e `.myco`, nem pasta que contenha algum deles.
 
+### Variáveis do .env (cofre)
+
+Clicar num `.env` (ou `.env.local`, `.env.production` etc.) abre o **cofre**, no lugar do editor de texto. Ele lista as variáveis só pelo **nome**, com o estado **definida** ou **vazia**; os valores não vêm para a tela. O funcionário (agente) não vê nada disso: o cofre só abre pela tela do Claudio’s Club, num navegador pareado.
+
+- **Revelar**: o olho ao lado do nome mostra o valor daquela variável, num campo logo abaixo. Só um valor fica visível por vez. O valor se esconde quando você revela outra variável, clica fora do cofre ou tira o foco da janela, fecha o arquivo ou deixa passar **30 segundos**.
+- **Aviso**: um valor revelado fica visível às extensões do navegador. O aviso fica sempre no alto do cofre; se isso importa, desative extensões em que você não confia antes de revelar.
+- **Editar** (lápis): digite o novo valor num campo de senha. O valor atual não aparece nele; o olho do campo mostra o que você digitou. **Salvar** troca só aquela variável: comentários, ordem e as outras linhas do arquivo ficam como estavam. Valor vazio deixa a variável **vazia**.
+- **Criar** (**+ Variável**): nome (letras, números, `_` e ponto, começando por letra ou `_`) e valor. Nome que já existe é recusado: use o lápis dela.
+- **Apagar** (lixeira): a pergunta "Apagar {nome} do arquivo?" aparece na própria linha, com **Cancelar** e **Apagar**.
+- **×2** ao lado do nome: a variável aparece mais de uma vez no arquivo; vale a última.
+- Conflito: se o arquivo mudou no disco desde que a lista foi lida, nada é gravado; a lista é recarregada, com o aviso "O arquivo mudou no disco; a lista foi recarregada", e você tenta de novo.
+- **Abrir no editor do computador** continua no alto: abre o arquivo inteiro fora do Club, como antes.
+- `.env.example` e outros modelos sem segredo abrem no editor de texto comum. Chaves e certificados (`.pem`, `.key`, `.p12`…), mesmo com nome começando por `.env`, seguem só com o **clique aqui** abaixo.
+
 ### Limites e casos especiais
 
-- Arquivo de segredo (`.env`, chaves) aparece com cadeado, e o Club nunca mostra o conteúdo: "Arquivo de segredo: o Club não mostra o conteúdo. Para abrir no editor de texto do seu computador, clique aqui."
+- Arquivo de segredo que não é `.env` (chaves e certificados) aparece com cadeado, e o Club nunca mostra o conteúdo: "Arquivo de segredo: o Club não mostra o conteúdo. Para abrir no editor de texto do seu computador, clique aqui."
 - **clique aqui** abre o arquivo **fora do Club**, no editor de texto do computador onde o Claudio’s Club roda (Bloco de Notas no Windows, TextEdit no Mac, o editor gráfico de `VISUAL` ou `EDITOR` no Linux). O texto não passa pela tela do Club e não há como mostrá-lo nem ocultá-lo aqui; troque o valor e salve no seu editor. Só vale na tela do Claudio’s Club, num navegador pareado: funcionário (agente) pela API não abre segredo. O mesmo acontece com o botão **Corrigir** do aviso de segredo no chat (ver `03-chat.md`). `.git`, `node_modules` e as outras pastas escondidas continuam fechadas.
 - Se o arquivo não abrir, a tela diz por quê, em linguagem simples: o Club não está neste computador (a página foi aberta de outra máquina: abra o arquivo no seu editor), roda sem tela, o computador não tem editor de texto com janela configurado (Linux: defina `VISUAL` ou `EDITOR` com um editor gráfico, como `gedit`, e reinicie o Club), o arquivo mudou enquanto abria, não existe mais ou o sistema não conseguiu abrir o editor.
 - Para editar, o limite é 1 MB. Acima disso: "Arquivo grande demais para editar aqui (mais de 1 MB)."
@@ -162,6 +176,7 @@ No quadro, o selo do projeto mostra **{n} sem commit** (ou **limpo**). Clique no
 | Sintoma | O que fazer |
 | --- | --- |
 | Arquivo não abre | Segredo nunca aparece no Club: **clique aqui** o abre no editor de texto do seu computador. Passou de 1 MB ou é binário: ver os limites acima. |
+| O valor do `.env` sumiu da tela | É de propósito: o valor se esconde ao revelar outra variável, ao clicar fora, ao fechar o arquivo e após 30 s. Clique no olho de novo. |
 | "Erro ao salvar" | Clique em **Tentar de novo**. |
 | Aparece o aviso de conflito | Escolha **Recarregar do disco** para ver a versão do disco, ou **Manter o meu e salvar por cima**. |
 | "Não deu para cancelar" | Tente de novo. Se a linha sumir da lista, o agendamento já aconteceu ou foi cancelado. |

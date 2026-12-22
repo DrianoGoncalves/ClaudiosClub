@@ -10,8 +10,8 @@ import { costOf, isBillable, normalizeModel, PRICING_AS_OF, type Usage } from '.
 // Cada arquivo é lido uma vez e depois só no trecho acrescentado; o resultado por arquivo
 // fica em cache no disco, então reiniciar o servidor não relê tudo.
 
-// 2: tokens por modelo (relatório "valeu a pena?").
-const CACHE_VERSION = 2;
+// 2: tokens por modelo (relatório "valeu a pena?"). 3: chamadas de ferramenta, de Agent e de screenshot (relê tudo uma vez).
+const CACHE_VERSION = 3;
 /** Ids recentes guardados por arquivo, para deduplicar respostas na fronteira de uma leitura incremental. */
 const RECENT_IDS = 64;
 
@@ -28,6 +28,17 @@ interface FileEntry {
   unpriced: string[];
   /** Respostas recentes já somadas: id → maior uso visto. */
   recent: Array<[string, CountedUsage]>;
+  calls: CallCounts;
+}
+
+/** Chamadas de um transcript (ver countCalls). */
+export interface CallCounts {
+  /** Nome da ferramenta → chamadas. */
+  tools: Record<string, number>;
+  /** `subagent_type|modelo` → chamadas do Agent. */
+  agents: Record<string, number>;
+  /** Chamadas que tiram screenshot. */
+  screenshots: number;
 }
 
 export interface TokenTotals {
@@ -45,6 +56,8 @@ export interface FileCost {
   usd: number;
   byModel: Record<string, number>;
   tokens: Record<string, TokenTotals>;
+  /** Chamadas do transcript (ausente só em quem monta o FileCost à mão, como nos testes). */
+  calls?: CallCounts;
 }
 
 /** Um transcript com a sessão e o projeto a que pertence, e quanto dele foi gasto no período. */
@@ -84,6 +97,8 @@ export class CostIndex {
   private lastTargets: CostTarget[] = [];
   /** Linhas do ledger do Sistema, relidas a cada varredura (arquivo pequeno). */
   private system: SystemCostRow[] = [];
+  /** O que a última varredura leu de transcript: zero numa varredura sem mudança. */
+  private reads = { files: 0, bytes: 0 };
 
   constructor(
     private readonly projectsDir: string,
@@ -109,6 +124,11 @@ export class CostIndex {
 
   get scannedAt(): number {
     return this.lastScanAt;
+  }
+
+  /** Arquivos e bytes de transcript lidos pela última varredura (zero quando nada mudou). */
+  get lastReads(): { files: number; bytes: number } {
+    return { ...this.reads };
   }
 
   /**
@@ -215,7 +235,7 @@ export class CostIndex {
       if (t.sessionId !== sessionId) continue;
       const e = this.files.get(t.file);
       if (!e) continue;
-      out.push({ file: t.file, agentType: t.agentType, usd: sum(e.byDay), byModel: e.byModel, tokens: e.tokens ?? {} });
+      out.push({ file: t.file, agentType: t.agentType, usd: sum(e.byDay), byModel: e.byModel, tokens: e.tokens ?? {}, calls: e.calls });
     }
     return out.sort((a, b) => Number(!!a.agentType) - Number(!!b.agentType));
   }
@@ -239,12 +259,14 @@ export class CostIndex {
         periodUsd,
         byModel: e.byModel,
         tokens: e.tokens ?? {},
+        calls: e.calls,
       });
     }
     return out;
   }
 
   private async scan(): Promise<void> {
+    this.reads = { files: 0, bytes: 0 };
     if (!this.loaded) await this.loadCache();
     this.system = this.systemFile ? await readSystemCosts(this.systemFile) : [];
     const targets = await findTargets(this.projectsDir);
@@ -273,8 +295,10 @@ export class CostIndex {
     if (e && e.size === st.size && e.mtimeMs === st.mtimeMs) return false;
     // Encolheu: foi reescrito; relê do início.
     if (!e || st.size < e.offset) {
-      e = { size: 0, mtimeMs: 0, offset: 0, byDay: {}, byModel: {}, tokens: {}, unpriced: [], recent: [] };
+      e = { size: 0, mtimeMs: 0, offset: 0, byDay: {}, byModel: {}, tokens: {}, unpriced: [], recent: [], calls: emptyCalls() };
     }
+    this.reads.files++;
+    this.reads.bytes += st.size - e.offset;
     const next = await readFrom(file, e, st.size);
     this.files.set(file, { ...next, size: st.size, mtimeMs: st.mtimeMs });
     return true;
@@ -382,6 +406,7 @@ async function readFrom(file: string, prev: FileEntry, size: number): Promise<Om
   const tokens: Record<string, TokenTotals> = Object.fromEntries(Object.entries(prev.tokens ?? {}).map(([m, t]) => [m, { ...t }]));
   const unpriced = new Set(prev.unpriced);
   const recent = new Map(prev.recent);
+  const calls = cloneCalls(prev.calls);
   let offset = prev.offset;
 
   const add = (c: CountedUsage, sign: 1 | -1) => {
@@ -408,7 +433,7 @@ async function readFrom(file: string, prev: FileEntry, size: number): Promise<Om
     byModel[m] = (byModel[m] ?? 0) + sign * usd;
   };
 
-  if (size <= prev.offset) return { offset, byDay, byModel, tokens, unpriced: [...unpriced], recent: [...recent] };
+  if (size <= prev.offset) return { offset, byDay, byModel, tokens, unpriced: [...unpriced], recent: [...recent], calls };
   const stream = createReadStream(file, { start: prev.offset, end: size - 1, highWaterMark: 1 << 20 });
   // Linhas separadas nos bytes (0x0A nunca aparece dentro de um caractere UTF-8 multibyte),
   // para o `offset` ficar exato mesmo quando um pedaço corta um caractere ao meio.
@@ -421,6 +446,7 @@ async function readFrom(file: string, prev: FileEntry, size: number): Promise<Om
       const line = buf.toString('utf8', start, nl);
       offset += nl - start + 1;
       start = nl + 1;
+      countCalls(line, calls);
       const parsed = parseAssistantLine(line);
       if (!parsed) continue;
       const old = recent.get(parsed.id);
@@ -440,7 +466,7 @@ async function readFrom(file: string, prev: FileEntry, size: number): Promise<Om
   }
   // Linha final sem quebra (resposta sendo escrita): fica para a próxima leitura.
   trim(recent);
-  return { offset, byDay, byModel, tokens, unpriced: [...unpriced], recent: [...recent] };
+  return { offset, byDay, byModel, tokens, unpriced: [...unpriced], recent: [...recent], calls };
 }
 
 const UsageShape = z.object({
@@ -518,6 +544,54 @@ function maxUsage(a: CountedUsage, b: CountedUsage): CountedUsage {
     write1h: Math.max(a.write1h, b.write1h),
     read: Math.max(a.read, b.read),
   };
+}
+
+const TOOL_USE = /"type":"tool_use","id":"[^"]*","name":"([^"]+)","input":/g;
+const NAME_OK = /^[A-Za-z0-9_.:-]{1,120}$/;
+const LABEL_OK = /^[A-Za-z0-9._:[\]-]{1,60}$/;
+
+/**
+ * Conta as chamadas de ferramenta de uma linha do transcript. Só linhas do assistente: o `api-request-blob` (registro de
+ * depuração) repete os mesmos blocos, e contá-lo dobraria a conta (medido: 9.838 blocos, 5.402 ids distintos). Não guarda
+ * texto do conteúdo: o nome da ferramenta e, do Agent, só `subagent_type` e `model` (rótulos curtos; o prompt fica de fora).
+ */
+export function countCalls(line: string, calls: CallCounts): void {
+  if (!line.includes('"type":"assistant"') || !line.includes('"tool_use"')) return;
+  for (const m of line.matchAll(TOOL_USE)) {
+    const name = m[1]!;
+    if (!NAME_OK.test(name)) continue;
+    calls.tools[name] = (calls.tools[name] ?? 0) + 1;
+    const at = m.index! + m[0].length;
+    if (name === 'Agent') {
+      const input = inputAt(line, at);
+      const key = `${label(input.subagent_type, '(sem tipo)')}|${label(input.model, '(padrão)')}`;
+      calls.agents[key] = (calls.agents[key] ?? 0) + 1;
+    } else if (/screenshot/i.test(name) || (name.endsWith('__computer') && inputAt(line, at).action === 'screenshot')) {
+      calls.screenshots++;
+    }
+  }
+}
+
+/** O objeto `input` que começa em `at` (lido só para Agent e para o computador do Chrome). */
+function inputAt(line: string, at: number): Record<string, unknown> {
+  const end = matchBrace(line, at);
+  if (end === -1) return {};
+  const v = tryJson(line.slice(at, end + 1));
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+}
+
+/** Rótulo vindo do transcript: ausente = `fallback`; presente mas fora do formato = `(outro)`. */
+function label(v: unknown, fallback: string): string {
+  if (v === undefined || v === null) return fallback;
+  return typeof v === 'string' && LABEL_OK.test(v) ? v : '(outro)';
+}
+
+export function emptyCalls(): CallCounts {
+  return { tools: {}, agents: {}, screenshots: 0 };
+}
+
+function cloneCalls(c: CallCounts | undefined): CallCounts {
+  return c ? { tools: { ...c.tools }, agents: { ...c.agents }, screenshots: c.screenshots } : emptyCalls();
 }
 
 function trim(recent: Map<string, CountedUsage>) {

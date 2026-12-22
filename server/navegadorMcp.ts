@@ -4,6 +4,8 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
+import { normalizeBrowserSites } from '../shared/browserSites';
+import { openSiteGate, refusedNotice, type Resolver, type SiteGate } from './navegadorSites';
 import { ROOT } from './root';
 
 // Proxy preguiçoso do MCP do navegador limpo (`myco-navegador`). O Claude Code e o Codex sobem os MCPs da ficha em toda conversa, usados ou
@@ -22,8 +24,12 @@ import { ROOT } from './root';
 //   abas dele vão junto); o próximo pedido o abre de novo, como depois de uma queda.
 // - Se o de verdade cai, os pedidos em andamento falham com um erro JSON-RPC e o próximo pedido o abre de novo. Quando o stdin acaba (ou um
 //   sinal chega), ele morre (o grupo todo, SIGTERM e depois SIGKILL; no Windows, taskkill) e o proxy sai.
-// Só built-ins do node (e ./root, que também só usa node:fs e node:path): módulo do servidor com dependências grandes faria o proxy pesar o
-// que ele existe para evitar (tests/navegadorMcp.test.ts confere os imports).
+// - Com a lista de sites da ficha (`--sites`, só no Codex): antes de abrir o de verdade, sobe o filtro de saída (navegadorSites.ts), que só deixa o
+//   Chrome falar com esses sites, e soma `--proxy-server` e `--config` aos argumentos. Sem o filtro, o navegador não abre. O que o filtro recusou
+//   (só host e porta) vai somado ao resultado da ferramenta seguinte, porque o Chrome só diz "tunnel failed"; é a única mudança que o proxy faz
+//   numa resposta, e só com a lista.
+// Só built-ins do node (e ./root, ./navegadorSites e shared/browserSites, que também só usam node:*): módulo do servidor com dependências grandes
+// faria o proxy pesar o que ele existe para evitar (tests/navegadorMcp.test.ts confere os imports).
 
 export const NAVEGADOR_BUNDLE = path.join(ROOT, 'dist', 'navegador-mcp.mjs');
 export const NAVEGADOR_ENTRY = path.join(ROOT, 'server', 'navegador-mcp.ts');
@@ -54,6 +60,18 @@ export interface NavegadorProxyOptions {
   handshakeTimeoutMs?: number;
   /** Ociosidade que encerra o servidor de verdade (0 = nunca); o padrão é `IDLE_MS`. */
   idleMs?: number;
+  /**
+   * Os sites que o navegador pode abrir (a lista da ficha, no Codex). Com ela, cada abertura do servidor de verdade sobe antes o filtro de saída
+   * (navegadorSites.ts) e soma `--proxy-server` e `--config` aos argumentos; se o filtro não sobe, o navegador NÃO abre (nunca sem filtro). Sem ela, nada muda.
+   */
+  sites?: readonly string[];
+  /**
+   * A pasta da conversa, onde o filtro grava a configuração do Chrome (fora do alcance do Codex; nunca o `os.tmpdir()`). Obrigatória com `sites`:
+   * sem ela o filtro não abre e o navegador também não.
+   */
+  gateDir?: string;
+  /** DNS do filtro: os testes trocam. */
+  gate?: { resolver?: Resolver };
   /** Cada linha de diagnóstico (os testes leem); o padrão é o stderr. */
   log?: (line: string) => void;
 }
@@ -251,6 +269,10 @@ export async function runNavegadorProxy(o: NavegadorProxyOptions): Promise<void>
   let closing = false;
   let state: 'idle' | 'starting' | 'live' = 'idle';
   let child: ChildProcess | null = null;
+  /** O filtro de saída de cada servidor de verdade aberto (só com `o.sites`): fecha junto com ele. */
+  const gates = new WeakMap<ChildProcess, SiteGate>();
+  /** Os filtros ainda abertos: ao encerrar, o proxy espera cada um fechar (porta e pasta da configuração) antes de sair. */
+  const openGates = new Set<SiteGate>();
   let starting: Promise<void> | null = null;
   let lastError = '';
   let seq = 0;
@@ -314,10 +336,22 @@ export async function runNavegadorProxy(o: NavegadorProxyOptions): Promise<void>
         return waiter(m as Parameters<Waiter>[0]);
       }
       inflight.delete(idKey(m.id));
+      // Com a lista de sites: o que o filtro recusou desde a última resposta vai junto do resultado da ferramenta (o Chrome só diz "tunnel failed").
+      const noted = noteRefused(c, m);
+      if (noted) return void output.write(noted + '\n');
     } else if (isObject(m) && typeof m.method === 'string' && m.id !== undefined && m.id !== null) {
       serverRequests.add(idKey(m.id));
     }
     output.write(line + '\n');
+  }
+
+  /** O resultado de uma ferramenta (`result.content`) com o aviso dos pedidos que o filtro recusou; null se nada foi recusado (a linha segue como veio). */
+  function noteRefused(c: ChildProcess, m: Json): string | null {
+    const gate = gates.get(c);
+    if (!gate || !isObject(m.result) || !Array.isArray(m.result.content)) return null;
+    const refused = gate.takeRefused();
+    if (!refused.length) return null;
+    return JSON.stringify({ ...m, result: { ...m.result, content: [...m.result.content, { type: 'text', text: refusedNotice(refused) }] } });
   }
 
   function onChildGone(c: ChildProcess, why: string): void {
@@ -372,10 +406,18 @@ export async function runNavegadorProxy(o: NavegadorProxyOptions): Promise<void>
     signalTree(c, 'SIGTERM');
   }
 
-  function spawnReal(): ChildProcess {
-    const c = spawn(o.command, o.args, { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true, detached: process.platform !== 'win32' });
+  function spawnReal(gate: SiteGate | null): ChildProcess {
+    const c = spawn(o.command, gate ? [...o.args, ...gate.args] : o.args, { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true, detached: process.platform !== 'win32' });
     child = c;
     live.add(c);
+    if (gate) {
+      gates.set(c, gate);
+      openGates.add(gate);
+      // O filtro vive o quanto o servidor de verdade vive (a próxima abertura sobe outro, com outra porta).
+      const shut = () => void gate.close().finally(() => openGates.delete(gate));
+      c.once('close', shut);
+      c.once('error', shut);
+    }
     c.stdin!.on('error', () => {});
     createInterface({ input: c.stdout!, crlfDelay: Infinity }).on('line', (line) => onChildLine(c, line));
     c.once('error', (err) => onChildGone(c, `não abriu o servidor do navegador (${err.message})`));
@@ -419,7 +461,23 @@ export async function runNavegadorProxy(o: NavegadorProxyOptions): Promise<void>
 
   /** Abre o servidor de verdade, repete o `initialize` e o `initialized` do cliente e, sem cache, grava o `initialize` e o `tools/list`. */
   async function handshake(): Promise<void> {
-    const c = spawnReal();
+    // Com lista de sites o filtro sobe antes, e sem ele nada abre: o erro aqui falha o pedido (o `start` não deixa servidor nenhum para trás).
+    let gate: SiteGate | null = null;
+    if (o.sites) {
+      try {
+        gate = await openSiteGate(o.sites, { dir: o.gateDir ?? '', ...o.gate });
+      } catch (err) {
+        lastError = `o filtro de sites não abriu (${err instanceof Error ? err.message : 'erro'}); o navegador não abre sem ele`;
+        throw new Error(lastError);
+      }
+    }
+    let c: ChildProcess;
+    try {
+      c = spawnReal(gate);
+    } catch (err) {
+      await gate?.close();
+      throw err;
+    }
     // Sem resposta no prazo: quem espera recebe o erro (o `start` mata o processo).
     const timer = setTimeout(() => {
       lastError = 'o servidor do navegador não respondeu a tempo';
@@ -579,6 +637,8 @@ export async function runNavegadorProxy(o: NavegadorProxyOptions): Promise<void>
     });
     signalTree(c, 'SIGKILL'); // sobrou alguém do grupo (o `close` só espera o líder): sem erro se não sobrou. No Windows, não faz nada com o processo que já saiu
   }
+  // O filtro fecha (porta e pasta da configuração) antes de o processo sair: quem chama faz `process.exit` logo depois, e o `rm` ainda estaria no ar.
+  await Promise.all([...openGates].map((g) => g.close()));
   if (o.handleSignals) for (const sig of STOP) process.off(sig, onSignal);
 }
 
@@ -592,17 +652,32 @@ export function navegadorProxyCommand(bundled = !import.meta.url.endsWith('.ts')
 }
 
 /** O comando do MCP do navegador limpo: o proxy, com o cache em `cacheDir` e, depois de `--`, o servidor de verdade (mesmos argumentos, sem tirar nem pôr). */
-export function lazyNavegadorCommand(real: { command: string; args: string[] }, cacheDir: string, bundled?: boolean): { command: string; args: string[] } {
+export function lazyNavegadorCommand(real: { command: string; args: string[] }, cacheDir: string, bundled?: boolean, sites?: { list: readonly string[]; dir: string }): { command: string; args: string[] } {
   const proxy = navegadorProxyCommand(bundled);
-  return { command: proxy.command, args: [...proxy.args, '--cache-dir', cacheDir, '--', real.command, ...real.args] };
+  return { command: proxy.command, args: [...proxy.args, '--cache-dir', cacheDir, ...(sites ? ['--sites', sites.list.join(','), '--gate-dir', sites.dir] : []), '--', real.command, ...real.args] };
 }
 
-/** Lê os argumentos da entrada: `[--cache-dir <pasta>] -- <comando> <argumentos…>`. */
-export function parseProxyArgs(argv: string[]): { command: string; args: string[]; cacheDir?: string } {
+/**
+ * Lê os argumentos da entrada: `[--cache-dir <pasta>] [--sites <a,b,c> --gate-dir <pasta da conversa>] -- <comando> <argumentos…>`. `--sites` é a lista da
+ * ficha (conferida aqui: uma entrada inválida ou a lista vazia derrubam a entrada) e exige `--gate-dir`, a pasta da conversa onde o filtro grava a
+ * configuração do Chrome (sem ela a entrada também cai: o navegador não abre sem filtro, e o filtro não grava no `os.tmpdir()`).
+ */
+export function parseProxyArgs(argv: string[]): { command: string; args: string[]; cacheDir?: string; sites?: string[]; gateDir?: string } {
   const sep = argv.indexOf('--');
-  if (sep < 0 || !argv[sep + 1]) throw new Error('uso: [--cache-dir <pasta>] -- <comando> [argumentos…]');
+  if (sep < 0 || !argv[sep + 1]) throw new Error('uso: [--cache-dir <pasta>] [--sites <a,b,c> --gate-dir <pasta>] -- <comando> [argumentos…]');
   const head = argv.slice(0, sep);
   const at = head.indexOf('--cache-dir');
   const cacheDir = at >= 0 ? head[at + 1] : undefined;
-  return { command: argv[sep + 1]!, args: argv.slice(sep + 2), ...(cacheDir && { cacheDir }) };
+  const sitesAt = head.indexOf('--sites');
+  const gateAt = head.indexOf('--gate-dir');
+  const gateDir = gateAt >= 0 ? head[gateAt + 1] : undefined;
+  let sites: string[] | undefined;
+  if (sitesAt >= 0) {
+    const norm = normalizeBrowserSites((head[sitesAt + 1] ?? '').split(',').filter(Boolean));
+    if (!norm.ok) throw new Error(`--sites inválido: ${norm.error}`);
+    if (!norm.sites.length) throw new Error('--sites sem nenhum site: o navegador não abre sem sites liberados');
+    if (!gateDir || !path.isAbsolute(gateDir)) throw new Error('--sites exige --gate-dir com a pasta da conversa (caminho absoluto): a configuração do Chrome não vai para o os.tmpdir()');
+    sites = norm.sites;
+  } else if (gateAt >= 0) throw new Error('--gate-dir sem --sites');
+  return { command: argv[sep + 1]!, args: argv.slice(sep + 2), ...(cacheDir && { cacheDir }), ...(sites && { sites, gateDir: gateDir! }) };
 }

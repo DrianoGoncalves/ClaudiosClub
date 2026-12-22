@@ -145,6 +145,11 @@ export function secretFile(file: string, cwd: string, projectDir: string): strin
  * memória e a ficha dos funcionários são gravadas o tempo todo e não são código).
  */
 export function codePath(file: string, cwd: string, projectDir: string): string | null {
+  return codeFile(file, cwd, projectDir)?.rel ?? null;
+}
+
+/** `codePath` com a pasta a que o caminho é relativo (`root`: a worktree da conversa ou o projeto): é onde se confere se o arquivo é de outro repositório (ver `server/externalCode.ts`). */
+export function codeFile(file: string, cwd: string, projectDir: string): { root: string; rel: string } | null {
   const abs = path.resolve(cwd, file);
   if (!isInside(abs, projectDir)) return null;
   const base = isInside(abs, cwd) && isInside(cwd, projectDir) ? cwd : projectDir;
@@ -152,5 +157,5 @@ export function codePath(file: string, cwd: string, projectDir: string): string 
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
   const parts = rel.split(/[\\/]+/).filter(Boolean);
   if (!parts.length || parts.some((p) => p.toLowerCase() === '.myco')) return null;
-  return parts.join('/');
+  return { root: base, rel: parts.join('/') };
 }

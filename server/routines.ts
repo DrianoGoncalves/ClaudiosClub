@@ -53,6 +53,21 @@ export interface RoutineSchedulerOptions {
   log?: (line: string) => void;
 }
 
+/**
+ * As fichas que o agendador deve ver: só as que têm rotina e são de projeto que este servidor possui (ver server/projectOwner.ts). A rotina de um projeto que é de outro
+ * servidor quem dispara é o dono dele: aqui ela nem é armada, e nada é gravado no estado. Pergunta uma vez por projeto; erro ao perguntar vale como "não é meu".
+ */
+export async function ownedRoutineStaff(list: StaffProfile[], owns: (projectId: string) => Promise<boolean>): Promise<StaffProfile[]> {
+  const verdict = new Map<string, boolean>();
+  const out: StaffProfile[] = [];
+  for (const s of list) {
+    if (!s.routines?.length) continue;
+    if (!verdict.has(s.projectId)) verdict.set(s.projectId, await owns(s.projectId).catch(() => false));
+    if (verdict.get(s.projectId)) out.push(s);
+  }
+  return out;
+}
+
 /** O estado de uma rotina (em `routines.json`, `version: 2`). */
 export interface RoutineState {
   /** Impressão digital da recorrência a que o cursor pertence; null = ainda não conferida (arquivo antigo). */
@@ -146,6 +161,10 @@ export class RoutineScheduler {
     if (!r) return null;
     const now = new Date();
     await this.load(now);
+    if (r.kind === 'command') {
+      this.background(this.execute(profile, r, now, null));
+      return { ok: true, text: 'rodando em segundo plano' };
+    }
     return this.execute(profile, r, now, null);
   }
 
@@ -234,7 +253,23 @@ export class RoutineScheduler {
       return;
     }
     if (older.length) this.record(st, discard(older, null, truncated, 'perdida: uma ocorrência mais recente rodou no lugar', at));
-    await this.execute(profile, r, now, due);
+    // Rotina de comando: o comando pode levar minutos; fora do tick, para não travar as outras rotinas (a reserva já está gravada).
+    if (r.kind === 'command') this.background(this.execute(profile, r, now, due));
+    else await this.execute(profile, r, now, due);
+  }
+
+  /** Execução que o tick não espera (rotina de comando). `drain()` espera as que estiverem em voo. */
+  private readonly jobs = new Set<Promise<unknown>>();
+  private background(work: Promise<unknown>) {
+    const job: Promise<unknown> = work
+      .catch((err: unknown) => this.log(`erro numa execução em segundo plano: ${String(err)}`))
+      .finally(() => this.jobs.delete(job));
+    this.jobs.add(job);
+  }
+
+  /** Espera as execuções em segundo plano que estiverem em voo (os testes e o desligamento). */
+  async drain(): Promise<void> {
+    while (this.jobs.size) await Promise.all([...this.jobs]);
   }
 
   /** `dueMs` null = "Rodar agora". */

@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { stuckReason, TaskService } from '../server/tasks';
 import { AUTO_REVIEW_ROUNDS, type StaffProfile } from '../shared/model';
 import { removeTemp } from './support/tmp';
+import { BLOCK } from './support/reviewText';
 
 // Pedido do dono (21/11): tarefa parada no limite de revisões automáticas (3/3, reprovada) que troca de revisor (ou é delegada de novo ao mesmo)
 // zera as rodadas, grava a nota no histórico e abre a revisão da entrega de agora. Pela tela ("Delegar revisão", POST /review → `requestReview`)
@@ -59,7 +60,7 @@ type Board = Awaited<ReturnType<typeof board>>;
 async function reproved(b: Board, id: string, work: string, n: number) {
   for (let i = 0; i < n; i++) {
     const review = (await b.get(id)).review!.sessionId;
-    b.h.said.set(review, `REPROVADO\n🔴 a.ts:${i + 1} quebrou`);
+    b.h.said.set(review, `REPROVADO\n🔴 a.ts:${i + 1} quebrou${BLOCK}`);
     await b.svc.onTurnDone(review);
     await b.svc.onTurnDone(work);
   }

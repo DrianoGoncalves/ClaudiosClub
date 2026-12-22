@@ -296,15 +296,15 @@ describe('montagem do secundário na ficha (chatSpawn)', () => {
     expect(await readProfile(projectPath, p.id)).toMatchObject({ engine: 'codex', autonomy: 'acceptEdits', model: 'gpt-6-sol' });
   });
 
-  it('secundário Claude de ficha Codex: no máximo aceitar edições e no teto da ficha (plano e manual ficam como estão)', async () => {
+  it('secundário Claude de ficha Codex: no máximo aceitar edições e no teto da ficha (manual fica como está; "plan" virou "manual")', async () => {
     const svc = service();
     const modoDe = async (autonomy: 'plan' | 'manual' | 'auto', o: { autonomy?: 'plan' | 'manual' | 'acceptEdits' | 'auto' | 'bypassPermissions' } = {}) => {
       const p = (await svc.hire('proj-id', { ...base, name: `Teto ${autonomy} ${o.autonomy ?? 'padrao'}`, engine: 'codex', autonomy }, true))!.profile;
       const spawn = (await svc.chatSpawn('proj-id', null, p.id, undefined, { engine: 'claude', model: 'sonnet', ...o }))!;
       return optionOf(spawn.args, '--permission-mode');
     };
-    expect(await modoDe('plan')).toBe('plan'); // ficha de plano: fica de plano, mesmo sem o modo da conversa
-    expect(await modoDe('plan', { autonomy: 'acceptEdits' })).toBe('plan');
+    expect(await modoDe('plan')).toBe('manual'); // "plan" agora vale "manual" (só planeja saiu da ficha)
+    expect(await modoDe('plan', { autonomy: 'acceptEdits' })).toBe('manual');
     expect(await modoDe('manual', { autonomy: 'auto' })).toBe('manual'); // ficha manual: fica manual
     expect(await modoDe('auto')).toBe('acceptEdits'); // padrão
     expect(await modoDe('auto', { autonomy: 'bypassPermissions' })).toBe('acceptEdits'); // sem sandbox: nunca acima de aceitar edições

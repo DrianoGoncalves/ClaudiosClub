@@ -1,7 +1,6 @@
 import { isClosed, satisfiesDependency, type Task, type TaskStatus } from '../../../shared/model';
 import { t } from '../i18n';
 import { SectionSummary } from './SectionSummary';
-import { waitClass } from './waitTone';
 
 // Dependências da tarefa ("Bloqueada por"): outras tarefas do mesmo projeto que precisam estar prontas antes.
 // O servidor recusa id que não existe e ciclo (a mensagem vem no erro de salvar); aqui só se escolhe numa lista.
@@ -9,22 +8,20 @@ import { waitClass } from './waitTone';
 /** O mesmo teto do servidor (`BlockedBy` em server/tasks.ts). */
 export const MAX_DEPS = 20;
 
-type DepTask = Pick<Task, 'id' | 'title' | 'status'> & { review?: { verdict?: 'approved' | 'rejected' | null } | null };
+type DepTask = Pick<Task, 'id' | 'title' | 'status' | 'codeAt' | 'merged'> & { review?: { verdict?: 'approved' | 'rejected' | null } | null; autoMerge?: { stopped?: unknown } | null };
 
-/** As dependências de `task` que ainda seguram ela: existem no projeto e não estão prontas (a regra de `blockers`, no servidor). Cancelada continua segurando. */
+/** As dependências de `task` que ainda seguram ela: existem no projeto e não estão prontas, nem prontas com o código ainda por juntar ao projeto (a regra de `blockers`, no servidor). Cancelada continua segurando. */
 export function openBlockers(task: Pick<Task, 'blockedBy'>, tasks: DepTask[]): DepTask[] {
   return (task.blockedBy ?? []).flatMap((id) => tasks.find((o) => o.id === id && !satisfiesDependency(o)) ?? []);
 }
 
 /**
  * As bloqueadoras que o cartão ainda mostra como "Esperando": sem a que o revisor já aprovou (ela segue em Revisão só até mesclar; o servidor
- * ainda segura a dependente, mas não há mais nada a esperar da revisão, então fica só a posição na fila).
+ * ainda segura a dependente, mas não há mais nada a esperar da revisão, então fica só a posição na fila). Fica a aprovada cuja mescla
+ * automática parou (`autoMerge.stopped`): ela não mescla sozinha, e quem a destrava é você.
  */
-export const shownBlockers = (blockers: DepTask[]): DepTask[] => blockers.filter((o) => !(o.status === 'review' && o.review?.verdict === 'approved'));
-
-const cancelledTag = (o: Pick<DepTask, 'status'>) => (o.status === 'cancelled' ? ` (${t('tasks.cancelledTag')})` : '');
-/** O nome da bloqueadora no selo e no detalhe: “Título”, e "(cancelada)" quando ela fechou sem entrega (não vai ficar pronta). */
-export const blockerName = (o: Pick<DepTask, 'title' | 'status'>) => `“${o.title}”${cancelledTag(o)}`;
+export const shownBlockers = (blockers: DepTask[]): DepTask[] =>
+  blockers.filter((o) => !(o.status === 'review' && o.review?.verdict === 'approved') || !!o.autoMerge?.stopped);
 
 /** Mesmas tarefas, em qualquer ordem. */
 export const sameDeps = (a: string[], b: string[]) => a.length === b.length && a.every((id) => b.includes(id));
@@ -126,17 +123,5 @@ export function BlockedByField({
       <legend>{t('tasks.blockedBy')}</legend>
       {body}
     </fieldset>
-  );
-}
-
-/** Selo do cartão: "Esperando: A, B". Dois nomes à mostra (a cancelada leva "(cancelada)"); o resto vira "+N" (o title traz todos, com o id). */
-export function BlockedBadge({ blockers, warm }: { blockers: DepTask[]; warm?: boolean }) {
-  if (!blockers.length) return null;
-  const names = blockers.slice(0, 2).map(blockerName);
-  const more = blockers.length - names.length;
-  return (
-    <span className={`task-queue task-blocked${waitClass(warm)} small`} title={blockers.map((o) => `${o.title}${cancelledTag(o)} (${o.id})`).join('\n')}>
-      {t('tasks.blockedOn', { names: names.join(', ') + (more > 0 ? ` +${more}` : '') })}
-    </span>
   );
 }

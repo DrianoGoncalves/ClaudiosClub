@@ -1,10 +1,17 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { applyUpdate, readUpdateStatus, SelfUpdater } from '../server/selfUpdate';
+import { applyUpdate, classifyMergeTree, MAX_CONFLICT_FILES, previewMerge, readUpdateStatus, SelfUpdater } from '../server/selfUpdate';
 import { removeTempSync } from './support/tmp';
+
+// Espião do execFile: deixa o git de verdade rodar e guarda os comandos, para ver se a simulação (merge-tree) rodou ou não.
+vi.mock('node:child_process', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:child_process')>();
+  return { ...real, execFile: vi.fn(real.execFile) };
+});
+const gitRuns = () => vi.mocked(execFile).mock.calls.map((c) => (c[1] as unknown[]).join(' '));
 
 // Um "GitHub" de mentira (repositório bare), o clone em que o Claudio’s Club roda e outro clone que publica
 // as versões (tags).
@@ -48,6 +55,44 @@ function release(tag: string, notes = `versão ${tag}`) {
   git(dev, 'tag', '-a', tag, '-m', notes);
   git(dev, 'push', '-q', 'origin', tag);
 }
+
+// Em 03/12/2026 o aviso mandou rodar `git merge v1.6.3` numa branch com 176 commits próprios: conflito em 29 arquivos, e o Club não subia. Agora o
+// servidor simula a mescla antes (git merge-tree --write-tree --name-only --no-messages -z) e o aviso diz o que vai acontecer.
+describe('a mescla simulada (classifyMergeTree)', () => {
+  const oid = 'a1'.repeat(20);
+
+  it('código 0: limpa', () => {
+    expect(classifyMergeTree(0, `${oid}\0`)).toEqual({ conflicts: 0, files: [] });
+    expect(classifyMergeTree(0, oid)).toEqual({ conflicts: 0, files: [] });
+  });
+
+  it('código 1: conflito, com os arquivos (sem repetir, com espaço no nome)', () => {
+    expect(classifyMergeTree(1, `${oid}\0server/index.ts\0scripts/start.html\0a b.md\0server/index.ts\0`)).toEqual({
+      conflicts: 3,
+      files: ['server/index.ts', 'scripts/start.html', 'a b.md'],
+    });
+  });
+
+  it(`muitos arquivos: o total inteiro, e só os ${MAX_CONFLICT_FILES} primeiros pelo nome`, () => {
+    const files = Array.from({ length: 45 }, (_, i) => `f${i}.ts`);
+    const r = classifyMergeTree(1, [oid, ...files, ''].join('\0'));
+    expect(r?.conflicts).toBe(45);
+    expect(r?.files).toEqual(files.slice(0, MAX_CONFLICT_FILES));
+  });
+
+  it('repositório em SHA-256 (OID de 64)', () => {
+    expect(classifyMergeTree(1, `${'b'.repeat(64)}\0x.ts\0`)).toEqual({ conflicts: 1, files: ['x.ts'] });
+  });
+
+  it('git antigo (antes do 2.38 não conhece --write-tree: uso, código 129), prazo estourado ou saída estranha: não deu para simular', () => {
+    expect(classifyMergeTree(129, '')).toBeNull();
+    expect(classifyMergeTree(null, '')).toBeNull();
+    expect(classifyMergeTree(1, 'usage: git merge-tree [--write-tree] [<options>] <branch1> <branch2>')).toBeNull();
+    expect(classifyMergeTree(128, `${oid}\0`)).toBeNull();
+    // Conflito sem nenhum arquivo listado não é algo que dê para explicar: fica o aviso de sempre.
+    expect(classifyMergeTree(1, `${oid}\0`)).toBeNull();
+  });
+});
 
 describe('atualizar o Claudio’s Club pela versão publicada no GitHub', () => {
   it('sem versão publicada, não há o que atualizar', async () => {
@@ -119,6 +164,65 @@ describe('atualizar o Claudio’s Club pela versão publicada no GitHub', () => 
     commit(app, 'meu.txt', 'meu\n', 'meu commit');
     expect((await readUpdateStatus(app)).diverged).toBe(true);
     await expect(applyUpdate(app, noInstall)).rejects.toThrow(/commits que a v0.2.0 não tem/);
+  });
+
+  it('commit local que não esbarra na versão: a mescla simulada é limpa, a pasta fica como estava, e a atualização segue recusada como antes', async () => {
+    commit(dev, 'a.txt', 'a\n', 'novidade');
+    git(dev, 'push', '-q');
+    release('v0.2.0');
+    commit(app, 'meu.txt', 'meu\n', 'meu commit');
+    const s = await readUpdateStatus(app);
+    expect(s).toMatchObject({ diverged: true, merge: { conflicts: 0, files: [] } });
+    expect(git(app, 'status', '--porcelain')).toBe('');
+    expect(fs.existsSync(path.join(app, '.git', 'MERGE_HEAD'))).toBe(false);
+    await expect(applyUpdate(app, noInstall)).rejects.toThrow(/commits que a v0.2.0 não tem: atualize pelo terminal/);
+  });
+
+  it('commit local que mexe no mesmo trecho que a versão: a simulação conta os arquivos com conflito, sem começar mescla nenhuma', async () => {
+    commit(dev, 'README.md', 'da versão\n', 'muda o README');
+    commit(dev, 'b.txt', 'b da versão\n', 'b');
+    git(dev, 'push', '-q');
+    release('v0.2.0');
+    commit(app, 'README.md', 'meu\n', 'meu README');
+    commit(app, 'b.txt', 'meu b\n', 'meu b');
+    const s = await readUpdateStatus(app);
+    expect(s.diverged).toBe(true);
+    expect(s.merge).toEqual({ conflicts: 2, files: ['README.md', 'b.txt'] });
+    expect(fs.existsSync(path.join(app, '.git', 'MERGE_HEAD'))).toBe(false);
+    expect(fs.readFileSync(path.join(app, 'README.md'), 'utf8')).toBe('meu\n');
+    await expect(applyUpdate(app, noInstall)).rejects.toThrow(/conflito em 2 arquivo\(s\): mescle numa pasta separada \(git worktree add\)/);
+  });
+
+  it('em dia ou só atrás (sem commit próprio): nem simula, e o merge-tree nem roda', async () => {
+    commit(dev, 'a.txt', 'a\n', 'novidade');
+    git(dev, 'push', '-q');
+    release('v0.2.0');
+    vi.mocked(execFile).mockClear();
+    expect(await readUpdateStatus(app)).toMatchObject({ diverged: false, merge: null });
+    expect(gitRuns().some((r) => r.includes('merge-tree'))).toBe(false);
+  });
+
+  it('controle do espião: com commit próprio que a versão não tem, a simulação roda', async () => {
+    commit(dev, 'a.txt', 'a\n', 'novidade');
+    git(dev, 'push', '-q');
+    release('v0.2.0');
+    commit(app, 'meu.txt', 'meu\n', 'meu commit');
+    vi.mocked(execFile).mockClear();
+    expect((await readUpdateStatus(app)).merge).toEqual({ conflicts: 0, files: [] });
+    expect(gitRuns().some((r) => r.includes('merge-tree'))).toBe(true);
+  });
+
+  it('a tag que vai ao git é só uma vX.Y.Z da lista (qualquer outra coisa nem chega ao git)', async () => {
+    commit(app, 'meu.txt', 'meu\n', 'meu commit');
+    release('v0.2.0');
+    git(app, 'fetch', '-q', '--tags');
+    vi.mocked(execFile).mockClear();
+    for (const tag of ['--output=/tmp/x', 'v0.2.0-rc1', 'refs/heads/main', 'v1.0', 'v0.2.0 HEAD']) {
+      expect(await previewMerge(app, tag)).toBeNull();
+    }
+    expect(gitRuns()).toEqual([]);
+    expect(await previewMerge(app, 'v0.2.0')).toEqual({ conflicts: 0, files: [] });
+    expect(gitRuns().some((r) => r.includes('merge-tree') && r.endsWith('refs/tags/v0.2.0'))).toBe(true);
   });
 
   it('pasta sem git não tem o que buscar', async () => {

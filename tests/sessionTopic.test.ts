@@ -20,6 +20,18 @@ describe('assunto da conversa', () => {
     expect(sessionTopic([user('[Tarefa "Exportar CSV"] faça')], [user('[Revisão da tarefa "Exportar CSV"]\n\nreprovada')])).toBe('Exportar CSV');
   });
 
+  it('o pedido do quadro com o prefixo "[MyCo] " dá o mesmo assunto que sem ele (tarefa, revisão, dúvida)', () => {
+    expect(sessionTopic([user('[MyCo] [Tarefa "Exportar CSV"] faça')])).toBe('Exportar CSV');
+    expect(sessionTopic([user('[MyCo] [Revisão da tarefa "Exportar CSV"]\n\nprecisa de revisão')])).toBe('Exportar CSV');
+    expect(sessionTopic([user('[MyCo] [Dúvida da tarefa "Exportar CSV" (id t-ab12cd)]\n\nAda tem uma dúvida')])).toBe('Exportar CSV');
+    expect(sessionTopic([user('[MyCo] [Dúvida sobre a sua reprovação da tarefa "Exportar CSV" (id t-ab12cd)]\n\numa dúvida')])).toBe('Exportar CSV');
+    // Sem prefixo (conversas de antes dele) segue igual; a revisão que volta com prefixo a uma conversa que já tem assunto não o troca.
+    expect(sessionTopic([user('[Dúvida da tarefa "Exportar CSV" (id t-ab12cd)]\n\numa dúvida')])).toBe('Exportar CSV');
+    expect(sessionTopic([user('[MyCo] [Tarefa "Exportar CSV"] faça')], [user('[MyCo] [Revisão da tarefa "Outra"]\n\nreprovada')])).toBe('Exportar CSV');
+    // Aviso da plataforma que não é pedido do quadro continua fora do assunto.
+    expect(sessionTopic([user('[MyCo] Tarefa “Exportar CSV” (id t-ab12cd) foi cancelada.')])).toBeNull();
+  });
+
   it('pula o que é injetado, os avisos do Claudio’s Club e a saudação de sessão nova', () => {
     const lines = [
       { type: 'summary' },

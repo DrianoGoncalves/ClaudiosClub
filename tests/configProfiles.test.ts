@@ -22,7 +22,7 @@ describe('perfis', () => {
   });
 
   it('nenhum perfil mexe em privacidade ou segurança, nem no que é de cada funcionário', () => {
-    for (const k of ['codexReview', 'codexBrowser', 'internetAccess', 'clubGuard', 'codexModel', 'autoContinue', 'autoRetry', 'stopOnTabClose']) {
+    for (const k of ['codexReview', 'codexBrowser', 'internetAccess', 'clubGuard', 'codexModel', 'codexEffort', 'autoContinue', 'autoRetry', 'stopOnTabClose']) {
       expect(PROFILE_KEYS as readonly string[]).not.toContain(k);
       for (const id of PROFILE_IDS) expect(Object.keys(profilePatch(id))).not.toContain(k);
     }

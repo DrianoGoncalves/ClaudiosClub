@@ -1,38 +1,33 @@
 import type { AccountUsage, QuotaBoost } from '../shared/model';
 
 // Folga de cota ("otimizar assinatura"): a cota de 7 dias renova sozinha, e o que sobra no reset se
-// perde. Nas últimas 72h, se no ritmo desta semana ia sobrar o bastante, as conversas vão para o
-// Opus no esforço máximo e os agents pensam mais, até a folga acabar. A sobra exigida é a reserva
-// para o erro da previsão, que cresce com o tempo restante: 30% faltando 72h, 20% faltando 48h e
-// 10% (piso) nas últimas 24h. O ritmo se corrige sozinho: gastando mais, a projeção sobe e a folga
-// desliga antes de encostar na trava de consumo.
+// perde. A taxa é a sobra por dia até o reset: (100 - uso da semana) / dias que faltam. Se ela passa
+// de um ritmo folgado, a conversa sobe o esforço (xhigh acima de 14,2 %/dia, max acima de 28,4 %/dia).
+// O modelo não muda. O ritmo se corrige sozinho: gastando mais, a taxa cai e a folga desliga.
 
-/** Só nas últimas horas antes do reset da cota de 7 dias. */
-export const BOOST_WINDOW_H = 72;
-/** Sobra exigida no começo da janela (faltando BOOST_WINDOW_H), em % da cota. */
-export const BOOST_SPARE_MAX = 30;
-/** Sobra exigida no fim da janela: o piso, a partir de BOOST_WINDOW_H / 3 restantes. */
-export const BOOST_SPARE_MIN = 10;
-/** A partir daqui no limite de 5h, a folga espera: Opus no máximo esgota a janela curta e trava todo mundo. */
+/** Taxa de sobra (%/dia) acima da qual a conversa vai para o esforço xhigh. */
+export const BOOST_XHIGH_PER_DAY = 14.2;
+/** Taxa de sobra (%/dia) acima da qual a conversa vai para o esforço max. */
+export const BOOST_MAX_PER_DAY = 28.4;
+/** A partir daqui (acima) no limite de 5h, a folga espera: o esforço alto esgota a janela curta e trava todo mundo. */
 export const BOOST_MAX_5H = 50;
-const WEEK_H = 168;
+const DAY_MS = 86400_000;
 /** Leitura mais velha que isso não conta: outros apps também gastam a cota, e a sobra pode ser menor. */
 const STALE_MS = 3 * 3600_000;
 
-/** A folga agora, ou null. Sem leitura, leitura velha ou janela já renovada: null (na dúvida, não liga). */
+/** A folga agora, ou null. Sem leitura, leitura velha ou reset passado: null (na dúvida, não liga). */
 export function quotaBoost(usage: AccountUsage, now = Date.now()): QuotaBoost | null {
   if (!usage.updatedAt || now - Date.parse(usage.updatedAt) > STALE_MS) return null;
   const week = usage.limits.find((l) => l.kind === 'seven_day');
   if (!week?.resetsAt) return null;
-  const hoursLeft = (Date.parse(week.resetsAt) - now) / 3600_000;
-  if (!(hoursLeft > 0 && hoursLeft <= BOOST_WINDOW_H)) return null;
-  // O seu ritmo desta semana até agora, levado até o reset.
-  const projected = week.percentUsed + (week.percentUsed / (WEEK_H - hoursLeft)) * hoursLeft;
-  // Quanto da cota, no ritmo da semana, ia sobrar no reset para valer a pena: proporcional ao que falta.
-  const minSpare = Math.max(BOOST_SPARE_MIN, (BOOST_SPARE_MAX * hoursLeft) / BOOST_WINDOW_H);
-  if (100 - projected < minSpare) return null;
+  const daysLeft = (Date.parse(week.resetsAt) - now) / DAY_MS;
+  if (!(daysLeft > 0)) return null;
   const short = usage.limits.find((l) => l.kind === 'five_hour');
   const shortOpen = !!short && !(short.resetsAt && Date.parse(short.resetsAt) <= now);
-  if (shortOpen && short.percentUsed >= BOOST_MAX_5H) return null;
-  return { until: week.resetsAt, projected: Math.round(projected) };
+  if (shortOpen && short.percentUsed > BOOST_MAX_5H) return null;
+  const perDay = (100 - week.percentUsed) / daysLeft;
+  const rounded = Math.round(perDay * 10) / 10;
+  if (perDay > BOOST_MAX_PER_DAY) return { until: week.resetsAt, level: 'max', perDay: rounded };
+  if (perDay > BOOST_XHIGH_PER_DAY) return { until: week.resetsAt, level: 'xhigh', perDay: rounded };
+  return null;
 }

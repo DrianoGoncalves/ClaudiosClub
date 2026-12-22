@@ -7,6 +7,7 @@ import { sandboxVerdict, staffMayPost } from '../server/apiPolicy';
 import type { CodeEdit } from '../server/chat/codeEdits';
 import { readTasks, TaskError, TaskService } from '../server/tasks';
 import { removeTemp } from './support/tmp';
+import { BLOCK } from './support/reviewText';
 
 // Card automático (toda alteração de código de uma conversa sem tarefa vira card) e a revisão automática do quadro, por projeto.
 
@@ -327,7 +328,7 @@ describe('revisão do quadro: quem revisa uma tarefa que chega em revisão', () 
   it('o limite de rodadas automáticas vale também para o revisor do quadro', async () => {
     const f = await delivered('g9', { board: { autoReview: true, reviewerId: 'gil-1' } });
     for (const round of [1, 2, 3]) {
-      f.texts.set(`s-${round + 1}`, `REPROVADO\n\najuste ${round}`);
+      f.texts.set(`s-${round + 1}`, `REPROVADO\n\najuste ${round}${BLOCK}`);
       await f.svc.onTurnDone(`s-${round + 1}`);
       await f.svc.onTurnDone('s-1');
     }
@@ -360,7 +361,7 @@ describe('revisão do quadro: o card automático passa pela mesma revisão', () 
     await f.board({ autoReview: true, reviewerId: 'gil-1' });
     await f.edit('s-ana', [f.file('a.ts')]);
     await f.svc.onTurnDone('s-ana'); // s-1
-    f.texts.set('s-1', 'REPROVADO\n\na.ts:3 falta validar a entrada');
+    f.texts.set('s-1', 'REPROVADO\n\na.ts:3 falta validar a entrada' + BLOCK);
     await f.svc.onTurnDone('s-1');
     expect((await f.all())[0]).toMatchObject({ status: 'doing', review: { verdict: 'rejected' } });
     expect(f.delivered).toEqual([{ sessionId: 's-ana', text: expect.stringContaining('a.ts:3 falta validar a entrada') }]);

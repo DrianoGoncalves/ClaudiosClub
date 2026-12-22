@@ -10,6 +10,7 @@ import {
   buildAskArgs,
   buildAskPrompt,
   createGptMcp,
+  effortFor,
   gptMcpCommand,
   gptMcpServerConfig,
   parseVerdict,
@@ -53,6 +54,13 @@ const MODELS = JSON.stringify({
     { slug: 'gpt-6-sol', display_name: 'GPT-6 Sol', visibility: 'list', supported_reasoning_levels: [{ effort: 'high' }], default_reasoning_level: 'high' },
     { slug: 'gpt-5.6-sol', display_name: 'GPT-5.6 Sol', visibility: 'list', supported_reasoning_levels: [{ effort: 'high' }], default_reasoning_level: 'high' },
     { slug: 'gpt-6-luna', display_name: 'GPT-6 Luna', visibility: 'list', supported_reasoning_levels: [{ effort: 'high' }], default_reasoning_level: 'high' },
+  ],
+});
+/** Catálogo com esforços diferentes: sol aceita até high; luna, high e xhigh (padrão xhigh). */
+const LIMITED = JSON.stringify({
+  models: [
+    { slug: 'gpt-6-sol', display_name: 'GPT-6 Sol', visibility: 'list', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'medium' }, { effort: 'high' }], default_reasoning_level: 'medium' },
+    { slug: 'gpt-6-luna', display_name: 'GPT-6 Luna', visibility: 'list', supported_reasoning_levels: [{ effort: 'high' }, { effort: 'xhigh' }], default_reasoning_level: 'xhigh' },
   ],
 });
 const GONE = `warning: Model metadata for gpt-6.1-sol not found\nERROR: {"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account.","code":"model_not_found"}}`;
@@ -196,7 +204,8 @@ describe('perguntar_gpt: veredito, hipótese e log', () => {
       questionChars: pergunta.length + hipotese.length,
       answerChars: resposta.length,
     });
-    expect(b).toMatchObject({ ok: false, verdict: null, model: null, answerChars: 0, effort: 'high' });
+    // Recusada antes de abrir o Codex: nenhum esforço rodou, então o log não traz um.
+    expect(b).toMatchObject({ ok: false, verdict: null, model: null, answerChars: 0, effort: null });
     const texto = await fs.readFile(log, 'utf8');
     for (const secreto of [pergunta, hipotese, 'TRECHO-SECRETO-DA-RESPOSTA']) expect(texto).not.toContain(secreto);
   });
@@ -240,6 +249,45 @@ describe('perguntar_gpt: a ferramenta', () => {
     expect(bad.text).toContain('argumentos inválidos');
     expect(f.execs()).toHaveLength(3);
     expect((await ask(s, {})).text).toContain('informe a pergunta');
+  });
+
+  it('esforço das Configurações vale sem o pedido; o do funcionário ganha dela', async () => {
+    await updateConfig({ codexEffort: 'low' }, configFile);
+    const f = fake(() => ({ answer: 'ok' }));
+    const s = server(f.run);
+    await ask(s);
+    await ask(s, { pergunta: 'x', esforco: 'xhigh' });
+    expect(f.execs().map((c) => c.args.find((a) => a.startsWith('model_reasoning_effort=')))).toEqual(['model_reasoning_effort="low"', 'model_reasoning_effort="xhigh"']);
+  });
+
+  it('sem modelo escolhido, o esforço segue como pedido e o catálogo nem é aberto', async () => {
+    const f = fake(() => ({ answer: 'ok' }));
+    const r = await ask(server(f.run), { pergunta: 'x', esforco: 'xhigh' });
+    expect(f.execs()[0]!.args).toContain('model_reasoning_effort="xhigh"');
+    expect(f.calls.some((c) => c.args[0] === 'debug')).toBe(false);
+    expect(r.text).not.toContain('Aviso');
+  });
+
+  it('esforço que o modelo não aceita: rebaixa ao maior aceito abaixo dele, avisa, e o log grava o que rodou', async () => {
+    await updateConfig({ codexModel: 'gpt-6-sol' }, configFile);
+    const f = fake(() => ({ answer: 'ok' }), { code: 0, stdout: LIMITED, stderr: '' });
+    const r = await ask(server(f.run), { pergunta: 'x', esforco: 'max' });
+    expect(f.execs()[0]!.args).toContain('model_reasoning_effort="high"');
+    expect(r.text).toContain('Aviso: o modelo gpt-6-sol não aceita o esforço max; usei high nesta pergunta');
+    const last = (await fs.readFile(path.join(mycoHome, 'logs', 'gpt-consultas.jsonl'), 'utf8')).trim().split('\n').at(-1)!;
+    expect(JSON.parse(last)).toMatchObject({ model: 'gpt-6-sol', effort: 'high', ok: true });
+  });
+
+  it('nada abaixo do pedido serve: vale o padrão do modelo; sem catálogo, o pedido segue sem aviso', async () => {
+    await updateConfig({ codexModel: 'gpt-6-luna' }, configFile);
+    const f = fake(() => ({ answer: 'ok' }), { code: 0, stdout: LIMITED, stderr: '' });
+    const r = await ask(server(f.run), { pergunta: 'x', esforco: 'low' });
+    expect(f.execs()[0]!.args).toContain('model_reasoning_effort="xhigh"');
+    expect(r.text).toContain('usei xhigh nesta pergunta');
+    const g = fake(() => ({ answer: 'ok' }), { code: 1, stdout: '', stderr: 'sem login' });
+    const r2 = await ask(server(g.run), { pergunta: 'x', esforco: 'low' });
+    expect(g.execs()[0]!.args).toContain('model_reasoning_effort="low"');
+    expect(r2.text).not.toContain('Aviso');
   });
 
   it('plano B: a conta recusa o modelo da config, usa o mais parecido do catálogo e avisa', async () => {
@@ -589,13 +637,13 @@ describe('encerramento do MCP e cancelamento', () => {
     expect(f.execs()).toHaveLength(0);
   });
 
-  it('cancelada na conferência da versão ou antes do plano B: nada de codex exec novo', async () => {
+  it('cancelada antes do plano B: nada de codex exec novo', async () => {
     const tmp = await fs.mkdtemp(path.join(root, 'tmp-'));
     const f = fake(() => ({ code: 1, stderr: GONE }));
     let s!: ReturnType<typeof createGptMcp>;
-    // O catálogo é pedido depois do primeiro exec falhar: a pergunta é cancelada bem aí.
+    // A pergunta é cancelada enquanto a primeira tentativa roda: o plano B não abre outro codex exec.
     const run: GptRunner = async (args, input, o) => {
-      if (args[0] === 'debug') void s.shutdown(); // sem esperar: o shutdown espera esta própria chamada
+      if (args[0] === 'exec') void s.shutdown(); // sem esperar: o shutdown espera esta própria chamada
       return f.run(args, input, o);
     };
     await updateConfig({ codexModel: 'gpt-6.1-sol' }, configFile);
@@ -748,5 +796,36 @@ describe('config codexModel', () => {
     const file = path.join(root, 'cfg-bad.json');
     await fs.writeFile(file, JSON.stringify({ codexModel: 'gpt 6; rm -rf', codexReview: true }));
     expect(await readConfig(file)).toMatchObject({ codexModel: '', codexReview: true });
+  });
+});
+
+describe('config codexEffort', () => {
+  it('padrão vazio; grava e lê; vazio volta ao padrão', async () => {
+    const file = path.join(root, 'cfg-effort.json');
+    expect((await readConfig(file)).codexEffort).toBe('');
+    expect((await updateConfig({ codexEffort: 'xhigh' }, file)).codexEffort).toBe('xhigh');
+    expect((await readConfig(file)).codexEffort).toBe('xhigh');
+    expect((await updateConfig({ codexEffort: '' }, file)).codexEffort).toBe('');
+  });
+
+  it('valor fora dos níveis: o pedido é recusado; no arquivo, vira vazio', async () => {
+    expect(ConfigPatch.safeParse({ codexEffort: 'turbo' }).success).toBe(false);
+    expect(ConfigPatch.safeParse({ codexEffort: 'ultra' }).success).toBe(true);
+    const file = path.join(root, 'cfg-effort-bad.json');
+    await fs.writeFile(file, JSON.stringify({ codexEffort: 'turbo', codexReview: true }));
+    expect(await readConfig(file)).toMatchObject({ codexEffort: '', codexReview: true });
+  });
+});
+
+describe('effortFor', () => {
+  it('o pedido, se o modelo aceita; senão o maior aceito abaixo dele; senão o padrão dele; sem lista, o pedido', () => {
+    expect(effortFor('xhigh', undefined)).toBe('xhigh');
+    expect(effortFor('xhigh', { efforts: [], defaultEffort: null })).toBe('xhigh');
+    expect(effortFor('high', { efforts: ['low', 'high'], defaultEffort: 'low' })).toBe('high');
+    expect(effortFor('max', { efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' })).toBe('high');
+    expect(effortFor('low', { efforts: ['high', 'xhigh'], defaultEffort: 'xhigh' })).toBe('xhigh');
+    expect(effortFor('low', { efforts: ['high', 'xhigh'], defaultEffort: null })).toBe('high');
+    expect(effortFor('ultra', { efforts: ['low', 'ultra', 'fora-da-lista'], defaultEffort: 'low' })).toBe('ultra');
+    expect(effortFor('high', { efforts: ['fora-da-lista'], defaultEffort: null })).toBe('high');
   });
 });

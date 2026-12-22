@@ -1,7 +1,7 @@
-import type { Rejection, ReviewBlocker, TaskContestItem } from '../shared/model';
+import type { Rejection, ReviewBase, ReviewBlocker, TaskContestItem } from '../shared/model';
 
 // A reprovação da revisão com itens (t-33b84c): o revisor fecha o REPROVADO com um bloco `[BLOQUEADORES]`, uma linha por 🔴 (id estável Rn, arquivo:linha, problema,
-// como provar). Aqui ficam só as funções puras (ler o bloco, cortar o texto sem perder 🔴, o que o revisor lê); quem grava e manda é `TaskService.reject` / `requestReview`.
+// como provar, base). Aqui ficam só as funções puras (ler o bloco, a base de cada 🔴, cortar o texto sem perder 🔴, o que o revisor lê); quem grava e manda é `TaskService.reject` / `requestReview`.
 
 /** Marcas do bloco. */
 export const BLOCK_OPEN = '[BLOQUEADORES]';
@@ -51,6 +51,69 @@ const squash = (s: string, max: number): string => {
   return one.length > max ? `${one.slice(0, max - 1).trimEnd()}…` : one;
 };
 
+/** O 5º campo da linha: `item N` (ou `critério N`), `bug`, `regressão`, `segurança` ou `conferência do dono`, sem caixa, acento nem markdown. Outro texto não é base (null). */
+export function parseBase(cell: string): { base: ReviewBase; item?: number } | null {
+  const s = cell.normalize('NFD').replace(/\p{M}/gu, '').replace(/[*_`]/g, '').trim().toLowerCase();
+  const item = /^(?:item|criterio(?: de pronto)?)\s+(\d{1,3})(?:\s+do\s+criterio(?: de pronto)?)?$/.exec(s);
+  if (item) return { base: 'criterio', item: Number(item[1]) };
+  if (s === 'bug') return { base: 'bug' };
+  if (s === 'regressao') return { base: 'regressao' };
+  if (s === 'seguranca') return { base: 'seguranca' };
+  if (s === 'conferencia do dono' || s === 'dono') return { base: 'dono' };
+  return null;
+}
+
+/**
+ * Os números dos itens do critério de pronto (o que um `item N` pode citar): as linhas que abrem com `N.` ou `N)` mais os `N.` no meio do texto em sequência a partir do 1; sem numeração, as linhas
+ * de lista (1 a k); texto corrido sem nada disso é o item 1. Sem critério: vazio (só bug, regressão, segurança e conferência do dono valem). ponytail: critério numerado de outro jeito (letras, "I.") não casa, melhorar se aparecer.
+ */
+export function criterionItems(acceptance: string | null | undefined): Set<number> {
+  const text = acceptance?.trim() ?? '';
+  if (!text) return new Set();
+  const lines = text.split(LINES);
+  const numbered = lines.flatMap((l) => {
+    const m = /^[\s>*_`-]*(\d{1,3})[.)]\s/.exec(l);
+    return m ? [Number(m[1])] : [];
+  });
+  // Os `N.` no meio do texto só contam em sequência a partir do 1 ("1. a; 2. b"): "v1.5" ou "3.5 segundos" não são itens.
+  const inline = new Set([...text.matchAll(/(?<![\w/.])(\d{1,3})[.)]\s+\S/g)].map((m) => Number(m[1])));
+  let run = 0;
+  while (inline.has(run + 1)) run++;
+  const found = new Set([...numbered, ...Array.from({ length: run }, (_, i) => i + 1)]);
+  if (found.size) return found;
+  const bullets = lines.filter((l) => /^\s*(?:[-*+•]|\[[ xX]\])\s+\S/.test(l)).length;
+  return new Set(Array.from({ length: bullets || 1 }, (_, i) => i + 1));
+}
+
+/** Os 🔴 do bloco separados pelo que valem: `reprovam` (base válida), `dono` (conferência do dono: não reprova) e `rebaixados` a 🟡 (sem base, ou base que o critério da tarefa não sustenta), cada um com o porquê. */
+export interface SplitBlockers {
+  reprovam: ReviewBlocker[];
+  dono: ReviewBlocker[];
+  rebaixados: { blocker: ReviewBlocker; why: string }[];
+}
+
+export function splitBlockers(blockers: ReviewBlocker[], acceptance: string | null | undefined): SplitBlockers {
+  const items = criterionItems(acceptance);
+  const out: SplitBlockers = { reprovam: [], dono: [], rebaixados: [] };
+  for (const b of blockers) {
+    if (!b.base) out.rebaixados.push({ blocker: b, why: 'sem base válida' });
+    else if (b.base === 'dono') out.dono.push(b);
+    else if (b.base !== 'criterio') out.reprovam.push(b);
+    else if (b.item !== undefined && items.has(b.item)) out.reprovam.push(b);
+    else out.rebaixados.push({ blocker: b, why: items.size ? `o critério de pronto não tem o item ${b.item}` : 'a tarefa não tem critério de pronto' });
+  }
+  return out;
+}
+
+/** As linhas de conferência do dono do bloco do texto do revisor (vale também no APROVADO); sem bloco válido, nenhuma. */
+export const ownerItemsOf = (text: string | null | undefined): ReviewBlocker[] => {
+  const p = parseBlockers(text ?? '');
+  return p.status === 'ok' ? p.blockers.filter((b) => b.base === 'dono') : [];
+};
+
+/** Os rebaixados em uma linha por item, para a mensagem ao executor e a nota do card. */
+export const demotedLine = (d: SplitBlockers['rebaixados']): string => d.map((x) => `${x.blocker.id} (${squash(x.blocker.problem, 120)}): ${x.why}`).join('; ');
+
 /**
  * Lê o bloco de bloqueadores do texto do revisor. `absent`: sem marca nenhuma. `malformed`: marca solta ou repetida, fora de ordem, bloco vazio ou grande demais, linha sem os 4
  * campos (`Rn | arquivo:linha | problema | como provar`), id que não é `R<n>` (n de 1 a 999, sem zero à esquerda) ou repetido. Id que já foi usado e não estava aberto na rodada anterior
@@ -79,13 +142,16 @@ export function parseBlockers(text: string, prior: PriorBlockers = { open: [], m
     if (cells.length < 4) return bad(`${where}: faltam campos (o formato é "Rn | arquivo:linha | problema | como provar")`);
     const id = ID.exec(cells[0]!.replace(/[*_`]/g, '').trim());
     if (!id) return bad(`${where}: o id "${squash(cells[0]!, 20)}" não é R1, R2…`);
-    const [, file, problem, ...proof] = cells.map((c) => c.trim());
+    const [, file, problem, ...rest] = cells.map((c) => c.trim());
+    // O 5º campo é a base quando o último campo é uma base reconhecível; senão o excedente é parte do "como provar" (a linha de 4 campos, de antes do campo existir, fica sem base).
+    const base = rest.length > 1 ? parseBase(rest.at(-1)!) : null;
+    const proof = base ? rest.slice(0, -1) : rest;
     if (!file || !problem || !proof.join(' | ')) return bad(`${where}: campo vazio`);
     const key = `R${id[1]}`;
     if (seen.has(key)) return bad(`${key} aparece duas vezes`);
     seen.add(key);
     if (!prior.open.includes(key) && Number(id[1]) <= prior.maxId) warnings.push(`${key} já foi usado numa rodada anterior e não estava aberto: confira se é o mesmo item reaberto ou um novo com número repetido`);
-    blockers.push({ id: key, where: squash(file, FIELD_MAX.where), problem: squash(problem, FIELD_MAX.problem), proof: squash(proof.join(' | '), FIELD_MAX.proof) });
+    blockers.push({ id: key, where: squash(file, FIELD_MAX.where), problem: squash(problem, FIELD_MAX.problem), proof: squash(proof.join(' | '), FIELD_MAX.proof), ...(base && { base: base.base, ...(base.item !== undefined && { item: base.item }) }) });
   }
   if (!blockers.length) return bad('o bloco está vazio');
   if (blockers.length > BLOCKERS_MAX) return bad(`bloqueadores demais (${blockers.length}; o máximo é ${BLOCKERS_MAX})`);
@@ -155,12 +221,22 @@ export function replyLineFor(reply: string, id: string): string {
   return squash(out.join(' '), 600);
 }
 
+/** A linha do executor sobre o item `id` diz `R1: prova inviável — …`: a prova que o revisor pede nenhum agente consegue dar (login do dono, deploy, produção, aparelho). */
+export function declaresUnprovable(line: string, id: string): boolean {
+  return new RegExp(`${ITEM_LEAD}${id}[*_\`]*\\s*[:·—–-]\\s*[*_\`]*prova\\s+invi[áa]vel`, 'i').test(line);
+}
+
 /**
  * Os itens da contestação de `rej` (a reprovação) com a resposta `reply` do executor: um por 🔴 do bloco, cada um com a linha dele. Sem bloco válido não há ids: um item só, `GERAL`, com o texto
  * do revisor e a resposta inteira.
  */
 export function contestItems(rej: Rejection, reply: string): TaskContestItem[] {
-  if (rej.block === 'ok') return rej.blockers.map((b) => ({ id: b.id, where: b.where, problem: b.problem, answer: replyLineFor(reply, b.id) }));
+  if (rej.block === 'ok') {
+    return rej.blockers.map((b) => {
+      const answer = replyLineFor(reply, b.id);
+      return { id: b.id, where: b.where, problem: b.problem, answer, ...(declaresUnprovable(answer, b.id) && { inviable: true as const }) };
+    });
+  }
   return [{ id: 'GERAL', where: '(texto do revisor)', problem: squash(rej.raw ?? '', 600), answer: squash(reply, 600) }];
 }
 
@@ -186,7 +262,7 @@ export function parseContestAnswer(text: string, ids: string[]): { decisions: Ma
   return { decisions, missing: ids.filter((id) => !decisions.has(id)) };
 }
 
-/** Os ids que algum revisor já MANTEVE numa contestação (de qualquer reprovação do card): contestar de novo, sem editar, um item desses é o segundo impasse. */
+/** Os ids que o revisor já MANTEVE numa contestação das reprovações dadas (`holdContest` passa só a atual: o id Rn é estável entre rodadas, e o mantido numa reprovação antiga não vale na nova): contestar de novo, sem editar, um item desses é o segundo impasse. */
 export function keptContestIds(rejections: Rejection[] | undefined): Set<string> {
   return new Set((rejections ?? []).flatMap((r) => (r.contested?.items ?? []).filter((i) => i.decision === 'keep').map((i) => i.id)));
 }
@@ -200,9 +276,11 @@ export const nextBlockerId = (prior: PriorBlockers): string => `R${prior.maxId +
 
 /** O formato que o pedido de revisão exige do REPROVADO. */
 export const BLOCKERS_FORMAT = [
-  'Se for REPROVADO, feche a resposta com o bloco de bloqueadores, exatamente neste formato: um bloco só, sem cerca de código, sem linha em branco dentro, uma linha por 🔴, os 4 campos separados por " | " (nunca " | " dentro de um campo):',
+  'Se for REPROVADO, feche a resposta com o bloco de bloqueadores, exatamente neste formato: um bloco só, sem cerca de código, sem linha em branco dentro, uma linha por 🔴, os 5 campos separados por " | " (nunca " | " dentro de um campo):',
   BLOCK_OPEN,
-  'R1 | arquivo:linha | o problema, em uma frase | como provar que foi corrigido (comando, teste ou o que ver no código)',
+  'R1 | arquivo:linha | o problema, em uma frase | como provar que foi corrigido (comando, teste ou o que ver no código) | base',
   BLOCK_CLOSE,
-  'Todo 🔴 dos seus achados tem a sua linha no bloco, e só eles; os ids são R1, R2… na ordem. Em APROVADO não há bloco.',
+  'A base é o 5º campo e diz em que o 🔴 se apoia, uma destas: `item N` (o número de um item do critério de pronto da tarefa), `bug`, `regressão`, `segurança` ou `conferência do dono`. 🔴 com base inválida (item N que não existe no critério; tarefa sem critério de pronto só aceita bug, regressão, segurança e conferência do dono) é rebaixado pelo Claudio’s Club a 🟡: vira observação e não reprova. Se NENHUM 🔴 do bloco tiver o campo de base, a resposta é descartada e a revisão é pedida de novo uma vez; na segunda vez sem base, os 🔴 são rebaixados.',
+  'Conferência do dono: use quando a prova depende de algo que nenhum agente tem (login do dono, deploy, produção, aparelho físico). Ela não reprova: sem outro 🔴 a entrega é aprovada e o item fica gravado na tarefa para o dono conferir (em "como provar", escreva o que conferir). Não reprove por prova que só o dono consegue dar.',
+  'Todo 🔴 e toda conferência do dono dos seus achados tem a sua linha no bloco, e só eles; os ids são R1, R2… na ordem. Em APROVADO não há bloco, a não ser as linhas de conferência do dono.',
 ].join('\n');

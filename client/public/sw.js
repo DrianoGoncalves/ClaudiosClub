@@ -18,11 +18,28 @@ const FALLBACK = `<!doctype html>
 <script>setInterval(() => fetch('/api/health').then((r) => r.ok && location.reload(), () => {}), 5000);</script>
 </body></html>`;
 
+/** Linha de marca de conflito do git (a mesma regra de server/startPage.ts). */
+const CONFLICT_MARK = /^(<{7}|>{7})( |$)/m;
+
+/**
+ * A página de início só substitui a cópia guardada se veio inteira: resposta ok e sem marcas de conflito. Em 03/12/2026, no meio de um `git merge`
+ * com conflito, o servidor entregou o start.html com as marcas; guardada, com o Club parado ela ficava para sempre em "Procurando…". Senão, fica a anterior.
+ */
+function storePage(cache) {
+  return fetch(PAGE, { cache: 'no-store' }).then((res) => {
+    if (!res.ok) return undefined;
+    return res
+      .clone()
+      .text()
+      .then((text) => (CONFLICT_MARK.test(text) ? undefined : cache.put(PAGE, res)));
+  });
+}
+
 /** Guarda a página de início, o checklist e o log atuais; cada um falha sozinho (sem doctor, não há /status.js). */
 function store() {
   return caches
     .open(CACHE)
-    .then((cache) => Promise.all([PAGE, ...DATA].map((p) => cache.add(p).catch(() => {}))))
+    .then((cache) => Promise.all([storePage(cache).catch(() => {}), ...DATA.map((p) => cache.add(p).catch(() => {}))]))
     .catch(() => {});
 }
 

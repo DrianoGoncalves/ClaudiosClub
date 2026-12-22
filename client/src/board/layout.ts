@@ -15,6 +15,7 @@ import type {
   StaffProfile,
   TaskSummary,
 } from '../../../shared/model';
+import { inboxTone, worstTone, type AlertTone } from '../inbox/alertTone';
 import { projectNeeds, staffNeeds, type NeedsYou } from '../inbox/needsYou';
 import { pendingOf } from '../inbox/resolved';
 import { isTaskAlert } from '../inbox/taskAlerts';
@@ -49,7 +50,7 @@ export type ProjectNodeData = {
   git: GitState | null;
   /** Tarefas em aberto, quantas esperam revisão e o progresso do kanban (null: nenhuma aberta). */
   tasks: TaskSummary | null;
-  /** Funcionários da sala esperando você (ver EmployeeNodeData.needsYou): o contador do cabeçalho. */
+  /** Conversas da sala com item na caixa (ver GraphOptions.inbox): o contador do cabeçalho. */
   awaiting: number;
   /** O que na sala espera uma decisão sua, pela caixa (selo "precisa de você"); null: nada. */
   needs?: NeedsYou | null;
@@ -68,10 +69,10 @@ export type EmployeeNodeData = {
   ghost: Session[] | null;
   archived: boolean;
   /**
-   * Esperando você (cartão amarelo): tem item na caixa "precisa de mim" (ver GraphOptions.inbox),
-   * ou a sessão viva está esperando resposta em outro lugar.
+   * Tom do alerta mais grave da caixa "precisa de mim" (ver GraphOptions.inbox) para esta ficha ou as conversas dela:
+   * vermelho > amarelo > laranja (`inbox/alertTone.ts`). null: nada pede atenção (aviso verde ou azul não conta).
    */
-  needsYou: boolean;
+  needsTone: AlertTone | null;
   /** O que deste funcionário espera uma decisão sua, pela caixa (selo "precisa de você", inclui os itens das tarefas dele); null: nada. */
   needs?: NeedsYou | null;
 };
@@ -246,14 +247,16 @@ export function buildGraph(
   // Aviso de erro já resolvido também não: não espera ninguém.
   const inbox = pendingOf(opts.inbox ?? []).filter((i) => !isTaskAlert(i));
   const awaitingSessions = new Set(inbox.map((i) => i.sessionId).filter((id) => id !== ''));
-  const awaitingStaff = new Set(inbox.map((i) => i.staffId).filter((id): id is string => id !== null));
   /**
-   * Esperando você: item na caixa de alguma das sessões ou da ficha. Sessão viva esperando em outro
+   * O tom mais grave entre os itens da caixa de alguma das sessões ou da ficha. Sessão viva esperando em outro
    * lugar já vira item no servidor; olhar o status aqui de novo faria o "Dispensar" não apagar o cartão.
    */
-  const needsYou = (_live: LiveSession | null | undefined, sessionIds: string[], staffId: string | null): boolean =>
-    sessionIds.some((id) => awaitingSessions.has(id)) ||
-    (staffId !== null && awaitingStaff.has(staffId));
+  const needsTone = (sessionIds: string[], staffId: string | null): AlertTone | null =>
+    worstTone(
+      inbox
+        .filter((i) => (i.sessionId !== '' && sessionIds.includes(i.sessionId)) || (staffId !== null && i.staffId === staffId))
+        .map(inboxTone),
+    );
 
   const agentNode = (a: Agent): BoardNode => {
     const c = costs?.agents[a.name];
@@ -320,7 +323,7 @@ export function buildGraph(
         costUsd,
         ghost: null,
         archived: archivedSessions.has(`staff:${st.id}`),
-        needsYou: needsYou(session?.live, mine, st.id),
+        needsTone: needsTone(mine, st.id),
         needs: staffNeeds(opts.inbox ?? [], p.id, st.id, mine),
       };
       if (!staffShown(st)) continue;
@@ -344,7 +347,7 @@ export function buildGraph(
           costUsd,
           ghost: loose,
           archived: ids.every((id) => archivedSessions.has(id)),
-          needsYou: needsYou(session.live, ids, null),
+          needsTone: needsTone(ids, null),
           needs: staffNeeds(opts.inbox ?? [], p.id, null, ids),
         }),
         side: [],

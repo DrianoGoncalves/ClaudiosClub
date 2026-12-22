@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useEscape } from '../chat/usageWarning';
 import { createPortal } from 'react-dom';
 import type { LibrarySkill } from '../../../shared/model';
 import { api, type GithubSkillStatus, type GithubTarget } from '../api';
@@ -73,6 +74,7 @@ export function SkillLibrary() {
 
 /** Criar ou editar o SKILL.md de uma skill da biblioteca. */
 function SkillForm({ name, onClose, onSaved, onChanged }: { name: string | null; onClose: () => void; onSaved: () => void; onChanged: () => void }) {
+  useEscape(true, onClose);
   const [loaded, setLoaded] = useState(!name);
   const [draft, setDraft] = useState({ name: name ?? '', description: '', body: '' });
   const [files, setFiles] = useState<string[]>([]);

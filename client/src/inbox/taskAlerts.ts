@@ -1,5 +1,6 @@
 import type { HumanAction, InboxItem, InboxKind } from '../../../shared/model';
 import { t } from '../i18n';
+import { budgetWhat } from '../tasks/budgetWait';
 import type { Tr } from './secretText';
 
 // Itens da caixa "precisa de mim" que vêm de tarefa parada na linha de produção: dúvida escalada (`question`), revisão ou ajuste que
@@ -29,6 +30,12 @@ export function stuckOf(item: Kinded): StuckAlert | null {
 export function stuckNoCodeOf(item: Kinded): StuckAlert | null {
   const s = stuckOf(item);
   return s?.noCode ? s : null;
+}
+
+/** O item `stuck` do card que entregou o plano e quem pediu é o usuário (`stuck.planWait`): a decisão é Aprovar ou Recusar, na própria caixa (não abrir o card). */
+export function stuckPlanOf(item: Kinded): StuckAlert | null {
+  const s = stuckOf(item);
+  return s?.planWait ? s : null;
 }
 
 /**
@@ -73,6 +80,8 @@ export function alertAction(item: InboxItem, tr: Tr = t): AlertAction | null {
   const s = stuckOf(item);
   // Card sem código: não há "Decidir" que abra o card; a caixa mostra os dois botões (cancelar com motivo, devolver ao responsável).
   if (s?.noCode) return null;
+  // Plano do card: a caixa mostra o começo do plano e os botões Aprovar e Recusar.
+  if (s?.planWait) return null;
   if (s?.humanAction) return { action: s.humanAction, taskId: s.taskId, label: tr(LABEL[s.humanAction]), title: tr(TITLE[s.humanAction]), ...(s.humanAction === 'resend' && { direct: true as const }) };
   const b = item.blocked;
   if (item.kind === 'blocked' && b?.humanAction && b.blockerStatus !== 'cancelled') {
@@ -116,6 +125,9 @@ export function stuckText(item: Kinded & Pick<InboxItem, 'summary'> & { id?: str
   const s = stuckOf(item);
   if (s && isFallbackWait(item)) return tr('inbox.stuck.fallback', { task: s.taskTitle });
   if (s?.noCode) return tr('inbox.stuck.noCode', { task: s.taskTitle });
+  if (s?.planWait) return tr('inbox.stuck.plan', { task: s.taskTitle });
+  const budget = budgetWhat(s?.reason, tr);
+  if (s && budget) return tr('inbox.stuck.budget', { task: s.taskTitle, what: budget });
   if (!s?.humanAction) return item.summary;
   return tr(`inbox.stuck.${s.humanAction}`, { task: s.taskTitle });
 }

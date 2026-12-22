@@ -459,7 +459,7 @@ describe('dúvida ao gestor: retry, escalada e resposta do dono', () => {
     expect(item.question).toMatchObject({ taskId: id, taskTitle: 'Relatório', questionId: 'req-1', source: 'ask', escalatedAt: expect.any(String) });
     expect(item.question!.questions).toHaveLength(10);
     expect(item.question!.questions![0]).toMatchObject({ multiSelect: true });
-    expect(item.question!.questions![0]!.question).toHaveLength(500);
+    expect(item.question!.questions![0]!.question).toBe(perguntas[0]!.question); // 903: a pergunta passa inteira (o corte é 1000)
     expect(item.question!.questions![0]!.options[0]).toHaveLength(500);
     expect(item.summary.length).toBeLessThan(220);
     expect(item.summary).toContain('“Relatório” tem uma dúvida esperando você');
@@ -559,6 +559,24 @@ describe('resposta do gestor por opções: a chave é a pergunta inteira (t-253c
     await texto.svc.answerQuestion('p', tid, gestor(await texto.get(tid)), { questionId: qt.id, answers: { qualquer: 'pode' } });
     expect((await texto.get(tid)).question).toMatchObject({ status: 'answered', answer: 'qualquer: pode' });
   });
+
+  it('3. dúvida escalada de 700 e de 1000 caracteres: a caixa leva a pergunta inteira e o dono fecha com essa chave', async () => {
+    const [p700, p1000] = [pergunta(700), pergunta(1000)];
+    const { b, id, t } = await aberta('r-caixa-longa', [
+      { question: p700, options: ['Postgres', 'MySQL'] },
+      { question: p1000, options: ['a', 'b'], multiSelect: true },
+    ]);
+    await b.svc.answerQuestion('p', id, gestor(t), { questionId: 'req-1', escalate: true });
+    const item = taskQuestionInboxItem(ownAlerts(await b.list())[0]!, { projectId: 'p', projectName: 'P', sessionId: '', staffId: 'ana-1', name: 'Ana' });
+    const chaves = item.question!.questions!.map((x) => x.question);
+    expect(chaves).toEqual([p700, p1000]); // sem corte em 500
+    // A tela monta o corpo com a chave da caixa: é o que o servidor confere.
+    const answers = { [chaves[0]!]: 'MySQL', [chaves[1]!]: ['a', 'b'] };
+    expect(TaskAnswerBody.safeParse({ questionId: 'req-1', answers }).success).toBe(true);
+    const out = await b.svc.answerQuestion('p', id, null, { questionId: 'req-1', answers }, true);
+    expect(out?.question).toMatchObject({ status: 'answered', answeredBy: 'user' });
+    expect(ownAlerts(await b.list())).toEqual([]);
+  });
 });
 
 describe('revisão automática: retry e veredito', () => {
@@ -656,13 +674,21 @@ describe('revisão automática: retry e veredito', () => {
 
     await b.svc.tick(later(5));
     expect(b.h.delivered).toEqual([]);
+    expect(b.h.sent.filter((s) => s.staffId === 'rev-1')).toHaveLength(1);
     await b.svc.tick(later(11));
-    expect(b.h.delivered).toEqual([{ sessionId: review, text: expect.stringContaining('APROVADO ou REPROVADO') }]);
+    // O re-pedido é uma conversa NOVA com o pacote completo e o motivo no topo; a velha não recebe nada.
+    expect(b.h.delivered).toEqual([]);
+    const reviews = b.h.sent.filter((s) => s.staffId === 'rev-1');
+    expect(reviews).toHaveLength(2);
+    expect(reviews[1]!.text).toContain('[Revisão da tarefa');
+    expect(reviews[1]!.text).toContain('a resposta anterior não trouxe APROVADO nem REPROVADO');
+    expect(reviews[1]!.text).toContain('APROVADO ou REPROVADO');
     t = await b.get(id);
-    expect(t.review).toMatchObject({ reasked: true });
+    expect(t.review).toMatchObject({ sessionId: reviews[1]!.session, reasked: true });
+    expect(t.reviewRounds).toBe(1);
     await b.svc.tick(later(12));
     await b.svc.tick(later(25));
-    expect(b.h.delivered).toHaveLength(1); // uma vez só
+    expect(b.h.sent.filter((s) => s.staffId === 'rev-1')).toHaveLength(2); // uma vez só
 
     // O revisor respondeu de novo sem veredito (a resposta é depois do re-pedido): a tarefa é sua.
     await b.edit((all) => void (all[0]!.review.doneAt = new Date(Date.parse(all[0]!.review.reaskAt) + 1000).toISOString()));
@@ -688,9 +714,14 @@ describe('revisão automática: retry e veredito', () => {
     expect((await b.get(id)).review).toMatchObject({ reaskAt: expect.any(String) });
     expect((await b.get(id)).review!.reasked).toBeUndefined();
     await b.svc.tick(later(14));
-    expect(b.h.delivered).toEqual([{ sessionId: review, text: expect.stringContaining('APROVADO ou REPROVADO') }]);
+    expect(b.h.delivered).toEqual([]);
+    const reviews = b.h.sent.filter((s) => s.staffId === 'rev-1');
+    expect(reviews).toHaveLength(2);
+    expect(reviews[1]!.text).toContain('a conversa anterior não respondeu');
+    expect((await b.get(id)).review).toMatchObject({ sessionId: reviews[1]!.session, reasked: true });
+    expect(review).not.toBe(reviews[1]!.session);
     await b.svc.tick(later(20));
-    expect(b.h.delivered).toHaveLength(1);
+    expect(b.h.sent.filter((s) => s.staffId === 'rev-1')).toHaveLength(2);
     expect(stuckState(await b.get(id), Date.now() + 10 * MIN)).toBeNull(); // ainda dentro dos 30 min do re-pedido
     expect(stuckState(await b.get(id), Date.now() + 60 * MIN)).toMatchObject({ humanAction: 'review' });
   });
@@ -699,10 +730,12 @@ describe('revisão automática: retry e veredito', () => {
     const b = await board('r-rev-reask-falha');
     const { id } = await entregue(b);
     await b.svc.tick(later(3));
-    b.h.failSendTo = () => new Error('conversa não abre');
+    b.h.failSend = () => new Error('conversa não abre');
+    const calls = b.h.calls.length;
     await b.svc.tick(later(14));
     await b.svc.tick(later(15));
-    expect(b.h.sendToCalls).toBe(1);
+    expect(b.h.calls.length).toBe(calls + 1); // uma tentativa de abrir a conversa nova, não repete
+    expect(b.h.sendToCalls).toBe(0);
     const t = await b.get(id);
     expect(t.review).toMatchObject({ reasked: true });
     expect(t.history.at(-1)?.note).toContain('não deu para pedir o veredito de novo');

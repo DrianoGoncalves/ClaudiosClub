@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { StaffProfile } from '../shared/model';
-import { DELIVERY_NOTE_MAX, DELIVERY_NOTES_MAX, DELIVERY_SUMMARY_MAX, fitDeliverySummary, parseDeliveryNotes, relativePath } from '../server/deliveryNotes';
+import { DELIVERY_NOTE_MAX, DELIVERY_NOTES_MAX, DELIVERY_SUMMARY_MAX, fitDeliverySummary, looksLikeDelivery, parseDeliveryNotes, relativePath } from '../server/deliveryNotes';
 import { TaskService } from '../server/tasks';
 import { removeTemp } from './support/tmp';
 
@@ -54,6 +54,29 @@ describe('notas da entrega: parse', () => {
 
   it('repetido fica a primeira vez; chave como `constructor` não quebra', () => {
     expect(parseDeliveryNotes('- `a.ts`: um\n- `a.ts`: dois\n- `constructor`: três')).toEqual({ 'a.ts': 'um', constructor: 'três' });
+  });
+});
+
+describe('entrega no formato: looksLikeDelivery', () => {
+  it('reconhece o item "Critério de pronto" numerado, em negrito ou título, inclusive com o número dentro do negrito', () => {
+    for (const head of ['Critério de pronto', '1. Critério de pronto', '**Critério de pronto**', '### 1. Critério de pronto', '**1. Critério de pronto**', '__1) Criterio de pronto__']) {
+      expect(looksLikeDelivery(`Resumo.\n\n${head}\n- 1: feito.`), head).toBe(true);
+    }
+  });
+
+  it('resposta curta ou citação no meio da frase não é entrega', () => {
+    expect(looksLikeDelivery('Aviso visto, sigo na fila.')).toBe(false);
+    expect(looksLikeDelivery('Confiro o critério de pronto amanhã.')).toBe(false);
+  });
+
+  it('texto com milhares de linhas em branco ou de marcadores responde em poucos ms (sem backtracking)', () => {
+    const texts = ['\n'.repeat(2000), ' \n'.repeat(2000), '\r\n'.repeat(2000), `${'\n'.repeat(2000)}x`, '* _ # '.repeat(2000), `${'#'.repeat(5000)}1.${'*'.repeat(5000)}`];
+    for (const t of texts) {
+      const start = performance.now();
+      expect(looksLikeDelivery(t)).toBe(false);
+      expect(performance.now() - start, JSON.stringify(t.slice(0, 12))).toBeLessThan(100);
+    }
+    expect(looksLikeDelivery(`${'\n'.repeat(2000)}**1. Critério de pronto**`)).toBe(true);
   });
 });
 

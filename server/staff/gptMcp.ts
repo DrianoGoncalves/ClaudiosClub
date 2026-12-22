@@ -11,7 +11,7 @@ import { isModelUnavailable } from '../chat/codexEvents';
 import { killTree } from '../chat/registry';
 import { findSecret } from '../chat/secrets';
 import { CodexEnv } from '../codexEnv';
-import { parseCodexModels, pickCodexSubstitute } from '../codexModels';
+import { parseCodexModels, pickCodexSubstitute, type CodexModelInfo } from '../codexModels';
 import { MYCO_HOME, readConfig } from '../config';
 import { ROOT } from '../root';
 import { argOf, DEFAULT_EFFORT, EFFORTS, GPT_MCP_NAME, GPT_TOOL_NAME, initializeResult, TOOLS } from './gptMcpMeta';
@@ -248,7 +248,8 @@ export function parseVerdict(answer: string): Verdict | null {
 export interface ConsultaLog {
   ts: string;
   project: string;
-  effort: string;
+  /** O esforço que de fato rodou (null: a chamada não chegou ao Codex). */
+  effort: string | null;
   model: string | null;
   ok: boolean;
   verdict: Verdict | null;
@@ -285,6 +286,20 @@ const lastLine = (s: string) => s.trim().split(/\r?\n/).filter(Boolean).at(-1)?.
 /** O modelo que o Codex usou, do cabeçalho que ele imprime no stderr (`model: gpt-6-astra`). */
 const modelOf = (stderr: string) => /^model:\s*(\S+)/m.exec(stderr)?.[1] ?? null;
 
+const rank = (e: string) => (EFFORTS as readonly string[]).indexOf(e);
+
+/**
+ * O esforço que o modelo aceita: o pedido, se a lista dele tem; senão o maior aceito abaixo dele, ou o padrão do modelo.
+ * Sem lista (modelo fora do catálogo, ou sem níveis conhecidos), o pedido segue como está.
+ */
+export function effortFor(wanted: string, info: Pick<CodexModelInfo, 'efforts' | 'defaultEffort'> | undefined): string {
+  const accepted = info?.efforts.filter((e) => rank(e) >= 0) ?? [];
+  if (!accepted.length || accepted.includes(wanted)) return wanted;
+  const below = accepted.filter((e) => rank(e) < rank(wanted)).sort((a, b) => rank(a) - rank(b)).at(-1);
+  if (below) return below;
+  return info?.defaultEffort && accepted.includes(info.defaultEffort) ? info.defaultEffort : accepted[0]!;
+}
+
 // ---- servidor ----
 
 export function createGptMcp(opts: GptMcpOptions) {
@@ -310,6 +325,8 @@ export function createGptMcp(opts: GptMcpOptions) {
   /** O que o log precisa da chamada: o modelo que rodou e o tamanho da resposta (preenchido conforme a chamada anda). */
   interface Seen {
     model?: string | null;
+    /** O esforço que rodou (só depois que o Codex foi aberto). */
+    effort?: string;
     answer?: string;
   }
 
@@ -321,41 +338,49 @@ export function createGptMcp(opts: GptMcpOptions) {
     const config = await readConfig(configFile);
     if (!config.codexReview) throw new GptError('o Codex está desligado nas configurações do Claudio’s Club: peça ao usuário para ligar "Usar o Codex (GPT)"');
     const wanted = config.codexModel.trim() || null;
+    // O esforço pedido: o do funcionário, senão o das Configurações, senão o padrão do código. Relido a cada chamada, como o modelo.
+    const requested = a.esforco ?? (config.codexEffort || DEFAULT_EFFORT);
     const sent = findSecret(`${a.pergunta}\n${a.hipotese ?? ''}\n${a.contexto ?? ''}`);
     if (sent) throw new GptError(`o pedido tem ${sent.label}: não mandei ao GPT. Tire o segredo do texto e pergunte de novo`);
     // Codex ausente, sem versão legível ou velho demais: a mesma mensagem do motor (com como atualizar), e nada roda.
     const env = await codexEnv.status();
     check();
     if (env.error) throw new GptError(env.error);
+    // O catálogo do modelo (o `codex debug models` do plano B): sem `-m` não há modelo para conferir, então o pedido segue como está.
+    const models = wanted ? await catalog(signal) : null;
+    check();
 
     const dir = await fs.mkdtemp(path.join(opts.tmpRoot ?? os.tmpdir(), 'myco-gpt-'));
     liveTemps.add(dir);
     const out = path.join(dir, 'resposta.md');
     const prompt = buildAskPrompt(a);
-    const effort = a.esforco ?? DEFAULT_EFFORT;
     const once = async (model: string | null) => {
       check();
       await fs.rm(out, { force: true });
+      const effort = effortFor(requested, models?.find((m) => m.slug === model));
       const r = await run(buildAskArgs({ cwd: opts.root, projectPath: opts.projectPath, home, mycoHome, out, effort, model, internetAccess: config.internetAccess }), prompt, { cwd: opts.root, timeoutMs, signal });
       check(); // cancelada: o codex já fechou (o runner só devolve depois), a resposta não interessa e a pasta sai no finally
       const answer = (await fs.readFile(out, 'utf8').catch(() => '')).trim() || (r.code === 0 ? r.stdout.trim() : '');
       seen.model = model ?? modelOf(r.stderr);
+      seen.effort = effort;
       seen.answer = answer;
-      return { r, answer };
+      return { r, answer, effort };
     };
 
     try {
       let model = wanted;
       let notice = '';
-      let { r, answer } = await once(model);
+      let { r, answer, effort } = await once(model);
       // Plano B: a conta não aceita o modelo escolhido. Uma nova tentativa com o mais parecido do catálogo (ou sem `-m`: o padrão do Codex).
       if (!answer && wanted && !r.timedOut && !r.spawnError && (isModelUnavailable(`${r.stderr}\n${r.stdout}`) || /model_not_found/i.test(r.stderr))) {
-        const substitute = pickCodexSubstitute(wanted, (await catalog(signal)) ?? []);
+        const substitute = pickCodexSubstitute(wanted, models ?? []);
         check();
         model = substitute;
         notice = `\n\nAviso: o modelo ${wanted} não está disponível na sua conta do Codex; usei ${substitute ?? 'o padrão do Codex'} nesta pergunta. Troque o modelo nas configurações (Usar o Codex).`;
-        ({ r, answer } = await once(substitute));
+        ({ r, answer, effort } = await once(substitute));
       }
+      // O modelo que rodou não aceita o esforço pedido: rebaixado (ver effortFor), com aviso.
+      if (model && effort !== requested) notice += `\n\nAviso: o modelo ${model} não aceita o esforço ${requested}; usei ${effort} nesta pergunta. Ajuste o esforço nas configurações (Usar o Codex).`;
       if (!answer) {
         if (r.spawnError?.code === 'ENOENT' || r.code === 9009 || r.code === 127) throw new GptError('o Codex CLI não está instalado: avise o usuário para ligar o Codex nas Configurações do Claudio’s Club');
         if (r.timedOut) throw new GptError(`o GPT não respondeu em ${Math.round(timeoutMs / 60_000)} minutos: tente uma pergunta menor ou com menos esforço`);
@@ -392,7 +417,7 @@ export function createGptMcp(opts: GptMcpOptions) {
     await logConsulta(path.join(mycoHome, 'logs', 'gpt-consultas.jsonl'), {
       ts: new Date().toISOString(),
       project: opts.projectPath,
-      effort: a.esforco ?? DEFAULT_EFFORT,
+      effort: seen.effort ?? null,
       model: seen.model ?? null,
       ok,
       verdict: ok && seen.answer !== undefined ? parseVerdict(seen.answer) : null,

@@ -14,7 +14,7 @@ import {
   tomlString,
 } from '../server/chat/codexArgs';
 import { buildClaudeArgs, renderFicha } from '../server/staff/ficha';
-import { cleanBrowserChannel, cleanBrowserOf, NAVEGADOR_CACHE_DIR, prepareCodexRun, prepareRun, type LaunchContext } from '../server/staff/launch';
+import { cleanBrowserChannel, cleanBrowserOf, findCleanBrowser, isExecutableFile, NAVEGADOR_CACHE_DIR, prepareCodexRun, prepareRun, type LaunchContext } from '../server/staff/launch';
 import { removeTemp } from './support/tmp';
 
 // O navegador limpo (MCP `myco-navegador`): um Playwright MCP com perfil em memória, sem logins, para os dois motores. Quando entra,
@@ -150,6 +150,16 @@ describe('cleanBrowserOf: o navegador limpo entra sem motivo, com perfil isolado
     expect(cleanBrowserOf(true, ok({ cleanBrowserChannel: 'msedge' }), false, dir()).mcp?.args).toContain('msedge');
   });
 
+  it('com um executável de pacote (Chromium/Brave do Linux): --executable-path logo depois do canal', () => {
+    const args = cleanBrowserOf(true, ok({ cleanBrowserExecutable: '/usr/bin/chromium' }), false, dir()).mcp?.args ?? [];
+    expect(args.slice(args.indexOf('--browser'), args.indexOf('--browser') + 4)).toEqual(['--browser', 'chrome', '--executable-path', '/usr/bin/chromium']);
+    expect(args).toContain('--no-webmcp');
+  });
+
+  it('sem executável (Chrome no lugar do canal, Windows, macOS): nenhum --executable-path', () => {
+    expect(cleanBrowserOf(true, ok(), false, dir()).mcp?.args).not.toContain('--executable-path');
+  });
+
   it('com o bloqueio do Club desligado (clubGuard: false): sem --blocked-origins', () => {
     const args = cleanBrowserOf(true, ok({ clubGuard: false }), false, dir()).mcp?.args ?? [];
     expect(args).not.toContain('--blocked-origins');
@@ -173,6 +183,26 @@ describe('cleanBrowserOf: o navegador limpo entra sem motivo, com perfil isolado
 
   it('sem a ficha pedir Navegador: nada, nem a informação para a ficha', () => {
     expect(cleanBrowserOf(false, ok(), false, dir())).toStrictEqual({ mcp: null });
+    expect(cleanBrowserOf(false, ok(), false, dir(), ['example.com'])).toStrictEqual({ mcp: null });
+  });
+
+  it('com a lista de sites (Codex): o proxy leva `--sites` e o servidor de verdade não muda; sem lista (Claude), nada de `--sites`', () => {
+    const d = dir();
+    const sem = cleanBrowserOf(true, ok(), false, d);
+    expect(sem.mcp!.args).not.toContain('--sites');
+    expect(sem.info).toEqual({ mcp: true, motivos: [] });
+    const com = cleanBrowserOf(true, ok(), false, d, ['example.com', '*.docs.example.org']);
+    const cabeca = com.mcp!.args.slice(0, com.mcp!.args.indexOf('--'));
+    expect(cabeca[cabeca.indexOf('--sites') + 1]).toBe('example.com,*.docs.example.org');
+    expect(cabeca[cabeca.indexOf('--gate-dir') + 1]).toBe(d); // a pasta da conversa, onde o filtro grava a configuração do Chrome
+    expect(sem.mcp!.args).not.toContain('--gate-dir');
+    expect(proxied(com.mcp!).real).toEqual(proxied(sem.mcp!).real); // o filtro soma `--proxy-server` ao subir; os argumentos de segurança de sempre ficam
+    expect(com.info).toEqual({ mcp: true, motivos: [], sites: ['example.com', '*.docs.example.org'] });
+  });
+
+  it('lista vazia (Codex sem sites liberados): não entra, com o motivo `sem-sites`, antes e junto dos outros', () => {
+    expect(cleanBrowserOf(true, ok(), false, dir(), [])).toEqual({ mcp: null, info: { mcp: false, motivos: ['sem-sites'] } });
+    expect(cleanBrowserOf(true, ok({ internetAccess: false }), false, dir(), [])).toEqual({ mcp: null, info: { mcp: false, motivos: ['internet', 'sem-sites'] } });
   });
 
   it('nunca --extension (o Chrome do usuário) nem npx', () => {
@@ -217,6 +247,102 @@ describe('cleanBrowserChannel: o Chrome instalado, senão o Edge', () => {
   });
 });
 
+describe('findCleanBrowser (Linux): Chrome, Edge, Chromium e Brave, nos caminhos fixos e no PATH', () => {
+  /** Só existem os arquivos listados (o teste não depende do que a máquina tem instalado). */
+  const com = (...files: string[]) => (f: string) => files.includes(f);
+  const find = (env: NodeJS.ProcessEnv, ...files: string[]) => findCleanBrowser('linux', env, com(...files));
+
+  it('Chrome do pacote oficial: canal chrome, sem --executable-path (o Playwright acha sozinho, como antes)', () => {
+    expect(find({}, '/opt/google/chrome/chrome')).toEqual({ channel: 'chrome' });
+  });
+
+  it('Edge do pacote oficial: canal msedge, sem caminho', () => {
+    expect(find({}, '/opt/microsoft/msedge/msedge')).toEqual({ channel: 'msedge' });
+  });
+
+  it('Chromium pelo caminho fixo da distribuição (/usr/bin/chromium) → canal chrome com o caminho', () => {
+    expect(find({}, '/usr/bin/chromium')).toEqual({ channel: 'chrome', executablePath: '/usr/bin/chromium' });
+    expect(find({}, '/usr/bin/chromium-browser')).toEqual({ channel: 'chrome', executablePath: '/usr/bin/chromium-browser' });
+  });
+
+  it('Chromium só no PATH (fora de /usr/bin) → o caminho achado no PATH', () => {
+    expect(find({ PATH: '/x/vazio:/home/u/.local/bin:/usr/bin' }, '/home/u/.local/bin/chromium')).toEqual({ channel: 'chrome', executablePath: '/home/u/.local/bin/chromium' });
+  });
+
+  it('Chrome por pacote de distribuição (google-chrome-stable no PATH) → canal chrome com o caminho', () => {
+    expect(find({ PATH: '/opt/bin' }, '/opt/bin/google-chrome-stable')).toEqual({ channel: 'chrome', executablePath: '/opt/bin/google-chrome-stable' });
+    expect(find({ PATH: '/opt/bin' }, '/opt/bin/google-chrome')).toEqual({ channel: 'chrome', executablePath: '/opt/bin/google-chrome' });
+  });
+
+  it('Edge por pacote (microsoft-edge-stable no PATH) → canal msedge com o caminho', () => {
+    expect(find({ PATH: '/opt/bin' }, '/opt/bin/microsoft-edge-stable')).toEqual({ channel: 'msedge', executablePath: '/opt/bin/microsoft-edge-stable' });
+  });
+
+  it('Brave (brave-browser no PATH, /usr/bin/brave fixo, pacote oficial) → canal chrome com o caminho', () => {
+    expect(find({ PATH: '/opt/bin' }, '/opt/bin/brave-browser')).toEqual({ channel: 'chrome', executablePath: '/opt/bin/brave-browser' });
+    expect(find({}, '/usr/bin/brave')).toEqual({ channel: 'chrome', executablePath: '/usr/bin/brave' });
+    expect(find({}, '/opt/brave.com/brave/brave')).toEqual({ channel: 'chrome', executablePath: '/opt/brave.com/brave/brave' });
+  });
+
+  it('ordem: Chrome > Edge > Chromium > Brave', () => {
+    const tudo = ['/opt/google/chrome/chrome', '/opt/microsoft/msedge/msedge', '/usr/bin/chromium', '/usr/bin/brave'];
+    expect(find({}, ...tudo)).toEqual({ channel: 'chrome' });
+    expect(find({}, ...tudo.slice(1))).toEqual({ channel: 'msedge' });
+    expect(find({}, ...tudo.slice(2))).toEqual({ channel: 'chrome', executablePath: '/usr/bin/chromium' });
+    expect(find({}, ...tudo.slice(3))).toEqual({ channel: 'chrome', executablePath: '/usr/bin/brave' });
+    // Chrome de pacote de distribuição ganha do Chromium; o do pacote oficial (/opt) ganha de tudo.
+    expect(find({ PATH: '/b' }, '/b/google-chrome-stable', '/usr/bin/chromium')).toEqual({ channel: 'chrome', executablePath: '/b/google-chrome-stable' });
+  });
+
+  it('o primeiro nome do PATH que existe vence, na ordem do PATH', () => {
+    expect(find({ PATH: '/a:/b' }, '/a/chromium', '/b/chromium')).toEqual({ channel: 'chrome', executablePath: '/a/chromium' });
+  });
+
+  it('PATH vazio, ausente ou com entrada relativa: não pega um chromium plantado na pasta atual', () => {
+    expect(find({ PATH: '' }, 'chromium', './chromium', '/chromium')).toBeNull();
+    expect(find({}, 'chromium')).toBeNull();
+    expect(find({ PATH: ':bin:./' }, 'chromium', 'bin/chromium', 'chromium')).toBeNull();
+  });
+
+  it('nada instalado → null', () => {
+    expect(find({ PATH: '/usr/bin:/bin' })).toBeNull();
+  });
+
+  describe('com arquivos de verdade (isExecutableFile: arquivo comum e executável)', () => {
+    const mk = async (n: string, name: string, mode: number) => {
+      const d = path.join(root, `linux-${n}`);
+      await fs.mkdir(d, { recursive: true });
+      const f = path.join(d, name);
+      await fs.writeFile(f, '#!/bin/sh\n');
+      await fs.chmod(f, mode);
+      return { d, f };
+    };
+    // O Windows não tem bit de execução.
+    const naoWin = process.platform === 'win32' ? it.skip : it;
+    /** Só olha dentro da pasta do teste: o resultado não depende do que a máquina tem instalado. */
+    const so = (d: string) => (f: string) => f.startsWith(d + '/') && isExecutableFile(f);
+
+    naoWin('acha o chromium executável no PATH', async () => {
+      const { d, f } = await mk('exec', 'chromium', 0o755);
+      expect(findCleanBrowser('linux', { PATH: `/nao/existe:${d}` }, so(d))).toEqual({ channel: 'chrome', executablePath: f });
+    });
+
+    naoWin('arquivo sem permissão de execução não conta', async () => {
+      const { d } = await mk('semexec', 'chromium', 0o644);
+      expect(isExecutableFile(path.join(d, 'chromium'))).toBe(false);
+      expect(findCleanBrowser('linux', { PATH: d }, so(d))).toBeNull();
+    });
+
+    naoWin('pasta com o nome do navegador e arquivo que não existe não contam', async () => {
+      const d = path.join(root, 'linux-pasta');
+      await fs.mkdir(path.join(d, 'chromium'), { recursive: true });
+      expect(isExecutableFile(path.join(d, 'chromium'))).toBe(false);
+      expect(isExecutableFile(path.join(d, 'brave'))).toBe(false);
+      expect(findCleanBrowser('linux', { PATH: d }, so(d))).toBeNull();
+    });
+  });
+});
+
 describe('Codex: o navegador limpo na linha de comando', () => {
   const s = { command: 'C:/node.exe', args: ['C:/Club/node_modules/@playwright/mcp/cli.js', '--isolated'], cwd: 'C:\\Club\\run\\s\\navegador' };
 
@@ -252,18 +378,25 @@ describe('prepareCodexRun: o navegador limpo na conversa e na ficha', () => {
   it('pedido na ficha, sem SSH e sem o Chrome do usuário: entra com a pasta da conversa fora do projeto; a ficha tem a parte limpa e as regras uma vez', async () => {
     const proj = path.join(root, 'proj-clean-on');
     await fs.mkdir(proj, { recursive: true });
-    const run = await prepareCodexRun(profile(), launch(proj, { chromeMcpCli: CLI, cleanBrowserChannel: 'chrome' }), 'sess-clean', proj);
+    const run = await prepareCodexRun(profile({ browserSites: ['example.com', '*.docs.example.org'] }), launch(proj, { chromeMcpCli: CLI, cleanBrowserChannel: 'chrome' }), 'sess-clean', proj);
     const pasta = CLEAN_DIR('sess-clean');
     expect(run.cleanMcp?.cwd).toBe(pasta);
     expect(proxied(run.cleanMcp!).real).toEqual({
       command: process.execPath,
       args: [CLI, '--isolated', '--headless', '--browser', 'chrome', '--no-webmcp', '--output-dir', pasta, '--blocked-origins', clubBlockedOrigins()],
     });
+    // No Codex o proxy preguiçoso leva a lista da ficha (`--sites`): é ele quem sobe o filtro de saída antes do Playwright.
+    const cabeca = run.cleanMcp!.args.slice(0, run.cleanMcp!.args.indexOf('--'));
+    expect(cabeca[cabeca.indexOf('--sites') + 1]).toBe('example.com,*.docs.example.org');
+    // A configuração do Chrome do filtro vai para a pasta da conversa (em <MYCO_HOME>/run, que a sandbox do Codex nega), nunca para o /tmp.
+    expect(cabeca[cabeca.indexOf('--gate-dir') + 1]).toBe(pasta);
+    expect(pasta.startsWith(RUN_DIR())).toBe(true);
     expect(run.chromeMcp).toBeNull();
     expect(existsSync(pasta)).toBe(true);
     expect(pasta.startsWith(proj)).toBe(false);
     const md = await fichaDe(proj);
-    expect(md).toContain(CLEAN_ON);
+    expect(md).toContain('Navegador limpo (só nos sites liberados): o MCP `myco-navegador` abre um Chrome à parte');
+    expect(md).toContain('Sites liberados: `example.com` (só esse endereço); `*.docs.example.org` (todos os subdomínios, não o `docs.example.org` em si).');
     expect(md).toContain('O Chrome do usuário não entra nesta conversa: a opção "Permitir que o GPT use meu Chrome" está desligada nas Configurações.');
     expect(md).not.toContain('Sem navegador nesta conversa');
     expect(count(md, 'Antes de enviar mensagem')).toBe(1);
@@ -274,7 +407,7 @@ describe('prepareCodexRun: o navegador limpo na conversa e na ficha', () => {
     const proj = path.join(root, 'proj-clean-ssh');
     await fs.mkdir(proj, { recursive: true });
     const run = await prepareCodexRun(
-      profile({ servers: ['srv1'] }),
+      profile({ servers: ['srv1'], browserSites: ['example.com'] }),
       { ...launch(proj, { chromeMcpCli: CLI, cleanBrowserChannel: 'chrome', servers: [ssh('srv1')] }), sshMcpBundle: BUNDLE },
       'sess-clean-ssh',
       proj,
@@ -288,7 +421,7 @@ describe('prepareCodexRun: o navegador limpo na conversa e na ficha', () => {
   it('internet desligada nas Configurações: não entra, e a ficha diz por quê', async () => {
     const proj = path.join(root, 'proj-clean-net');
     await fs.mkdir(proj, { recursive: true });
-    const run = await prepareCodexRun(profile(), launch(proj, { chromeMcpCli: CLI, cleanBrowserChannel: 'chrome', internetAccess: false }), 'sess-clean-net', proj);
+    const run = await prepareCodexRun(profile({ browserSites: ['example.com'] }), launch(proj, { chromeMcpCli: CLI, cleanBrowserChannel: 'chrome', internetAccess: false }), 'sess-clean-net', proj);
     expect(run.cleanMcp).toBeNull();
     expect(await fichaDe(proj)).toContain('Navegador limpo indisponível nesta conversa: a opção "Permitir acesso à internet" está desligada nas Configurações.');
   });
@@ -300,6 +433,30 @@ describe('prepareCodexRun: o navegador limpo na conversa e na ficha', () => {
     expect(run.cleanMcp).toBeNull();
     expect(existsSync(CLEAN_DIR('sess-clean-sem'))).toBe(false);
     expect(await fichaDe(proj)).not.toContain('## Navegador');
+  });
+
+  it('Codex com Navegador e SEM sites na ficha: o navegador não entra (nunca "qualquer site"), a pasta não é criada e a ficha diz o motivo', async () => {
+    for (const sites of [undefined, []] as const) {
+      const proj = path.join(root, `proj-clean-sem-sites-${sites ? 'vazio' : 'ausente'}`);
+      await fs.mkdir(proj, { recursive: true });
+      const sessao = `sess-sem-sites-${sites ? 'v' : 'a'}`;
+      const run = await prepareCodexRun(profile(sites ? { browserSites: [...sites] } : {}), launch(proj, { chromeMcpCli: CLI, cleanBrowserChannel: 'chrome' }), sessao, proj);
+      expect(run.cleanMcp).toBeNull();
+      expect(existsSync(CLEAN_DIR(sessao))).toBe(false);
+      const md = await fichaDe(proj);
+      expect(md).toContain('Navegador limpo indisponível nesta conversa: nenhum site foi liberado na sua ficha');
+      expect(md).not.toContain('Sites liberados:');
+    }
+  });
+
+  it('a ficha diz os limites da lista: não impede o vazamento para um site liberado, não vale para o web_search nem para o myco-chrome', async () => {
+    const proj = path.join(root, 'proj-clean-limites');
+    await fs.mkdir(proj, { recursive: true });
+    await prepareCodexRun(profile({ browserSites: ['example.com'] }), launch(proj, { chromeMcpCli: CLI, cleanBrowserChannel: 'chrome' }), 'sess-limites', proj);
+    const md = await fichaDe(proj);
+    expect(md).toContain('não impede que o que você abre ou digita num site liberado chegue a esse site');
+    expect(md).toContain('não vale para a busca na web do Codex (`web_search`) nem para o Chrome do usuário (`myco-chrome`)');
+    expect(md).toContain('diga ao dono quais sites liberar na ficha e não tente contornar a recusa');
   });
 });
 

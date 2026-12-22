@@ -4,20 +4,27 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROOT } from '../server/root';
+import { readLastExit, readSession } from '../server/exitReason';
+import { scopeCommand } from '../server/scopeCommand';
 import { logEntries, logScript, readTail } from '../server/startPage';
+import { mycoHomeOf } from '../server/mycoHome';
 
 // Base dos scripts do dia a dia (daily, daemon, doctor, launcher, autostart). Roda igual no Windows, no macOS e
 // no Linux: só Node. O que é do sistema (atalho, registro, login automático) fica nos blocos por plataforma.
 
 export { ROOT };
 export const DEFAULT_PORT = 4848;
-export const MYCO_HOME = process.env.MYCO_HOME ?? path.join(os.homedir(), '.myco');
+export const MYCO_HOME = mycoHomeOf();
 export const LOG_FILE = path.join(MYCO_HOME, 'logs', 'server.log');
 export const RUN_DIR = path.join(MYCO_HOME, 'run');
 export const PID_FILE = path.join(RUN_DIR, 'daemon.pid');
 export const STOP_FILE = path.join(RUN_DIR, 'daemon.stop');
 /** O servidor grava ao sair pelo botão Reiniciar (ou Atualizar): só então o vigia refaz pacote e cliente. */
 export const RESTART_FILE = path.join(RUN_DIR, 'daemon.restart');
+/** O vigia grava ao subir e a cada 30 s; só a parada de verdade o marca limpo (ver server/exitReason.ts). */
+export const SESSION_FILE = path.join(RUN_DIR, 'daemon.session.json');
+/** O que o vigia achou da saída anterior (some quando ela foi limpa); a página de início lê. */
+export const LAST_EXIT_FILE = path.join(RUN_DIR, 'last-exit.json');
 export const BUILT = path.join(ROOT, 'dist', 'client', 'index.html');
 export const VITE = path.join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
 export const DAEMON = path.join(ROOT, 'scripts', 'daemon.ts');
@@ -90,11 +97,12 @@ export function appendLog(source: string, line: string): void {
 
 /**
  * Copia o fim do log para scripts/log.js, que a página de início lê quando aberta como arquivo (o navegador não
- * deixa uma página file:// ler o log direto). Pela porta, o servidor entrega o mesmo em /log.js.
+ * deixa uma página file:// ler o log direto). Pela porta, o servidor entrega o mesmo em /log.js. Leva junto o aviso de saída anterior não
+ * limpa (`exit`, de run/last-exit.json), que some quando o Claudio’s Club é parado de propósito. `files` troca os caminhos (só os testes).
  */
-export async function writeLogSnapshot(): Promise<void> {
-  const entries = logEntries(await readTail(LOG_FILE));
-  await fs.promises.writeFile(LOG_SNAPSHOT, logScript(entries)).catch(() => {});
+export async function writeLogSnapshot(files: { log?: string; snapshot?: string; lastExit?: string } = {}): Promise<void> {
+  const entries = logEntries(await readTail(files.log ?? LOG_FILE));
+  await fs.promises.writeFile(files.snapshot ?? LOG_SNAPSHOT, logScript(entries, new Date(), readLastExit(files.lastExit ?? LAST_EXIT_FILE))).catch(() => {});
 }
 
 /** Porta: --port, depois MYCO_PORT, depois 4848. */
@@ -141,6 +149,8 @@ export function commandLine(pid: number, timeoutMs = 10_000): string {
  * - `stopped`: sem arquivo, processo morto, ou o PID foi reaproveitado por outro programa (o sistema reaproveita PIDs);
  * - `unknown`: vivo, mas a linha de comando não pôde ser lida. Com o HDD saturado, o PowerShell passa do prazo; antes isso virava "parado", o `daily:stop`
  *   apagava o arquivo e o `daily:start` subia um segundo vigia, com o primeiro ainda segurando a porta (24/11/2026).
+ *   Exceção: o registro é velho demais para ser deste vigia (ver `staleRecord`), e aí é `stopped`. Sem ela, o PID de ontem caía num processo do sistema
+ *   depois do boot (System, csrss, MsMpEng: linha de comando vazia sem admin), contava como vigia vivo, e nem o vigia do login nem o botão Iniciar subiam (22/12/2026).
  * `probe` troca as leituras (só os testes).
  */
 export type DaemonState = { state: 'running' | 'unknown'; pid: number } | { state: 'stopped'; pid: null };
@@ -149,9 +159,40 @@ export interface DaemonProbe {
   readPid?: () => unknown;
   alive?: (pid: number) => boolean;
   cmdline?: (pid: number, timeoutMs: number) => string;
+  /** Hora (ms) em que o arquivo de PID foi gravado; null se não der para ler. */
+  pidWrittenAt?: () => number | null;
+  /** Hora (ms) em que o sistema subiu. */
+  bootAt?: () => number;
+  /** O último sinal de vida do vigia (`SESSION_FILE`): de qual PID e quando (ms). */
+  lastBeat?: () => { pid: number; at: number } | null;
 }
 
-export function daemonState(timeoutMs = 10_000, probe: DaemonProbe = {}): DaemonState {
+/** O vigia grava o sinal de vida a cada 30 s: 10 min sem ele, com o mesmo PID, é vigia morto (folga larga para o disco lento). */
+export const BEAT_STALE_MS = 10 * 60_000;
+/** Folga na comparação com o boot: o uptime tem resolução de segundos. */
+const BOOT_MARGIN_MS = 30_000;
+
+/**
+ * Registro que não pode ser do vigia vivo, mesmo sem ler a linha de comando: gravado antes do boot (nenhum processo sobrevive a ele), ou o vigia
+ * daquele PID parou de dar sinal de vida. Só decide o caso `unknown`: com a linha de comando legível, ela decide.
+ */
+function staleRecord(pid: number, now: number, probe: DaemonProbe): boolean {
+  const written = probe.pidWrittenAt
+    ? probe.pidWrittenAt()
+    : (fs.statSync(PID_FILE, { throwIfNoEntry: false })?.mtimeMs ?? null);
+  const boot = probe.bootAt ? probe.bootAt() : now - os.uptime() * 1000;
+  if (written !== null && written < boot - BOOT_MARGIN_MS) return true;
+  const beat = probe.lastBeat ? probe.lastBeat() : lastBeatOf(SESSION_FILE);
+  return !!beat && beat.pid === pid && now - beat.at > BEAT_STALE_MS;
+}
+
+function lastBeatOf(file: string): { pid: number; at: number } | null {
+  const s = readSession(file);
+  const at = s ? Date.parse(s.lastBeat) : NaN;
+  return s && Number.isFinite(at) ? { pid: s.pid, at } : null;
+}
+
+export function daemonState(timeoutMs = 10_000, probe: DaemonProbe = {}, now = Date.now()): DaemonState {
   let pid: unknown;
   try {
     pid = probe.readPid ? probe.readPid() : (JSON.parse(fs.readFileSync(PID_FILE, 'utf8')) as { pid?: unknown }).pid;
@@ -160,7 +201,7 @@ export function daemonState(timeoutMs = 10_000, probe: DaemonProbe = {}): Daemon
   }
   if (typeof pid !== 'number' || !(probe.alive ?? isAlive)(pid)) return { state: 'stopped', pid: null };
   const cmd = (probe.cmdline ?? commandLine)(pid, timeoutMs);
-  if (!cmd.trim()) return { state: 'unknown', pid };
+  if (!cmd.trim()) return staleRecord(pid, now, probe) ? { state: 'stopped', pid: null } : { state: 'unknown', pid };
   return /daemon\.(ts|mjs)/.test(cmd) ? { state: 'running', pid } : { state: 'stopped', pid: null };
 }
 
@@ -179,18 +220,16 @@ export function runningDaemon(probe: DaemonProbe = {}): number | null {
  * xdg-desktop-portal, e reiniciar ou parar o portal mataria o Claudio’s Club com todas as conversas, que ainda
  * contariam a memória no portal. `--scope` (e não um serviço) faz o systemd-run dar exec no comando: mesmo PID,
  * mesma pasta e o mesmo ambiente (PATH do mise etc.). Função pura: quem decide se o systemd serve é `systemdScopeUsable`.
+ * `oom: 'omit'` tira o escopo da lista do systemd-oomd e `keepOnOom` impede o systemd de parar o escopo quando o kernel mata um processo dele (ver
+ * server/scopeCommand.ts: o vigia é o que religa o servidor, então precisa sobreviver a quem mata por memória).
  */
 export function daemonCommand(
   cmd: string,
   args: string[],
-  opts: { platform?: NodeJS.Platform; scope?: boolean; stamp?: number | string } = {},
+  opts: { platform?: NodeJS.Platform; scope?: boolean; stamp?: number | string; unitPrefix?: string; oom?: 'omit' | 'avoid'; keepOnOom?: boolean } = {},
 ): { cmd: string; args: string[] } {
-  if ((opts.platform ?? process.platform) !== 'linux' || !opts.scope) return { cmd, args };
-  const unit = `app-claudios-${opts.stamp ?? Date.now()}`;
-  return {
-    cmd: 'systemd-run',
-    args: ['--user', '--scope', '--quiet', '--collect', '--slice=app.slice', `--unit=${unit}`, "--description=Claudio's Club", '--', cmd, ...args],
-  };
+  const unit = `${opts.unitPrefix ?? 'app-claudios-'}${opts.stamp ?? Date.now()}`;
+  return scopeCommand(cmd, args, { unit, description: "Claudio's Club", ...(opts.oom && { oom: opts.oom }), ...(opts.keepOnOom && { keepOnOom: true }) }, { platform: opts.platform, enabled: !!opts.scope });
 }
 
 /** O systemd-run existe e o gerenciador do usuário responde? Prova com um escopo descartável; qualquer falha = não. */

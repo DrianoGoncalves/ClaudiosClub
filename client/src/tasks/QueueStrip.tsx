@@ -8,7 +8,7 @@ import { cardTone } from '../inbox/alertTone';
 import { pollVisible } from '../usePoll';
 import type { QueueDot } from './queueState';
 
-// Quem está ocupado em Fazendo (executando, com o retrato de cada um, iniciais se não tem, empilhados e sobrepostos para ocupar pouco) e em Revisão (só bolinha, sem retrato: a foto serve para identificar a fila de quem executa). A frase de cada um
+// Quem está ocupado em Fazendo (executando) e em Revisão (revisando), com o retrato de cada um (iniciais se não tem), empilhados e sobrepostos para ocupar pouco; em Revisão o retrato leva a bolinha de ocupado como selo, e quem não está na ficha fica só com a bolinha. A frase de cada um
 // (estado da fila, trava, detalhe) só aparece ao passar o mouse, focar ou tocar no retrato; a fila travada ganha o tom de alerta já no anel. A lógica está em `queueState.ts` (testada sem tela).
 
 /** Lê o estado das filas de tempos em tempos. `undefined` até a primeira leitura; servidor sem a rota (ou fora do ar) deixa como está, sem erro na tela. `initial` só para teste. */
@@ -30,7 +30,7 @@ export function useQueues(projectId: string, initial?: StaffQueue[] | null): Sta
 const TIP_W = 280;
 
 /** `name` e `src` (o retrato) vêm da ficha do funcionário; sem retrato, as iniciais (como no organograma). */
-function QueueDotButton({ dot, name, src, onOpenTask }: { dot: QueueDot; name: string; src: string | null; onOpenTask?: (id: string) => void }) {
+function QueueDotButton({ dot, name, src, known, onOpenTask }: { dot: QueueDot; name: string; src: string | null; known: boolean; onOpenTask?: (id: string) => void }) {
   const [at, setAt] = useState<{ left: number; top: number } | null>(null);
   const btn = useRef<HTMLButtonElement>(null);
   const tip = useRef<HTMLDivElement>(null);
@@ -59,12 +59,14 @@ function QueueDotButton({ dot, name, src, onOpenTask }: { dot: QueueDot; name: s
     };
   }, [at]);
   const label = dot.detail ? `${dot.text}. ${dot.detail}` : dot.text;
+  const reviewing = dot.column === 'review';
+  const plain = reviewing && !known;
   return (
     <>
       <button
         ref={btn}
         type="button"
-        className={dot.column === 'doing' ? 'queue-dot' : 'queue-dot is-plain'}
+        className={plain ? 'queue-dot is-plain' : reviewing ? 'queue-dot is-review' : 'queue-dot'}
         aria-label={label}
         aria-describedby={at ? tipId : undefined}
         onMouseEnter={open}
@@ -73,11 +75,14 @@ function QueueDotButton({ dot, name, src, onOpenTask }: { dot: QueueDot; name: s
         onBlur={(e) => !inTip(e.relatedTarget) && close()}
         onClick={open}
       >
-        {/* Fazendo (quem executa): o retrato do organograma (foto ou iniciais, contorno à mão), menor; o traço leva a cor do estado: azul ocupado, amarelo de espera na fila travada. Revisão (quem revisa): só a bolinha, sem retrato. */}
-        {dot.column === 'doing' ? (
-          <Portrait id={dot.staffId} label={name} src={src} size={28} variant={dot.tone === 'stuck' ? 'waiting' : 'busy'} />
-        ) : (
+        {/* O retrato do organograma (foto ou iniciais, contorno à mão), menor. Fazendo (quem executa): o traço leva a cor do estado, azul ocupado, amarelo de espera na fila travada. Revisão (quem revisa): traço neutro e a bolinha de ocupado como selo no canto; revisor fora da ficha (ex.: subagent) fica só com a bolinha. */}
+        {plain ? (
           <span className="dot dot-busy" />
+        ) : (
+          <>
+            <Portrait id={dot.staffId} label={name} src={src} size={28} variant={reviewing ? 'agent' : dot.tone === 'stuck' ? 'waiting' : 'busy'} />
+            {reviewing && <span className="dot dot-busy queue-dot-badge" />}
+          </>
         )}
       </button>
       {at &&
@@ -128,7 +133,7 @@ export function QueueDots({
     <span className="queue-dots" role="group" aria-label={t('tasks.queueLabel')}>
       {dots.map((d) => {
         const s = staff.find((x) => x.id === d.staffId);
-        return <QueueDotButton key={`${d.column}:${d.staffId}`} dot={d} name={s?.name ?? d.staffId} src={s?.portrait ? portraitUrl(projectId, s) : null} onOpenTask={onOpenTask} />;
+        return <QueueDotButton key={`${d.column}:${d.staffId}`} dot={d} name={s?.name ?? d.staffId} src={s?.portrait ? portraitUrl(projectId, s) : null} known={!!s} onOpenTask={onOpenTask} />;
       })}
     </span>
   );

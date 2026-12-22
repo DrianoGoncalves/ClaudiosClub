@@ -85,6 +85,19 @@ export function isSecretFileRel(rel: string): boolean {
   return SECRET_NAME.test(name);
 }
 
+const ENV_NAME = /^\.env(\..+)?$/;
+const KEY_EXT = /\.(pem|key|p12|pfx|keystore)$/;
+/**
+ * Arquivo de variáveis (`.env` e `.env.*`, inclusive o modelo `.env.example`), para o cofre do Club (`server/envFile.ts`). Chave e certificado com esse
+ * prefixo (`.env.pem`) não entram, nem nada dentro de pasta de segredo, de dependência ou de build. Não substitui `isSecretRel`: é a exceção só para o cofre.
+ */
+export function isEnvFileRel(rel: string): boolean {
+  const parts = rel.split('/').filter(Boolean).map((p) => p.toLowerCase());
+  if (parts.some((p) => HIDDEN.has(p) || SECRET_DIRS.has(p) || p === '.myco')) return false;
+  const name = parts.at(-1) ?? '';
+  return ENV_NAME.test(name) && !KEY_EXT.test(name);
+}
+
 /** Valida o caminho pedido e devolve a forma normalizada ("a/b", sem "." nem barras sobrando). */
 export function cleanRel(raw: string): string {
   if (raw.includes('\0')) throw forbidden('caminho inválido');

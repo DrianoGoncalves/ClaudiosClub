@@ -248,11 +248,22 @@ describe('column: onde ele está de fato ocupado', () => {
     expect(await c.of('ana-1')).toMatchObject({ state: 'usage-limit', column: 'todo', taskId: two.id });
   });
 
-  it('projeto pausado: o estado é o da pausa, e a coluna segue o turno do card', async () => {
+  it('Parar agora: o estado é o da pausa, e a coluna segue o turno do card', async () => {
     const b = await club('pausado');
     const { id, work } = await b.add('Primeira', 'ana-1');
-    await b.pauses.pause('p');
+    await b.pauses.stop('p');
     expect(await b.of('ana-1')).toMatchObject({ state: 'paused', taskId: id, column: 'doing' });
+    b.h.working.delete(work!);
+    expect(await b.of('ana-1')).toMatchObject({ state: 'paused', taskId: id, column: null });
+  });
+});
+
+describe('Pausar: o card em voo trabalhando é "em andamento"; só quem está parado é paused', () => {
+  it('com o turno rodando: busy, coluna doing e o aviso de que conclui antes da pausa; sem turno, paused e coluna vazia', async () => {
+    const b = await club('pausar-drena');
+    const { id, work } = await b.add('Primeira', 'ana-1');
+    await b.pauses.pause('p');
+    expect(await b.of('ana-1')).toMatchObject({ state: 'busy', taskId: id, column: 'doing', detail: expect.stringMatching(/concluindo antes da pausa/) });
     b.h.working.delete(work!);
     expect(await b.of('ana-1')).toMatchObject({ state: 'paused', taskId: id, column: null });
   });

@@ -95,6 +95,12 @@ describe('configurações no nível Simples: a tela', () => {
     expect(html).toContain('data-group="look"');
   });
 
+  it('selo ao lado do título: texto, variante do DS e dica no mouse; sem selo, nada', () => {
+    const badge = { badge: 'Beta', badgeHint: 'Ainda em ajuste', badgeTone: 'warn' as const };
+    expect(render([item('optimizeQuota', 'optimizeQuota', 'usage', badge)])).toContain('<span class="badge warn" title="Ainda em ajuste">Beta</span>');
+    expect(render([item('optimizeQuota', 'optimizeQuota', 'usage')])).not.toContain('class="badge');
+  });
+
   it('controle largo vai abaixo do texto', () => {
     expect(render([item('workspaces', 'workspaces', 'board', {}, true)])).toContain('class="ss-item is-wide"');
     expect(render([item('theme', 'theme', 'look')])).toContain('class="ss-item"');

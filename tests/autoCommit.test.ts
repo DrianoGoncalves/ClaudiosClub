@@ -120,7 +120,7 @@ describe('commit automático: o que entra', () => {
     expect(commitAlerts([t])).toEqual([]);
   });
 
-  it('arquivo que outra tarefa aberta também alterou fica de fora e é registrado; o diff dela segue inteiro', async () => {
+  it('arquivo que outra tarefa aberta também alterou: NÃO há commit parcial; a tarefa inteira é adiada com o motivo, e o diff das duas segue inteiro', async () => {
     const p = await project('compartilhado');
     await p.on();
     await write(p.dir, 'a.ts', 'export const a = 2;\n');
@@ -130,26 +130,98 @@ describe('commit automático: o que entra', () => {
     await p.task('Tela D', { changedFiles: ['b.ts'], status: 'cancelled' });
     const id = await p.task('Tela A', { changedFiles: ['a.ts', 'b.ts'], status: 'review' });
     const t = await p.finish(id);
-    expect(filesOf(p.dir)).toEqual(['a.ts']);
-    expect(t.commit).toMatchObject({ status: 'partial', files: ['a.ts'], alert: true });
+    expect(commits(p.dir)).toBe(1); // nenhum commit
+    expect(t.commit).toMatchObject({ status: 'none', sha: null, files: [], deferred: true, alert: true });
     expect(t.commit!.left).toEqual([{ path: 'b.ts', why: 'shared', by: other }]);
-    expect(t.history.at(-1)!.note).toBe(`commit parcial ${t.commit!.sha}: 1 arquivo; de fora: b.ts (também alterado por ${other}, que ainda não terminou)`);
-    // A revisão da outra tarefa usa `git diff HEAD`: continua com o diff dela.
-    expect(git(p.dir, 'diff', 'HEAD', '--name-only').trim()).toBe('b.ts');
+    expect(t.history.at(-1)!.note).toContain('commit adiado');
+    expect(t.history.at(-1)!.note).toContain(`b.ts (também alterado por ${other}, que ainda não terminou)`);
+    expect(t.history.at(-1)!.note).toContain('quando os cards que também alteraram esses arquivos terminarem');
+    // A revisão da outra tarefa usa `git diff HEAD`: continua com o diff dela, e o de A também fica.
+    expect(git(p.dir, 'diff', 'HEAD', '--name-only').split(/\r?\n/).filter(Boolean).sort()).toEqual(['a.ts', 'b.ts']);
     expect(commitAlerts([t])).toHaveLength(1);
   });
 
-  it('arquivo barrado (segredo, dependência) fica de fora mesmo rastreado e com mudança', async () => {
+  it('o card que segurava o arquivo termina: o commit adiado sai sozinho, inteiro, uma vez só (e o aviso some do commit: nada mais adiado)', async () => {
+    const p = await project('adiado-libera');
+    await p.on();
+    await write(p.dir, 'a.ts', 'export const a = 2;\n');
+    await write(p.dir, 'b.ts', 'export const b = 2;\n');
+    const other = await p.task('Tela B', { changedFiles: ['b.ts'], status: 'doing' });
+    const id = await p.task('Tela A', { changedFiles: ['a.ts', 'b.ts'], status: 'review' });
+    const first = await p.finish(id);
+    expect(first.commit).toMatchObject({ status: 'none', deferred: true });
+    expect(commits(p.dir)).toBe(1);
+
+    await p.finish(other); // B fica pronta: o commit dela leva b.ts, e então o de A é tentado de novo
+    const t = await p.get(id);
+    expect(commits(p.dir)).toBe(3); // B e depois A, nada mais
+    expect(t.commit).toMatchObject({ status: 'committed', files: ['a.ts'], left: [], alert: false });
+    expect(t.commit!.deferred).toBeUndefined();
+    expect(filesOf(p.dir)).toEqual(['a.ts']);
+    expect(git(p.dir, 'log', '-1', '--format=%s').trim()).toBe(`Tela A (${id})`);
+    expect(dirty(p.dir)).toEqual([]);
+    expect(commitAlerts([t])).toEqual([]);
+  });
+
+  it('adiado por motivo que só o dono resolve (editado por você): fica adiado enquanto o motivo existe, e sai quando você o resolve (a conferência de tempos em tempos)', async () => {
+    const p = await project('adiado-dono');
+    await p.on();
+    await write(p.dir, 'a.ts', 'export const a = 2;\n');
+    await write(p.dir, 'b.ts', 'export const b = 2;\n');
+    await sleep(20);
+    const st = await fs.stat(path.join(p.dir, 'b.ts'));
+    await writeOwnerFile(p.dir, { path: 'b.ts', content: 'export const b = "dono";\n', baseMtimeMs: st.mtimeMs });
+    const id = await p.task('Tela A', { changedFiles: ['a.ts', 'b.ts'], status: 'review' });
+    const first = await p.finish(id);
+    expect(first.commit).toMatchObject({ status: 'none', deferred: true, left: [{ path: 'b.ts', why: 'owner' }] });
+    expect(commits(p.dir)).toBe(1);
+
+    // O dono commita o arquivo dele: o arquivo deixa de ter mudança no git, e na próxima conferência a tarefa sai com o que sobrou.
+    git(p.dir, 'add', 'b.ts');
+    git(p.dir, 'commit', '-qm', 'dono commitou b');
+    const patch = JSON.parse(await fs.readFile(path.join(p.dir, '.myco', 'tasks.json'), 'utf8')) as Array<Record<string, any>>;
+    patch.find((x) => x.id === id)!.commit.at = new Date(Date.now() - 11 * 60_000).toISOString(); // passou o prazo da conferência
+    await fs.writeFile(path.join(p.dir, '.myco', 'tasks.json'), JSON.stringify(patch));
+    await p.svc.tick(new Date(), 'p');
+    await p.svc.commitsSettled();
+    const t = await p.get(id);
+    expect(t.commit).toMatchObject({ status: 'committed', files: ['a.ts'], left: [] });
+    expect(commits(p.dir)).toBe(3);
+  });
+
+  it('o adiado que segue adiado pelos mesmos arquivos e motivos não repete a linha do histórico nem o aviso', async () => {
+    const p = await project('adiado-igual');
+    await p.on();
+    await write(p.dir, 'a.ts', 'export const a = 2;\n');
+    await write(p.dir, '.env', 'SECRET=2\n'); // barrado: não sai sozinho
+    const id = await p.task('Tela A', { changedFiles: ['a.ts', '.env'], status: 'review' });
+    const first = await p.finish(id);
+    expect(first.commit).toMatchObject({ status: 'none', deferred: true, left: [{ path: '.env', why: 'blocked' }] });
+    const old = new Date(Date.now() - 11 * 60_000).toISOString();
+    const patch = JSON.parse(await fs.readFile(path.join(p.dir, '.myco', 'tasks.json'), 'utf8')) as Array<Record<string, any>>;
+    patch.find((x) => x.id === id)!.commit.at = old;
+    await fs.writeFile(path.join(p.dir, '.myco', 'tasks.json'), JSON.stringify(patch));
+    await p.svc.tick(new Date(), 'p');
+    await p.svc.commitsSettled();
+    const t = await p.get(id);
+    expect(t.history).toHaveLength(first.history.length); // sem linha nova
+    expect(t.commit!.at > old).toBe(true); // conferiu de novo (só a hora anda)
+    expect(t.commit).toMatchObject({ status: 'none', deferred: true });
+    expect(commits(p.dir)).toBe(1);
+  });
+
+  it('arquivo barrado (segredo, dependência) mesmo rastreado e com mudança: nada é commitado (adiado), e o segredo nunca entra', async () => {
     const p = await project('barrado');
     await p.on();
     await write(p.dir, 'a.ts', 'export const a = 2;\n');
     await write(p.dir, '.env', 'SECRET=2\n');
     const id = await p.task('Tela A', { changedFiles: ['a.ts', '.env', '../fora.ts'], status: 'review' });
     const t = await p.finish(id);
-    expect(filesOf(p.dir)).toEqual(['a.ts']);
+    expect(commits(p.dir)).toBe(1);
+    expect(t.commit).toMatchObject({ status: 'none', deferred: true });
     expect(t.commit!.left.map((l) => l.path).sort()).toEqual(['../fora.ts', '.env']);
     expect(t.commit!.left.every((l) => l.why === 'blocked')).toBe(true);
-    expect(dirty(p.dir)).toEqual([' M .env']);
+    expect(dirty(p.dir)).toEqual([' M .env', ' M a.ts']);
   });
 
   it('caminhos literais: espaço, colchetes e asterisco no nome valem como são, sem varrer os vizinhos', async () => {
@@ -179,7 +251,7 @@ describe('commit automático: o que entra', () => {
     expect(dirty(p.dir)).toEqual([]);
   });
 
-  it('conflito (git stash pop): o arquivo em conflito fica de fora, o resto entra', async () => {
+  it('conflito (git stash pop): o arquivo em conflito adia a tarefa inteira (nada é commitado)', async () => {
     const p = await project('conflito');
     await p.on();
     await write(p.dir, 'c.ts', 'export const v = "Y";\n');
@@ -190,7 +262,8 @@ describe('commit automático: o que entra', () => {
     await write(p.dir, 'a.ts', 'export const a = 2;\n');
     const id = await p.task('Tela A', { changedFiles: ['a.ts', 'c.ts'], status: 'review' });
     const t = await p.finish(id);
-    expect(filesOf(p.dir)).toEqual(['a.ts']);
+    expect(commits(p.dir)).toBe(2); // só o commit "z" do teste: nenhum da tarefa
+    expect(t.commit).toMatchObject({ status: 'none', deferred: true });
     expect(t.commit!.left).toEqual([{ path: 'c.ts', why: 'conflict' }]);
     expect(dirty(p.dir)).toContain('UU c.ts');
   });
@@ -209,7 +282,7 @@ describe('commit automático: o que entra', () => {
 });
 
 describe('commit automático: você mexeu no arquivo', () => {
-  it('gravado por você no editor do Club DEPOIS da última edição da tarefa: fica de fora, "editado por você"', async () => {
+  it('gravado por você no editor do Club DEPOIS da última edição da tarefa: adia a tarefa inteira, "editado por você"', async () => {
     const p = await project('dono-depois');
     await p.on();
     await write(p.dir, 'a.ts', 'export const a = 2;\n');
@@ -219,11 +292,11 @@ describe('commit automático: você mexeu no arquivo', () => {
     await writeOwnerFile(p.dir, { path: 'b.ts', content: 'export const b = "dono";\n', baseMtimeMs: st.mtimeMs }); // e você mexeu depois
     const id = await p.task('Tela A', { changedFiles: ['a.ts', 'b.ts'], status: 'review' });
     const t = await p.finish(id);
-    expect(filesOf(p.dir)).toEqual(['a.ts']);
-    expect(t.commit).toMatchObject({ status: 'partial', alert: true });
+    expect(commits(p.dir)).toBe(1);
+    expect(t.commit).toMatchObject({ status: 'none', deferred: true, alert: true });
     expect(t.commit!.left).toEqual([{ path: 'b.ts', why: 'owner' }]);
     expect(t.history.at(-1)!.note).toContain('b.ts (editado por você)');
-    expect(dirty(p.dir)).toEqual([' M b.ts']);
+    expect(dirty(p.dir)).toEqual([' M a.ts', ' M b.ts']);
     expect(await fs.readFile(path.join(p.dir, 'b.ts'), 'utf8')).toBe('export const b = "dono";\n');
   });
 
@@ -279,7 +352,7 @@ describe('commit automático: o índice do git é seu', () => {
     expect(dirty(p.dir)).toEqual([' M b.ts', 'M  c.ts']);
   });
 
-  it('arquivo da tarefa staged por você e com mudança nova por cima (MM) fica de fora', async () => {
+  it('arquivo da tarefa staged por você e com mudança nova por cima (MM): adia a tarefa inteira', async () => {
     const p = await project('staged-mm');
     await p.on();
     await write(p.dir, 'a.ts', 'export const a = 2;\n');
@@ -288,9 +361,10 @@ describe('commit automático: o índice do git é seu', () => {
     await write(p.dir, 'b.ts', 'export const b = 2;\n');
     const id = await p.task('Tela A', { changedFiles: ['a.ts', 'b.ts'], status: 'review' });
     const t = await p.finish(id);
-    expect(filesOf(p.dir)).toEqual(['b.ts']);
+    expect(commits(p.dir)).toBe(1);
+    expect(t.commit).toMatchObject({ status: 'none', deferred: true });
     expect(t.commit!.left).toEqual([{ path: 'a.ts', why: 'staged' }]);
-    expect(dirty(p.dir)).toEqual(['MM a.ts']);
+    expect(dirty(p.dir)).toEqual([' M b.ts', 'MM a.ts']);
   });
 
   it('o hook do repositório roda de verdade, com o índice temporário: ele só vê os arquivos da tarefa', async () => {
@@ -518,7 +592,7 @@ describe('commit automático: configuração e política', () => {
     expect(await p.svc.ackCommit('commit:p:../../x')).toBe(false);
     expect(await p.svc.ackCommit(`commit:${'p'}:${id}`)).toBe(true);
     const t = await p.get(id);
-    expect(t.commit).toMatchObject({ status: 'partial', ack: true }); // o cartão segue mostrando
+    expect(t.commit).toMatchObject({ status: 'none', deferred: true, ack: true }); // o cartão segue mostrando
     expect(commitAlerts([t])).toEqual([]);
     expect(await p.svc.ackCommit(`commit:p:${id}`)).toBe(false);
   });

@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { CostIndex, dayKey, parseAssistantLine } from '../server/adapters/claude/costs';
+import { CostIndex, countCalls, dayKey, emptyCalls, parseAssistantLine } from '../server/adapters/claude/costs';
 import { costOf, normalizeModel } from '../server/adapters/claude/pricing';
 import { removeTemp } from './support/tmp';
 
@@ -162,5 +162,80 @@ describe('CostIndex', () => {
 
   it('dayKey usa a data local', () => {
     expect(dayKey(new Date(2026, 0, 5, 23, 59))).toBe('2026-01-05');
+  });
+});
+
+const block = (id: string, name: string, input: object) => ({ type: 'tool_use', id, name, input });
+const assistantLine = (content: unknown[]) => JSON.stringify({ type: 'assistant', uuid: 'u', message: { role: 'assistant', content } });
+
+describe('countCalls', () => {
+  it('conta ferramentas, Agent por tipo e modelo, e screenshots; o prompt não entra na conta', () => {
+    const c = emptyCalls();
+    countCalls(
+      assistantLine([
+        block('a1', 'Read', { file_path: 'x' }),
+        block('a2', 'Agent', { subagent_type: 'executor', model: 'sonnet', description: 'd', prompt: 'SEGREDO-PROMPT' }),
+        block('a3', 'Agent', { subagent_type: 'pesquisador' }),
+        block('a4', 'mcp__myco-navegador__browser_take_screenshot', {}),
+        block('a5', 'mcp__claude-in-chrome__computer', { action: 'screenshot' }),
+        block('a6', 'mcp__claude-in-chrome__computer', { action: 'left_click' }),
+      ]),
+      c,
+    );
+    expect(c.tools).toEqual({
+      Read: 1,
+      Agent: 2,
+      'mcp__myco-navegador__browser_take_screenshot': 1,
+      'mcp__claude-in-chrome__computer': 2,
+    });
+    expect(c.agents).toEqual({ 'executor|sonnet': 1, 'pesquisador|(padrão)': 1 });
+    expect(c.screenshots).toBe(2);
+    expect(JSON.stringify(c)).not.toContain('SEGREDO-PROMPT');
+  });
+
+  it('linha de depuração (api-request-blob) repete o mesmo bloco e não conta de novo', () => {
+    const c = emptyCalls();
+    const b = block('dup', 'Edit', {});
+    countCalls(assistantLine([b]), c);
+    countCalls(JSON.stringify({ type: 'api-request-blob', message: { role: 'assistant', content: [b] } }), c);
+    expect(c.tools).toEqual({ Edit: 1 });
+  });
+
+  it('rótulo fora do formato vira (outro); nome fora do formato não conta', () => {
+    const c = emptyCalls();
+    countCalls(assistantLine([block('a', 'Agent', { subagent_type: 'a b/c', model: 'sonnet' }), block('b', 'nome com espaço', {})]), c);
+    expect(c.agents).toEqual({ '(outro)|sonnet': 1 });
+    expect(c.tools).toEqual({ Agent: 1 });
+  });
+});
+
+describe('CostIndex: chamadas e leitura incremental', () => {
+  let root: string;
+  let projectsDir: string;
+
+  beforeAll(async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'myco-calls-'));
+    projectsDir = path.join(root, 'projects');
+    await fs.mkdir(path.join(projectsDir, 'C--www-b'), { recursive: true });
+    await fs.writeFile(path.join(projectsDir, 'C--www-b', 's2.jsonl'), assistantLine([block('t1', 'Read', {})]) + '\n');
+  });
+
+  afterAll(() => removeTemp(root));
+
+  it('segunda varredura sem mudança não lê transcript; depois, só o que foi acrescentado', async () => {
+    const idx = new CostIndex(projectsDir, path.join(root, 'calls-cache.json'));
+    await idx.refresh();
+    expect(idx.lastReads.files).toBe(1);
+    expect(idx.lastReads.bytes).toBeGreaterThan(0);
+    expect(idx.sessionFiles('s2')[0]!.calls).toMatchObject({ tools: { Read: 1 } });
+
+    await idx.refresh();
+    expect(idx.lastReads).toEqual({ files: 0, bytes: 0 });
+
+    const extra = assistantLine([block('t2', 'Edit', {})]) + '\n';
+    await fs.appendFile(path.join(projectsDir, 'C--www-b', 's2.jsonl'), extra);
+    await idx.refresh();
+    expect(idx.lastReads).toEqual({ files: 1, bytes: Buffer.byteLength(extra) });
+    expect(idx.sessionFiles('s2')[0]!.calls).toMatchObject({ tools: { Read: 1, Edit: 1 } });
   });
 });

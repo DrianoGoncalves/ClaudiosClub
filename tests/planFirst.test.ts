@@ -528,11 +528,12 @@ describe('plano pedido pelo dono, aviso que falha e a rede de segurança', () =>
 });
 
 // O plano pelo cartão ExitPlanMode (ficha `plan`, Claude): card de gestor leva o plano ao gestor (`planWait` com `card`), e nada de item da caixa do dono. Decidir pela rota `/plan` responde o cartão;
-// decidir pelo cartão da conversa (`onPlanApproved`, `onPlanRejected`, `onPlanDenied`) encerra a espera. O processo vivo segue ocupando o funcionário.
+// decidir pelo cartão da conversa (`onPlanApproved`, `onPlanRejected`, `onPlanDenied`) encerra a espera. O cartão pendente não prende o funcionário (t-d85ca6): com ele em outro card na hora da decisão,
+// a resposta ao cartão fica guardada no card (`HeldMessage.plan`) e sai uma vez só, na vez dele.
 describe('plano pelo cartão ExitPlanMode da conversa (ficha plan, Claude)', () => {
   const newCard = (b: Awaited<ReturnType<typeof club>>, title: string, staffId = 'cla-1') => b.svc.create('p', { title, description: 'x', staffId, reviewerId: null }, 'gio-1', 'gio-s');
 
-  it('card de gestor: o plano vai ao gestor, e o cartão não é item da caixa do dono nem selo "by: owner"; o card segue ocupando o funcionário', async () => {
+  it('card de gestor: o plano vai ao gestor, e o cartão não é item da caixa do dono nem selo "by: owner"; o card não prende o funcionário', async () => {
     const b = await club('cartao-gestor');
     const { id, work } = await b.begin({}, 'gio-1', 'cla-1');
     expect((await b.get(id)).status).toBe('planning');
@@ -555,10 +556,12 @@ describe('plano pelo cartão ExitPlanMode da conversa (ficha plan, Claude)', () 
     expect(withInboxWait(tasks, 'p', b.pending())!.find((x) => x.id === id)!.inboxWait).toBeUndefined();
     expect(ownAlerts(tasks)).toEqual([]);
     expect(stuckState(t)).toMatchObject({ humanAction: 'decide', reason: expect.stringContaining('plano') });
-    // O processo vivo espera o cartão: o funcionário segue ocupado (a próxima da fila dele espera).
+    // O cartão pendente não prende o funcionário (`parked`, t-d85ca6): a próxima da fila dele começa, e o plano segue esperando a decisão.
     const next = (await newCard(b, 'Próxima'))!;
     await b.svc.start('p', next.id);
-    expect((await b.get(next.id)).sessionId).toBeNull();
+    expect((await b.get(next.id)).sessionId).toBeTruthy();
+    expect((await b.get(id)).planWait).toMatchObject({ card: 'r1', to: 'manager' });
+    expect((await b.get(id)).status).toBe('planning');
   });
 
   it('card do dono (sem gestor): o plano segue sendo o item "plan" da caixa, com o selo do dono, e nada vai a ninguém', async () => {
@@ -684,20 +687,20 @@ describe('plano pelo cartão ExitPlanMode da conversa (ficha plan, Claude)', () 
     expect((await o.get(ot.id)).planWait).toMatchObject({ card: 'r9' });
   });
 
-  it('o cartão some da conversa (o servidor reiniciou): o tick tira o `card`, o card deixa de prender o funcionário e a decisão passa a ir como mensagem', async () => {
+  it('o cartão some da conversa (o servidor reiniciou): o tick tira o `card` e a decisão passa a ir como mensagem; o card não prende o funcionário nem antes nem depois', async () => {
     const b = await club('cartao-perdido');
     const { id, work } = await b.begin({}, 'gio-1', 'cla-1');
     await b.card(work);
     const next = (await newCard(b, 'Próxima'))!;
     await b.svc.start('p', next.id);
-    expect((await b.get(next.id)).sessionId).toBeNull();
+    expect((await b.get(next.id)).sessionId).toBeTruthy(); // já com o cartão pendente a fila anda (t-d85ca6)
     b.h.cards.clear();
     await b.svc.tick(new Date());
     const t = await b.get(id);
     expect(t.planWait).toMatchObject({ to: 'manager' });
     expect(t.planWait!.card).toBeUndefined();
     expect(t.history.at(-1)!.note).toContain('o cartão do plano não está mais pendente');
-    // Sem o cartão, ele é parado como o plano do fim de turno: a fila anda.
+    // Sem o cartão, ele é parado como o plano do fim de turno: a fila segue andando.
     expect((await b.get(next.id)).sessionId).toBeTruthy(); // ficha `plan`: o card começa em "planejando"
     // Aprovado agora (com a outra no lugar): volta à fila com a aprovação guardada, como o plano entregue no fim do turno.
     const out = await b.svc.decidePlan('p', id, b.as('gio-1', 'gio-s'), false, { decision: 'approve' });
@@ -715,6 +718,133 @@ describe('plano pelo cartão ExitPlanMode da conversa (ficha plan, Claude)', () 
     expect(b.h.answered).toEqual([]);
     expect(out).toMatchObject({ status: 'doing', plan: PLAN });
     expect(b.h.delivered.filter((d) => d.sessionId === work).at(-1)!.text).toContain('O plano foi aprovado por Gio');
+  });
+
+  /** X espera a decisão do plano pelo cartão e Y, outro card da mesma pessoa, começou e trabalha. */
+  const waitingPlusBusy = async (b: Awaited<ReturnType<typeof club>>) => {
+    const x = await b.begin({}, 'gio-1', 'cla-1');
+    await b.card(x.work);
+    const y = (await newCard(b, 'Outro card'))!;
+    await b.svc.start('p', y.id);
+    expect((await b.get(y.id)).sessionId).toBeTruthy();
+    return { x, y };
+  };
+  /** Y sai (cancelada) e a fila dele anda. */
+  const finish = async (b: Awaited<ReturnType<typeof club>>, y: { id: string }) => {
+    await b.svc.cancel('p', y.id, { by: 'user' });
+    await b.svc.kickStaff('p', 'cla-1');
+  };
+  const decide = (b: Awaited<ReturnType<typeof club>>, id: string, body: Record<string, unknown>) => b.svc.decidePlan('p', id, b.as('gio-1', 'gio-s'), false, body);
+
+  it('aprovado com o funcionário em outro card: o cartão NÃO é respondido (nada de dois ocupantes); a resposta fica guardada e sai na vez dele, na mesma conversa, uma vez só', async () => {
+    const b = await club('cartao-aprova-ocupado');
+    const { x, y } = await waitingPlusBusy(b);
+    const out = await decide(b, x.id, { decision: 'approve', note: 'Sem mexer na API.' });
+    expect(b.h.answered).toEqual([]);
+    expect(b.h.cards.has(`${x.work}|r1`)).toBe(true);
+    expect(out).toMatchObject({ status: 'todo', plan: PLAN, sessionId: x.work });
+    expect(out!.planWait).toBeUndefined();
+    expect(out!.queuedAt).toBeTruthy();
+    expect(out!.held).toHaveLength(2);
+    expect(out!.held![0]).toMatchObject({ auto: true, reason: 'espera Cla terminar “Outro card”', plan: { requestId: 'r1', allow: true, executeAs: 'acceptEdits' } });
+    expect(out!.held![0]!.text).toContain('O plano foi aprovado por Gio');
+    expect(out!.held![1]!.plan).toBeUndefined();
+    expect(out!.history.at(-1)!.note).toContain('plano aprovado por Gio; espera Cla terminar “Outro card”');
+    expect(b.h.delivered.filter((d) => d.sessionId === x.work)).toEqual([]);
+    // Enquanto Y trabalha, a fila não responde o cartão (tick e fila à vontade).
+    await Promise.all([b.svc.kickStaff('p', 'cla-1'), b.svc.tick(new Date())]);
+    expect(b.h.answered).toEqual([]);
+    expect((await b.get(x.id)).status).toBe('todo');
+    // Y sai: o cartão é respondido (executando), o card volta a "fazendo" na conversa dele e só a observação vai como mensagem.
+    await finish(b, y);
+    expect(b.h.answered).toEqual([{ sessionId: x.work, requestId: 'r1', allow: true, executeAs: 'acceptEdits' }]);
+    const back = await b.get(x.id);
+    expect(back).toMatchObject({ status: 'doing', plan: PLAN, sessionId: x.work });
+    expect(back.held ?? []).toEqual([]);
+    // Nada de entrega por engano: sem "sem código", sem revisão, sem mescla automática.
+    expect(back.noCode).toBeUndefined();
+    expect(back.autoMerge).toBeUndefined();
+    expect(back.review).toBeUndefined();
+    const msgs = b.h.delivered.filter((d) => d.sessionId === x.work).map((d) => d.text);
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0]).toContain('Observação de Gio ao aprovar o plano: Sem mexer na API.');
+    expect(msgs[0]).not.toContain('Implemente-o agora');
+  });
+
+  it('recusado com o funcionário em outro card: o cartão é negado na vez dele, o card volta a "planejando" na mesma conversa e o plano novo volta ao gestor', async () => {
+    const b = await club('cartao-recusa-ocupado');
+    const { x, y } = await waitingPlusBusy(b);
+    const out = await decide(b, x.id, { decision: 'reject', reason: 'Falta a migração.' });
+    expect(b.h.answered).toEqual([]);
+    expect(out).toMatchObject({ status: 'todo', plan: null, sessionId: x.work });
+    expect(out!.held).toHaveLength(1);
+    expect(out!.held![0]).toMatchObject({ plan: { requestId: 'r1', allow: false, message: expect.stringContaining('Falta a migração.') } });
+    await finish(b, y);
+    expect(b.h.answered).toHaveLength(1);
+    expect(b.h.answered[0]).toMatchObject({ sessionId: x.work, requestId: 'r1', allow: false, message: expect.stringContaining('Falta a migração.') });
+    expect(b.h.answered[0]!.executeAs).toBeUndefined();
+    const back = await b.get(x.id);
+    expect(back).toMatchObject({ status: 'planning', plan: null, sessionId: x.work });
+    expect(back.held ?? []).toEqual([]);
+    expect(back.queuedAt ?? null).toBeNull();
+    expect(b.h.delivered.filter((d) => d.sessionId === x.work)).toEqual([]);
+    // O funcionário ajusta e apresenta de novo (cartão novo): o gestor decide outra vez, e agora com a vaga livre a resposta vai direto.
+    expect(await b.card(x.work, 'r2', 'Plano v2, com migração.')).toBe(true);
+    const again = await decide(b, x.id, { decision: 'approve' });
+    expect(b.h.answered.at(-1)).toMatchObject({ requestId: 'r2', allow: true });
+    expect(again).toMatchObject({ status: 'doing', plan: 'Plano v2, com migração.' });
+  });
+
+  it('a resposta guardada sai no máximo uma vez com kicks e tick concorrentes', async () => {
+    const b = await club('cartao-envio-unico');
+    const { x, y } = await waitingPlusBusy(b);
+    await decide(b, x.id, { decision: 'approve' });
+    await b.svc.cancel('p', y.id, { by: 'user' });
+    await Promise.all([b.svc.kickStaff('p', 'cla-1'), b.svc.kickStaff('p', 'cla-1'), b.svc.kickStaff('p', 'cla-1'), b.svc.tick(new Date()), b.svc.tick(new Date())]);
+    await b.svc.kickStaff('p', 'cla-1');
+    expect(b.h.answered).toHaveLength(1);
+    expect(b.h.delivered.filter((d) => d.sessionId === x.work)).toEqual([]);
+    expect(await b.get(x.id)).toMatchObject({ status: 'doing', plan: PLAN });
+  });
+
+  it('o servidor reiniciou com a decisão guardada (o cartão morreu com o processo): o texto vai uma vez como mensagem; e a resposta já marcada como enviada não volta como texto', async () => {
+    // Reiniciou antes de a vez chegar: sem cartão pendente, a decisão segue como mensagem comum.
+    const a = await club('cartao-reinicio-texto');
+    const ap = await waitingPlusBusy(a);
+    await decide(a, ap.x.id, { decision: 'approve' });
+    a.h.cards.clear();
+    await finish(a, ap.y);
+    await Promise.all([a.svc.kickStaff('p', 'cla-1'), a.svc.tick(new Date())]);
+    expect(a.h.answered).toEqual([]);
+    const texts = a.h.delivered.filter((d) => d.sessionId === ap.x.work).map((d) => d.text);
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).toContain('O plano foi aprovado por Gio');
+    expect(await a.get(ap.x.id)).toMatchObject({ status: 'doing', plan: PLAN });
+    // A queda veio depois de responder o cartão (a marca `sentAt` já estava gravada): nada se repete.
+    const m = await club('cartao-reinicio-marca');
+    const mk = await waitingPlusBusy(m);
+    await decide(m, mk.x.id, { decision: 'approve' });
+    const file = path.join(m.dir, '.myco', 'tasks.json');
+    const all = JSON.parse(await fs.readFile(file, 'utf8')) as Array<Record<string, any>>;
+    all.find((t) => t.id === mk.x.id)!.held[0].plan.sentAt = new Date().toISOString();
+    await fs.writeFile(file, JSON.stringify(all, null, 2));
+    m.h.cards.clear();
+    await finish(m, mk.y);
+    expect(m.h.answered).toEqual([]);
+    expect(m.h.delivered.filter((d) => d.sessionId === mk.x.work)).toEqual([]);
+    const back = await m.get(mk.x.id);
+    expect(back.status).toBe('doing');
+    expect(back.held ?? []).toEqual([]);
+  });
+
+  it('com o funcionário livre a decisão responde o cartão na hora, como antes (sem passar pela fila)', async () => {
+    const b = await club('cartao-livre');
+    const { id, work } = await b.begin({}, 'gio-1', 'cla-1');
+    await b.card(work);
+    const out = await decide(b, id, { decision: 'approve' });
+    expect(b.h.answered).toHaveLength(1);
+    expect(out).toMatchObject({ status: 'doing', plan: PLAN });
+    expect(out!.held ?? []).toEqual([]);
   });
 
   it('o plano do gestor não é "permissão que espera o dono" (sem selo nem aviso); no card do dono é', async () => {
@@ -834,6 +964,18 @@ describe('wantsPlan: o campo manda; sem ele, a descrição pede por frase, e a q
     expect(wantsPlan(t('Planeje e implemente direto neste card (sem parar para aprovação de plano: é justamente o bug).'))).toBe(false);
     expect(wantsPlan(t('Plano primeiro? Não: sem plano, implemente direto.'))).toBe(false);
     expect(wantsPlan(t('Comece pelo plano, mas não precisa esperar aprovação.'))).toBe(false);
+  });
+
+  it('"aguarde/espere aprovação" solto não pede plano (t-d85ca6); com o contexto do plano ou de "antes de editar" pede, e "plano primeiro"/"comece pelo plano" seguem pedindo', () => {
+    expect(wantsPlan(t('Faça a tela. Aguarde aprovação do cliente antes de publicar.'))).toBe(false);
+    expect(wantsPlan(t('Aguarde aprovação.'))).toBe(false);
+    expect(wantsPlan(t('Peça a revisão e espere a aprovação do Denzel para fechar.'))).toBe(false);
+    expect(wantsPlan(t('Espere aprovação do plano.'))).toBe(true);
+    expect(wantsPlan(t('Aguarde a aprovação antes de implementar.'))).toBe(true);
+    expect(wantsPlan(t('Plano primeiro, por favor.'))).toBe(true);
+    expect(wantsPlan(t('Comece pelo plano.'))).toBe(true);
+    // O que dispensa o plano segue vencendo, mesmo com o contexto.
+    expect(wantsPlan(t('Implemente direto; não espere aprovação do plano.'))).toBe(false);
   });
 
   it('o campo vence a descrição, nos dois sentidos', () => {

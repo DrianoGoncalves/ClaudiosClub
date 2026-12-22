@@ -196,9 +196,9 @@ describe('bloco do detalhe', () => {
     expect(out).toContain('Revisar');
     expect(out).toContain('Concluir');
     expect(out).not.toContain('Virou card');
-    // Ainda aberta, "Criar card" e "Descartar".
+    // Ainda aberta, "Aceitar" e "Descartar".
     const aberta = block(task([fu()], { status: 'doing' }));
-    expect(aberta).toContain('Revisar e criar card');
+    expect(aberta).toContain('Aceitar');
     expect(aberta).toContain('Descartar');
     expect(aberta).not.toContain('Concluir');
     // A regra de ouro do revisor: falha que invalida a aprovação é reprovação, não follow-up.
@@ -258,13 +258,13 @@ describe('as duas saídas', () => {
     html(createElement(FollowUpDecide, { projectId: 'p-1', taskId: 't-aaaaaa', followUp: { id: 'f-a1b2c3', text: 'achado' }, onDone: noop, ...props }));
 
   // O bug: ao expandir, o botão de abrir ficava na tela com o mesmo rótulo do que cria, e só o de baixo fazia algo. Agora cada estado tem uma primária.
-  it('fechado: "Revisar e criar card" só abre o rascunho (não é submit) e não há nenhum "Criar card" que crie', () => {
+  it('fechado: "Aceitar" só abre o rascunho (não é submit) e não há nenhum "Criar card" que crie', () => {
     const out = decide();
-    expect(out).toContain('Revisar e criar card</button>');
+    expect(out).toContain('Aceitar</button>');
     expect(out).not.toContain('>Criar card<');
     // A ordem do ActionBar: a primária é a última (à direita no desktop, embaixo e em largura inteira no celular).
-    expect(out.indexOf('Descartar')).toBeLessThan(out.indexOf('Revisar e criar card'));
-    expect(out).toMatch(/<button[^>]*class="btn-primary is-main"[^>]*>Revisar e criar card<\/button><\/p>/);
+    expect(out.indexOf('Descartar')).toBeLessThan(out.indexOf('Aceitar'));
+    expect(out).toMatch(/<button[^>]*class="btn-primary is-main"[^>]*>Aceitar<\/button><\/p>/);
     expect(out).not.toContain('type="submit"');
     expect(out).not.toContain('<form');
   });
@@ -272,7 +272,7 @@ describe('as duas saídas', () => {
   it('expandir não duplica: aberto, há um só "Criar card", é o submit do formulário, e os botões do estado fechado somem', () => {
     const out = decide({ startMode: 'card' });
     expect(out.match(/Criar card</g)).toHaveLength(1);
-    expect(out).not.toContain('Revisar e criar card');
+    expect(out).not.toContain('Aceitar');
     expect(out).not.toContain('Descartar');
     expect(out).not.toContain('task-fu-actions');
     expect(out.match(/<button[^>]*type="submit"[^>]*>Criar card<\/button>/g)).toHaveLength(1);
@@ -298,9 +298,9 @@ describe('as duas saídas', () => {
     expect(out).not.toContain('task-fu-actions');
   });
 
-  it('tarefa aberta, só os botões: "Revisar e criar card" e "Descartar"; o formulário abre ao tocar (decidido uma vez, não se desfaz)', () => {
+  it('tarefa aberta, só os botões: "Aceitar" e "Descartar"; o formulário abre ao tocar (decidido uma vez, não se desfaz)', () => {
     const out = decide();
-    expect(out).toContain('Revisar e criar card');
+    expect(out).toContain('Aceitar');
     expect(out).toContain('Descartar');
     expect(out).not.toContain('>Revisar<');
     expect(out).not.toContain('Concluir');
@@ -326,7 +326,7 @@ describe('as duas saídas', () => {
   it('na caixa: "Abrir card" vem junto, com as mesmas saídas dos botões cheios', () => {
     const out = decide({ compact: true, onOpenCard: noop });
     expect(out).toContain('Abrir card');
-    expect(out).toContain('Revisar e criar card');
+    expect(out).toContain('Aceitar');
     expect(out).toContain('Descartar');
     expect(out.match(/<button/g)).toHaveLength(3);
     // Sem o `onOpenCard` o atalho não existe: o botão de abrir o card é do item da caixa, não de toda saída.

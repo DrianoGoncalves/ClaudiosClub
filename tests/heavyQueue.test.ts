@@ -5,7 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { acquire, currentHolder, isFullSuiteCommand, isHeavyCommand, LOCK_FILE, release } from '../scripts/hooks/heavy-lock.mjs';
-import { isAlive } from '../server/chat/registry';
+import { isAlive, killTree } from '../server/chat/registry';
+import { procsComMarca } from './support/procs';
 import { removeTemp } from './support/tmp';
 
 // t-aafb19: uma validação pesada (suíte completa, tsc do projeto) por vez na máquina. A lógica (heavy-lock.mjs), o hook do terminal
@@ -235,7 +236,8 @@ describe('a trava', () => {
 
 /** Roda o hook de verdade. `done` resolve quando ele sai; `stdout` é tudo o que ele escreveu. */
 function runGuard(dir: string, stage: 'pre' | 'post', ev: unknown, env: Record<string, string | undefined> = {}) {
-  const child = spawn(process.execPath, [guard, dir, stage], { env: { ...process.env, MYCO_SESSION_ID: undefined, ...env } as NodeJS.ProcessEnv });
+  // Sem o ambiente da conversa de quem roda os testes (o Club põe MYCO_PROJECT e MYCO_STAFF_ID nele): cada caso põe o que quer.
+  const child = spawn(process.execPath, [guard, dir, stage], { env: { ...process.env, MYCO_SESSION_ID: undefined, MYCO_PROJECT: undefined, MYCO_STAFF_ID: undefined, ...env } as NodeJS.ProcessEnv });
   let stdout = '';
   child.stdout.on('data', (c) => (stdout += c));
   child.stdin.end(typeof ev === 'string' ? ev : JSON.stringify(ev));
@@ -279,6 +281,47 @@ describe('hook do terminal (heavy-guard.mjs)', () => {
     expect(out.hookSpecificOutput.permissionDecision).toBeUndefined(); // nunca libera por conta própria (a permissão é de quem decide)
     expect((await currentHolder(dir))?.key).toBe('toolu_b');
   }, 30_000);
+
+  it('o hook grava quem é com o ambiente da conversa (projeto e funcionário, sem token); sem eles, a trava sai só com o tipo', async () => {
+    const dir = lockDir();
+    await runGuard(dir, 'pre', call('conv-i', 'toolu_i', 'npx vitest run'), { MYCO_PROJECT: 'Painel', MYCO_STAFF_ID: 'ada-215f', MYCO_TOKEN: 'segredo' }).done;
+    const held = await currentHolder(dir);
+    expect(held?.info).toEqual({ project: 'Painel', staffId: 'ada-215f', kind: 'terminal' });
+    expect(JSON.stringify(held)).not.toContain('segredo');
+    await runGuard(dir, 'post', call('conv-i', 'toolu_i', 'npx vitest run')).done;
+    await runGuard(dir, 'pre', call('conv-j', 'toolu_j', 'npx vitest run')).done;
+    expect((await currentHolder(dir))?.info).toEqual({ kind: 'terminal' });
+    await runGuard(dir, 'post', call('conv-j', 'toolu_j', 'npx vitest run')).done;
+  }, 30_000);
+
+  it('passou do prazo da espera: o hook NEGA (com quem segura e desde quando) e nunca segue sem trava; a chamada repetida volta a esperar', async () => {
+    const dir = lockDir();
+    await hold(dir, { key: 'toolu_x', label: 'npx vitest run', owner: 'conv-x' });
+    const out = await runGuard(dir, 'pre', call('conv-b', 'toolu_b', 'npm test'), { MYCO_HEAVY_WAIT_MAX_MS: '1500' }).done;
+    const body = JSON.parse(out.stdout);
+    expect(body.hookSpecificOutput).toMatchObject({ hookEventName: 'PreToolUse', permissionDecision: 'deny' });
+    expect(body.hookSpecificOutput.permissionDecisionReason).toMatch(/fila de validação da máquina segue ocupada \(npx vitest run\) desde \d\d:\d\d UTC.*NÃO rodou.*rode de novo/);
+    expect((await currentHolder(dir))?.key).toBe('toolu_x'); // a trava de quem estava na frente não foi mexida e a dele não foi pega
+  }, 30_000);
+
+  it('card com provas automáticas (MYCO_CARD_PROOFS=1) e vaga ocupada: NEGA na hora, sem esperar a vez, dizendo que a entrega segue', async () => {
+    const dir = lockDir();
+    await hold(dir, { key: 'toolu_x', label: 'npx vitest run', owner: 'conv-x' });
+    // Sem `MYCO_HEAVY_WAIT_MAX_MS`: se esperasse, o teste estouraria o prazo (13 min). A negativa tem de sair logo.
+    const out = await runGuard(dir, 'pre', call('conv-card', 'toolu_c', 'npm test -- tests/novo.test.ts'), { MYCO_CARD_PROOFS: '1' }).done;
+    expect(out.ms).toBeLessThan(5000);
+    const body = JSON.parse(out.stdout);
+    expect(body.hookSpecificOutput).toMatchObject({ hookEventName: 'PreToolUse', permissionDecision: 'deny' });
+    expect(body.hookSpecificOutput.permissionDecisionReason).toMatch(/ocupada \(npx vitest run\)\. O comando NÃO rodou.*entrega pode seguir.*testes diretos do tema.*teste novo que você criou.*Siga para a entrega/);
+    expect((await currentHolder(dir))?.key).toBe('toolu_x'); // a trava de quem está na frente não foi mexida
+  }, 30_000);
+
+  it('card com provas e vaga livre: o comando passa e pega a vez (a exceção só nega com a vaga ocupada)', async () => {
+    const dir = lockDir();
+    const out = await runGuard(dir, 'pre', call('conv-card', 'toolu_c', 'npm test -- tests/novo.test.ts'), { MYCO_CARD_PROOFS: '1' }).done;
+    expect(out.stdout).toBe(''); // livre: nada a dizer, o comando segue
+    expect((await currentHolder(dir))?.key).toBe('toolu_c');
+  });
 
   it('a chamada negada ou interrompida (sem hook de saída) não prende a conversa: a próxima do mesmo dono reaproveita a trava', async () => {
     const dir = lockDir();
@@ -464,45 +507,79 @@ fs.appendFileSync(log, 'start ' + Date.now() + '\\n'); setTimeout(() => { fs.app
     await hold(heavyLockDir(), {});
     vi.stubEnv('MYCO_HEAVY_HELD', 'server:1:velha');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
       const t0 = Date.now();
-      await withHeavyLock('npm test', async () => 'rodou', { label: 'teste', leaseMs: 60_000, maxWaitMs: 300 });
+      setTimeout(() => void release(heavyLockDir(), 'outra'), 300);
+      await withHeavyLock('npm test', async () => 'rodou', { label: 'teste', leaseMs: 60_000 });
       expect(Date.now() - t0).toBeGreaterThanOrEqual(300);
     } finally {
+      log.mockRestore();
       vi.unstubAllEnvs();
       warn.mockRestore();
       await release(heavyLockDir(), 'outra');
     }
   });
 
-  it('tempo esgotado: a árvore do processo sai e a trava solta (a fila não fica presa)', async () => {
+  it('tempo esgotado: a árvore inteira sai (o npm, o cmd e o node) e a trava solta; nada da rodada fica vivo', async () => {
     const dir = path.join(tmp, 'trava-presa');
+    // Nome só deste teste: a linha de comando de todos os filhos o leva, e é por ele que se acha o que ficou vivo.
+    const marca = `longo-${process.pid}-${Date.now()}`;
     await fs.mkdir(dir, { recursive: true });
-    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'presa', scripts: { test: 'node longo.js' } }));
-    await fs.writeFile(path.join(dir, 'longo.js'), `require('fs').writeFileSync(${JSON.stringify(path.join(tmp, 'presa.pid'))}, String(process.pid)); setInterval(() => {}, 1000);\n`);
-    const res = await runTests(dir, 'npm test', 5000);
-    const pid = Number(await fs.readFile(path.join(tmp, 'presa.pid'), 'utf8'));
+    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'presa', scripts: { test: `node ${marca}.js` } }));
+    await fs.writeFile(path.join(dir, `${marca}.js`), 'setInterval(() => {}, 1000);\n');
     try {
-      expect(res.ok).toBe(false);
+      const res = await runTests(dir, 'npm test', 5000);
+      expect(res).toMatchObject({ ok: false, timedOut: true });
       expect(await currentHolder(heavyLockDir())).toBeNull();
-      for (let i = 0; i < 50 && isAlive(pid); i++) await sleep(100);
-      expect(isAlive(pid)).toBe(false);
+      expect(await procsComMarca(marca)).toEqual([]);
     } finally {
-      if (isAlive(pid)) process.kill(pid, 'SIGKILL');
+      // Rede de segurança: o teste não deixa nada vivo, mesmo se o `runTests` falhar.
+      for (const pid of await procsComMarca(marca)) await killTree(pid);
     }
-  }, 60_000);
+  }, 90_000);
 
-  it('passou do limite de espera: roda sem trava e não solta a de quem estava na frente', async () => {
+  // t-ad6eef: a espera de 30 min seguida de "roda mesmo assim, sem trava" deixava vários vitest juntos com a máquina cheia, e tudo ficava mais lento.
+  it('a espera não tem teto: a vez ocupada NÃO vira "roda sem trava"; roda só quando ela chega, sem soltar a de quem estava na frente', async () => {
+    expect('HEAVY_WAIT_MAX_MS' in (await import('../server/heavyQueue'))).toBe(false);
     await hold(heavyLockDir(), {});
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
-      const res = await withHeavyLock('npm test', async () => 'rodou', { label: 'teste', leaseMs: 60_000, maxWaitMs: 150 });
-      expect(res).toBe('rodou');
-      expect(warn.mock.calls.join(' ')).toMatch(/a fila não andou; roda sem trava/);
+      const run = vi.fn(async (held: string | null) => `rodou:${held ? 'com-trava' : 'sem-trava'}`);
+      const pending = withHeavyLock('npm test', run, { label: 'teste', leaseMs: 60_000 });
+      await sleep(1800);
+      expect(run).not.toHaveBeenCalled();
+      expect(warn.mock.calls.join(' ')).not.toMatch(/sem trava/);
       expect((await currentHolder(heavyLockDir()))?.key).toBe('outra');
+      await release(heavyLockDir(), 'outra');
+      expect(await pending).toBe('rodou:com-trava');
     } finally {
       warn.mockRestore();
+      log.mockRestore();
       await release(heavyLockDir(), 'outra');
+    }
+  });
+
+  // A rede de segurança da espera sem teto: a trava vale por prazo e por dono vivo, e a órfã sai.
+  it('trava órfã continua liberada: dono morto, e dono vivo parado além do prazo (a espera sem teto não vira trava eterna)', async () => {
+    const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))']);
+    await hold(heavyLockDir(), { key: 'morta', pid: Number(dead.stdout.toString()) }); // prazo longe: só o pid decide
+    const t0 = Date.now();
+    expect(await withHeavyLock('npm test', async (held) => held, { label: 'teste', leaseMs: 60_000 })).toMatch(/^server:/);
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(await currentHolder(heavyLockDir())).toBeNull();
+
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await hold(heavyLockDir(), { key: 'parada', expiresAt: Date.now() + 500 }); // viva (este processo), mas só até daqui a 500 ms
+      const t1 = Date.now();
+      expect(await withHeavyLock('npm test', async (held) => held, { label: 'teste', leaseMs: 60_000 })).toMatch(/^server:/);
+      expect(Date.now() - t1).toBeGreaterThanOrEqual(400);
+      expect(Date.now() - t1).toBeLessThan(5000);
+    } finally {
+      log.mockRestore();
+      await release(heavyLockDir(), 'parada');
     }
   });
 
@@ -533,28 +610,35 @@ fs.appendFileSync(log, 'start ' + Date.now() + '\\n'); setTimeout(() => { fs.app
     }
   });
 
-  it('onWait: esgotado o limite de espera avisa o fim e roda; observador que lança não derruba a validação', async () => {
-    await hold(heavyLockDir(), {});
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  it('onWait: quem segura a vez (e desde quando) vem no aviso, e ele repete se a trava muda de mãos; observador que lança não derruba a validação', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
-      const events: string[] = [];
-      const res = await withHeavyLock('npm test', async () => 'rodou', { label: 'teste', leaseMs: 60_000, maxWaitMs: 150, onWait: (w) => events.push(w ? 'espera' : 'fim') });
-      expect(res).toBe('rodou');
-      expect(events).toEqual(['espera', 'fim']);
+      const since = Date.now() - 90_000;
+      await hold(heavyLockDir(), { key: 'a', label: 'testes de A', since });
+      const events: Array<{ holder: string; holderSince?: string } | null> = [];
+      const pending = withHeavyLock('npm test', async () => 'rodou', { label: 'teste', leaseMs: 60_000, onWait: (w) => events.push(w) });
+      await sleep(400);
+      await hold(heavyLockDir(), { key: 'b', label: 'testes de B' }); // a trava passou de mãos
+      await sleep(1800);
+      await release(heavyLockDir(), 'b');
+      expect(await pending).toBe('rodou');
+      expect(events.map((w) => w?.holder ?? null)).toEqual(['testes de A', 'testes de B', null]);
+      expect(events[0]?.holderSince).toBe(new Date(since).toISOString());
+
+      await hold(heavyLockDir(), { key: 'c', expiresAt: Date.now() + 300 });
       const quebrado = await withHeavyLock('npm test', async () => 'rodou', {
         label: 'teste',
         leaseMs: 60_000,
-        maxWaitMs: 150,
         onWait: () => {
           throw new Error('o observador quebrou');
         },
       });
       expect(quebrado).toBe('rodou');
     } finally {
-      warn.mockRestore();
       log.mockRestore();
-      await release(heavyLockDir(), 'outra');
+      await release(heavyLockDir(), 'a');
+      await release(heavyLockDir(), 'b');
+      await release(heavyLockDir(), 'c');
     }
   });
 

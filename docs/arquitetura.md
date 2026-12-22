@@ -20,6 +20,7 @@ Testes ficam em `tests/` (vitest, sem DOM). Manual do usuário em `docs/uso/`; o
 |---|---|
 | `server/index.ts` | Sobe o servidor, monta as rotas, serve estáticos (`server/staticFiles.ts`). |
 | `server/tasks.ts` | Serviço de tarefas: fila, início, revisão, mescla, commit, arquivo morto. |
+| `server/taskNow.ts`, `server/mergeOrder.ts` | Estado "agora" de cada cartão aberto (`Task.now`) e a ordem da fila de mescla que ele e a varredura dividem. |
 | `server/board.ts`, `server/boardConfig.ts` | Quais projetos entram no quadro; configuração por projeto. |
 | `server/chat/` | Conversas com o motor: processo (`process.ts`, `manager.ts`), eventos, histórico, retomada, limites de uso. |
 | `server/staff/` | Funcionários: fichas (`store.ts`, `ficha.ts`), worktree própria (`worktree.ts`), MCPs, servidores SSH/FTP. |
@@ -91,3 +92,27 @@ Status em `shared/model.ts` (`TASK_STATUSES`): `waiting` (Aguardar, parado), `to
 | Cancelada (`cancelled`) | Fecha sem entrega; não libera dependentes. Reabrir volta a `todo`. | `server/tasks.ts` |
 
 O nível de automação (concluir sozinho, commit, publicar) é a política de fluxo do projeto: `server/flowPolicy.ts`, gravada em `~/.myco/flow-policies.json`.
+
+### Estado "agora" (`Task.now`)
+
+Todo cartão aberto diz o que acontece, desde quando, o que vem a seguir e quem age. É derivado (nada novo é gravado) em `server/taskNow.ts` e entra só na listagem do quadro (`GET /api/projects/:id/tasks`), nunca em `TaskService.list`, que a fila e o tick chamam. Tipo em `shared/model.ts` (`TaskNow`, `TASK_NOW_CODES`); a ordem da fila de mescla, que a varredura e a posição compartilham, em `server/mergeOrder.ts`. A tela só mostra: o servidor manda código e referências (tarefa, hora, posição), nunca texto.
+
+- `since`: de um campo cujo sentido é o começo da espera; sem hora confiável vai `null` (nunca `updatedAt`).
+- `next`: uma hora (`at`), a tarefa que segura (`task`) ou o evento esperado (`event`).
+- `actor`: `system`, `staff`, `reviewer`, `manager` ou `owner` (`actorId` é o staffId, quando há).
+- Cancelada e pronta arquivada não calculam nada. Pronta só compara datas (`merged.at` contra o marco do código no ar, no projeto do próprio Club).
+- Custo: sem git e sem gravar no quadro; a única consulta é a trava de consumo, uma por funcionário com fila esperando, guardada por 30 s (`TaskService.nowInputs`).
+- Prioridade quando há várias esperas: `NOW_PRIORITY`, em três faixas (decisão de uma pessoa, espera que se resolve sozinha, o que está andando); a primeira vira `code` e as outras vão para `also` (até 3, mais as marcas `cancel-pending` e `cap-accepted`).
+
+| Coluna | Estado (campo do quadro) | Código | Age |
+|---|---|---|---|
+| Aguardar | `status: waiting` (e impasse, `engineStop`, `waitCut`) | `waiting`, `impasse`, `engine-stop`, `wait-cut` | dono (ou quem pediu) |
+| Aguardar / A fazer | `blockedBy` aberto, cancelado ou pronto sem junção | `blocked`, `blocked-cancelled`, `blocked-merge` | sistema, dono |
+| A fazer | projeto pausado, consumo no limite, `fallbackBlocked` | `paused`, `usage-limit`, `fallback-blocked` | dono, sistema |
+| A fazer | `queuedAt` (posição N de M), `resourceWait`, `startRetry`, `held`, devolução da mescla, fora da fila | `queued`, `resource-wait`, `start-retry`, `held`, `merge-bounced`, `idle` | funcionário, sistema |
+| Fazendo | `planning`, `planWait`, `doing`, reprovação em ajuste (`round` N de `AUTO_REVIEW_ROUNDS`) | `planning`, `plan-wait`, `working`, `adjusting` | funcionário, gestor, revisor, dono |
+| Fazendo | `question` pendente, aberta, escalada; `contest`; `permissionWait`; `retry`; `backgroundWait`; subtarefas; `noCode` | `question-pending`, `question-open`, `question-escalated`, `contest`, `permission-wait`, `retry`, `background-wait`, `awaiting-subtasks`, `no-code` | sistema, gestor, revisor, dono |
+| Revisão | entrega em curso, suíte esperando a vez (`holder`), `proofWait` (sem posição: a trava não é FIFO; `waiting` diz quantos esperam) | `delivering`, `heavy-wait`, `proof-wait` | sistema |
+| Revisão | revisão em curso, `reviewRetry`, revisão perdida, limite de rodadas (`capWait`), dono decide (`ownerGate`) | `reviewing`, `review-retry`, `review-lost`, `cap-wait`, `owner-gate` | revisor, sistema, gestor, dono |
+| Revisão | `autoMerge`: na fila (`position` de `of`, mesma ordem de `mergeOrder.ts`), esperando card / principal limpo / principal verde, nova tentativa, mesclando, parada | `merge-queued`, `merge-wait-card`, `merge-wait-dirty`, `merge-wait-red`, `merge-retry`, `merging`, `merge-stopped` | sistema, dono |
+| Finalizado | pronta sem juntar, mesclado depois do build no ar, no ar, demais | `done-unmerged`, `merged-restart`, `live`, `done` | dono, sistema |

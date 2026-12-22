@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TaskService } from '../server/tasks';
 import { FLOW_PRESETS, type ChatSnapshot, type FlowPolicy, type StaffProfile } from '../shared/model';
 import { removeTemp } from './support/tmp';
+import { BLOCK } from './support/reviewText';
 
 // Veredito gravado e não aplicado (t-4f9e84, caso real t-23e7cb): o Club cai (ou erra) entre `noteHandoff` e `approve`/`reject` de `onReviewTurn`, o card segue em "revisão" com
 // `review.verdict` e nenhuma decisão, e nada mais olhava para ele. A varredura (`tick`, na subida e a cada minuto) aplica o mesmo efeito, uma vez, e só da revisão desta entrega.
@@ -134,7 +135,7 @@ describe('veredito gravado e não aplicado', () => {
 
   it('reprovado: o ajuste vai à conversa de trabalho com o texto da revisão (lido do histórico), o card volta para fazendo e a rodada conta uma vez', async () => {
     const b = await board();
-    const { id, work } = await crashedAfter(b, 'REPROVADO\n🔴 a.ts:1 quebrou o contrato');
+    const { id, work } = await crashedAfter(b, 'REPROVADO\n🔴 a.ts:1 quebrou o contrato' + BLOCK);
     await b.tick(b.service(true));
     const t = await b.get(id);
     expect(t.status).toBe('doing');
@@ -169,7 +170,7 @@ describe('veredito gravado e não aplicado', () => {
     expect(await old.notes(a.id, 'aprovada por')).toBe(0);
 
     const early = await board();
-    const r = await crashedAfter(early, 'REPROVADO\n🔴 a.ts:1 quebrou');
+    const r = await crashedAfter(early, 'REPROVADO\n🔴 a.ts:1 quebrou' + BLOCK);
     await early.edit(r.id, (t) => {
       t.delivery.at = new Date(Date.parse(t.review.at) + 60_000).toISOString(); // entrega depois do pedido: a revisão é de antes
     });
@@ -204,7 +205,7 @@ describe('veredito gravado e não aplicado', () => {
 
   it('reprovada com a Ana ocupada (ajuste guardado, o card segue em revisão): reaplicar não guarda o ajuste nem conta a rodada de novo', async () => {
     const b = await board();
-    const { id } = await crashedAfter(b, 'REPROVADO\n🔴 a.ts:1 quebrou');
+    const { id } = await crashedAfter(b, 'REPROVADO\n🔴 a.ts:1 quebrou' + BLOCK);
     b.h.busyStaff.add('ana-1');
     const boot = b.service(true);
     await b.tick(boot);
@@ -223,7 +224,7 @@ describe('veredito gravado e não aplicado', () => {
 
   it('duas varreduras ao mesmo tempo (a decisão ainda lenta) aplicam uma vez só', async () => {
     const b = await board();
-    const { id } = await crashedAfter(b, 'REPROVADO\n🔴 a.ts:1 quebrou');
+    const { id } = await crashedAfter(b, 'REPROVADO\n🔴 a.ts:1 quebrou' + BLOCK);
     b.h.slowProfile = 40;
     const boot = b.service(true);
     await Promise.all([b.tick(boot), b.tick(boot)]);
@@ -238,7 +239,7 @@ describe('veredito gravado e não aplicado', () => {
     await b.svc.start('p', t.id);
     await b.svc.onTurnDone((await b.get(t.id)).sessionId!);
     const review = (await b.get(t.id)).review!.sessionId;
-    b.h.said.set(review, 'REPROVADO\n🔴 a.ts:1 quebrou');
+    b.h.said.set(review, 'REPROVADO\n🔴 a.ts:1 quebrou' + BLOCK);
     let open!: () => void;
     b.h.gate = new Promise<void>((resolve) => (open = resolve)); // o `readProfile` do turno segura a decisão depois de o veredito estar gravado
     const live = b.svc.onTurnDone(review);
@@ -279,7 +280,7 @@ describe('veredito gravado e não aplicado', () => {
 
   it('reprovado sem o texto da revisão legível: não manda ajuste vazio nem conta rodada; o card fica com você, com a nota, uma vez', async () => {
     const b = await board();
-    const { id } = await crashedAfter(b, 'REPROVADO\n🔴 a.ts:1 quebrou');
+    const { id } = await crashedAfter(b, 'REPROVADO\n🔴 a.ts:1 quebrou' + BLOCK);
     b.h.noTranscript = true;
     const boot = b.service(true);
     await b.tick(boot);
@@ -293,7 +294,7 @@ describe('veredito gravado e não aplicado', () => {
 
   it('o último texto da conversa não é o veredito gravado (outro turno por cima): não reprova com ele', async () => {
     const b = await board();
-    const { id, review } = await crashedAfter(b, 'REPROVADO\n🔴 a.ts:1 quebrou');
+    const { id, review } = await crashedAfter(b, 'REPROVADO\n🔴 a.ts:1 quebrou' + BLOCK);
     b.h.said.set(review, 'Obrigado pela resposta.');
     await b.tick(b.service(true));
     expect((await b.get(id)).status).toBe('review');

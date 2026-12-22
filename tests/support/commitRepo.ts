@@ -32,6 +32,7 @@ export async function project(root: string, name: string) {
   const people: Record<string, StaffProfile> = { 'ana-1': { id: 'ana-1', name: 'Ana', role: 'Back-end', autonomy: 'acceptEdits', worktree: false } as StaffProfile };
   const mk = () =>
     new TaskService({
+      partialCommits: true, // o commit parcial de antes do commit adiado: estes testes cobrem a máquina das sobras (ver `TaskServiceDeps.partialCommits`)
       projectPath: async () => dir,
       projectIds: async () => ['p'],
       readProfile: async (_p, id) => people[id] ?? null,

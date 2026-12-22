@@ -97,19 +97,41 @@ export const RETRY_TEXT =
   'O turno foi interrompido. Confira arquivos e resultados já produzidos antes de continuar. Se uma ação externa puder ter ocorrido e não houver confirmação, pare e peça orientação.';
 
 /** Cabeçalho dos pedidos que o quadro (tarefas.ts) manda ao funcionário: tarefa, revisão, deploy, dúvida. */
-const TASK_HEAD = /^\s*\[(?:Tarefa|Revisão da tarefa|Deploy da tarefa|Dúvida da tarefa|Dúvida sobre a sua reprovação da tarefa) "/;
+export const TASK_HEAD = /^\s*\[(?:Tarefa|Revisão da tarefa|Deploy da tarefa|Dúvida da tarefa|Dúvida sobre a sua reprovação da tarefa) "/;
+
+/** A marca de mensagem da plataforma, no começo do texto (a tela lê). */
+export const PLATFORM_MARK = '[MyCo] ';
 
 /**
  * Pedido do quadro ganha o prefixo `[MyCo] `, a marca de mensagem da plataforma que a tela lê. Só o servidor chama isto (tarefas e
  * guia); o texto que o usuário digita no navegador não passa por aqui, então o mesmo cabeçalho digitado por ele segue como dele.
  */
 export function platformTaskText(text: string): string {
-  return TASK_HEAD.test(text) ? `[MyCo] ${text.trimStart()}` : text;
+  return TASK_HEAD.test(text) ? `${PLATFORM_MARK}${text.trimStart()}` : text;
+}
+
+/** O pedido do quadro sem o prefixo `[MyCo] ` (o de antes do prefixo já vem sem); qualquer outro texto volta igual. */
+export function unmarkTaskText(text: string): string {
+  if (!text.startsWith(PLATFORM_MARK)) return text;
+  const rest = text.slice(PLATFORM_MARK.length);
+  return TASK_HEAD.test(rest) ? rest : text;
 }
 
 /** A mensagem veio com a marca de outro funcionário (blocos do transcript)? */
 export function hasStaffNotice(blocks: Array<Record<string, unknown>>): boolean {
   return blocks.some((b) => b.type === 'text' && typeof b.text === 'string' && b.text.trimStart().startsWith(STAFF_NOTICE));
+}
+
+/** O nome de quem mandou, lido do carimbo (`Quem mandou: Nome (cargo, id x), …`); undefined na marca genérica. */
+export function staffSenderName(notice: string | undefined): string | undefined {
+  const name = notice?.match(/Quem mandou: (.{1,200}?) \(.{0,300}?, id [^)\s]+\), (?:da tarefa|na conversa) /)?.[1]?.trim();
+  return name || undefined;
+}
+
+/** O carimbo de outro funcionário entre os blocos do transcript (para ler o nome de quem mandou). */
+export function staffNoticeText(blocks: Array<Record<string, unknown>>): string | undefined {
+  const b = blocks.find((x) => x.type === 'text' && typeof x.text === 'string' && x.text.trimStart().startsWith(STAFF_NOTICE));
+  return b ? (b.text as string) : undefined;
 }
 
 /**
