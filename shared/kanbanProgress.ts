@@ -3,13 +3,13 @@
 import type { TaskProgress, TaskStatus } from './model';
 
 /** Quanto cada tarefa na conta vale no total. */
-export const TASK_POINTS = 3;
+export const TASK_POINTS = 10;
 
 /**
- * Pontos ganhos por coluna: A fazer 0, Fazendo 1, Revisão 2. "Planejando" é a coluna Fazendo na tela, então vale o mesmo.
+ * Pontos ganhos por coluna: A fazer 0, Fazendo 2, Revisão 8. "Planejando" é a coluna Fazendo na tela, então vale o mesmo.
  * Status fora daqui (Aguardar, Pronto e Cancelada) não entra na conta: nem os pontos nem o máximo.
  */
-export const STATUS_POINTS: Partial<Record<TaskStatus, number>> = { todo: 0, planning: 1, doing: 1, review: 2 };
+export const STATUS_POINTS: Partial<Record<TaskStatus, number>> = { todo: 0, planning: 2, doing: 2, review: 8 };
 
 /** O que a conta lê de uma tarefa (a `Task` serve). */
 export interface ProgressTask {

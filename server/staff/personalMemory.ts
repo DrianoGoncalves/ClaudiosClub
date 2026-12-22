@@ -18,7 +18,7 @@ export const PERSON_MEMORY_MAX_BYTES = 4096;
 /** Versões anteriores guardadas (as mais recentes ficam). */
 const HISTORY_KEEP = 20;
 const KEY_ID = 'myco:memoria-pessoal';
-const PERSON_ID = /^[A-Za-z0-9-]{1,60}$/;
+export const PERSON_ID = /^[A-Za-z0-9-]{1,60}$/;
 /** Caracteres de controle (tab e quebra de linha passam). */
 const CONTROL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 
