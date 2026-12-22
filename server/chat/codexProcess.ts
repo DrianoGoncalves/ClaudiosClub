@@ -6,8 +6,8 @@ import type { ChatAttachment, SendPriority } from '../../shared/model';
 import { CODEX_CONTEXT_WINDOW } from '../adapters/claude/pricing';
 import { resolveCodexCommand, type CodexEnvStatus } from '../codexEnv';
 import { pickCodexSubstitute, type CodexModelInfo } from '../codexModels';
-import { cleanEnv, withoutMycoToken } from '../auth';
-import { buildCodexArgs, CodexBlockedError, codexModelOrNull, instructionsInArgv, promptWithInstructions, sandboxFor, type CodexAgentRole, type CodexConsultPolicy, type CodexExtraMcp, type CodexHeavyGuard, type CodexMcpServer, type CodexSecrets } from './codexArgs';
+import { cleanEnv, withoutChromeToken, withoutMycoToken } from '../auth';
+import { buildCodexArgs, CHROME_TOKEN_ENV, CodexBlockedError, codexModelOrNull, instructionsInArgv, promptWithInstructions, sandboxFor, type CodexAgentRole, type CodexConsultPolicy, type CodexExtraMcp, type CodexHeavyGuard, type CodexMcpServer, type CodexSecrets } from './codexArgs';
 import { codexEditedFiles, codexToolCommand, codexToolFile } from './codeEdits';
 import { codexDeclinedTool, codexRolloutDenial, sandboxDenied } from './denied';
 import { buildExitCause, type ExitCause } from './exitCause';
@@ -50,6 +50,8 @@ export interface CodexProcessOptions extends Omit<ChatProcessOptions, 'args'> {
   consult?: CodexConsultPolicy;
   /** MCP do Chrome do usuário (null = sem ele). Ver `codexChromeMcpArgs` em codexArgs.ts. */
   chromeMcp?: CodexMcpServer | null;
+  /** Token da extensão do Chrome (do cofre): vai ao ambiente desta execução só com o MCP que o leva pelo nome (ver `codexShellEnvArgs`). */
+  chromeToken?: string | null;
   /** MCP do navegador limpo (null = sem ele). Ver `codexCleanBrowserMcpArgs` em codexArgs.ts. */
   cleanMcp?: CodexMcpServer | null;
   /** MCPs da biblioteca e da ficha (projeto, usuário, local). Ver `codexExtraMcpArgs` em codexArgs.ts. */
@@ -444,7 +446,9 @@ export class CodexProcess extends ChatProcess {
     // O mesmo ambiente do Claude (MYCO_SESSION_ID e MYCO_TOKEN para o despertador e as tarefas por curl), sem as variáveis CLAUDE*/ANTHROPIC*, e
     // MYCO_URL: o endereço do Claudio’s Club que a sandbox alcança. O token é o mesmo em todas as execuções da conversa (uma por mensagem).
     const env = {
-      ...withoutMycoToken(cleanEnv()),
+      ...withoutChromeToken(withoutMycoToken(cleanEnv())),
+      // O token da extensão só vai com o MCP do Chrome que o leva pelo nome (env_vars); o shell não o recebe (ver codexShellEnvArgs).
+      ...(o.chromeToken && o.chromeMcp?.envVars?.includes(CHROME_TOKEN_ENV) && { [CHROME_TOKEN_ENV]: o.chromeToken }),
       MYCO_SESSION_ID: o.sessionId,
       // Quem é a conversa para a fila de validação da máquina (ver process.ts).
       ...(o.projectName && { MYCO_PROJECT: o.projectName }),

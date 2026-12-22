@@ -38,7 +38,7 @@ import { PERMISSION_TIMEOUT_LIMIT } from './chat/projectPermissions';
 import { ChatClosingError } from './chat/manager';
 import type { Caller } from './callers';
 import type { Reservation } from './resourceGate';
-import { VERSION_PAUSE_DEFAULT_MINUTES, VERSION_PAUSE_MAX_MINUTES, clockOf, type PauseBy, type ProjectPauses } from './projectPause';
+import { VERSION_PAUSE_DEFAULT_MINUTES, VERSION_PAUSE_MAX_MINUTES, clockOf, drainsFlight, type PauseBy, type ProjectPauses } from './projectPause';
 import { CapabilityError } from './engineCapability';
 import { StateBusyError } from './atomicWrite';
 import { backupTasks, BoardCorruptError, type BoardFile, boardFilePath, boardReadOk, hasBackups, isBoardCorrupt, knownCorruptVersion, recoverTasks } from './boardGuard';
@@ -191,6 +191,8 @@ const REVIEW_REF_SWEEP_MS = 10 * 60_000;
 const REVIEWS_PER_TICK = 3;
 /** Quantas rodadas de provas repetidas o tick deixa em andamento ao mesmo tempo (a fila da máquina já serializa o tsc; mais que isso só espera). */
 const PROOF_RETRIES_MAX = 2;
+/** O motivo gravado no card que espera por "Parar agora" (provas e revisão automática): não conta tentativa; retoma sozinho ao retomar o projeto ou ao trocar para "Pausar". */
+const STOP_WAIT = 'projeto parado (Parar agora): retoma quando o projeto for retomado ou passar para Pausar';
 /** Quem pede a prova de um card na fila da máquina: a reserva de uma prova retida pelo teto e a prova, quando roda, levam o mesmo nome (ver `heavyReserve`). */
 const proofOwner = (projectId: string, taskId: string) => `prova:${projectId}:${taskId}`;
 /** Quanto vale a resposta "a prova ainda quer a vez" na fila da máquina (o quadro é lido no máximo a esse prazo; ver `deliveryProofs`). */
@@ -370,6 +372,9 @@ export const STAFF_EDITABLE = ['title', 'description', 'acceptance', 'goal', 'bl
 export const TaskStaffEdit = TaskPatch.pick({ title: true, description: true, acceptance: true, goal: true, blockedBy: true, planFirst: true }).extend({
   staffId: z.string({ message: 'staffId: o id de quem vai fazer a tarefa' }).regex(SAFE_ID, 'staffId inválido').optional(),
 });
+
+/** O corpo de `POST .../tasks/:id/move` (ver `TaskService.moveFrom`): a coluna de destino. Só `waiting` e `todo` valem; as outras colunas são recusadas pelo serviço, com o motivo. */
+export const TaskMoveBody = z.object({ to: z.enum(TASK_STATUSES, { message: `to: ${TASK_STATUSES.join(', ')}` }) });
 
 /** Teto da posição pedida (o quadro não tem fila de funcionário tão grande); a posição acima do tamanho da fila é recusada pelo serviço. */
 const QUEUE_POSITION_MAX = 500;
@@ -616,8 +621,8 @@ export interface TaskServiceDeps {
   /** O prazo da resposta das rotas que esperam a vez do funcionário (padrão: `LOCK_DEADLINE_MS`). */
   lockDeadlineMs?: number;
   /**
-   * Onde está quais projetos estão pausados (ver projectPause.ts). Pausado, nada de execução começa sozinho: a fila, o ajuste da reprovação, a retomada das órfãs e a troca de
-   * motor esperam (ver `TaskService.paused`); a revisão de entrega já feita roda. Sem ele, nenhum projeto é pausável (os testes de antes).
+   * Onde está quais projetos estão pausados (ver projectPause.ts). Pausado, nada de execução NOVA começa sozinho (a fila, o início de tarefa); o card em voo segue até aprovar em "Pausar" e
+   * para em "Parar agora" (ver `TaskService.paused`); a revisão de entrega já feita roda. Sem ele, nenhum projeto é pausável (os testes de antes).
    */
   pauses?: ProjectPauses;
   /**
@@ -1215,6 +1220,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     // API), e não para a mais recente dele, que pode ser outro assunto.
     const task: Task = {
       ...(manager && { requestedBy: manager.id, requestedSession: requestedSession ?? this.deps.requesterSession?.(projectId, manager.id) ?? null }),
+      // Quem a pediu e a deixou parada em Aguardar a move para "a fazer" depois (ver `moveFrom`). Pelo dono (sem `manager`) ou pelo sistema, não há marca.
+      ...(manager && !input.start && { parkedBy: manager.id }),
       id: `t-${randomBytes(3).toString('hex')}`,
       title: input.title,
       description: input.description,
@@ -1954,6 +1961,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const initial: TaskStatus = input.start ? 'todo' : 'waiting';
     const card: Task = {
       ...(manager && { requestedBy: manager.id, requestedSession: caller?.sessionId ?? this.deps.requesterSession?.(projectId, manager.id) ?? null }),
+      // Decidido pelo gestor que pediu o card de origem e parado por ele (`start: false`): ele o move depois. Decidido pelo dono (tela) não tem `requestedBy` nem marca.
+      ...(manager && !input.start && { parkedBy: manager.id }),
       id: `t-${randomBytes(3).toString('hex')}`,
       title: input.title ?? current.title ?? gist(current.text, 120),
       description: `${(input.description ?? current.text).slice(0, 8000 - origin.length - 2)}\n\n${origin}`,
@@ -2179,6 +2188,55 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     // Quem perdeu a tarefa, quem a ganhou e o dono dela (se saiu uma dependência): quem estiver livre pega a vez (o `takeNext` confere fila e ocupação).
     for (const s of new Set([done.before.staffId, done.out.staffId])) if (s) void this.kick(projectId, s);
     return done.out;
+  }
+
+  /**
+   * Quem pediu o card (`requestedBy`, com o token da conversa dele) o move entre Aguardar e A fazer, nos dois sentidos. Corpo: `TaskMoveBody`. Só isso: as outras colunas e as demais
+   * pessoas ficam de fora (403 para quem não pediu; 409, com o motivo, para o resto). Recusa, na gravação (na vez do responsável, como o cancelamento direto):
+   *   - destino ou origem fora de Aguardar/A fazer, ou o card já na coluna pedida;
+   *   - card que já começou (`neverStarted`: conversa, tentativa, entrega, histórico…);
+   *   - Aguardar → A fazer de card que NÃO foi o solicitante quem parou (`requesterParked`): parado pelo sistema (impasse, ação cortada, consumo, recusa de plano, conversa caída…) ou pelo dono.
+   * Para A fazer segue o caminho normal (`start`: fila do responsável, `blockedBy`, dúvida aberta, pausa, versão e consumo); para Aguardar sai da fila e a marca `parkedBy` diz que foi ele.
+   * O histórico leva o nome de quem moveu (`staffId` na entrada; `by` segue 'auto'). Tarefa que não existe: null.
+   */
+  async moveFrom(projectId: string, taskId: string, caller: Caller | null, body: unknown): Promise<Task | null> {
+    const me = staffOfCaller(caller, projectId, 'move o card entre Aguardar e A fazer; o usuário move pelo Claudio’s Club');
+    const { to } = parseOr(TaskMoveBody, body ?? {});
+    if (to !== 'waiting' && to !== 'todo')
+      throw new TaskConflictError(`só se move entre Aguardar e A fazer (pediu “${COLUMN_NAME[to]}”): as outras colunas passam pela revisão e são do usuário, pelo Claudio’s Club`);
+    const dir = await this.deps.projectPath(projectId);
+    const first = dir ? (await readTasks(dir)).find((t) => t.id === taskId) : undefined;
+    if (!first) return null;
+    if (first.requestedBy !== me) throw new TaskForbiddenError('só quem pediu a tarefa a move entre Aguardar e A fazer; o usuário move pelo Claudio’s Club');
+    const mine = await this.staffOrThrow(projectId, me);
+    const seen: { before?: Task } = {};
+    const run = (gate: DeadlineGate) =>
+      this.changeGated(gate, projectId, taskId, (t) => {
+        // Daqui para baixo vale o que está gravado agora: a partida, a tela ou o sistema podem ter mexido desde a leitura.
+        if (t.requestedBy !== me) throw new TaskForbiddenError('só quem pediu a tarefa a move entre Aguardar e A fazer; o usuário move pelo Claudio’s Club');
+        const refusal = moveRefusal(t, to);
+        if (refusal) throw new TaskConflictError(refusal);
+        seen.before = t;
+        const note = `movida de ${COLUMN_NAME[t.status]} para ${COLUMN_NAME[to]} por ${mine.name} (quem pediu a tarefa)`;
+        // Para Aguardar sai da fila (sem a ordem, a tentativa e a espera que a fila deixou); a marca diz que foi o solicitante quem parou. Para A fazer a marca sai em `moved`.
+        const next = to === 'waiting' ? { ...t, queuedAt: null, queuedForce: false, queueRank: undefined, resourceWait: null, startRetry: undefined, unqueued: undefined, parkedBy: me } : { ...t, unqueued: undefined };
+        return movedByStaff(next, to, me, note);
+      });
+    const out = await this.lockedWithDeadline(projectId, first.staffId, run, { op: `mover ${taskId}`, refused: 'a mudança de coluna NÃO foi gravada', deadlineMs: this.lockDeadline() });
+    if (!out) return null;
+    // Quem estava com a vez pode pegar a próxima (o card saiu da fila dele).
+    if (to === 'waiting' && seen.before?.staffId) void this.kick(projectId, seen.before.staffId);
+    // "A fazer" com responsável começa na hora (ou entra na fila dele), como "Começar" e como o `update`: bloqueio, dúvida, pausa, versão e consumo ficam com o `start`.
+    if (to === 'todo' && out.staffId && !out.sessionId && !out.queuedAt) {
+      try {
+        return (await this.start(projectId, taskId, false, { deadlineMs: START_DEADLINE_MS })) ?? out;
+      } catch (err) {
+        // O card já foi gravado em "a fazer": quem não consegue começar (TaskError) não desfaz a mudança; a varredura do tick o põe na fila.
+        if (!(err instanceof TaskError)) throw err;
+        return out;
+      }
+    }
+    return out;
   }
 
   /**
@@ -2807,8 +2865,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (!dir || !task || !profile || task.sessionId !== ev.sessionId || !profile.fallback) return;
       // Só a tarefa em andamento troca: parada, em revisão ou pronta, a conversa não é de quem decide trocar de motor.
       if (task.status !== 'doing' && task.status !== 'planning') return;
-      // Projeto pausado: a troca abriria uma conversa nova sozinha. Fica como antes (o "continue" agendado espera a retomada, como todo o resto), sem trocar de motor.
-      if (await this.paused(projectId).catch(() => true)) {
+      // Projeto pausado: a troca abriria uma conversa nova sozinha. Em "Pausar" o card em voo (é o caso: fazendo ou planejando) troca como sempre; em "Parar agora" e na pausa de versão fica como antes
+      // (o "continue" agendado espera a retomada, como todo o resto), sem trocar de motor.
+      if ((await this.pauseMode(projectId).catch((): PauseMode => 'frozen')) === 'frozen') {
         const why = `limite do ${ENGINE_LABEL[ev.engine]} no meio do turno: o projeto está pausado, não troca de motor; segue como antes`;
         await this.change(projectId, taskId, (t) => (t.history.at(-1)?.note === why ? t : noted(t, why)));
         return;
@@ -3387,10 +3446,10 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       // Sem tarefa não há o que fazer, e sem a posse do projeto (outra instância manda nele) a rodada nem começa: a recuperação de reinício, a fila e os avisos só rodam no dono.
       if (!tasks.length || !(await this.owns(projectId))) continue;
       await this.safely(() => this.checkLiveBudgets(projectId, tasks));
-      // Projeto pausado (ver `paused`): a rodada mantém o que não abre trabalho de execução (avisos, notas, a fila ganhando cartão, a revisão das entregas já feitas) e o que o `takeNext`
-      // deixa passar (o seu ajuste guardado). A retomada das órfãs e o prazo do segundo plano ficam para quando ele for retomado, e a rodada que o retoma pega tudo na ordem de
-      // sempre. Sem a leitura da pausa (arquivo ilegível), vale como pausado.
-      const paused = await this.paused(projectId).catch(() => true);
+      // Projeto pausado (ver `pauseMode`): a rodada mantém o que não abre trabalho de execução (avisos, notas, a fila ganhando cartão, a revisão das entregas já feitas) e o que o `takeNext`
+      // deixa passar (o seu ajuste guardado). `frozen` (Parar agora, pausa de versão, ou a pausa que não dá para ler) segura também a retomada das órfãs e o prazo do segundo plano até o projeto ser
+      // retomado (a rodada que o retoma pega tudo na ordem de sempre). Em "Pausar" (`drain`) elas seguem: é o que retoma o card que ficou em fazendo parado por uma pausa de antes, sem despausar.
+      const mode = await this.pauseMode(projectId).catch((): PauseMode => 'frozen');
       await this.safely(() => this.drop.sweep(projectId, tasks, now));
       await this.safely(() => this.escalateDoubts(projectId, tasks, now));
       await this.safely(() => this.retryDoubts(projectId, tasks, now));
@@ -3404,7 +3463,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       await this.safely(() => this.waits.chase(projectId, tasks, now));
       await this.safely(() => this.chaseContests(projectId, tasks, now));
       await this.safely(() => this.retryEngineStops(projectId, tasks, now));
-      await this.safely(() => this.resumeAuthStops(projectId, tasks, now, paused));
+      await this.safely(() => this.resumeAuthStops(projectId, tasks, now, mode !== 'none'));
       await this.safely(() => this.warnPermissions(projectId, tasks, now));
       await this.safely(() => this.retryOverlaps(projectId, tasks, now));
       // A revisão (abrir, refazer a que não começou, cobrar o veredito, recuperar a entrega que ficou sem pedido) roda pausado ou não: ver `autoReview`.
@@ -3416,8 +3475,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       await this.safely(() => this.chaseReviews(projectId, tasks, now));
       await this.safely(() => this.reapplyVerdicts(projectId, tasks));
       // O aprovado que ficou parado em "revisão" (código já no principal, ou à espera da mescla automática que a política passou a mandar): só o que mudou desde a última conferência (ver `reconcileMerges`).
-      // Pausado não mexe: dependente que acorda é trabalho novo, e a rodada que retoma o projeto confere.
-      if (!paused) await this.safely(() => this.reconcileMerges(projectId, true));
+      // "Parar agora" e a pausa de versão não mexem (a mescla escreve no principal): a rodada que retoma o projeto confere. Em "Pausar" o aprovado segue até Finalizado; o dependente que acorda só começa pela fila, que a pausa segura.
+      if (mode !== 'frozen') await this.safely(() => this.reconcileMerges(projectId, true));
       // A mescla automática da aprovação que ficou sem mescla (reinício, pausa, backoff vencido); roda em segundo plano, o tick não espera os testes (ver `retryMerges`).
       await this.safely(() => this.retryMerges(projectId, tasks, now));
       await this.safely(() => this.reconcileJoined(projectId, tasks));
@@ -3427,14 +3486,14 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       await this.safely(() => this.sweepOrphanCards(projectId));
       await this.safely(() => this.sweepReviewRefs(projectId, tasks, now));
       await this.safely(() => this.resumeReviews(projectId, tasks));
-      if (!paused) await this.safely(() => this.releaseBackground(projectId, tasks, now));
+      if (mode !== 'frozen') await this.safely(() => this.releaseBackground(projectId, tasks, now));
       await this.safely(() => this.releaseOutcomes(projectId, tasks, now));
       await this.safely(() => this.enqueueIdle(projectId, tasks));
       // Aviso velho de espera pela vaga de escrita (opção desligada, worktree própria, dono que já não a segura): sai do cartão e da fila.
       await this.safely(() => this.clearStaleSlotWaits(projectId, tasks));
       // Saneamento: ajuste guardado em tarefa encerrada (de antes da correção, ou de uma corrida) sai com nota. O quadro lido acima ainda o tem, e o `waiting` abaixo acorda o dono dele à toa: o `takeNext` não o envia (ver `dropClosedHeld`).
       await this.dropClosedHeld(projectId, tasks);
-      for (const t of paused ? [] : tasks) {
+      for (const t of mode === 'frozen' ? [] : tasks) {
         if (!t.sessionId || !t.staffId) continue;
         // "Planejando" só no Codex (ver `orphan`): no Claude parado pode ser o plano esperando a sua resposta, e nem pega a vez do funcionário à toa.
         if (t.status === 'doing' || (t.status === 'planning' && (await this.workEngine(projectId, t, t.sessionId)) === 'codex')) await this.orphan(projectId, t.id, t.staffId, now);
@@ -3524,6 +3583,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * No máximo REVIEWS_PER_TICK pedidos por rodada (um reinício com vários cards parados não abre todas as conversas juntas).
    */
   private async retryReviews(projectId: string, tasks: Task[], now: Date): Promise<void> {
+    // "Parar agora": nenhuma revisão automática abre (ver `autoReview`); a espera segue gravada e volta ao retomar ou passar para "Pausar".
+    if (await this.stopped(projectId).catch(() => true)) return;
     const at = now.getTime();
     let opened = 0;
     for (const t of tasks) {
@@ -3569,6 +3630,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * tiram a tarefa daqui: é uma vez por entrega. A chave é a de `workDone` e `retryReviews`: entrega em andamento não é entrega perdida.
    */
   private async resumeReviews(projectId: string, tasks: Task[]): Promise<void> {
+    if (await this.stopped(projectId).catch(() => true)) return; // "Parar agora": nenhuma revisão automática abre (ver `autoReview`)
     let opened = 0;
     for (const t of tasks) {
       if (!reviewLost(t) || opened >= REVIEWS_PER_TICK) continue;
@@ -3960,17 +4022,47 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   }
 
   // ---- Projeto pausado -----------------------------------------------------------------------------------------------
-  // Pausado, nada de execução começa sozinho (ver `ProjectPause`). Todo ponto de partida automática daqui pergunta a `paused` (a fila em `takeNext`, o início que não é seu em `startJob`,
-  // a retomada das órfãs e o prazo do segundo plano no `tick`, a troca de motor em `onLimit`, o ajuste da reprovação em `reject`); a revisão da entrega já feita NÃO pergunta (`autoReview`
-  // e os passos de revisão do `tick` rodam: o veredito é gravado, o ajuste que ele manda é que espera); o resto do servidor (rotinas, "continue",
-  // despertador, retomada do reinício) recebe a pergunta pela opção `paused` de cada um, ligada ao mesmo `ProjectPauses` (ver index.ts). O que já roda termina o turno e para
-  // ali: nada mata processo. A tarefa fica onde está e retoma ao despausar, na ordem da fila.
-  // Pausa de versão (`ProjectPause.mode`): o mesmo `paused` (todo ponto acima segue barrado), com prazo e uma só diferença: o ajuste automático de um card em voo (`holdsAuto`, em `hold` e
-  // `takeNextFrom`) não espera. Liga e encerra por `setVersionPause`/`endVersionPause`; sai sozinha no prazo (ver `ProjectPauses`, que avisa `resumeAfterExpiry`).
+  // Pausado, nada de execução NOVA começa sozinho (ver `ProjectPause`): a fila em `takeNext`, o início que não é seu em `startJob`, as rotinas e o despertador de conversa que não é de card em voo
+  // (`holdsSession`). Três modos, e a diferença é só o card em voo (`inFlight`: planejando, fazendo ou em revisão):
+  // - "Pausar" (sem `mode`, `drainsFlight`): o card em voo segue sozinho ATÉ APROVAR. Continue, retomada do reinício e das órfãs (`tick`), troca de motor (`onLimit`), ajuste guardado automático
+  //   (`holdsAuto`: reprovação, resposta do gestor, dúvida), aviso de arquivo em comum, as rodadas de revisão e a mescla automática do aprovado (`sweepMerges`) andam; o card vai a Finalizado.
+  // - "Parar agora" (`mode: 'stop'`): o freio. O que roda termina o turno e para ali; nada automático começa, nem no card em voo, nem a mescla. A tarefa fica onde está e retoma ao despausar, na ordem da fila.
+  // - Pausa de versão (`mode: 'version'`): com prazo, para montar uma versão do working tree. Só o ajuste automático do card em voo (`holdsAuto`) segue; continue, órfãs, motor e mescla ficam barrados
+  //   (a mescla escreve no working tree que ela congela). Liga e encerra por `setVersionPause`/`endVersionPause`; sai sozinha no prazo (ver `ProjectPauses`, que avisa `resumeAfterExpiry`).
+  // A revisão da entrega já feita NÃO pergunta (`autoReview` e os passos de revisão do `tick` rodam em todo modo: o veredito é gravado; o ajuste que ele manda é que segue `holdsAuto`). O resto do servidor
+  // (rotinas, "continue", despertador, retomada do reinício) recebe a pergunta pela opção `paused` de cada um, ligada ao mesmo `ProjectPauses` (ver index.ts). Nenhum modo mata processo.
 
-  /** O projeto está pausado? Um lugar só (`deps.pauses`); sem ele, nunca. Se o arquivo não dá para ler, o erro sobe: quem pergunta não começa nada nesta rodada e tenta na próxima. */
+  /** O projeto está pausado (qualquer modo)? Um lugar só (`deps.pauses`); sem ele, nunca. Se o arquivo não dá para ler, o erro sobe: quem pergunta não começa nada nesta rodada e tenta na próxima. */
   private async paused(projectId: string): Promise<boolean> {
     return (await this.deps.pauses?.isPaused(projectId)) ?? false;
+  }
+
+  /**
+   * O projeto está em "Parar agora"? Só ele segura os testes do projeto: nenhuma prova nova começa (a da entrega, a repetição de `proofWait`, os testes da mescla) e a revisão automática não abre
+   * (ver `STOP_WAIT`); o que já roda na fila pesada termina e nada mata processo. "Pausar" e a pausa de versão não seguram isto. Erro de leitura sobe: quem pergunta trata como parado.
+   */
+  private async stopped(projectId: string): Promise<boolean> {
+    return (await this.deps.pauses?.get(projectId))?.mode === 'stop';
+  }
+
+  /** `none` = rodando; `drain` = "Pausar" (o card em voo segue); `frozen` = "Parar agora" ou pausa de versão (nem o card em voo). Erro de leitura sobe: quem pergunta trata como `frozen`. */
+  private async pauseMode(projectId: string): Promise<PauseMode> {
+    const pause = await this.deps.pauses?.get(projectId);
+    return !pause ? 'none' : drainsFlight(pause) ? 'drain' : 'frozen';
+  }
+
+  /**
+   * Uma conversa que já existe (a de um card, a de revisão) deve esperar o projeto ser retomado para ser acordada sozinha (despertador, "continue" do limite, retomada de turno, reinício)? Sem pausa: não.
+   * "Pausar": só a de card em voo (`inFlight`; conversa de trabalho, de revisão ou de contestação, não automático) segue; a de fora de card, de card em "a fazer", Aguardar ou pronto, e a de card automático esperam.
+   * "Parar agora" e pausa de versão: todas esperam. Erro de leitura: espera (quem pergunta tenta de novo).
+   */
+  async holdsSession(projectId: string, sessionId: string): Promise<boolean> {
+    const mode = await this.pauseMode(projectId).catch((): PauseMode => 'frozen');
+    if (mode !== 'drain') return mode === 'frozen';
+    const where = await this.where(sessionId).catch(() => null);
+    if (!where || where.projectId !== projectId || where.auto || (where.role !== 'work' && where.role !== 'review' && where.role !== 'contest')) return true;
+    const task = ((await this.list(projectId).catch(() => null)) ?? []).find((t) => t.id === where.taskId);
+    return !(task && inFlight(task));
   }
 
   /** O estado da pausa do projeto, ou null se ele não existe (404). `paused: null` = rodando. */
@@ -3981,28 +4073,35 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
 
   /**
    * Pausa ou despausa o projeto. Só você, pelo navegador pareado (`fromBrowser` é o do pedido, nunca do corpo): funcionário e token de conversa levam 403
-   * (TaskForbiddenError), antes de qualquer leitura. Pausar de novo não muda o horário em que parou, e despausar o que está rodando não faz nada. Despausar
-   * retoma já: a rodada do `tick` deste projeto roda em segundo plano (a fila na ordem de sempre, as revisões e as órfãs que esperavam); o "continue", o despertador e as rotinas
-   * saem no próximo temporizador deles.
+   * (TaskForbiddenError), antes de qualquer leitura. `body` (só ao pausar) é `{ mode?: 'stop' }`: sem ele, "Pausar" (o card em voo segue até aprovar); `stop` = "Parar agora" (o freio). Corpo inválido: TaskError (400).
+   * Pausar de novo no mesmo modo não muda o horário em que parou; trocar de modo mantém o horário (Parar agora endurece, Pausar afrouxa; ver `ProjectPauses`). Despausar o que está rodando não faz nada.
+   * Despausar retoma já: a rodada do `tick` deste projeto roda em segundo plano (a fila na ordem de sempre, as revisões e as órfãs que esperavam); o "continue", o despertador e as rotinas
+   * saem no próximo temporizador deles. Pausar por cima de Parar agora também roda a rodada: o card em voo que o freio segurou volta a andar.
    */
-  async setPaused(projectId: string, paused: boolean, fromBrowser: boolean): Promise<{ paused: ProjectPause | null } | null> {
+  async setPaused(projectId: string, paused: boolean, fromBrowser: boolean, body?: unknown): Promise<{ paused: ProjectPause | null } | null> {
     if (!fromBrowser) throw new TaskForbiddenError('só você, pelo Claudio’s Club, pausa ou retoma um projeto');
     const pauses = this.deps.pauses;
     if (!pauses) throw new TaskError('a pausa de projeto não está disponível neste servidor');
+    const mode = paused ? pauseBodyMode(body) : undefined;
     if (!(await this.deps.projectPath(projectId))) return null;
-    if (paused) return { paused: await pauses.pause(projectId) };
+    if (paused) {
+      if (mode === 'stop') return { paused: await pauses.stop(projectId) };
+      const before = await pauses.get(projectId);
+      const now = await pauses.pause(projectId);
+      if (before && before.mode !== undefined) void this.tick(new Date(), projectId).catch(() => {});
+      return { paused: now };
+    }
     if (await pauses.resume(projectId)) void this.tick(new Date(), projectId).catch(() => {});
     return { paused: null };
   }
 
   /**
-   * O ajuste automático (`HeldMessage.auto`: reprovação, resposta do gestor, aviso de outro funcionário) da tarefa `task` espera o projeto ser retomado? Pausa comum: sempre. Pausa de versão: só
-   * se o card não está em voo (ver `inFlight`): o que já começou termina, o que abriria trabalho novo espera. Sem pausa: nunca. Se o arquivo da pausa não lê, o erro sobe (quem pergunta segura).
+   * O ajuste automático (`HeldMessage.auto`: reprovação, resposta do gestor, aviso de outro funcionário) da tarefa `task` espera o projeto ser retomado? "Parar agora": sempre. "Pausar" e pausa de
+   * versão: só se o card não está em voo (ver `inFlight`): o que já começou termina, o que abriria trabalho novo espera. Sem pausa: nunca. Se o arquivo da pausa não lê, o erro sobe (quem pergunta segura).
    */
   private async holdsAuto(projectId: string, task: Task): Promise<boolean> {
-    if (!(await this.paused(projectId))) return false;
     const pause = await this.deps.pauses?.get(projectId);
-    return pause?.mode !== 'version' || !inFlight(task);
+    return !!pause && (pause.mode === 'stop' || !inFlight(task));
   }
 
   /**
@@ -4035,7 +4134,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const got = await pauses.pauseVersion(projectId, { minutes, ...(by && { by }) });
     if (!got.ok) {
       const who = got.pause.by?.name ?? 'o usuário';
-      throw new TaskConflictError(got.reason === 'standard' ? 'o projeto está em pausa comum: ela segue até o usuário retomar, e a pausa de versão não a troca' : `já há uma pausa de versão ligada por ${who} até ${clockOf(got.pause.until)}: só ${who} ou o usuário a encerra`);
+      throw new TaskConflictError(got.reason === 'standard' ? `o projeto está em ${got.pause.mode === 'stop' ? '“Parar agora”' : 'pausa comum'}: ela segue até o usuário retomar, e a pausa de versão não a troca` :`já há uma pausa de versão ligada por ${who} até ${clockOf(got.pause.until)}: só ${who} ou o usuário a encerra`);
     }
     return { paused: got.pause };
   }
@@ -4051,7 +4150,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (!(await this.deps.projectPath(projectId))) return null;
     const now = await pauses.get(projectId);
     if (!now) return { paused: null };
-    if (now.mode !== 'version') throw new TaskConflictError('o projeto está em pausa comum, não de versão: só o usuário a retoma, pela tela');
+    if (now.mode !== 'version') throw new TaskConflictError(`o projeto está em ${now.mode === 'stop' ? '“Parar agora”' : 'pausa comum'}, não de versão: só o usuário a retoma, pela tela`);
     if (by && now.by?.staffId !== by.staffId) throw new TaskForbiddenError(`só ${now.by?.name ?? 'o usuário'}, que ligou a pausa de versão, ou o usuário a encerra`);
     const only = (p: ProjectPause) => p.mode === 'version' && (!by || p.by?.staffId === by.staffId);
     if (await pauses.resume(projectId, { reason: by ? 'ended' : 'resumed', only, ...(by && { by }) })) void this.tick(new Date(), projectId).catch(() => {});
@@ -4103,6 +4202,12 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const occ = occupant(tasks, staffId);
     // O card em fazendo segura a fila, mas só tem alguém trabalhando nele com a conversa rodando (turno, ou o segundo plano que o mantém em fazendo, ver `holdBackground`): sem isso, a coluna fica vazia.
     const doing: QueueColumn | null = occ && (this.deps.isSessionWorking?.(occ.sessionId!) ?? true) ? 'doing' : null;
+    // "Pausar" drena: quem está com um card em voo trabalhando (fazendo, ou revisando) segue e aparece em andamento; `paused` é só de quem está parado. "Parar agora" e a pausa de versão: como antes.
+    if (drainsFlight(pause) && (doing || reviews.length)) {
+      const detail = 'concluindo antes da pausa: o card em voo segue até aprovar, nada novo começa';
+      if (occ && doing) return { ...base, column: doing, state: 'busy', taskId: occ.id, since: [...occ.history].reverse().find((h) => h.status === occ.status)?.at, detail };
+      return { ...base, column: 'review', state: 'busy', taskId: reviews[0]!.taskId, since: reviews[0]!.since, detail };
+    }
     if (pause) return { ...base, column: doing, state: 'paused', since: pause.at, ...(occ && { taskId: occ.id }), ...(pause.mode === 'version' && { detail: `pausa de versão até ${clockOf(pause.until)}` }) };
     if (occ) return { ...base, column: doing, state: 'busy', taskId: occ.id, since: [...occ.history].reverse().find((h) => h.status === occ.status)?.at };
     if (this.staffTurning(projectId, tasks, staffId)) return { ...base, state: 'busy', detail: 'uma conversa dele está trabalhando' };
@@ -4255,8 +4360,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     // Projeto pausado: nada começa sozinho nele, nem a fila nem o ajuste que veio de funcionário (`HeldMessage.auto`). O seu ajuste, escrito por você, segue.
     // Só este projeto: a fila do mesmo funcionário em outro projeto não passa por aqui.
     const paused = await this.paused(projectId);
-    // Pausa de versão: o ajuste automático de um card já em voo segue (ver `holdsAuto`); só o de card parado ou novo espera. Pausa comum: todo `auto` espera.
-    const version = paused && (await this.deps.pauses?.get(projectId).catch(() => null))?.mode === 'version';
+    // "Pausar" e pausa de versão: o ajuste automático de um card já em voo segue (ver `holdsAuto`); só o de card parado ou novo espera. "Parar agora" (ou a pausa que não lê): todo `auto` espera.
+    const stop = paused && ((await this.deps.pauses?.get(projectId).catch((): ProjectPause => ({ at: '', mode: 'stop' })))?.mode === 'stop');
     let tasks = (await this.list(projectId)) ?? [];
     // Tarefa encerrada não recebe ajuste guardado: o que ficou nela (de antes de `withoutClosedHeld` valer, ou de uma corrida) sai agora, com nota, e nunca passa na frente do ajuste de uma tarefa aberta.
     // Falhou em gravar: o filtro de `adjusts` abaixo já a pula, e a fila dele segue.
@@ -4268,7 +4373,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const occ = occupant(tasks, staffId);
     // Só o ajuste que pode ir agora: o que já falhou espera a hora da próxima tentativa, e o que falhou HELD_MAX_FAILS vezes espera você (ver `stuckState`).
     const at = Date.now();
-    const sendable = (t: Task) => (t.held ?? []).filter((m) => (m.attempts ?? 0) < HELD_MAX_FAILS && (!m.nextAt || Date.parse(m.nextAt) <= at) && !(paused && m.auto && !(version && inFlight(t))));
+    const sendable = (t: Task) => (t.held ?? []).filter((m) => (m.attempts ?? 0) < HELD_MAX_FAILS && (!m.nextAt || Date.parse(m.nextAt) <= at) && !(paused && m.auto && (stop || !inFlight(t))));
     const adjusts = tasks
       .filter((t) => t.staffId === staffId && t.sessionId && !isClosed(t) && !isTaskBudgetReason(t.waitReason) && (!occ || t.id === occ.id) && sendable(t).length)
       .sort((a, b) => sendable(a)[0]!.at.localeCompare(sendable(b)[0]!.at));
@@ -6343,7 +6448,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const t = (await readActiveTasks(dir)).find((x) => x.id === taskId);
       const due = pendingOverlaps(t);
       if (!t?.sessionId || !t.staffId || isClosed(t) || !due.length || (t.status !== 'doing' && t.status !== 'planning')) return;
-      if (await this.paused(projectId).catch(() => true)) return;
+      if ((await this.pauseMode(projectId).catch((): PauseMode => 'frozen')) === 'frozen') return;
       const lines: string[] = [];
       for (const o of due) {
         const name = (await this.deps.readProfile(projectId, o.staffId))?.name ?? o.staffId;
@@ -6929,6 +7034,12 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (to === 'manager') await this.deliverCapWait(projectId, task.id);
       return;
     }
+    // "Parar agora": a revisão não abre (abrir é começar uma conversa e gastar consumo). O card fica em revisão com o motivo; a entrega sem pedido volta sozinha ao retomar ou passar para Pausar (`resumeReviews`).
+    if (await this.stopped(projectId).catch(() => true)) {
+      const why = `revisão automática não aberta: ${STOP_WAIT}`;
+      await this.change(projectId, task.id, (t) => (t.status === 'review' && onDelivery(t, deliveryAt) && t.history.at(-1)?.note !== why ? noted(t, why) : t)).catch(() => {});
+      return;
+    }
     try {
       await this.requestReview(projectId, task.id, reviewer.id, false, { delivery: { at: deliveryAt }, ...(reviewer.fromBoard && { assign: true }) });
       await this.change(projectId, task.id, (t) => ({ ...t, reviewRounds: (t.reviewRounds ?? 0) + 1 }));
@@ -7013,7 +7124,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * do meio do caminho são de cards já aprovados ou integrados (senão espera, sem contar tentativa); testes obrigatórios e verdes, nunca pulados. Os desfechos de `mergeCode`: conflito e teste
    * vermelho voltam ao responsável (`bounceMerge`); principal com mudança sem commit num arquivo da mescla (e card do meio do caminho ainda aberto) esperam sem teto e sem contar tentativa, e a mescla retoma
    * sozinha quando a causa sai (tick, fim de commit automático, card que entra); testes cortados no tempo e falha de git esperam com backoff até `AUTO_MERGE_MAX_TRIES`; sem testes, sem commit ou o teto: a mescla
-   * para e o card vai para a caixa (`TaskAutoMerge.stopped`), e o dono mescla pelo card. Projeto pausado não mescla (a varredura que o retoma pega). Cada card que falha não segura os outros.
+   * para e o card vai para a caixa (`TaskAutoMerge.stopped`), e o dono mescla pelo card. "Parar agora" e a pausa de versão não mesclam (a varredura que retoma pega); "Pausar" mescla. Cada card que falha não segura os outros.
    */
   private mergeSoon(projectId: string, now = new Date()): void {
     const run: Promise<void> = this.sweepMerges(projectId, now)
@@ -7214,7 +7325,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
 
   private async sweepMerges(projectId: string, now: Date): Promise<void> {
     const dir = await this.deps.projectPath(projectId);
-    if (!dir || this.deps.closing?.() || (await this.paused(projectId).catch(() => true))) return;
+    // Só "Pausar" (e o projeto rodando) mescla: o card aprovado já está em voo e vai a Finalizado. "Parar agora" e a pausa de versão não mesclam (a mescla escreve no principal); a varredura que retoma pega.
+    if (!dir || this.deps.closing?.() || (await this.pauseMode(projectId).catch((): PauseMode => 'frozen')) === 'frozen') return;
     const asked = (await readActiveTasks(dir)).filter((t) => t.status === 'review' && t.autoMerge && !t.autoMerge.stopped);
     // Antes de qualquer fila: o que já está no principal só se finaliza, sem esperar a vez do projeto atrás de uma mescla de 30 min (ver `finishIntegrated`).
     const finished = await this.finishIntegrated(projectId, dir, asked);
@@ -7672,7 +7784,23 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (citedPrints(delivered.delivery?.summary ?? '').length) this.later(this.warnPrints(projectId, staffId, sessionId, delivered));
     // Provas (tsc e testes relacionados): todo card que editou código e vai para revisão, seja a de quem pediu o card (gestor) ou a automática do quadro (card do dono); sem revisão nenhuma, segue sem prova.
     const wantProofs = !!delivered.requestedBy || (!!delivered.changedFiles?.length && !!(await this.reviewerOf(projectId, delivered).catch(() => null)));
+    if (wantProofs && (await this.stopped(projectId).catch(() => true))) return this.holdProofsForStop(projectId, delivered);
     return wantProofs ? this.settleProofs(projectId, staffId, sessionId, delivered, undefined) : delivered;
+  }
+
+  /**
+   * "Parar agora": a entrega não roda as provas (nenhuma prova nova começa). O card fica em revisão em "aguardando provas" (`Task.proofWait`, tipo `queue`: não conta tentativa) com o motivo "projeto parado", já
+   * vencida, e o tick as roda ao retomar ou ao passar para "Pausar" (`retryProofs`), com o desfecho de sempre. Devolve o card como ficou, ou null se já não está nesta entrega.
+   */
+  private async holdProofsForStop(projectId: string, delivered: Task): Promise<Task | null> {
+    const at = delivered.delivery?.at ?? null;
+    const now = new Date().toISOString();
+    return this.change(projectId, delivered.id, (t) => {
+      if (!onDelivery(t, at)) return t;
+      if (t.proofWait) return t;
+      const proofWait: TaskProofWait = { since: now, deliveryAt: at, kind: 'queue', reason: STOP_WAIT, tries: 0, retry: { attempts: 0, nextAt: now, firstAt: now, lastError: STOP_WAIT } };
+      return noted({ ...t, proofWait }, `aguardando provas: ${STOP_WAIT}`);
+    }).then((written) => (written && onDelivery(written, at) ? written : null));
   }
 
   /**
@@ -7736,6 +7864,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    */
   private async retryProofs(projectId: string, tasks: Task[], now: Date): Promise<void> {
     if (this.deps.closing?.()) return;
+    // "Parar agora": nenhuma prova nova começa. A espera fica como está (a contagem `tries` não muda: parar não consome tentativa) e volta ao retomar ou passar para "Pausar". O que já roda na fila termina.
+    if (await this.stopped(projectId).catch(() => true)) return;
     const due = tasks
       .filter((t) => !!t.proofWait && !!t.staffId && onDelivery(t, t.proofWait.deliveryAt) && retryDue(t.proofWait.retry, now.getTime()))
       .sort((a, b) => Date.parse(a.proofWait!.retry.nextAt) - Date.parse(b.proofWait!.retry.nextAt) || Date.parse(a.proofWait!.since) - Date.parse(b.proofWait!.since));
@@ -11307,6 +11437,17 @@ function inFlight(t: Task): boolean {
   return !!t.sessionId && (t.status === 'planning' || t.status === 'doing' || t.status === 'review');
 }
 
+type PauseMode = 'none' | 'drain' | 'frozen';
+
+/** O modo pedido ao pausar (corpo do `POST /pause`): ausente = "Pausar"; `{ mode: 'stop' }` = "Parar agora". Qualquer outra coisa (campo desconhecido, outro modo): TaskError (400), nunca ajustado em silêncio. */
+const PauseBody = z.object({ mode: z.literal('stop').optional() }).strict();
+function pauseBodyMode(body: unknown): 'stop' | undefined {
+  if (body === undefined || body === null) return undefined;
+  const parsed = PauseBody.safeParse(body);
+  if (!parsed.success) throw new TaskError('o corpo da pausa aceita só { "mode": "stop" } (Parar agora); sem corpo, é Pausar');
+  return parsed.data.mode;
+}
+
 /** O prazo pedido para a pausa de versão (`minutes` do corpo). Você, pela tela, pode omitir (padrão); o funcionário não. Fora de 1..teto, ou não inteiro: TaskError (400), nunca ajustado em silêncio. */
 function versionMinutes(body: unknown, fromBrowser: boolean): number {
   const raw = body && typeof body === 'object' ? (body as { minutes?: unknown }).minutes : undefined;
@@ -11673,6 +11814,41 @@ function neverStarted(t: Task): boolean {
   if (t.status !== 'waiting' && t.status !== 'todo') return false;
   if (t.sessionId || t.sessions?.length || t.runId || t.plan || t.delivery || t.review || t.deploy || t.merged || t.checkpoint || t.question || t.held?.length || t.changedFiles?.length) return false;
   return !t.history.some((h) => h.status === 'planning' || h.status === 'doing' || h.status === 'review' || h.status === 'done');
+}
+
+/**
+ * O card em Aguardar foi parado pelo PRÓPRIO solicitante (`requestedBy`), e não pelo sistema nem pelo dono? É a condição de ele o mover de volta (`TaskService.moveFrom`).
+ * A marca é `parkedBy` (gravada na criação com `start: false` e no movimento dele). Qualquer sinal de parada do sistema (`waitReason`, `engineStop`, `waitCut`, `impasse`,
+ * `planWait`, dúvida aberta) tira a elegibilidade mesmo com a marca: o dono ou o sistema anotou o card depois. Sem a marca (card de antes dela), só o caso limpo: o histórico é a
+ * criação pelo gestor ("pedida por …") e, no máximo, edições dele ("editada por …"), tudo em Aguardar e sem movimento de coluna. O card criado pelo dono, pela extensão do Chrome ou
+ * pela versão (manual e doc) não tem `requestedBy`; o de follow-up decidido pelo dono também não.
+ */
+function requesterParked(t: Task): boolean {
+  if (t.status !== 'waiting' || !t.requestedBy) return false;
+  if (t.waitReason || t.engineStop || t.waitCut || t.impasse || t.planWait || t.question?.status === 'open' || t.question?.status === 'escalated') return false;
+  if (t.parkedBy) return t.parkedBy === t.requestedBy;
+  const [created, ...rest] = t.history;
+  if (!created || created.status !== 'waiting' || created.by !== 'auto' || !created.note?.startsWith('pedida por ')) return false;
+  return rest.every((h) => h.status === 'waiting' && h.by === 'auto' && !!h.note?.startsWith('editada por '));
+}
+
+/** O que impede `me` (quem pediu `t`) de levar o card para `to` (Aguardar ou A fazer), em uma frase com o caminho; vazio se pode. Ver `TaskService.moveFrom`. */
+function moveRefusal(t: Task, to: 'waiting' | 'todo'): string {
+  if (t.status !== 'waiting' && t.status !== 'todo')
+    return `a tarefa está em “${COLUMN_NAME[t.status]}”: só se move entre Aguardar e A fazer; as outras colunas passam pela revisão e são do usuário, pelo Claudio’s Club`;
+  if (t.status === to) return `a tarefa já está em “${COLUMN_NAME[to]}”`;
+  if (!neverStarted(t)) return 'a tarefa já começou (ou já teve conversa): quem a faz decide, e a coluna é do usuário, pelo Claudio’s Club. Para tirá-la do trabalho, peça o cancelamento';
+  if (t.status === 'waiting' && !requesterParked(t)) {
+    const why = t.waitReason ? `: ${untrustedLine(t.waitReason)}` : '';
+    return `a tarefa não foi parada por você em Aguardar (foi o sistema ou o usuário${why}): só o usuário a move, pelo Claudio’s Club`;
+  }
+  return '';
+}
+
+/** `moved` com o funcionário que mudou a coluna gravado na entrada do histórico (`staffId`); `by` segue 'auto' (a tela lê só 'you' e 'auto'). */
+function movedByStaff(t: Task, status: TaskStatus, staffId: string, note: string): Task {
+  const out = moved(t, status, 'auto', note);
+  return out === t ? out : { ...out, history: out.history.map((h, i) => (i === out.history.length - 1 ? { ...h, staffId } : h)) };
 }
 
 /** O pedido de cancelamento precisa ser (re)entregue? Esperando decisão, tarefa aberta com responsável e conversa, e ainda não entregue nesta conversa neste processo. */
@@ -12460,7 +12636,8 @@ function moved(t: Task, status: TaskStatus, by: 'you' | 'auto', note?: string): 
   const history = [...t.history, { at, status, by, ...(note && { note: maskSecretQuery(note) }) }].slice(-MAX_HISTORY);
   const waitReason = status === 'waiting' && t.waitReason ? { waitReason: maskSecretQuery(t.waitReason) } : {};
   // Saiu de Aguardar: o motivo era de lá, e a parada presumida (`waitCut`) e o impasse de revisão (`impasse`) também. Saiu de revisão: o retry da revisão automática era da entrega que acabou.
-  const leavesWait = t.status === 'waiting' ? { waitReason: null, engineStop: undefined, waitCut: undefined, impasse: undefined } : {};
+  // `parkedBy` (quem parou o card: o solicitante) também era de lá.
+  const leavesWait = t.status === 'waiting' ? { waitReason: null, engineStop: undefined, waitCut: undefined, impasse: undefined, parkedBy: undefined } : {};
   // A espera pelas provas (proofWait) também era da entrega que estava em revisão.
   const leavesReview = t.status === 'review' && (t.reviewRetry || t.ownerGate || t.autoMerge || t.capWait || t.proofWait) ? { reviewRetry: undefined, ownerGate: undefined, autoMerge: undefined, capWait: undefined, proofWait: undefined } : {};
   // A ciência do corte era para a retomada na fila (em "a fazer"): em outra coluna já não vale.

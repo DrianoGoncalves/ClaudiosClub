@@ -13,12 +13,13 @@ import { memoryMeasure, memoryOver } from '../../scripts/hooks/memory-cap.mjs';
 import { consultDenyRules, consultSystemPrompt, isClaudeRoot, renderFicha, systemPrompt, type CleanBrowserInfo, type CodexChromeInfo, type FichaContext, type GitInfo, type MemoriaInfo, type PersonalAccess, type PersonalSection, type SshInfo, type TarefaInfo, type TeamMember } from './ficha';
 import { FTP_MCP_NAME, GIT_MCP_NAME, GIT_READ_TOOLS, GPT_MCP_NAME, MEMORIA_MCP_NAME, TAREFA_MCP_NAME } from '../../shared/model';
 import { GIT_MCP_BUNDLE, gitBundleExists, gitGrant, gitMcpServer, writeGitPolicy } from './gitMcp';
-import { DEFAULT_SECRETS_DIR } from '../secretVault';
+import { DEFAULT_SECRETS_DIR, type VaultOptions } from '../secretVault';
+import { readChromeToken } from './chromeToken';
 import { ftpMcpServerConfig } from './ftpMcp';
 import { memoriaMcpServer } from './memoriaMcp';
 import { tarefaMcpServer } from './tarefaMcp';
 import { SSH_MCP_BUNDLE, SSH_MCP_NAME, SSH_READ_TOOLS, WRITE_AUTONOMY, sshMcpServerConfig } from './sshMcp';
-import { CLEAN_BROWSER_MCP_NAME, CODEX_CHROME_MCP_NAME, CODEX_SSH_MCP_NAME, type CodexAgentRole, type CodexExtraMcp, type CodexHeavyGuard, type CodexMcpServer } from '../chat/codexArgs';
+import { CHROME_TOKEN_ENV, CLEAN_BROWSER_MCP_NAME, CODEX_CHROME_MCP_NAME, CODEX_SSH_MCP_NAME, type CodexAgentRole, type CodexExtraMcp, type CodexHeavyGuard, type CodexMcpServer } from '../chat/codexArgs';
 import { codexMcpAccess } from './mcpAccess';
 import { gptMcpServerConfig } from './gptMcp';
 import { buildMcpConfig, codexMcpServers, mcpWriteFileFor, type CodexMcpMotivo } from './mcp';
@@ -111,6 +112,8 @@ export interface LaunchContext {
   cleanBrowser?: boolean;
   /** Canal do navegador limpo (os testes trocam). Ausente = detecta (ver findCleanBrowser); `null` = nenhum navegador achado. */
   cleanBrowserChannel?: 'chrome' | 'msedge' | null;
+  /** Cofre do token da extensão do Chrome (os testes trocam; ausente = o da casa, ~/.myco/secrets). Ver staff/chromeToken.ts. */
+  chromeVault?: VaultOptions;
   /** Executável do navegador limpo (os testes trocam), junto de `cleanBrowserChannel`: o Chromium/Brave de pacote do Linux, que não é um canal do Playwright. Ausente = o canal acha o dele. */
   cleanBrowserExecutable?: string;
 }
@@ -337,8 +340,10 @@ export interface PreparedCodexRun {
   memoriaMcp: CodexMcpServer | null;
   /** MCP de git (commit, push e PR fora da sandbox; null = sem). Ver `gitLaunchOf`. */
   gitMcp: CodexMcpServer | null;
-  /** MCP do Chrome do usuário (null = sem). Só com a opção ligada, Navegador na ficha e sem o MCP de SSH na conversa (ver `codexChromeOf`). */
+  /** MCP do Chrome do usuário (null = sem). Só com a opção ligada, Navegador na ficha e sem o MCP de SSH na conversa (ver `codexChromeOf`). Com o token salvo, leva `env_vars` do token. */
   chromeMcp: CodexMcpServer | null;
+  /** O token da extensão do Chrome (do cofre), ou null: vai ao ambiente do Codex na execução que tem o MCP do Chrome (ver `chromeToken.ts`). */
+  chromeToken: string | null;
   /** MCP do navegador limpo (null = sem). Pedido na ficha (Navegador), com ou sem a extensão do Chrome; ver `cleanBrowserOf`. */
   cleanMcp: CodexMcpServer | null;
   /** MCPs da biblioteca do Club e da ficha (projeto, usuário, local), com o acesso da ficha (ver `codexMcpServers`). Sem valor de env ou cabeçalho. */
@@ -461,13 +466,15 @@ export function cleanBrowserChannel(platform: NodeJS.Platform = process.platform
  * O navegador limpo (MCP `myco-navegador`): um Chrome à parte, sem janela, sem login nem cookies do dono. Entra quando a ficha pede Navegador
  * (`wanted`, sem depender da extensão do Chrome) e nenhum motivo barra: a internet desligada (o navegador é acesso à internet), um servidor SSH
  * na conversa (no Codex, por ser canal para o conteúdo do servidor sair), o pacote ausente ou nenhum Chrome/Edge. `info` é o que a ficha diz
- * (undefined: a ficha não pede navegador).
+ * (undefined: a ficha não pede navegador). `sites`: só no Codex, a lista `browserSites` da ficha; com ela o MCP sobe com o filtro de saída
+ * (ver navegadorSites.ts) e só abre esses sites, e lista vazia deixa o navegador de fora (`sem-sites`). Sem `sites` (Claude), nada muda.
  */
 export function cleanBrowserOf(
   wanted: boolean,
   ctx: Pick<LaunchContext, 'internetAccess' | 'chromeMcpCli' | 'clubGuard' | 'clubPorts' | 'cleanBrowserChannel' | 'cleanBrowserExecutable'>,
   sshAttached: boolean,
   dir: string,
+  sites?: readonly string[],
 ): { mcp: CodexMcpServer | null; info?: CleanBrowserInfo } {
   if (!wanted) return { mcp: null };
   const cli = ctx.chromeMcpCli ?? CHROME_MCP_CLI;
@@ -483,8 +490,13 @@ export function cleanBrowserOf(
   if (sshAttached) motivos.push('ssh');
   if (!existsSync(cli)) motivos.push('indisponivel');
   if (!channel) motivos.push('sem-chrome');
+  // No Codex o navegador só abre os sites da ficha; sem nenhum, não há navegador (nunca "qualquer site").
+  if (sites && !sites.length) motivos.push('sem-sites');
   if (!channel || motivos.length) return { mcp: null, info: { mcp: false, motivos } };
   return {
+    // Com `sites`: o proxy preguiçoso sobe, antes do Playwright, o filtro de saída (navegadorSites.ts) e soma `--proxy-server` e `--config` aos
+    // argumentos abaixo. O `--allowed-origins` do Playwright não entra de propósito: não pega redirecionamento nem WebSocket (provado com Chrome real) e
+    // abortaria o pedido antes do filtro, que é quem diz ao agente o host recusado.
     // --isolated: perfil em memória, apagado ao fechar (nada no disco, nenhum cookie nem login do dono). --headless: sem janela, não rouba o foco
     // do dono e deixa vários funcionários rodarem juntos; a captura de tela e o snapshot saem iguais. --browser: o Chrome ou o Edge já instalados
     // (no Linux, Chromium e Brave de pacote vão pelo canal `chrome` com --executable-path), sem baixar um do Playwright. --no-webmcp: o que a página registra seria ferramenta de terceiros (injeção). --blocked-origins: a tela do Club
@@ -499,10 +511,13 @@ export function cleanBrowserOf(
           args: [cli, '--isolated', '--headless', '--browser', channel, ...(found?.executablePath ? ['--executable-path', found.executablePath] : []), '--no-webmcp', '--output-dir', dir, ...(ctx.clubGuard === false ? [] : ['--blocked-origins', clubBlockedOrigins(undefined, ctx.clubPorts)])],
         },
         NAVEGADOR_CACHE_DIR,
+        undefined,
+        // A configuração do Chrome do filtro vai para a pasta da conversa (`dir`, em <MYCO_HOME>/run, que o Codex não grava), nunca para o /tmp.
+        sites && { list: sites, dir },
       ),
       cwd: dir,
     },
-    info: { mcp: true, motivos: [] },
+    info: { mcp: true, motivos: [], ...(sites && { sites: [...sites] }) },
   };
 }
 
@@ -535,7 +550,7 @@ export function memoriaLaunchOf(
 }
 
 /**
- * O MCP de tarefa (`myco-tarefa`): cancelar, pedir cancelamento, recusar pedido de cancelamento e decidir o limite de revisões (`tarefa_decidir_limite`) pelas mesmas rotas HTTP do curl, com o `MYCO_TOKEN` da conversa. Só no
+ * O MCP de tarefa (`myco-tarefa`): cancelar, pedir cancelamento, recusar pedido de cancelamento, decidir o limite de revisões (`tarefa_decidir_limite`), o impasse e mover o card entre Aguardar e A fazer (`tarefa_mover`) pelas mesmas rotas HTTP do curl, com o `MYCO_TOKEN` da conversa. Só no
  * Claude (o Codex segue pelo curl, onde não há classificador: ver server/staff/tarefaText.ts), nunca na conversa de revisão (o revisor não cancela) e com o acesso
  * `myco-tarefa` ligado na ficha (`off`, e também `readonly` e `ask`, que não têm lista de leitura para ele, deixam o MCP de fora). Sem endereço do Club, não entra.
  * `info` é o que a ficha diz (undefined: Codex). O MCP não abre permissão nenhuma: o servidor confere token, quem pediu, responsável atual, pedido e coluna.
@@ -677,9 +692,13 @@ export async function prepareCodexRun(profile: StaffProfile, ctx: LaunchContext,
   const chrome = codexChromeOf(profile, ctx, sshMcp !== null, chromeDir);
   // A pasta do MCP existe antes do processo (o cwd dele): só quando o MCP entra.
   if (chrome.mcp) await mkdir(chromeDir, { recursive: true });
+  // Token da extensão (opcional, no cofre): só quando o MCP entra, e pelo nome da variável (`env_vars`), nunca no valor dos args. Sem ele, o "Permitir" de sempre.
+  const chromeToken = chrome.mcp ? await readChromeToken(ctx.chromeVault) : null;
+  const chromeMcp = chrome.mcp && chromeToken ? { ...chrome.mcp, envVars: [CHROME_TOKEN_ENV] } : chrome.mcp;
   // Navegador limpo: depois do Chrome, com a mesma regra de SSH. Não depende da extensão do Chrome (a ficha que pede Navegador).
   const cleanDir = path.join(ctx.runDir, sessionId, 'navegador');
-  const clean = cleanBrowserOf(ctx.cleanBrowser ?? profile.browser, ctx, sshMcp !== null, cleanDir);
+  // Codex: o navegador limpo só abre os sites liberados na ficha (`browserSites`); sem eles, não entra.
+  const clean = cleanBrowserOf(ctx.cleanBrowser ?? profile.browser, ctx, sshMcp !== null, cleanDir, profile.browserSites ?? []);
   if (clean.mcp) await mkdir(cleanDir, { recursive: true });
   // MCPs da biblioteca e da ficha (projeto, usuário, local), pelo lançador: o arquivo de lançamento fica na pasta da conversa (a sandbox nega).
   // Sem lançador (o build não existe), os que precisam dele ficam de fora e a ficha diz. Os de HTTP sem cabeçalho não precisam.
@@ -754,7 +773,8 @@ export async function prepareCodexRun(profile: StaffProfile, ctx: LaunchContext,
     sshMcp,
     memoriaMcp,
     gitMcp,
-    chromeMcp: chrome.mcp,
+    chromeMcp,
+    chromeToken,
     cleanMcp: clean.mcp,
     extraMcps: extra.servers,
     mcpSnapshotFile: extra.snapshotFile,

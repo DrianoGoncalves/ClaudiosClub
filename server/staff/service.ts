@@ -46,6 +46,7 @@ import { readUsage } from '../usage';
 import { atMostAutonomy } from '../taskFallback';
 import { projectBudgetHit, usageStopHit, UsageStopError } from '../usageStop';
 import { isClosed, TEMP_IDLE_DAYS } from '../../shared/model';
+import { sitesWithin } from '../../shared/browserSites';
 import { BUILTIN_ROLES, type RoleTemplate } from '../../shared/roles';
 import { codexModelOrNull, codexProfileArgs, sandboxOfAutonomy, type CodexSpawn } from '../chat/codexArgs';
 import type { CodexEnvStatus } from '../codexEnv';
@@ -64,7 +65,7 @@ import { ensureWorktree, worktreeFor, type Worktree } from './worktree';
 // (`Worktree` também é o formato da worktree de card: `{ path, branch }`.)
 import { convertMcps, duplicateMcpNames, isMcpRef } from '../mcpAccessRefs';
 import { knownMcpNames, listMcpServers } from './mcp';
-import { readSeal, sealViolation, writeSeal } from './seal';
+import { carrySeal, readSeal, sealIncomplete, sealViolation, writeSeal } from './seal';
 import {
   archiveVersion,
   createProfile,
@@ -212,6 +213,15 @@ const ApplyToCopiesBody = z.object({ applyToCopies: z.boolean().optional() });
 /** Apagar com tarefas abertas: `force` deixa as tarefas sem responsável (confirmado na tela). Sem corpo = sem force. */
 const DeleteStaffBody = z.object({ force: z.boolean().default(false) });
 const engineOf = (p: Pick<StaffProfile, 'engine'>) => p.engine ?? 'claude';
+/**
+ * A lista que vale num salvamento que não traz a chave dela (`browserSites`, `sshWrite`): a do selo (ausente = nenhuma). Se o disco tem a mesma lista (só em
+ * outra ordem), fica a do disco, para a ordem que o dono escreveu não mudar; `undefined` quando não há nenhum item.
+ */
+function sealedList(sealed: readonly string[] | undefined, disk: readonly string[] | undefined): string[] | undefined {
+  const key = (l: readonly string[] | undefined) => [...new Set(l ?? [])].sort().join(',');
+  if (key(sealed) === key(disk)) return disk?.length ? [...disk] : undefined;
+  return sealed?.length ? [...sealed] : undefined;
+}
 
 /**
  * A ficha como a conversa do motor secundário a enxerga (ver `chatSpawn`). Claude no lugar de Codex roda fora da sandbox: sem
@@ -365,7 +375,9 @@ export class StaffService {
       if (!s.servers.includes(from)) continue;
       const servers = s.servers.map((n) => (n === from ? to : n));
       const sshWrite = (s.sshWrite ?? []).map((n) => (n === from ? to : n));
-      await saveProfile(project.path, { ...s, servers, sshWrite, updatedAt: new Date().toISOString() });
+      const next = { ...s, servers, sshWrite, updatedAt: new Date().toISOString() };
+      await saveProfile(project.path, next);
+      await carrySeal(this.opts.runDir, project.path, s, next); // a ficha do Codex que tinha esta conexão segue batendo com o selo (só se já batia)
       await writeStaffSshConfig(project.path, s.id, servers);
     }
   }
@@ -438,6 +450,8 @@ export class StaffService {
       input.canRelease = false; // nem liga a pausa de versão: essa permissão é só sua, pela tela
       input.servers = input.servers.filter((s) => hirer.servers.includes(s)); // nem acessa servidor que o gestor não acessa
       input.browser = input.browser && hirer.browser; // nem usa o navegador se o gestor não usa
+      // Nem abre no navegador um site que o gestor não pode abrir: cada entrada pedida tem que caber dentro de uma do gestor (e sem lista dele, nenhuma).
+      if (input.browserSites) input.browserSites = sitesWithin(input.browserSites, hirer.browserSites ?? []);
       if (hirer.mcps !== null) {
         // Nem MCP que o gestor não usa (se o gestor tem todos, `null`, o pedido vale como veio).
         const allowed = (await this.mcpRefsOf(project, hirer.mcps)) ?? [];
@@ -449,6 +463,7 @@ export class StaffService {
       if (codexManagers.length || caller?.engine === 'codex') {
         input.servers = [];
         input.browser = false;
+        input.browserSites = undefined; // sem navegador, sem sites
         if (input.engine === 'claude') {
           lockedClaude = true;
           input.autonomy = 'manual';
@@ -465,6 +480,8 @@ export class StaffService {
     }
     // A escrita SSH só vale para conexão que ficou na ficha (os filtros acima podem ter tirado servidores).
     input.sshWrite = (input.sshWrite ?? []).filter((n) => input.servers.includes(n));
+    // Os sites do navegador só valem no Codex (com o motor já decidido): na ficha de outro motor não ficam.
+    if (input.engine !== 'codex') input.browserSites = undefined;
     // Acesso por MCP: a tela antiga (legado) vira mcpAccess; contratado por outro, nunca mais solto que o gestor (o pedido não afrouxa).
     input.mcpAccess = mcpAccessOfInput(input);
     if (hirer) input.mcpAccess = mergeMcpAccess(input.mcpAccess, hirer.mcpAccess);
@@ -598,6 +615,8 @@ export class StaffService {
       servers: [],
       sshWrite: [],
       browser: src.browser,
+      // A lista de sites do navegador (só do Codex) vai junto: são domínios que o dono escolheu, não algo deste projeto.
+      ...(src.engine === 'codex' && src.browserSites?.length && { browserSites: src.browserSites }),
       portraitDataUrl: portrait ? `data:${portrait.type};base64,${portrait.bytes.toString('base64')}` : null,
     };
     const now = new Date();
@@ -879,12 +898,22 @@ export class StaffService {
     const cargo = knownRoleId(fields.roleId);
     if (cargo) fields.roleId = cargo;
     else delete fields.roleId;
-    // Pedido sem `sshWrite` (a tela ainda não manda o campo): fica o que a ficha já tinha, para editar não zerar a escrita SSH.
-    if (!(typeof body === 'object' && body !== null && 'sshWrite' in body)) fields.sshWrite = current.sshWrite ?? [];
-    // O mesmo com `canRelease`: a tela ainda não manda a permissão, e editar a ficha não pode desligá-la (o padrão do schema é desligado).
-    if (!(typeof body === 'object' && body !== null && 'canRelease' in body)) fields.canRelease = current.canRelease ?? false;
+    // Campo que o pedido não traz fica como estava (editar a ficha não pode zerá-lo). Mas "como estava" é o do SELO (o que o Claudio’s Club gravou), não o do
+    // disco: o Codex grava nas fichas dos colegas, e um valor plantado no disco não pode ser selado por um salvamento em que o dono nem vê o campo. Vale para
+    // os que a tela manda só quando mudam ou nem manda (`sshWrite`, `browserSites`, `canRelease`, `mcpAccess`, `fallback`). Sem selo (ficha que nunca foi do
+    // Codex) ou com selo sem o campo (anterior a ele), vale o disco.
+    const asked = (key: string) => typeof body === 'object' && body !== null && key in body;
+    const seal = await readSeal(this.opts.runDir, project.path, staffId);
+    // Pedido sem `sshWrite`: fica a escrita SSH que a ficha tinha.
+    if (!asked('sshWrite')) fields.sshWrite = (seal?.sshWrite ? sealedList(seal.sshWrite, current.sshWrite) : current.sshWrite) ?? [];
+    // E com `browserSites` (sem selo, vale o disco; selo sem a lista, o selo vale "nenhum": nenhum selo antigo tem sites).
+    if (!asked('browserSites')) fields.browserSites = seal ? sealedList(seal.browserSites, current.browserSites) : current.browserSites;
+    // Os sites só valem no Codex: quem sai dele (ou nunca foi) fica sem a lista.
+    if ((fields.engine ?? current.engine) !== 'codex') fields.browserSites = undefined;
+    // O mesmo com `canRelease` (o padrão do schema é desligado, então sem a chave a permissão não pode cair sozinha).
+    if (!asked('canRelease')) fields.canRelease = seal?.canRelease ?? current.canRelease ?? false;
     // Sem `mcpAccess` no pedido, a tela antiga (legado) só aperta o que a ficha tem; sem nada, fica o da ficha; `{}` limpa.
-    fields.mcpAccess = mcpAccessOfInput(fields, current.mcpAccess);
+    fields.mcpAccess = mcpAccessOfInput(fields, seal?.mcpAccess ? (Object.keys(seal.mcpAccess).length ? seal.mcpAccess : undefined) : current.mcpAccess);
     delete fields.mcpPolicy;
     delete fields.mcpWrite;
     fields.skills = await this.skillRefsOf(project, fields.skills);
@@ -898,8 +927,9 @@ export class StaffService {
     // O pedido pode não trazer o `engine` (fica o da ficha): as regras do Codex valem sobre a ficha já junta.
     const ftpServers = await ftpNames(project.path, this.opts.vault);
     assertProfileRules({ ...current, ...fields }, ftpServers);
-    // Secundário: ausente = fica o da ficha; null = tira; objeto = troca.
-    const nextFallback = fallback === undefined ? current.fallback : (fallback ?? undefined);
+    // Secundário: ausente = fica o da ficha (o do selo, se ele já o guarda: ver acima); null = tira; objeto = troca.
+    const keptFallback = seal && seal.fallback !== undefined ? (seal.fallback ?? undefined) : current.fallback;
+    const nextFallback = fallback === undefined ? keptFallback : (fallback ?? undefined);
     assertFallbackRules({ ...current, ...fields, fallback: nextFallback, ftpServers });
     // Só confere o que mudou: um modelo que já estava na ficha (e que a conta deixou de aceitar) não trava uma edição qualquer;
     // quem roda no Codex tem o plano B (outro modelo na mensagem) para isso.
@@ -1249,7 +1279,8 @@ export class StaffService {
         const fresh = await readProfile(project.path, s.id);
         if (!fresh) return;
         const reportsTo = fresh.reportsTo.filter((id) => id !== staffId);
-        await this.saveEdit(project, fresh, { ...fresh, reportsTo }, undefined);
+        const saved = await this.saveEdit(project, fresh, { ...fresh, reportsTo }, undefined);
+        await carrySeal(this.opts.runDir, project.path, fresh, saved); // quem é do Codex segue batendo com o selo, sem o gestor apagado (só se já batia)
         if (reportsTo.length === 0) orphaned.push(s.id);
       });
     }
@@ -1520,6 +1551,7 @@ export class StaffService {
         gitMcp: codexRun.gitMcp,
         ...(readOnly && { readOnly: true }),
         chromeMcp: codexRun.chromeMcp,
+        chromeToken: codexRun.chromeToken,
         cleanMcp: codexRun.cleanMcp,
         extraMcps: codexRun.extraMcps,
         mcpSnapshotFile: codexRun.mcpSnapshotFile,
@@ -1731,6 +1763,8 @@ export class StaffService {
     const violation = sealViolation(profile, seal);
     if (violation) throw new StaffError(violation);
     if (!seal && profile.engine === 'codex') await this.seal(project, profile);
+    // Selo de antes de um campo entrar nele (o navegador, MCPs, servidores…): completado agora com o que o disco diz, para o campo passar a ser conferido.
+    else if (seal && sealIncomplete(seal)) await this.seal(project, profile, seal.engine === 'claude');
   }
 
   /**
@@ -1879,7 +1913,11 @@ export class StaffService {
     const known = await knownMcpNames(project.path, this.opts.claudeConfigFile).catch(() => null);
     if (!known) return;
     const fresh = await readProfile(project.path, profile.id);
-    if (fresh?.mcps?.some((m) => !isMcpRef(m))) await saveProfile(project.path, { ...fresh, mcps: convertMcps(fresh.mcps, known).mcps });
+    if (fresh?.mcps?.some((m) => !isMcpRef(m))) {
+      const next = { ...fresh, mcps: convertMcps(fresh.mcps, known).mcps };
+      await saveProfile(project.path, next);
+      await carrySeal(this.opts.runDir, project.path, fresh, next); // a conversão do nome antigo não é uma ficha mexida por fora
+    }
     profile.mcps = convertMcps(profile.mcps, known).mcps;
   }
 
