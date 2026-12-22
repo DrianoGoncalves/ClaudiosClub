@@ -1,5 +1,6 @@
 // Modelo de dados exposto pela API, preenchido a partir do Claude Code (via adaptador).
 
+import type { TaskCi } from './ci';
 import type { Personality } from './personality';
 
 export type LinkKind = 'file' | 'symlink' | 'hardlink';
@@ -1073,8 +1074,14 @@ export interface Task {
    * `by` + `key` com o mesmo `hash` devolve esta tarefa em vez de criar outra; com outro `hash`, 409. Só o servidor grava.
    */
   createKey?: { by: string; key: string; hash: string };
-  /** Mudanças de coluna, a mais recente por último (no máximo 30). */
-  history: Array<{ at: string; status: TaskStatus; by: 'you' | 'auto'; note?: string }>;
+  /** Mudanças de coluna, a mais recente por último (no máximo 30). `staffId`: o funcionário que fez a mudança, quando foi um (quem pediu o card movendo-o, ver `TaskService.moveFrom`); `by` segue 'auto'. */
+  history: Array<{ at: string; status: TaskStatus; by: 'you' | 'auto'; note?: string; staffId?: string }>;
+  /**
+   * Quem parou o card em Aguardar, quando foi o próprio solicitante: o gestor que o criou com `start: false` ou que o moveu para lá (`TaskService.moveFrom`). É o que o deixa
+   * mover o card de volta; parado pelo sistema (impasse, ação cortada, consumo, recusa de plano…) ou pelo dono, a marca não existe e só o dono move. Some ao sair de Aguardar.
+   * Só o servidor grava: nenhuma edição (tela ou API) aceita este campo.
+   */
+  parkedBy?: string;
   /** Revisão pedida a outro funcionário (a conversa dele). */
   review?: TaskHandoff | null;
   /** Revisor automático: quando a tarefa é entregue, ele revisa sozinho; null/ausente = sem revisão automática. */
@@ -1113,6 +1120,8 @@ export interface Task {
   deploy?: TaskHandoff | null;
   /** A worktree foi mesclada no projeto. */
   merged?: { at: string; sha: string; branch: string; base: string } | null;
+  /** Só na listagem do quadro (derivado, não gravado): o CI do GitHub do commit que levou este card ao GitHub, no modo CI. Ausente = sem CI (ver `TaskCi`). */
+  ci?: TaskCi;
   /**
    * Onde o código DESTE card é escrito, gravado quando a conversa de trabalho abre (ver `TaskService.startNow`): `project` = o checkout principal; `worktree` = a do funcionário,
    * no `branch`. A mescla e a aprovação decidem por isto, não pela worktree que o funcionário tem agora (ela pode ter sido criada depois, para outro card). Ausente (card
@@ -1388,8 +1397,8 @@ export interface Task {
   /** Pedidos de permissão vencidos desde a última parada por este teto. */
   permissionTimeoutCount?: number;
   /**
-   * Só na listagem (derivado, não gravado; não confundir com `pause`, a dúvida escalada): o projeto está pausado (ver `ProjectPause`) e esta tarefa, ainda aberta, não
-   * começa nem segue sozinha até ele ser retomado. Ausente = projeto rodando (ou tarefa encerrada).
+   * Só na listagem (derivado, não gravado; não confundir com `pause`, a dúvida escalada): o projeto está pausado (ver `ProjectPause`) e esta tarefa, ainda aberta, está sujeita a ela: não
+   * começa sozinha e, em "Parar agora" (ou fora de voo), não segue até ele ser retomado; o card em voo na pausa comum segue (a tela cruza `mode` e `status`). Ausente = projeto rodando (ou tarefa encerrada).
    */
   projectPaused?: ProjectPause;
   /**
@@ -2176,17 +2185,19 @@ export interface TaskProgress {
 }
 
 /**
- * Projeto pausado (ver server/projectPause.ts): nada de execução começa sozinho nele (fila, ajuste da reprovação, rotinas, despertador, "continue", retomada do reinício, troca de
- * motor); a revisão automática da entrega já feita roda. O que já roda termina o turno e para; as suas ações manuais (chat, mover cartão, "Começar") seguem. Só você pausa e despausa, pelo navegador.
+ * Projeto pausado (ver server/projectPause.ts): nada de execução NOVA começa sozinho nele (fila, início de tarefa, rotinas, despertador de conversa fora de card). Na pausa comum ("Pausar") o card já
+ * em voo (planejando, fazendo ou em revisão) segue sozinho até ser aprovado (continue, retomada, troca de motor, ajuste da reprovação, rodadas de revisão e mescla automática); "Parar agora"
+ * (`mode: 'stop'`) é o freio: o turno que roda termina e nada automático começa, nem no card em voo. As suas ações manuais (chat, mover cartão, "Começar") seguem. Só você pausa e despausa, pelo navegador.
  */
 export interface ProjectPause {
   /** Quando pausou (ISO). */
   at: string;
   /**
-   * Ausente = pausa comum. `version` = pausa de versão (montar uma versão do working tree compartilhado): nada novo começa (fila, início de tarefa, rotinas, "continue", despertador,
-   * órfãs, troca de motor), mas o que já está em voo termina (turno, revisão da entrega e o ajuste de um card já em fazendo, planejando ou revisão, como a reprovação). Sai sozinha em `until`.
+   * Ausente = "Pausar" (a pausa comum, que drena: o card em voo segue até aprovar; também o que já estava gravado como `{ at }`). `stop` = "Parar agora": o que roda termina o turno e para; nada automático
+   * começa, nem o do card em voo. `version` = pausa de versão (montar uma versão do working tree compartilhado): nada novo começa (fila, início de tarefa, rotinas, "continue", despertador,
+   * órfãs, troca de motor, mescla), mas o que já está em voo termina (turno, revisão da entrega e o ajuste de um card já em fazendo, planejando ou revisão, como a reprovação). Sai sozinha em `until`.
    */
-  mode?: 'version';
+  mode?: 'version' | 'stop';
   /** Só na pausa de versão: até quando (ISO); passado esse horário o projeto volta ao normal sozinho. */
   until?: string;
   /** Só na pausa de versão: quem ligou (funcionário com `canRelease`); ausente = você, pela tela. */
