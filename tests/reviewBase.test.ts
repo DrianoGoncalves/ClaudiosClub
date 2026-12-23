@@ -419,7 +419,7 @@ describe('trava de id novo (lockOf e splitBlockers)', () => {
 
 describe.each(['claude', 'codex'] as const)('trava de id novo na 3ª revisão, revisor no %s', (engine) => {
   const line = (id: string, base = 'bug', problem = 'outro problema') => `${id} | b.ts:2 | ${problem} | rodar tests/b.test.ts e ficar verde | ${base}`;
-  const verdictOf = (t: { review?: { sessionId: string }; delivery?: { at: string } | null }) => ({ sessionId: t.review!.sessionId, deliveryAt: t.delivery?.at ?? null });
+  const verdictOf = (t: { review?: { sessionId: string } | null; delivery?: { at: string } | null }) => ({ sessionId: t.review!.sessionId, deliveryAt: t.delivery?.at ?? null });
 
   /** Chega à 3ª revisão: a 1ª reprova R1 e a 2ª reprova R4 (id novo na 2ª ainda reprova). Devolve a conversa da 3ª. */
   async function third(b: Club) {
