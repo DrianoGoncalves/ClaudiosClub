@@ -52,7 +52,7 @@ export async function renameWithRetry(tmp: string, file: string): Promise<void> 
   }
 }
 
-async function writeOnce(file: string, text: string, mode?: number): Promise<void> {
+async function writeOnce(file: string, text: string, mode?: number, beforeRename?: () => Promise<void>): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
   try {
@@ -66,6 +66,8 @@ async function writeOnce(file: string, text: string, mode?: number): Promise<voi
     } finally {
       await fh.close();
     }
+    // Último aviso antes da troca, ainda na fila do arquivo: se lançar, a troca não acontece e o temporário é apagado.
+    await beforeRename?.();
     await renameWithRetry(tmp, file);
   } catch (err) {
     await fs.unlink(tmp).catch(() => undefined); // não deixa o .tmp largado
@@ -73,10 +75,10 @@ async function writeOnce(file: string, text: string, mode?: number): Promise<voi
   }
 }
 
-export async function writeAtomic(file: string, text: string, opts: { mode?: number } = {}): Promise<void> {
+export async function writeAtomic(file: string, text: string, opts: { mode?: number; beforeRename?: () => Promise<void> } = {}): Promise<void> {
   const resolved = path.resolve(file);
   const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-  const run = (writeQueues.get(key) ?? Promise.resolve()).then(() => writeOnce(file, text, opts.mode));
+  const run = (writeQueues.get(key) ?? Promise.resolve()).then(() => writeOnce(file, text, opts.mode, opts.beforeRename));
   // A cauda nunca rejeita: a falha de uma gravação não trava as seguintes.
   const tail = run.then(
     () => undefined,
