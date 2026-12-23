@@ -79,7 +79,7 @@ const live = (b: Club, work: string, busy: boolean) => {
 
 /** A tarefa da Ana, pedida pela Giovana, começada: a conversa de trabalho está no turno. */
 async function comecar(b: Club, title = 'Tela', reviewerId: string | null = null) {
-  const task = (await b.svc.create('p', { title, description: 'Ajuste a tela', staffId: 'ana-1', reviewerId }, 'gio-1', 'gio-s'))!;
+  const task = (await b.svc.create('p', { acceptance: '1. ok', title, description: 'Ajuste a tela', staffId: 'ana-1', reviewerId }, 'gio-1', 'gio-s'))!;
   await b.svc.start('p', task.id);
   const work = (await b.get(task.id)).sessionId!;
   live(b, work, true);

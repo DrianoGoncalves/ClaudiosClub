@@ -92,7 +92,7 @@ async function club(dirName: string, opts: { reviewer?: boolean } = {}) {
   });
   const get = async (id: string) => ((await svc.list('p'))!).find((t) => t.id === id)!;
   const begin = async (title: string) => {
-    const t = (await svc.create('p', { title, description: 'Faça.', staffId: 'ana-1', reviewerId: opts.reviewer ? 'rui-1' : null }, 'gio-1', 'gio-s'))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, description: 'Faça.', staffId: 'ana-1', reviewerId: opts.reviewer ? 'rui-1' : null }, 'gio-1', 'gio-s'))!;
     await svc.start('p', t.id);
     const file = path.join(dir, '.myco', 'tasks.json');
     const all = JSON.parse(await fs.readFile(file, 'utf8')) as Array<Record<string, any>>;
@@ -205,7 +205,7 @@ describe('GET /queues: o estado da fila de cada funcionário', () => {
   it('Pausar: quem só tem card na fila (nada em voo) é paused', async () => {
     const b = await club('pausar-parado');
     await b.pauses.pause('p');
-    await b.svc.create('p', { title: 'Na fila', description: 'Faça.', staffId: 'ana-1' }, 'gio-1', 'gio-s');
+    await b.svc.create('p', { acceptance: '1. ok', title: 'Na fila', description: 'Faça.', staffId: 'ana-1' }, 'gio-1', 'gio-s');
     expect(await b.ana()).toMatchObject({ state: 'paused', column: null });
   });
 });

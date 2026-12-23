@@ -98,7 +98,7 @@ async function club(dirName: string) {
   const get = async (id: string) => ((await svc.list('p'))!).find((t) => t.id === id)!;
   /** Cria o card e, se `start`, começa (um bloqueado entra na fila). Sem `start`, fica em Aguardar: serve de card esperado. */
   const add = async (title: string, staffId: string, extra: { reviewerId?: string; blockedBy?: string[]; start?: boolean } = {}) => {
-    const t = (await svc.create('p', { title, description: 'Faça.', staffId, reviewerId: extra.reviewerId ?? null, ...(extra.blockedBy && { blockedBy: extra.blockedBy }), start: extra.start ?? true }, 'gio-1', 'gio-s'))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, description: 'Faça.', staffId, reviewerId: extra.reviewerId ?? null, ...(extra.blockedBy && { blockedBy: extra.blockedBy }), start: extra.start ?? true }, 'gio-1', 'gio-s'))!;
     if (extra.start !== false) await svc.start('p', t.id);
     const file = path.join(dir, '.myco', 'tasks.json');
     const tasks = JSON.parse(await fs.readFile(file, 'utf8')) as Array<Record<string, any>>;

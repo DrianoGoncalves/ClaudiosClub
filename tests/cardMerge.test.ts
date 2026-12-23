@@ -105,7 +105,7 @@ async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean; ci?
   const get = async (id: string) => (await readTasks(dir)).find((t) => t.id === id)!;
   /** O card começa (a worktree nasce do HEAD do principal de agora). */
   const start = async (staffId: string, title: string) => {
-    const t = (await svc.create('p', { title, staffId, reviewerId: 'rev-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, staffId, reviewerId: 'rev-1' }))!;
     await svc.start('p', t.id);
     return get(t.id);
   };

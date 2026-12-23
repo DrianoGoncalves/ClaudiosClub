@@ -54,7 +54,7 @@ async function club(dirName: string, opts: { slowMs?: number } = {}) {
     state.gates[title] = new Promise<void>((r) => (release = r));
     return release;
   };
-  const make = async (title: string) => (await svc.create('p', { title, staffId: 'ana-1' }))!;
+  const make = async (title: string) => (await svc.create('p', { acceptance: '1. ok', title, staffId: 'ana-1' }))!;
   const get = async (id: string) => (await svc.list('p'))!.find((t) => t.id === id)!;
   /** A tarefa entregou: sai de "fazendo" (não ocupa mais a Ana). */
   const deliver = async (id: string) => {

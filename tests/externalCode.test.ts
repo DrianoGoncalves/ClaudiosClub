@@ -230,7 +230,7 @@ async function proj(name: string, opts: { policy?: 'auto' } = {}) {
   if (opts.policy === 'auto') await svc.setFlowPolicy('p', { mode: 'auto' }, true);
   const get = async (id: string) => (await readTasks(dir)).find((t) => t.id === id)!;
   const start = async (title: string) => {
-    const t = (await svc.create('p', { title, staffId: 'ana-1', reviewerId: 'rev-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, staffId: 'ana-1', reviewerId: 'rev-1' }))!;
     await svc.start('p', t.id);
     return get(t.id);
   };

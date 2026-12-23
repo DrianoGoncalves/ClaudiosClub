@@ -99,7 +99,7 @@ async function proj(name: string, opts: { git?: boolean; ownWorktree?: boolean; 
     await fs.writeFile(file, JSON.stringify(all));
   };
   const start = async (staffId: string, title: string) => {
-    const t = (await svc.create('p', { title, staffId, reviewerId: 'rev-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, staffId, reviewerId: 'rev-1' }))!;
     await svc.start('p', t.id);
     return get(t.id);
   };
@@ -195,7 +195,7 @@ describe('quando a worktree não dá: edita no principal e MOSTRA o motivo', () 
 
   it('o card NÃO cai no principal quando o projeto usa worktree por card e ela não nasce: pouco espaço em disco → Aguardar com a causa, o que fazer, e quem pediu avisado', async () => {
     const p = await proj('sem-disco', { free: async () => MIN_FREE_BYTES - 1 });
-    const made = (await p.svc.create('p', { title: 'Sem disco', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
+    const made = (await p.svc.create('p', { acceptance: '1. ok', title: 'Sem disco', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
     await p.patch(made.id, { requestedBy: 'rev-1' });
     await p.svc.start('p', made.id);
     const t = await p.get(made.id);
@@ -285,7 +285,7 @@ describe('cancelar', () => {
 
   it('resgate que falha: a pasta e o branch ficam com o trabalho, o card guarda o motivo, quem pediu é avisado uma vez, e o tick apaga quando o resgate passa', async () => {
     const p = await proj('cancelado-sem-resgate');
-    const made = (await p.svc.create('p', { title: 'Vai cancelar', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
+    const made = (await p.svc.create('p', { acceptance: '1. ok', title: 'Vai cancelar', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
     await p.patch(made.id, { requestedBy: 'rev-1' });
     await p.svc.start('p', made.id);
     const t = await p.get(made.id);

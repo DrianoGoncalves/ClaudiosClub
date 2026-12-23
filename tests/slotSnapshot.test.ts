@@ -85,7 +85,7 @@ async function club(dirName: string, opts: { engines?: Record<string, Engine>; w
     return r.ok ? r.caller : null;
   };
   const begin = async (staffId: string, title: string, extra: Record<string, unknown> = {}) => {
-    const id = (await svc.create('p', { title, description: 'Faça.', staffId, reviewerId: null, ...extra }, 'gio-1', 'gio-s'))!.id;
+    const id = (await svc.create('p', { acceptance: '1. ok', title, description: 'Faça.', staffId, reviewerId: null, ...extra }, 'gio-1', 'gio-s'))!.id;
     await svc.start('p', id);
     return { id, work: (await get(id)).sessionId ?? null };
   };
@@ -307,7 +307,7 @@ describe('sem a vaga, ou card que não a ocupou: o commit de sempre', () => {
   it('o "Começar" do dono por cima da vaga: o card dele não tem foto, e a do dono da vaga sai (há dois escritores)', async () => {
     const b = await club('por-cima');
     const ana = await b.begin('ana-1', 'Dona da vaga');
-    const bia = (await b.svc.create('p', { title: 'Por mim', description: 'Faça.', staffId: 'bia-1', reviewerId: null }, 'gio-1', 'gio-s'))!.id;
+    const bia = (await b.svc.create('p', { acceptance: '1. ok', title: 'Por mim', description: 'Faça.', staffId: 'bia-1', reviewerId: null }, 'gio-1', 'gio-s'))!.id;
     expect(Object.keys(await readSnapshots(b.dir))).toEqual([ana.id]);
     await b.svc.start('p', bia, false, { byOwner: true });
     expect((await b.get(bia)).status).toBe('doing');
