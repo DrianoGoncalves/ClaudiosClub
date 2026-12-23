@@ -10,7 +10,7 @@ import { cleanEnv, withoutChromeToken, withoutMycoToken } from '../auth';
 import { buildCodexArgs, CHROME_TOKEN_ENV, CodexBlockedError, codexModelOrNull, instructionsInArgv, promptWithInstructions, sandboxFor, type CodexAgentRole, type CodexConsultPolicy, type CodexExtraMcp, type CodexHeavyGuard, type CodexMcpServer, type CodexSecrets } from './codexArgs';
 import { codexEditedFiles, codexToolCommand, codexToolFile } from './codeEdits';
 import { codexDeclinedTool, codexRolloutDenial, sandboxDenied } from './denied';
-import { buildExitCause, type ExitCause } from './exitCause';
+import { buildExitCause, scrubSecrets, type ExitCause } from './exitCause';
 import { contextUsed, isModelUnavailable, isToolCall, itemFromCodex, parseCodexFailure, type CodexItem, type CodexPhase } from './codexEvents';
 import { isPasswordPolicyFailure } from '../codexPasswordPolicy';
 import { isSandboxFailure } from '../engineCapability';
@@ -613,7 +613,7 @@ export class CodexProcess extends ChatProcess {
     if (!run.ended) {
       if (stopped) this.endTurn(run, { kind: 'stopped' });
       else {
-        const failed = spawnError ?? (code && code !== 0 ? (run.lastError ?? (run.stderr.trim() || `o codex saiu com código ${code}`)) : run.lastError);
+        const failed = spawnError ?? (code && code !== 0 ? (run.lastError ?? (scrubSecrets(run.stderr).trim() || `o codex saiu com código ${code}`)) : run.lastError);
         // Execução que fechou sem `turn.completed` nem `turn.failed` (e que abriu): o processo caiu no meio, sem causa conhecida. Um `error` solto não vale
         // como erro do turno. Falha ao abrir ou preparar o codex (`spawnError`) é configuração: nunca é retomada sozinha.
         // Na queda, como a execução saiu (código, sinal, stderr, duração) segue junto: o manager a registra e a retomada a mostra.

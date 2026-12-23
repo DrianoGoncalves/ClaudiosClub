@@ -118,6 +118,22 @@ describe('balão do follow-up', () => {
     expect(out).toContain('Achado de Rita há 2h00');
   });
 
+  it('o critério de pronto sugerido aparece no aviso, com um item por linha; sem critério, o bloco não existe', () => {
+    const out = notice(item(fields({ acceptance: '1. Aviso mostra o critério.\n2. Campo editável.' })));
+    expect(out).toContain('Critério de pronto sugerido:');
+    expect(out).toContain('<p class="fu-accept-text">1. Aviso mostra o critério.\n2. Campo editável.</p>');
+    const none = notice(item(fields()));
+    expect(none).not.toContain('Critério de pronto sugerido');
+    expect(none).not.toContain('fu-accept');
+    expect(notice(item(fields({ acceptance: '   ' })))).not.toContain('fu-accept');
+  });
+
+  it('o critério é texto puro: HTML nele não vira marcação', () => {
+    const out = notice(item(fields({ acceptance: '<img src=x onerror=alert(1)>' })));
+    expect(out).not.toContain('<img');
+    expect(out).toContain('&lt;img src=x onerror=alert(1)&gt;');
+  });
+
   it('o "vale fazer" não depende de cor: o selo é texto e o opcional é outro texto, com a borda tracejada', () => {
     const out = notice(item(fields({ recommendation: 'optional' })));
     expect(out).toContain('fu-rec is-optional');
@@ -377,7 +393,25 @@ describe('criar card', () => {
   const base = { title: 'Juntar as duas cópias do helper de data', text: 'Achado inteiro.', staffId: 'beto' };
 
   it('o rascunho: responsável sugerido (se é da equipe), título do follow-up e o achado como descrição', () => {
-    expect(cardDraft(base, { taskStaffId: 'ana', finished: false, team: TEAM })).toEqual({ staffId: 'beto', title: base.title, description: 'Achado inteiro.' });
+    expect(cardDraft(base, { taskStaffId: 'ana', finished: false, team: TEAM })).toEqual({ staffId: 'beto', title: base.title, description: 'Achado inteiro.', acceptance: '' });
+  });
+
+  it('o critério sugerido do follow-up já vem preenchido no rascunho (com as quebras de linha); sem ele, vazio', () => {
+    const accept = '1. Aviso mostra o critério.\n2. Campo editável.';
+    expect(cardDraft({ ...base, acceptance: accept }, { taskStaffId: 'ana', finished: false, team: TEAM }).acceptance).toBe(accept);
+    expect(cardDraft(base, { taskStaffId: 'ana', finished: false, team: TEAM }).acceptance).toBe('');
+  });
+
+  it('o critério editado chega no corpo; intocado fica de fora (o servidor usa o sugerido); apagado vai vazio (o card fica sem critério)', () => {
+    const initial = cardDraft({ ...base, acceptance: '1. Item A\n2. Item B' }, { taskStaffId: 'ana', finished: false, team: TEAM });
+    expect(cardBody(initial, initial)).toEqual({ staffId: 'beto' });
+    expect(cardBody({ ...initial, acceptance: '  1. Item A\n2. Item B  ' }, initial)).toEqual({ staffId: 'beto' });
+    expect(cardBody({ ...initial, acceptance: '1. Só o A\n2. E mais um' }, initial)).toEqual({ staffId: 'beto', acceptance: '1. Só o A\n2. E mais um' });
+    expect(cardBody({ ...initial, acceptance: '   ' }, initial)).toEqual({ staffId: 'beto', acceptance: '' });
+    // Sem sugestão, o dono que escreve um critério o manda; o que não escreve nada não manda nada.
+    const bare = cardDraft(base, { taskStaffId: 'ana', finished: false, team: TEAM });
+    expect(cardBody({ ...bare, acceptance: ' 1. Meu critério ' }, bare)).toEqual({ staffId: 'beto', acceptance: '1. Meu critério' });
+    expect(cardBody(bare, bare)).toEqual({ staffId: 'beto' });
   });
 
   it('sem sugestão, o responsável da tarefa; sugestão que saiu da equipe cai no da tarefa; ninguém da equipe, vazio', () => {
