@@ -50,6 +50,7 @@ import { confirmProcess, startedBeforeBoot, type ProcLister } from '../procIdent
 import { BUSY_RETRY_MS, CONTINUE_TEXT, SendDeferred, type AutoContinue, type AutoContinueEvent, type CancelBy, type Pending, type RetryInfo } from './autoContinue';
 import { causeKnown, causeLabel, causeLogLine } from './exitCause';
 import { attemptsAllowed, backoffMs, classifyTurnError, errorLine, isAuthFailure, isAuthText, retryField, retryNotice, TurnRetryLedger, type Transient, type TurnEnd, type TurnError } from './turnRetry';
+import { clearAuthExpired, markAuthExpired } from '../auth';
 import { limitNotice, MAX_LIMIT_HITS, resumePlan, type LimitHit, type ResumePlan } from './usageLimit';
 import { codexLimitHit } from '../codexUsage';
 import { WAKE_MAX_STREAK, WakeStreakError, wakeNotice, type WakeInput } from './wake';
@@ -479,7 +480,7 @@ export class ChatManager {
   private readonly runDir: string;
 
   constructor(private readonly opts: ChatManagerOptions) {
-    this.runDir = opts.runDir ?? path.join(os.homedir(), '.myco', 'run');
+    this.runDir = opts.runDir ?? path.join(process.env.MYCO_HOME ?? path.join(os.homedir(), '.myco'), 'run');
     this.inbox = opts.inbox ?? new InboxState();
     this.retryLedger = opts.retryLedger ?? new TurnRetryLedger();
     opts.autoContinue?.subscribe((e) => this.autoContinueEvent(e));
@@ -1079,7 +1080,7 @@ export class ChatManager {
     }
   }
 
-  /** O modo de permissão da conversa mudou: o MCP de git (se a conversa tem) confere o novo na próxima chamada (ver gitMcp.ts, `git-policy.json`). */
+  /** O modo de permissão foi aplicado na conversa (ver `onPermissionMode`): o MCP de git (se a conversa tem) confere o novo na próxima chamada (ver gitMcp.ts, `git-policy.json`). */
   private gitMode(sessionId: string, mode: string): void {
     const autonomy = (Object.keys(CLI_MODE) as Autonomy[]).find((a) => CLI_MODE[a] === mode);
     if (autonomy) void updateGitPolicyAutonomy(path.join(this.runDir, sessionId), autonomy).catch(() => {});
@@ -1104,7 +1105,6 @@ export class ChatManager {
       if (restart) chat.stale = true;
       const mode = CLI_MODE[next.autonomy];
       if (prev.autonomy !== next.autonomy || (chat.permissionMode && chat.permissionMode !== mode)) {
-        this.gitMode(id, mode);
         chat.setPermissionMode(mode, `Autonomia agora: ${AUTONOMY_NAME[next.autonomy]}`);
       }
     }
@@ -1150,7 +1150,6 @@ export class ChatManager {
     if (s.model) chat.setModel(s.model, `Modelo desta conversa: ${s.model}`);
     if (s.effort) chat.setEffort(s.effort, `Esforço desta conversa: ${s.effort}`);
     if (s.autonomy) {
-      this.gitMode(chat.sessionId, CLI_MODE[s.autonomy]);
       chat.setPermissionMode(CLI_MODE[s.autonomy], `Autonomia desta conversa: ${AUTONOMY_NAME[s.autonomy]}`);
     }
     // Fica na ficha para a conversa reabrir assim; falha ao gravar não desfaz a troca já feita.
@@ -1185,8 +1184,8 @@ export class ChatManager {
     const message = rejectPlan ? PLAN_REJECTED_MESSAGE : opts.message;
     if (!chat?.answer(requestId, allow, message, opts.remember, { answers: opts.answers, annotations: opts.annotations })) return false;
     if (allow && opts.executeAs) {
-      this.gitMode(sessionId, CLI_MODE[opts.executeAs]);
-      chat.setPermissionMode(CLI_MODE[opts.executeAs], `Executando como: ${AUTONOMY_NAME[opts.executeAs]}`);
+      // Aprovar o plano: o turno espera esta troca, então não fica para o fim dele.
+      chat.setPermissionMode(CLI_MODE[opts.executeAs], `Executando como: ${AUTONOMY_NAME[opts.executeAs]}`, { now: true });
     }
     if (allow && plan !== undefined) this.opts.onPlanApproved?.(sessionId, plan);
     if (rejectPlan) this.opts.onPlanRejected?.(sessionId);
@@ -1890,6 +1889,7 @@ export class ChatManager {
       },
       onTurnWithoutLimit: () => void this.limitStreak.delete(spawn.sessionId),
       onTurnEnd: (end) => this.turnEnded(spawn.sessionId, projectId, staffId, codex ? 'codex' : 'claude', end),
+      onPermissionMode: (mode) => this.gitMode(spawn.sessionId, mode),
       onSecret: (hit, source, file, command) =>
         this.noteSecret(spawn.sessionId, hit, source, file ? { path: file, cwd: spawn.cwd } : undefined, command ? { command, cwd: spawn.cwd, projectId } : undefined),
       onDenied: (denied, turn) => void this.noteDenied(spawn.sessionId, turn, denied).catch(() => {}),
@@ -2234,6 +2234,8 @@ export class ChatManager {
   private turnEnded(sessionId: string, projectId: string, staffId: string | null, engine: 'claude' | 'codex', end: TurnEnd): void {
     const retries = this.opts.retries;
     if (end.kind === 'ok') {
+      // Turno do Claude que conclui prova que o login voltou: sai o "sessão expirada" do selo (ver `clearAuthExpired`).
+      if (engine === 'claude') clearAuthExpired();
       this.engineStops.delete(sessionId);
       // O turno terminou normal: a parada "no meio de…" guardada antes dele era presumida e não se confirmou (a conversa estava viva). O fim de turno da tarefa (que vem logo depois) não a lê mais.
       if (presumedStop(this.inbox.turnCapOf(sessionId))) this.inbox.setTurnCap(sessionId, null);
@@ -2245,6 +2247,8 @@ export class ChatManager {
     }
     // Uma linha por queda do processo, qualquer que seja a decisão que vem depois (retomar, segurar ou nada): é a única que traz a causa inteira.
     if (end.kind === 'lost') this.log(causeLogLine(sessionId, engine, end.error.exit));
+    // Login recusado ou expirado no Claude: o selo mostra "sessão expirada" já na próxima consulta, com ou sem ficha (ver `markAuthExpired`).
+    if (engine === 'claude' && isAuthFailure(end.error)) markAuthExpired();
     // Só conversa de funcionário: a sem ficha é sua, e é você quem decide continuar.
     if (!staffId) return;
     // Login recusado ou expirado (o sinal estruturado do motor, ver `isAuthFailure`): tentar de novo não adianta e não gasta o orçamento da retomada (`retryLedger.take` nem é chamado).

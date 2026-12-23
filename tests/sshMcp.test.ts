@@ -983,6 +983,7 @@ describe('staging_subir: deploy de branch no staging remoto, sem comando livre',
     // dentro do `sh -c '…'` as aspas simples do script saem escapadas ('\'')
     expect(cmd).toContain(`'\\''/srv/app/deploy.sh'\\'' '\\''${SHA}'\\''`);
     expect(cmd).not.toContain('feat/ok 2>'); // a branch só vai ao arquivo do lock, nunca como comando
+    expect(cmd).toContain('"$HOME/.myco-staging-proj-1.lock"'); // um lock por projeto, não por usuário do VPS
     const lines = (await fs.readFile(path.join(logHome, 'logs', 'ssh-comandos.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
     expect(lines[0]).toMatchObject({ ferramenta: 'staging_subir', modo: 'staging', servidor: 'staging', status: 'início' });
     expect(lines[1]).toMatchObject({ status: 'fim', comando: `staging_subir feat/ok ${SHA}`, exit: 0 });
@@ -1006,6 +1007,13 @@ describe('staging_subir: deploy de branch no staging remoto, sem comando livre',
     expect(body(r)).toContain('em uso por beto-2 desde 2026-12-17T10:00:00.000Z');
     expect(body(r)).toContain('branch feat/outra');
     expect(body(r)).toContain('o lock expira sozinho em 2026-12-17T10:14:00.000Z'); // 600 + 6*20 + 120 s
+  });
+
+  it('VPS sem `timeout`: recusa clara, nada rodou', async () => {
+    const r = await call(mkStg({}, vps((m) => `${m} notimeout\n`)).mcp, 'staging_subir', { branch: 'feat/ok' });
+    expect(isError(r)).toBe(true);
+    expect(text(r)).toContain('não tem o comando `timeout`');
+    expect(text(r)).toContain('Nada foi executado');
   });
 
   it('a saída sai sem segredo e cortada', async () => {

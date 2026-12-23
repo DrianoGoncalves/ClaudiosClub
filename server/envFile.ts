@@ -5,7 +5,8 @@ import { cleanRel, isEnvFileRel, MAX_FILE_BYTES, ProjectFileError, resolveProjec
 // Cofre do .env (aba de arquivos): o dono vê os NOMES das variáveis; o valor de UMA variável vai ao navegador só quando ele clica Revelar; gravar troca UMA
 // variável e o resto do arquivo fica como estava (comentários, ordem, fim de linha, aspas, valor em várias linhas, BOM). Só o navegador pareado (`fromBrowser`).
 // Nenhum valor sai em erro, em log ou em resposta que não seja a do revelar. Arquivo fora do escopo (`isEnvFileRel`) não entra: segredo segue bloqueado.
-// ponytail: o parser segue o dotenv do Node (só `\n`, `\r`, `\"` e `\\` em aspas duplas); outros leitores podem ler um escape diferente.
+// Leitura e gravação seguem o dotenv do Node (medido com util.parseEnv): em aspa dupla só `\n` vira quebra, a aspa fecha na primeira ocorrência, e o valor que não cabe sem mudar essa leitura dá 422.
+// ponytail: o espelho é do Node 22; o pacote `dotenv` do npm lê `\r` e `\"` de outro jeito, se o app usar esse pacote.
 
 export const MAX_VALUE_BYTES = 64 * 1024;
 const NAME_RE = /^[A-Za-z_][A-Za-z0-9_.]*$/;
@@ -46,6 +47,8 @@ export interface EnvVarInfo {
 
 export interface EnvRouteOptions {
   log?: (line: string) => void;
+  /** Id do projeto, para o registro (a pasta não vai ao log). */
+  projeto: string;
 }
 
 const forbidden = (message: string) => new ProjectFileError(403, message);
@@ -72,20 +75,11 @@ function splitLines(text: string): Line[] {
 
 const joinLines = (lines: Line[]): string => lines.map((l) => l.body + l.eol).join('');
 
-/** Posição do fechamento da aspa (`-1` se ainda não fechou). Em aspa dupla, `\` escapa o próximo caractere. */
-function closeAt(s: string, q: Quote): number {
-  for (let k = 0; k < s.length; k++) {
-    if (q === '"' && s[k] === '\\') {
-      k++;
-      continue;
-    }
-    if (s[k] === q) return k;
-  }
-  return -1;
-}
+/** Posição do fechamento da aspa (`-1` se ainda não fechou). Como no dotenv do Node, não há escape: fecha na primeira ocorrência. */
+const closeAt = (s: string, q: Quote): number => s.indexOf(q);
 
-const unescapeDouble = (s: string): string =>
-  s.replace(/\\(.)/gs, (_, c: string) => (c === 'n' ? '\n' : c === 'r' ? '\r' : c === '"' || c === '\\' ? c : `\\${c}`));
+/** Como no dotenv do Node: só `\n` vira quebra; `\\`, `\"` e `\r` ficam como estão. */
+const unescapeDouble = (s: string): string => s.replace(/\\n/g, '\n');
 
 function parseEnv(text: string): Parsed {
   const bom = text.startsWith('﻿') ? '﻿' : '';
@@ -122,15 +116,22 @@ function parseEnv(text: string): Parsed {
   return { bom, lines, vars };
 }
 
-const encodeDouble = (v: string): string =>
-  `"${v.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r/g, '\\r').replace(/\n/g, '\\n')}"`;
+/** O que o leitor do cofre devolve para uma linha `NAME=…` (o mesmo `parseEnv` do revelar). */
+const readBack = (line: string): string | undefined => parseEnv(line).vars[0]?.value;
 
-/** O valor como vai na linha: mantém o estilo de aspas da linha original quando cabe; quebra de linha sempre vai entre aspas duplas com escape. */
-function encodeValue(value: string, orig: Quote | null): string {
-  if (orig === "'" && !/[\r\n']/.test(value)) return `'${value}'`;
-  if (orig === '`' && !/[\r\n`]/.test(value)) return `\`${value}\``;
-  if (orig === null && !/[\s"'`#\\]/.test(value)) return value;
-  return encodeDouble(value);
+/**
+ * O valor como vai na linha: tenta o estilo da linha original e depois os outros; fica o primeiro que o leitor devolve igual.
+ * Retorno de carro não se guarda (o dotenv do Node o perde); se nenhum formato serve, 422 (o arquivo não muda).
+ */
+function encodeValue(name: string, value: string, orig: Quote | null): string {
+  if (value.includes('\r')) throw new ProjectFileError(422, 'valor com retorno de carro: o dotenv não guarda');
+  const dq = `"${value.replace(/\n/g, '\\n')}"`;
+  const sq = `'${value}'`;
+  const bq = `\`${value}\``;
+  const plain = /[\s"'`#\\]/.test(value) ? null : value;
+  const order = orig === "'" ? [sq, dq, bq] : orig === '`' ? [bq, dq, sq] : orig === null ? [plain, dq, sq, bq] : [dq, sq, bq];
+  for (const enc of order) if (enc !== null && readBack(`${name}=${enc}`) === value) return enc;
+  throw new ProjectFileError(422, 'valor não cabe num formato de .env sem mudar o que o app lê (aspa simples, dupla e crase juntas)');
 }
 
 function envVars(p: Parsed): EnvVarInfo[] {
@@ -150,13 +151,13 @@ function setVar(p: Parsed, name: string, value: string): Line[] {
   const last = p.vars.filter((v) => v.name === name).at(-1);
   if (last) {
     const eol = lines[last.end]!.eol;
-    lines.splice(last.start, last.end - last.start + 1, { body: last.head + name + '=' + encodeValue(value, last.quote) + last.tail, eol });
+    lines.splice(last.start, last.end - last.start + 1, { body: last.head + name + '=' + encodeValue(name, value, last.quote) + last.tail, eol });
     return lines;
   }
   const eolDefault = lines.find((l) => l.eol)?.eol ?? '\n';
   const endsNl = lines.length === 0 || lines.at(-1)!.eol !== '';
   if (!endsNl) lines[lines.length - 1] = { ...lines.at(-1)!, eol: eolDefault };
-  lines.push({ body: name + '=' + encodeValue(value, null), eol: endsNl ? eolDefault : '' });
+  lines.push({ body: name + '=' + encodeValue(name, value, null), eol: endsNl ? eolDefault : '' });
   return lines;
 }
 
@@ -238,30 +239,41 @@ export async function listEnvRoute(req: { fromBrowser: boolean; path: string; pr
   return { path: f.rel, mtimeMs: f.mtimeMs, vars: envVars(parseEnv(f.text)) };
 }
 
+/** Linha do registro: data e hora ISO, projeto, ação, nome e arquivo. Nunca o valor. */
+const auditLine = (o: EnvRouteOptions, acao: string, name: string, rel: string): string =>
+  `${new Date().toISOString()} [env] ${acao} ${name} em ${rel} (projeto ${o.projeto})`;
+
+const conflict = (mtimeMs: number) => new ProjectFileError(409, 'o arquivo mudou no disco desde que foi aberto', { mtimeMs });
+
 /** POST reveal: o valor de UMA variável (a última ocorrência). Log só com o nome. */
-export async function revealEnvRoute(req: { fromBrowser: boolean; body: unknown; projectDir: string | null }, o: EnvRouteOptions = {}): Promise<{ name: string; value: string } | null> {
+export async function revealEnvRoute(req: { fromBrowser: boolean; body: unknown; projectDir: string | null }, o: EnvRouteOptions): Promise<{ name: string; value: string } | null> {
   requireBrowser(req.fromBrowser);
   const input = parseNameBody(req.body);
   if (!req.projectDir) return null;
   const f = await openEnv(req.projectDir, input.path);
   const hit = parseEnv(f.text).vars.filter((v) => v.name === input.name).at(-1);
   if (!hit) throw new ProjectFileError(404, `"${input.name}" não existe em ${f.rel}`);
-  o.log?.(`[env] revelou ${input.name} em ${f.rel}`);
+  o.log?.(auditLine(o, 'revelou', input.name, f.rel));
   return { name: input.name, value: hit.value };
 }
 
 /** POST write: define, cria ou apaga UMA variável. Conflito de mtime dá 409; o resto do arquivo não muda. */
-export async function writeEnvRoute(req: { fromBrowser: boolean; body: unknown; projectDir: string | null }, o: EnvRouteOptions = {}): Promise<{ path: string; name: string; op: 'set' | 'delete'; mtimeMs: number } | null> {
+export async function writeEnvRoute(req: { fromBrowser: boolean; body: unknown; projectDir: string | null }, o: EnvRouteOptions): Promise<{ path: string; name: string; op: 'set' | 'delete'; mtimeMs: number } | null> {
   requireBrowser(req.fromBrowser);
   const input = parseEnvWriteBody(req.body);
   if (!req.projectDir) return null;
   const f = await openEnv(req.projectDir, input.path);
-  if (f.mtimeMs !== input.baseMtimeMs) throw new ProjectFileError(409, 'o arquivo mudou no disco desde que foi aberto', { mtimeMs: f.mtimeMs });
+  if (f.mtimeMs !== input.baseMtimeMs) throw conflict(f.mtimeMs);
   const parsed = parseEnv(f.text);
   if (input.op === 'delete' && !parsed.vars.some((v) => v.name === input.name)) throw new ProjectFileError(404, `"${input.name}" não existe em ${f.rel}`);
   const lines = input.op === 'set' ? setVar(parsed, input.name, input.value) : deleteVar(parsed, input.name);
-  await writeAtomic(f.abs, parsed.bom + joinLines(lines), { mode: f.mode });
+  // Entre a leitura acima e a troca, outra escrita (editor, outro processo) pode ter mudado o arquivo: confere de novo na fila, antes do rename.
+  const stillSame = async () => {
+    const now = (await fs.stat(f.abs)).mtimeMs;
+    if (now !== f.mtimeMs) throw conflict(now);
+  };
+  await writeAtomic(f.abs, parsed.bom + joinLines(lines), { mode: f.mode, beforeRename: stillSame });
   const mtimeMs = (await fs.stat(f.abs)).mtimeMs;
-  o.log?.(`[env] ${input.op === 'set' ? 'gravou' : 'apagou'} ${input.name} em ${f.rel}`);
+  o.log?.(auditLine(o, input.op === 'set' ? 'gravou' : 'apagou', input.name, f.rel));
   return { path: f.rel, name: input.name, op: input.op, mtimeMs };
 }

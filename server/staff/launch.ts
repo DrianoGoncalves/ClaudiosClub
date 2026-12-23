@@ -255,6 +255,7 @@ export async function prepareRun(profile: StaffProfile, ctx: LaunchContext, sess
     mcpWriteFile: hasPolicy ? mcpWriteFilePath : null,
     skillOverrides: skillOverridesOf(fichaCtx.skillPlan?.off ?? []),
     projectPath: ctx.projectPath,
+    workCopy: away ? path.resolve(cwd) : undefined,
     localExec: fichaCtx.localExec ? { file: LOCAL_EXEC_FILE, projectId: profile.projectId } : undefined,
   });
   await writeAtomic(settingsFile, JSON.stringify(settings, null, 2));
@@ -748,12 +749,13 @@ export async function prepareCodexRun(profile: StaffProfile, ctx: LaunchContext,
   // projeto, que o agente pode editar. Se não deu para copiar, a conversa roda sem a fila, sem o bloqueio e sem a flag de confiança (nunca flag sem o hook).
   const hooksDir = path.join(ctx.runDir, sessionId, 'hooks');
   const heavyGuard = await mkdir(hooksDir, { recursive: true })
-    .then(() => copyGuardHooks(HOOKS_DIR, hooksDir, [...HEAVY_HOOK_FILES, ...GIT_HOOK_FILES], (message) => console.warn(`[staff] ${profile.name}: ${message}`)))
+    .then(() => copyGuardHooks(HOOKS_DIR, hooksDir, [...HEAVY_HOOK_FILES, ...GIT_HOOK_FILES, ...REMOTE_HOOK_FILES], (message) => console.warn(`[staff] ${profile.name}: ${message}`)))
     .then((): CodexHeavyGuard => ({
       hook: path.join(hooksDir, 'heavy-guard.mjs'),
       lockDir: heavyLockDir(),
       ownerPid: process.pid,
       git: { hook: path.join(hooksDir, 'git-guard.mjs'), projectPath: ctx.projectPath },
+      remote: { hook: path.join(hooksDir, 'remote-guard.mjs') },
     }))
     .catch((err) => {
       console.warn(`[staff] ${profile.name}: sem a fila de validação pesada e sem o bloqueio de git destrutivo no Codex (${err instanceof Error ? err.message : String(err)})`);
@@ -802,11 +804,13 @@ const STYLE_HOOK = path.join(HOOKS_DIR, 'style-reminder.mjs');
  * Os hooks de guarda que a conversa leva na própria pasta (cópia, ver prepareRun): o agente não edita o que os aplica. São as entradas:
  * os arquivos que cada um importa entram junto na cópia (copyGuardHooks), então a lista não precisa listar o fechamento inteiro.
  */
-export const GUARD_HOOK_FILES = ['club-guard.mjs', 'mcp-write-guard.mjs', 'remote-guard.mjs', 'local-exec-guard.mjs', 'memory-guard.mjs', 'heavy-guard.mjs', 'git-guard.mjs'] as const;
+export const GUARD_HOOK_FILES = ['club-guard.mjs', 'mcp-write-guard.mjs', 'remote-guard.mjs', 'local-exec-guard.mjs', 'memory-guard.mjs', 'heavy-guard.mjs', 'git-guard.mjs', 'main-guard.mjs'] as const;
 /** O hook da fila de validação pesada e a lib dele (o heavy-guard importa o heavy-lock da mesma pasta). Vão para a pasta do Claude e a do Codex. */
 const HEAVY_HOOK_FILES = ['heavy-guard.mjs', 'heavy-lock.mjs'] as const;
 /** O hook do git destrutivo e a regra dele (o git-guard importa o git-guard-lib da mesma pasta). Também vão para os dois motores. */
 const GIT_HOOK_FILES = ['git-guard.mjs', 'git-guard-lib.mjs'] as const;
+/** O hook de acesso remoto e de arquivos de política do ~/.myco (remote-guard.mjs, sem import): também vai para os dois motores. */
+const REMOTE_HOOK_FILES = ['remote-guard.mjs'] as const;
 /** Ferramentas de navegador: o Claude in Chrome e os MCPs no padrão `browser_*` (Playwright e afins da biblioteca). */
 export const BROWSER_TOOLS_MATCHER = 'mcp__claude-in-chrome__.*|mcp__.*__browser_.*';
 /** Toda ferramenta de MCP: o hook de escrita decide pela política da ficha (sem política, não responde). */
@@ -821,6 +825,8 @@ export const MEMORY_GUARD_MATCHER = 'Write|Edit|MultiEdit';
 export const HEAVY_GUARD_MATCHER = 'Bash|PowerShell';
 /** Terminal para o git que descarta mudança não commitada no checkout principal do projeto (scripts/hooks/git-guard.mjs). */
 export const GIT_GUARD_MATCHER = 'Bash|PowerShell';
+/** Escrita de arquivo na cópia git do funcionário: o hook que barra edição na pasta principal do projeto (scripts/hooks/main-guard.mjs). */
+export const MAIN_GUARD_MATCHER = 'Write|Edit|MultiEdit|NotebookEdit';
 /** O hook da fila espera a vez aqui dentro, então o prazo dele passa dos 10 s dos outros: abaixo dele, a espera máxima do próprio hook (13 min). */
 const HEAVY_GUARD_TIMEOUT_S = 15 * 60;
 
@@ -846,6 +852,8 @@ export function staffSettings(
     skillOverrides?: Record<string, 'off'>;
     heavyLockDir?: string;
     projectPath?: string;
+    /** A cópia git onde a conversa trabalha (worktree do card ou da ficha): com ela, o hook main-guard barra a edição na pasta principal (ver scripts/hooks/main-guard.mjs). */
+    workCopy?: string;
     /** Execução local proibida (política ligada): o arquivo da política e o id do projeto, lidos a cada chamada (ver local-exec-guard.mjs). Ausente = sem o hook. */
     localExec?: { file: string; projectId: string };
   } = {},
@@ -872,6 +880,8 @@ export function staffSettings(
     ...(stage === 'pre' && o.localExec ? [{ matcher: LOCAL_EXEC_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'local-exec-guard.mjs'), o.localExec.file, o.localExec.projectId], timeout: 10, onFailure: 'block' }] }] : []),
     // Git que descarta mudança não commitada no checkout principal: sempre, com `onFailure: 'block'` (hook que falha não deixa o reset passar; ver o topo do script).
     ...(stage === 'pre' && o.projectPath ? [{ matcher: GIT_GUARD_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'git-guard.mjs'), o.projectPath], timeout: 10, onFailure: 'block' }] }] : []),
+    // Conversa que trabalha numa cópia git (worktree do card ou da ficha): edição na pasta principal é barrada, com o caminho equivalente na cópia (ver o topo do script). Não bloqueia se o hook falhar.
+    ...(stage === 'pre' && o.projectPath && o.workCopy ? [{ matcher: MAIN_GUARD_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'main-guard.mjs'), o.projectPath, o.workCopy], timeout: 10 }] }] : []),
     // Teto da memória no Write/Edit (fora do plan, onde o MCP myco-memoria tem o dele): sempre, sem `onFailure`, porque um erro do hook não deve travar a edição (ver o topo do script).
     ...(stage === 'pre' ? [{ matcher: MEMORY_GUARD_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'memory-guard.mjs')], timeout: 10 }] }] : []),
     heavy(stage),
