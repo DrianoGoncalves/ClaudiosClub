@@ -534,6 +534,11 @@ export interface AuthStatus {
   checkedAt: string;
   /** A consulta falhou e não há estado bom anterior: não é deslogado, o selo fica neutro (sem "Entrar"). */
   unknown?: boolean;
+  /**
+   * Desde quando uma conversa teve o login recusado (`loggedIn` vem false mesmo com a credencial salva). Some quando um turno do Claude conclui, ou depois do login
+   * pelo botão, quando a credencial do CLI é regravada. Só o selo e `/api/auth` veem isso; o retomar usa o status cru.
+   */
+  expiredSince?: string;
 }
 
 /** Anexo do projeto: arquivo guardado em `<projeto>/.myco/attachments/` (sem subpastas). */
@@ -3323,6 +3328,11 @@ export interface InboxItem {
   name: string;
   summary: string;
   at: string | null;
+  /**
+   * O motivo do erro de turno não entregue (`cap:<sessão>`, só quando o teto veio do motor, `TurnCapHit` `engine`): `auth` = login recusado ou expirado. Quem reconhece o aviso
+   * de login usa este campo, não a frase de `summary` (que é texto para o dono e pode mudar).
+   */
+  why?: 'auth' | 'error';
   /**
    * Para onde a conversa rola ao clicar no aviso: o id do `ChatItem` que causou o aviso (o cartão de
    * permissão ou de plano; o balão da resposta onde a pergunta foi achada). Sem ele a conversa abre no fim.
