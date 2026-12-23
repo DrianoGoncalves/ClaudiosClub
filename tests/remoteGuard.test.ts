@@ -58,6 +58,30 @@ describe('hook de acesso remoto: nega ssh, scp e afins no terminal', () => {
   });
 });
 
+describe('hook de acesso remoto: as refs remotas do git (.git/packed-refs, .git/refs/remotes) não são gravadas pelo terminal', () => {
+  it.each([
+    ['Set-Content .git/packed-refs x (PowerShell)', ps('Set-Content .git/packed-refs x')],
+    ['echo abc > .git/refs/remotes/origin/main (Bash)', bash('echo abc > .git/refs/remotes/origin/main')],
+    ['cp a.txt .git\\refs\\remotes\\origin\\main (PowerShell)', ps('cp a.txt .git\\refs\\remotes\\origin\\main')],
+    ['Remove-Item .git/refs/remotes/origin/x (PowerShell)', ps('Remove-Item .git/refs/remotes/origin/x')],
+    ['tee -a .git/packed-refs (Bash)', bash('tee -a .git/packed-refs')],
+  ])('%s: deny', (_, ev) => {
+    const out = run(ev);
+    expect(decision(out)).toBe('deny');
+    expect(reason(out)).toContain('As refs remotas do git');
+  });
+
+  it.each([
+    ['cat .git/packed-refs', bash('cat .git/packed-refs')],
+    ['Get-Content .git/packed-refs (PowerShell)', ps('Get-Content .git/packed-refs')],
+    ['ls .git/refs/remotes', bash('ls .git/refs/remotes')],
+    ['git for-each-ref refs/remotes', bash('git for-each-ref refs/remotes')],
+    ['echo "packed-refs" (texto, sem .git)', bash('echo "packed-refs"')],
+  ])('%s: passa', (_, ev) => {
+    expect(run(ev)).toBe('');
+  });
+});
+
 describe('hook de acesso remoto: deixa passar o resto', () => {
   it.each([
     ['npm test', bash('npm test')],

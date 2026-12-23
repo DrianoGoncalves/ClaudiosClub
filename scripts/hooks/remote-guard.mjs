@@ -50,6 +50,16 @@ const writesPolicy = (cmd) =>
     return w !== -1 && [...seg.matchAll(POLICY)].some((m) => m.index > w);
   });
 
+// As refs remotas do git (`.git/packed-refs`, `.git/refs/remotes`) são o que a trava do MCP myco-git lê: gravar nelas pelo terminal é barrado.
+// Os comandos do git que as escrevem são barrados no git-guard-lib; aqui, a gravação de arquivo (verbo de escrita antes do caminho, no mesmo trecho).
+const REFS = /\.git[\\/]+(?:packed-refs|refs[\\/]+remotes)(?![\w-])/gi;
+const REFS_MSG = 'As refs remotas do git (.git/packed-refs, .git/refs/remotes) são do Claudio’s Club: a trava do MCP myco-git lê delas. Para atualizar, use git fetch origin.';
+const writesRefs = (cmd) =>
+  cmd.split(/[;&|\r\n]+/).some((seg) => {
+    const w = seg.search(WRITE);
+    return w !== -1 && [...seg.matchAll(REFS)].some((m) => m.index > w);
+  });
+
 const out = (permissionDecision, reason) => ({
   hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason: `[MyCo] ${reason}` },
 });
@@ -89,6 +99,7 @@ function verdict(raw) {
   if (typeof cmd !== 'string') return out('deny', 'comando sem texto: bloqueado por segurança.');
   if (ROUTINE_FILE.test(cmd)) return out('deny', ROUTINE_MSG);
   if (writesPolicy(cmd)) return out('deny', POLICY_MSG);
+  if (writesRefs(cmd)) return out('deny', REFS_MSG);
   if (hasRemote(cmd) || /git_ssh|sshcommand|rsync_rsh/.test(cmd.toLowerCase()) || encodedPs(cmd)) return out('deny', MSG);
   return null;
 }
