@@ -1,5 +1,6 @@
 import { showAlert } from './lib/dialogStore';
 import { noteOffline, noteOnline, offlineMessageKey } from './serverStatus';
+import type { StagingView } from './office/remoteRules';
 import type {
   AccountUsage,
   AnyConnection,
@@ -79,11 +80,12 @@ import type {
   UsageStopHit,
   UserScope,
 } from '../../shared/model';
-import type { FlowGates, FlowPolicy } from '../../shared/model';
+import type { FlowGates, FlowPolicy, TaskLimits } from '../../shared/model';
+import type { ProjectImportPreview, ProjectImportResult } from '../../shared/projectConfig';
 import type { StaffUsage } from '../../shared/staffUsage';
 import type { RoleEntry, RoleTemplate } from '../../shared/roles';
 import type { ReleaseHistory, ReleaseMode, ReleaseView } from '../../shared/release';
-import type { CiStatus, PrCi } from '../../shared/ci';
+import type { CiStatus, GithubCiView, PrCi } from '../../shared/ci';
 import type { DeployEnv, DeployInfo, DeployRecord } from '../../shared/deploy';
 import { locale, t } from './i18n';
 import { askUsageStop } from './chat/usageNotice';
@@ -562,6 +564,15 @@ export interface PersonMemory {
   status: 'ok' | 'empty' | 'fallback' | 'tampered' | 'unavailable';
 }
 
+/** Uma sugestão do avaliador de memória (server/staff/memoryReview.ts). `motivo` nunca traz o valor de um segredo; `linha` null = o arquivo inteiro. */
+export interface MemorySuggestion {
+  arquivo: string;
+  linha: number | null;
+  tipo: 'limite' | 'segredo' | 'referencia' | 'orfao' | 'git';
+  gravidade: 'alta' | 'media' | 'baixa';
+  motivo: string;
+}
+
 /** Uma ficha num projeto (ligar/desligar cópias). */
 export interface StaffRef {
   projectId: string;
@@ -694,6 +705,10 @@ export const api = {
   auth: (fresh = false) => get<AuthStatus>(fresh ? '/api/auth?fresh=1' : '/api/auth'),
   login: () => post<{ ok: boolean; command: string; error: string | null }>('/api/auth/login'),
   config: () => get<AppConfig>('/api/config'),
+  /** Token da extensão do Chrome do GPT: o servidor só diz se está configurado; o valor nunca volta. */
+  chromeToken: () => get<{ configured: boolean }>('/api/config/chrome-token'),
+  saveChromeToken: (token: string) => post<{ configured: true; vaultWarning?: string }>('/api/config/chrome-token', { token }),
+  removeChromeToken: () => post<{ configured: false }>('/api/config/chrome-token/delete'),
   /** Prévia da exclusão da retenção: o que seria apagado agora (só lê). Só a API; a tela não é desta etapa. */
   retentionPreview: () => get<RetentionPreview>('/api/retention/preview'),
   /** Liga a exclusão. Só o navegador liga (agentes recebem erro). Exige dias para apagar > 0. */
@@ -970,12 +985,17 @@ export const api = {
   /** Política de fluxo do projeto (portões e preset). Ler é livre; gravar a conclusão só pela tela (403 fora dela). */
   flowPolicy: (projectId: string) => get<FlowPolicy>(`/api/projects/${projectId}/flow-policy`),
   setFlowCompletion: (projectId: string, completion: FlowGates['completion']) => post<FlowPolicy | null>(`/api/projects/${projectId}/flow-policy`, { completion }),
+  /** Permissões liberadas e prazo (`permissions`; null volta à espera sem prazo) e tetos acumulados por tarefa (`taskLimits`, 0 desliga). Só pela tela (403 fora dela). */
+  setFlowLimits: (projectId: string, body: { permissions?: FlowGates['permissions'] | null; taskLimits?: Partial<TaskLimits> }) => post<FlowPolicy | null>(`/api/projects/${projectId}/flow-policy`, body),
   /** Commit automático do projeto (a chave `autoCommit` do mesmo `.myco/board.json`): um commit local por tarefa pronta, nunca push. Servidor sem a rota = 404. */
   boardCommit: (projectId: string) => get<BoardCommitConfig>(`/api/projects/${projectId}/board-commit`),
   saveBoardCommit: (projectId: string, config: BoardCommitConfig) => post<BoardCommitConfig>(`/api/projects/${projectId}/board-commit`, config),
   /** Um escritor por vez no checkout principal (a chave `singleWriter` do mesmo `.myco/board.json`). Servidor sem a rota = 404; gravar só pela tela (403 fora dela). */
   boardWriter: (projectId: string) => get<BoardWriterConfig>(`/api/projects/${projectId}/board-writer`),
   saveBoardWriter: (projectId: string, config: BoardWriterConfig) => post<BoardWriterConfig>(`/api/projects/${projectId}/board-writer`, config),
+  /** A marca "Usar o CI do GitHub" do projeto e o estado do push e do CI. Ler é livre; gravar só pela tela (403 fora dela). */
+  githubCi: (projectId: string) => get<GithubCiView>(`/api/projects/${projectId}/github-ci`),
+  setGithubCi: (projectId: string, enabled: boolean) => post<GithubCiView>(`/api/projects/${projectId}/github-ci`, { enabled }),
   /** Criar. A resposta é a tarefa gravada, com `warnings` quando há possível duplicata (só aviso: a tarefa foi criada). */
   createTask: (
     projectId: string,
@@ -984,7 +1004,7 @@ export const api = {
   updateTask: (
     projectId: string,
     taskId: string,
-    patch: Partial<Pick<Task, 'title' | 'description' | 'staffId' | 'status' | 'pr' | 'branch' | 'waitReason' | 'goal' | 'acceptance' | 'blockedBy'>> & { queued?: false },
+    patch: Partial<Pick<Task, 'title' | 'description' | 'staffId' | 'status' | 'pr' | 'branch' | 'waitReason' | 'goal' | 'acceptance' | 'blockedBy'>> & { queued?: false; reason?: string },
   ) =>
     post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}`, patch),
   /** Começos e fins das execuções da tarefa (null = projeto ou tarefa que não existem). */
@@ -1001,6 +1021,14 @@ export const api = {
   /** Importar o arquivo de equipe: tudo ou nada. `created` = ids das fichas novas; `warnings` = o que o servidor mudou ou descartou. */
   importTeam: (projectId: string, file: unknown) =>
     post<{ created: string[]; warnings: string[] } | null>(`/api/projects/${projectId}/staff/import`, file),
+  /** Configuração do projeto em arquivo (sem tarefas). O servidor recusa, com motivo, se achar segredo no texto. */
+  exportProject: (projectId: string) => getExplained<unknown>(`/api/projects/${projectId}/config/export`),
+  /** Prévia da importação: o que entra, o que sobrescreve e o que é recusado. Não grava nada. */
+  previewProjectImport: (projectId: string, file: unknown) =>
+    post<ProjectImportPreview | null>(`/api/projects/${projectId}/config/import/preview`, file),
+  /** Aplica o arquivo da prévia; o `planHash` dela garante que o projeto não mudou no meio (409 `config-changed`). */
+  importProject: (projectId: string, file: unknown, planHash: string) =>
+    post<ProjectImportResult | null>(`/api/projects/${projectId}/config/import`, { file, planHash }),
   /** Efetivar um temporário (contratado por outro funcionário). */
   keepStaff: (projectId: string, staffId: string) => post<StaffProfile>(`/api/projects/${projectId}/staff/${staffId}/keep`),
   /**
@@ -1019,6 +1047,14 @@ export const api = {
   /** Decidir o plano que o card entregou (`Task.planWait`): aprovar (com nota opcional) ou recusar (com o motivo). 403 para quem não pediu o card; 409 se o plano já foi decidido. */
   decidePlan: (projectId: string, taskId: string, body: { decision: 'approve'; note?: string } | { decision: 'reject'; reason: string }) =>
     post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/plan`, body),
+  /**
+   * O dono reprova a entrega atual da tarefa em Revisão (só pela tela): `deliveryAt` é a entrega que ele viu, `key` torna o pedido idempotente (repetido não grava outra reprovação), `items` são os
+   * impedimentos a mais (R1, R2…). 409 com o motivo: entrega velha, fora de Revisão ou revisão automática em curso; a mesma chave com outro conteúdo também é 409.
+   */
+  ownerRejectTask: (projectId: string, taskId: string, body: { deliveryAt: string | null; key: string; reason: string; items?: Array<{ problem: string; where?: string }> }) =>
+    post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/owner-reject`, body),
+  /** O dono marca (done) ou desmarca um item da conferência dele no card aprovado (`Task.ownerChecks`). */
+  ownerCheckTask: (projectId: string, taskId: string, item: string, done: boolean) => post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/owner-check`, { item, done }),
   /** Reabrir a cancelada: volta para "a fazer", fora da fila. */
   reopenTask: (projectId: string, taskId: string) => post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/reopen`),
   /** O que fazer com `taskId` (a que espera) agora que `blockerId` foi cancelada: liberar, cancelar junto ou continuar esperando. */
@@ -1029,6 +1065,8 @@ export const api = {
     post<{ ok: boolean; task: Task | null }>(`/api/projects/${projectId}/tasks/${taskId}/answer`, body),
   /** Reenviar o ajuste guardado que não chegou (item `stuck` com `resend`): zera as falhas e tenta já. Só do navegador pareado (403); 409 se encerrada ou sem ajuste guardado. */
   resendHeld: (projectId: string, taskId: string) => post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/resend-held`),
+  /** "Continuar" do aviso do teto de minutos do turno: retoma a tarefa parada (Aguardar) na mesma conversa. Só do navegador pareado (403); 409 com o motivo se não está parada por minutos ou as `TURN_CONTINUE_MAX` continuações acabaram. */
+  continueCapped: (projectId: string, taskId: string) => post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/continue`),
   /** Excluir a mensagem guardada `heldId` (o id do item `h:<heldId>` do chat). Só do navegador pareado (403); 409 se já foi enviada, já foi excluída ou é resposta a uma dúvida. */
   discardHeld: (projectId: string, taskId: string, heldId: string) =>
     post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/held/${heldId}/discard`),
@@ -1064,6 +1102,8 @@ export const api = {
   /** Garante o `personId` da ficha (o servidor gera se faltar): a memória pessoal é da pessoa. */
   personOf: (projectId: string, staffId: string) => post<{ personId: string }>(`/api/projects/${projectId}/staff/${staffId}/person`),
   personMemory: (personId: string) => get<PersonMemory>(`/api/people/${personId}/memory`),
+  /** As sugestões de limpeza da memória da ficha e da pessoal (só leitura; o servidor calcula a cada pedido). */
+  memoryReview: (projectId: string, staffId: string) => get<{ sugestoes: MemorySuggestion[] }>(`/api/projects/${projectId}/staff/${staffId}/memory-review`),
   savePersonMemory: (personId: string, text: string) => put<PersonMemory>(`/api/people/${personId}/memory`, { text }),
   staffVersions: (projectId: string, staffId: string) =>
     get<Array<{ version: string; name: string; role: string; updatedAt: string }>>(`/api/projects/${projectId}/staff/${staffId}/versions`),
@@ -1094,6 +1134,18 @@ export const api = {
   showcaseStatus: (projectId: string) => get<ShowcaseStatus>(`/api/projects/${projectId}/showcase/status`),
   /** A vitrine em HTML (abre em outra aba; o servidor serve com CSP sandbox). 404 se ainda não existe. */
   showcaseUrl: (projectId: string) => `/api/projects/${projectId}/showcase`,
+  /** Guias além do SPEC (ADR, Arquitetura, Design system): ligado/desligado, caminho e se existe no projeto. */
+  docGuides: (projectId: string) => get<{ guides: DocGuide[] }>(`/api/projects/${projectId}/guides`),
+  /** Grava só o que veio (`path: null` volta ao padrão); devolve todos. 400 com o motivo em português se o caminho não vale. */
+  saveDocGuides: (projectId: string, patch: DocGuidesPatch) => post<{ guides: DocGuide[] }>(`/api/projects/${projectId}/guides`, patch),
+  /** Execução local por projeto: ligada, a lista de comandos proibidos, a padrão e o aviso do Codex. Grava só o que veio (`commands` = a lista inteira). */
+  localExec: (projectId: string) => get<{ localExec: LocalExecView }>(`/api/projects/${projectId}/local-exec`),
+  saveLocalExec: (projectId: string, patch: { enabled?: boolean; commands?: string[] }) =>
+    post<{ localExec: LocalExecView }>(`/api/projects/${projectId}/local-exec`, patch),
+  /** Staging remoto do projeto (a leitura também é POST: só a página do Claudio’s Club). `null` = sem staging. */
+  staging: (projectId: string) => post<{ staging: StagingView | null }>(`/api/projects/${projectId}/staging/list`),
+  saveStaging: (projectId: string, body: StagingView) => post<{ staging: StagingView }>(`/api/projects/${projectId}/staging`, body),
+  removeStaging: (projectId: string) => post<{ ok: boolean }>(`/api/projects/${projectId}/staging/delete`),
   accountRules: () => get<{ path: string; text: string | null }>('/api/account/rules'),
   saveAccountRules: (text: string) => post<{ path: string; text: string | null }>('/api/account/rules', { text }),
 };
@@ -1102,6 +1154,31 @@ export const api = {
  * Guia do projeto. `ignored` = está no .gitignore (só conta com `isGit`).
  * `lastCheck`/`changedSince`: última conferência com o código e quantos arquivos mudaram desde ela (ausentes sem base).
  */
+export type DocGuideId = 'adr' | 'arquitetura' | 'design';
+
+export interface DocGuide {
+  id: DocGuideId;
+  label: string;
+  on: boolean;
+  path: string;
+  defaultPath: string;
+  exists: boolean;
+  /** Cargos que recebem o guia; null = todos. */
+  roles: string[] | null;
+}
+
+export type DocGuidesPatch = Partial<Record<DocGuideId, { on?: boolean; path?: string | null }>>;
+
+/** `GET /api/projects/:id/local-exec`: a política de execução local (ver server/localExecPolicy.ts). */
+export interface LocalExecView {
+  enabled: boolean;
+  commands: string[];
+  defaults: string[];
+  /** Aviso (não erro) de que no Codex a regra é só instrução; null quando não vale. */
+  codexWarning: string | null;
+}
+export type { StagingView } from './office/remoteRules';
+
 export interface ProjectGuide {
   path: string;
   exists: boolean;
@@ -1111,6 +1188,8 @@ export interface ProjectGuide {
   changedSince?: number;
   /** Vitrine (VITRINE.html na raiz); ausente em servidor sem a função. */
   showcase?: { path: string; exists: boolean; lastCheck?: { sha: string; at: string } };
+  /** .gitignore da raiz (ausente em servidor sem a função): o aviso do guia só o abre se `exists`. */
+  gitignore?: { path: string; exists: boolean };
 }
 
 /** Resposta do pedido ao guia: a conversa aberta, ou nada aberto (`skipped`) com o motivo em texto. */
@@ -1203,6 +1282,30 @@ export const filesApi = {
   /** Apaga de vez (sem lixeira) arquivo ou pasta com tudo dentro; `removed` = quantos itens saíram. */
   remove: (projectId: string, path: string) =>
     filesFetch<{ path: string; removed: number }>(`/api/projects/${projectId}/files/delete`, { path }),
+};
+
+/** Uma variável do .env como a lista a mostra: só o nome e o estado, nunca o valor. `line` e `state` são os da última ocorrência (a que vale). */
+export interface EnvVarInfo {
+  name: string;
+  line: number;
+  state: 'definida' | 'vazia';
+  ocorrencias: number;
+}
+
+/**
+ * Cofre do .env: listar (só nomes), revelar UMA variável por chamada e gravar UMA por chamada. O arquivo inteiro nunca vem para a tela, e o valor revelado
+ * só vive no estado do componente que o mostra. Só o navegador pareado. Erros com o status (403, 404, 409 = o arquivo mudou, 413, 415, 422).
+ */
+export const envApi = {
+  list: (projectId: string, path: string) =>
+    filesFetch<{ path: string; mtimeMs: number; vars: EnvVarInfo[] }>(`/api/projects/${projectId}/files/env?path=${encodeURIComponent(path)}`),
+  reveal: (projectId: string, path: string, name: string) =>
+    filesFetch<{ name: string; value: string }>(`/api/projects/${projectId}/files/env/reveal`, { path, name }),
+  /** `baseMtimeMs` = a versão da lista; se o disco mudou, o servidor responde 409 e não grava. */
+  set: (projectId: string, path: string, name: string, value: string, baseMtimeMs: number) =>
+    filesFetch<{ mtimeMs: number }>(`/api/projects/${projectId}/files/env/write`, { path, name, op: 'set', value, baseMtimeMs }),
+  remove: (projectId: string, path: string, name: string, baseMtimeMs: number) =>
+    filesFetch<{ mtimeMs: number }>(`/api/projects/${projectId}/files/env/write`, { path, name, op: 'delete', baseMtimeMs }),
 };
 
 /** Anexos do projeto (`.myco/attachments/`): prints, docs e afins. Erros com o status (400, 403, 404, 413). */

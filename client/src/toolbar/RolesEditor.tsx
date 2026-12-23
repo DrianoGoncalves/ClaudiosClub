@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { Autonomy, Effort, Playbook } from '../../../shared/model';
-import { BUILTIN_ROLES, NICHES, type Niche, type RoleEntry } from '../../../shared/roles';
+import { BUILTIN_ROLES, NICHES, type Niche, type RoleEntry, type RoleTemplate } from '../../../shared/roles';
 import { api } from '../api';
 import { effortLabel } from '../format';
 import { t } from '../i18n';
@@ -9,6 +9,7 @@ import { AUTONOMY_OPTIONS, EFFORT_OPTIONS, MODEL_OPTIONS, modelLabel, PLAYBOOK_O
 import { PlaybookRoster } from '../staff/PlaybookRoster';
 import { rosterRows } from '../staff/agentRoles';
 import { askConfirm, DIALOG_ATTR } from '../lib/dialogStore';
+import { AgentIcon, BranchIcon, CheckIcon, FileIcon, GaugeIcon, GlobeIcon, LayoutGridIcon, PaletteIcon, ReviewIcon, SearchIcon, ServerIcon, ShieldCheckIcon, TasksIcon, TerminalFilledIcon, UserIcon, UsersIcon } from '../icons';
 
 // Cargos da empresa (config → Cargos): os prontos e os seus. Cada cargo traz o modelo com que o
 // funcionário começa; trocar o modelo de um funcionário só é na ficha dele. O cargo padrão já vem
@@ -43,6 +44,61 @@ type Filter = 'all' | 'mine' | Niche;
 
 /** A 1ª frase da missão: é o que o cargo mostra no card. */
 export const firstSentence = (s: string) => s.match(/^.*?[.!?](?=\s|$)/s)?.[0] ?? s;
+
+/** O ícone do selo do cargo: um por cargo pronto; os seus ficam com o genérico. */
+const ROLE_ICONS: Record<string, (p: { size?: number }) => ReactNode> = {
+  orquestrador: UsersIcon,
+  produto: TasksIcon,
+  planejador: BranchIcon,
+  desenvolvedor: TerminalFilledIcon,
+  dados: GaugeIcon,
+  frontend: LayoutGridIcon,
+  'design-system': PaletteIcon,
+  'web-designer': GlobeIcon,
+  trafego: SearchIcon,
+  ia: AgentIcon,
+  testador: CheckIcon,
+  revisor: ReviewIcon,
+  seguranca: ShieldCheckIcon,
+  infra: ServerIcon,
+  documentacao: FileIcon,
+};
+export const roleIcon = (id: string, size = 16): ReactNode => (ROLE_ICONS[id] ?? UserIcon)({ size });
+
+/** "Opus (mais recente)" → "Opus": o chip é curto, o nome inteiro vai no hover. */
+export const modelShort = (m: string) => modelLabel(m).replace(/\s*\(.*\)$/, '');
+
+/** O que um pronto editado mudou em relação ao original (só modelo e esforço, que o card mostra). */
+export function changedFromBuiltin(r: RoleEntry): { model: boolean; effort: boolean; was: RoleTemplate | null } {
+  const was = r.builtin && r.edited ? BUILTIN_ROLES.find((b) => b.id === r.id) ?? null : null;
+  return { model: !!was && was.model !== r.model, effort: !!was && (was.effort ?? null) !== (r.effort ?? null), was };
+}
+
+/** Motor, modelo, esforço e origem do cargo, de relance; o valor que um pronto editado mudou ganha destaque e o original vai no hover. */
+export function RoleChips({ r }: { r: RoleEntry }) {
+  const changed = changedFromBuiltin(r);
+  const was = (v: string) => (changed.was ? t('roles.was', { value: v }) : '');
+  const effortText = r.effort ? t('toolbar.effortWith', { effort: effortLabel(r.effort) }) : t('toolbar.defaultLabel');
+  return (
+    <span className="role-chips">
+      <span className="role-chip is-engine" title={t('staff.engineClaudeHint')}>
+        {t('staff.engineClaude')}
+      </span>
+      <span className={`role-chip${changed.model ? ' is-changed' : ''}`} title={changed.model && changed.was ? `${modelLabel(r.model)} · ${was(modelLabel(changed.was.model))}` : modelLabel(r.model)}>
+        <AgentIcon size={12} />
+        {modelShort(r.model)}
+      </span>
+      <span
+        className={`role-chip${r.effort ? '' : ' is-dim'}${changed.effort ? ' is-changed' : ''}`}
+        title={changed.effort && changed.was ? `${t('toolbar.effort')}: ${effortText} · ${was(changed.was.effort ? effortLabel(changed.was.effort) : t('toolbar.defaultLabel'))}` : `${t('toolbar.effort')}: ${effortText}`}
+      >
+        <GaugeIcon size={12} />
+        {effortText}
+      </span>
+      <span className={`role-chip is-origin${r.edited ? ' is-changed' : ''}`}>{r.builtin ? (r.edited ? t('toolbar.builtInEdited') : t('toolbar.builtIn')) : t('toolbar.yours')}</span>
+    </span>
+  );
+}
 
 export function RolesEditor() {
   const [roles, setRoles] = useState<RoleEntry[] | null>(null);
@@ -211,16 +267,22 @@ export function RolesScreen({ roles, onClose, manage, onPick, selectedId, childr
         ) : (
           <ul className="roles-cards">
             {visible.map((r) => (
-              <li key={r.id} className={`roles-card${selectedId === r.id ? ' is-on' : ''}`}>
+              <li key={r.id} className={`roles-card${selectedId === r.id ? ' is-on' : ''}${r.isDefault ? ' is-default' : ''}`}>
                 <button type="button" className="roles-card-open" aria-pressed={onPick ? selectedId === r.id : undefined} onClick={() => (onPick ? onPick(r) : manage?.onEdit(r))}>
-                  <b>{r.label}</b>
-                  <span className="muted small">{firstSentence(r.mission)}</span>
-                  <span className="muted small">
-                    {modelLabel(r.model)}
-                    {r.effort ? ` · ${t('toolbar.effortWith', { effort: effortLabel(r.effort) })}` : ''}
-                    {r.builtin ? ` · ${r.edited ? t('toolbar.builtInEdited') : t('toolbar.builtIn')}` : ` · ${t('toolbar.yours')}`}
-                    {r.isDefault ? ` · ${t('toolbar.defaultLabel')}` : ''}
+                  <span className="roles-card-head">
+                    <span className="role-seal" aria-hidden="true">
+                      {roleIcon(r.id)}
+                    </span>
+                    <b>{r.label}</b>
+                    {r.isDefault && (
+                      <span className="role-chip is-default" title={t('toolbar.defaultTitle')}>
+                        <CheckIcon size={12} />
+                        {t('toolbar.defaultLabel')}
+                      </span>
+                    )}
                   </span>
+                  <span className="muted small">{firstSentence(r.mission)}</span>
+                  <RoleChips r={r} />
                 </button>
                 {manage && (
                   <span className="roles-actions">

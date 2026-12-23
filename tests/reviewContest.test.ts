@@ -4,9 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ESCALATE_AFTER_MS } from '../server/retryPolicy';
-import { contestItems, keptContestIds, parseContestAnswer, replyLineFor } from '../server/reviewBlockers';
+import { contestItems, declaresUnprovable, keptContestIds, parseContestAnswer, replyLineFor } from '../server/reviewBlockers';
 import { TaskConflictError, TaskError, TaskForbiddenError, TaskService, stuckState } from '../server/tasks';
 import type { Engine, Rejection, StaffProfile } from '../shared/model';
+import { BLOCK } from './support/reviewText';
 import { removeTemp } from './support/tmp';
 
 // Contestação da reprovação (t-973be5): o card reprovado cujo executor reentrega SEM editar nada nessa rodada não volta a "revisão" como rodada nova. Fica em "fazendo" com `Task.contest`, o revisor
@@ -26,8 +27,8 @@ const git = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const block = (...lines: string[]) => ['[BLOQUEADORES]', ...lines, '[/BLOQUEADORES]'].join('\n');
-const R1 = 'R1 | a.ts:1 | quebra com lista vazia | rodar tests/a.test.ts e ficar verde';
-const R2 = 'R2 | b.ts:2 | sem teste | existir tests/b.test.ts verde';
+const R1 = 'R1 | a.ts:1 | quebra com lista vazia | rodar tests/a.test.ts e ficar verde | bug';
+const R2 = 'R2 | b.ts:2 | sem teste | existir tests/b.test.ts verde | bug';
 const REJECT = ['REPROVADO', '', '🔴 a.ts:1 quebra com lista vazia', '', '🔴 b.ts:2 sem teste', '', block(R1, R2)].join('\n');
 const CONTEST = ['R1: feito — a prova já existia em .myco/prints/lista-vazia.png (print de 22/11)', 'R2: não feito — o teste está em tests/b.test.ts:4, o diff não mostra porque já estava commitado'].join('\n');
 
@@ -491,11 +492,18 @@ describe('contestação: o que não muda e as bordas', () => {
     expect(t.reviewRounds).toBe(1);
   });
 
-  it('reprovação sem bloco válido: um item só (GERAL), e o revisor responde GERAL', async () => {
+  it('reprovação gravada sem bloco válido (card de antes da t-8934b8): um item só (GERAL), e o revisor responde GERAL', async () => {
     const b = await club('geral');
     const { id, work } = await begin(b);
     const review = await deliver(b, id, work, 'Fiz a tela.');
-    await answer(b, review, 'REPROVADO\n🔴 a.ts:1 quebra com lista vazia');
+    await answer(b, review, 'REPROVADO\n🔴 a.ts:1 quebra com lista vazia' + BLOCK);
+    // O Club não produz mais reprovação sem bloco (vira falha de protocolo, não rejeição): o card legado a tinha gravada assim, e a contestação segue lendo.
+    const file = path.join(b.dir, '.myco', 'tasks.json');
+    const raw = JSON.parse(await fs.readFile(file, 'utf8')) as { tasks?: Array<Record<string, any>> } | Array<Record<string, any>>;
+    const legacy = (Array.isArray(raw) ? raw : raw.tasks!).find((t) => t.id === id)!;
+    legacy.rejections[0] = { ...legacy.rejections[0], block: 'absent', blockers: [], raw: '🔴 a.ts:1 quebra com lista vazia' };
+    await fs.writeFile(file, JSON.stringify(raw));
+    b.restart();
     const { t, session } = await contested(b, id, work, 'Já estava feito: a prova está em .myco/prints/x.png');
     expect(t.contest!.items).toEqual([{ id: 'GERAL', where: '(texto do revisor)', problem: expect.stringContaining('a.ts:1 quebra com lista vazia'), answer: 'Já estava feito: a prova está em .myco/prints/x.png' }]);
     await answer(b, session, 'GERAL: RETIRADO — vi o print');
@@ -688,7 +696,7 @@ describe('impasse: quem pediu a tarefa decide pela API, sem depender do dono (t-
     // A Ana edita, reentrega (rodada 2) e o Rui reprova de novo com o mesmo R1.
     await edit(b, work);
     const review2 = await deliver(b, id, work, 'R1: feito — corrigi a.ts:1');
-    await answer(b, review2, ['REPROVADO', '', '🔴 a.ts:1 ainda quebra', '', block('R1 | a.ts:1 | ainda quebra com lista vazia | rodar tests/a.test.ts e ficar verde')].join('\n'));
+    await answer(b, review2, ['REPROVADO', '', '🔴 a.ts:1 ainda quebra', '', block('R1 | a.ts:1 | ainda quebra com lista vazia | rodar tests/a.test.ts e ficar verde | bug')].join('\n'));
     expect((await b.get(id)).rejections).toHaveLength(2);
     // Contestação sem edição: a primeira desta reprovação, então o revisor confere; nada de Aguardar.
     const { t } = await contested(b, id, work, 'R1: feito — a prova é a mesma, está em .myco/prints/lista-vazia.png');
@@ -735,5 +743,68 @@ describe('contestação: funções puras', () => {
     const kept = rej({ contested: { at: 'x', items: [{ id: 'R1', where: 'a', problem: 'p', answer: 'a', decision: 'keep' }, { id: 'R2', where: 'b', problem: 'p', answer: 'a', decision: 'withdraw' }] } });
     expect([...keptContestIds([kept, rej({ round: 2 })])]).toEqual(['R1']);
     expect([...keptContestIds(undefined)]).toEqual([]);
+  });
+});
+
+// Prova inviável (t-a4ffae): o responsável declara `R1: prova inviável — …` ao contestar sem editar; o revisor que MANTÉM esse item leva o card ao impasse já na primeira contestação.
+const UNPROVABLE = ['R1: prova inviável — só o dono tem o login do staging; nenhum agente consegue abrir a tela logada', 'R2: não feito — o teste está em tests/b.test.ts:4'].join('\n');
+
+describe('declaresUnprovable', () => {
+  it('lê a linha do item (markdown, caixa, hífen) e só ela', () => {
+    expect(declaresUnprovable('R1: prova inviável — só o dono', 'R1')).toBe(true);
+    expect(declaresUnprovable('- [ ] **R1**: Prova inviavel - login do dono', 'R1')).toBe(true);
+    expect(declaresUnprovable('R1: feito — a prova inviável antes agora existe', 'R1')).toBe(false);
+    expect(declaresUnprovable('R2: prova inviável — x', 'R1')).toBe(false);
+    expect(declaresUnprovable('', 'R1')).toBe(false);
+  });
+
+  it('contestItems marca só o item declarado; reprovação antiga (sem base) segue lida', () => {
+    const old = { round: 1, at: 'x', deliveryAt: null, reviewer: { staffId: 'r', name: 'Rui', sessionId: 's' }, block: 'ok', blockers: [{ id: 'R1', where: 'a.ts:1', problem: 'p', proof: 'q' }, { id: 'R2', where: 'b.ts:2', problem: 'p', proof: 'q' }] } as Rejection;
+    const items = contestItems(old, UNPROVABLE);
+    expect(items[0]).toMatchObject({ id: 'R1', inviable: true });
+    expect(items[1]!.inviable).toBeUndefined();
+  });
+});
+
+describe.each<Engine>(['claude', 'codex'])('prova inviável na contestação, revisor no %s', (engine) => {
+  it('mantida pelo revisor: impasse na primeira contestação (Aguardar, quem pediu avisada), sem ajuste ao executor nem rodada nova', async () => {
+    const b = await club(`u1-${engine}`, engine);
+    const { id, work } = await rejected(b, true);
+    const { t: opened, session } = await contested(b, id, work, UNPROVABLE);
+    expect(opened.contest!.items.map((i) => i.inviable)).toEqual([true, undefined]);
+    expect(contestsTo(b)[0]!.text).toContain('a prova só o dono consegue dar');
+    b.h.notified.length = 0;
+
+    await answer(b, session, 'R1: MANTIDO — o print do staging é a prova que o critério pede, e o dono pode abrir o deploy\nR2: RETIRADO — achei o teste');
+    const t = await b.get(id);
+    expect(t.status).toBe('waiting');
+    expect(t.contest).toBeUndefined();
+    expect(t.impasse).toMatchObject({ why: 'unprovable', round: 1, reviewer: { staffId: 'rev-1', name: 'Rui' }, items: [{ id: 'R1', decision: 'keep', inviable: true }] });
+    expect(t.waitReason).toContain('declarou a prova inviável');
+    expect(t.rejections).toHaveLength(1);
+    expect(t.rejections![0]!.contested!.items.map((i) => i.decision)).toEqual(['keep', 'withdraw']);
+    expect(t).toMatchObject({ reviewRounds: 1, reworkRounds: 1 });
+    expect(toWork(b, work)).toHaveLength(1); // só o ajuste da reprovação: nada de ajuste novo
+    expect(reviewRequests(b)).toHaveLength(1);
+    expect(b.h.notified).toHaveLength(1);
+    expect(b.h.notified[0]).toMatchObject({ staffId: 'gio-1' });
+    expect(b.h.notified[0]!.text).toContain('primeira contestação');
+  });
+
+  it('retirada pelo revisor: aprovada como sempre; sem a declaração, manter volta ao executor (não é impasse)', async () => {
+    const free = await club(`u2a-${engine}`, engine);
+    const a = await rejected(free, true);
+    const { session } = await contested(free, a.id, a.work, UNPROVABLE);
+    await answer(free, session, 'R1: RETIRADO — só o dono consegue mesmo\nR2: RETIRADO — ok');
+    expect(await free.get(a.id)).toMatchObject({ status: 'done' });
+
+    const plain = await club(`u2b-${engine}`, engine);
+    const c = await rejected(plain, true);
+    const { session: s2 } = await contested(plain, c.id, c.work);
+    await answer(plain, s2, 'R1: MANTIDO — rode tests/a.test.ts\nR2: RETIRADO — ok');
+    const t = await plain.get(c.id);
+    expect(t.status).toBe('doing');
+    expect(t.impasse).toBeUndefined();
+    expect(toWork(plain, c.work)).toHaveLength(2);
   });
 });

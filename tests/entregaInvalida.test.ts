@@ -8,10 +8,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sandboxVerdict, staffMayPost } from '../server/apiPolicy';
 import { resolveCaller, SessionTokens } from '../server/callers';
 import { AutoContinue } from '../server/chat/autoContinue';
+import { authExpiredSince, clearAuthExpired, markAuthExpired } from '../server/auth';
 import { ChatManager } from '../server/chat/manager';
 import { capReason, capText } from '../server/chat/turnCap';
 import { isAuthFailure, TurnRetryLedger } from '../server/chat/turnRetry';
-import { NO_EDIT_MARK, TaskConflictError, TaskForbiddenError, TaskService } from '../server/tasks';
+import { ensureCardWorktree } from '../server/cardWorktree';
+import { blockers, NO_EDIT_MARK, ownAlerts, TaskConflictError, TaskError, TaskForbiddenError, TaskService } from '../server/tasks';
 import type { Engine, StaffProfile, TurnCapHit } from '../shared/model';
 import { removeTemp } from './support/tmp';
 
@@ -152,7 +154,7 @@ function codexBuild() {
 
 const stopOf = (m: ChatManager, sid: string) => m.engineStopOf(sid);
 
-describe('isAuthFailure: só o sinal estruturado do motor', () => {
+describe('isAuthFailure: o sinal estruturado do motor e as frases fechadas de conta/login', () => {
   it('o tipo `authentication_failed` do Claude, o status 401 e o JSON do Codex valem', () => {
     expect(isAuthFailure({ text: AUTH_TEXT, kind: 'authentication_failed' })).toBe(true);
     expect(isAuthFailure({ text: 'x', status: 401 })).toBe(true);
@@ -160,8 +162,17 @@ describe('isAuthFailure: só o sinal estruturado do motor', () => {
     expect(isAuthFailure({ text: JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', code: 'invalid_api_key', message: 'Incorrect API key' } }) })).toBe(true);
   });
 
-  it('a frase sozinha não vale, nem outro status', () => {
-    expect(isAuthFailure({ text: AUTH_TEXT })).toBe(false);
+  it('as frases de conta/login sem campo estruturado valem (os dois motores)', () => {
+    expect(isAuthFailure({ text: AUTH_TEXT })).toBe(true);
+    expect(isAuthFailure({ text: 'Your organization has disabled Claude subscription access for Claude Code · Use an Anthropic API key instead' })).toBe(true);
+    expect(isAuthFailure({ text: 'Invalid API key · Please run /login' })).toBe(true);
+    expect(isAuthFailure({ text: 'Not logged in · Please run /login' })).toBe(true);
+    expect(isAuthFailure({ text: 'Your access token could not be refreshed. Please log out and sign in again.' })).toBe(true);
+    expect(isAuthFailure({ text: JSON.stringify({ type: 'error', error: { message: 'OAuth session expired' } }) })).toBe(true);
+  });
+
+  it('frase genérica não vale, nem outro status', () => {
+    expect(isAuthFailure({ text: 'Failed to authenticate' })).toBe(false);
     expect(isAuthFailure({ text: 'Unauthorized 401', status: null })).toBe(false);
     expect(isAuthFailure({ text: 'API Error: 401 …' })).toBe(false);
     expect(isAuthFailure({ text: 'x', status: 403, kind: 'permission_error' })).toBe(false);
@@ -171,12 +182,15 @@ describe('isAuthFailure: só o sinal estruturado do motor', () => {
 
 describe('Claude: o turno que termina em erro do motor não é entrega', () => {
   it('login expirado (o caso t-0db450): fica registrado como `auth`, sem retomada e sem gastar tentativa; a caixa do dono só recebe quando a tarefa segura', async () => {
+    clearAuthExpired();
     const h = claudeBuild();
     const p = await h.start();
     p.emit(authMsg);
     p.emit(failed(AUTH_TEXT));
     await settle();
     expect(stopOf(h.m, 's1')).toEqual({ kind: 'engine', why: 'auth', engine: 'claude', error: expect.stringContaining('OAuth session expired') });
+    // O selo do Claude sabe já na próxima consulta (ver `markAuthExpired`), sem esperar o cache de 5 min.
+    expect(authExpiredSince()).not.toBeNull();
     expect(await h.retries.get('s1')).toBeNull();
     expect(await h.m.awaitingLimit('s1')).toBe(false);
     expect(h.ledger.get('s1')).toBeNull();
@@ -186,6 +200,15 @@ describe('Claude: o turno que termina em erro do motor não é entrega', () => {
     h.m.holdEngineStop('s1');
     expect(h.m.turnCapOf('s1')).toMatchObject({ kind: 'engine', why: 'auth', engine: 'claude' });
     expect(h.m.turnCaps()).toEqual([expect.objectContaining({ sessionId: 's1', kind: 'engine', why: 'auth' })]);
+  });
+
+  it('um turno do Claude que conclui tira o sinal de sessão expirada (a volta do selo)', async () => {
+    markAuthExpired();
+    const h = claudeBuild();
+    const p = await h.start();
+    p.emit(okResult);
+    await settle();
+    expect(authExpiredSince()).toBeNull();
   });
 
   it('auth depois de uma retomada por erro passageiro: a tentativa que já foi fica como está, nenhuma nova é gasta', async () => {
@@ -203,7 +226,7 @@ describe('Claude: o turno que termina em erro do motor não é entrega', () => {
     expect(stopOf(h.m, 's1')).toMatchObject({ why: 'auth' });
   });
 
-  it('status 401 sem o tipo também é auth; a frase de login sem nenhum sinal estruturado é só "erro" (o texto não decide)', async () => {
+  it('status 401 sem o tipo também é auth; a frase de login sem sinal estruturado também (conta bloqueada, OAuth vencido); a genérica é só "erro"', async () => {
     const a = claudeBuild();
     const pa = await a.start();
     pa.emit(failed('Invalid bearer token', 401));
@@ -214,8 +237,20 @@ describe('Claude: o turno que termina em erro do motor não é entrega', () => {
     const pb = await b.start();
     pb.emit(failed(AUTH_TEXT));
     await settle();
-    expect(stopOf(b.m, 's1')).toMatchObject({ why: 'error', error: expect.stringContaining('Failed to authenticate') });
+    expect(stopOf(b.m, 's1')).toMatchObject({ why: 'auth', error: expect.stringContaining('OAuth session expired') });
     expect(b.ledger.get('s1')).toBeNull();
+
+    const c = claudeBuild();
+    const pc = await c.start();
+    pc.emit(failed('Your organization has disabled Claude subscription access for Claude Code · Use an Anthropic API key instead'));
+    await settle();
+    expect(stopOf(c.m, 's1')).toMatchObject({ why: 'auth', engine: 'claude' });
+
+    const d = claudeBuild();
+    const pd = await d.start();
+    pd.emit(failed('Failed to authenticate'));
+    await settle();
+    expect(stopOf(d.m, 's1')).toMatchObject({ why: 'error' });
   });
 
   it('o processo que sai logo depois da mensagem de login recusado (queda) também é auth', async () => {
@@ -299,12 +334,12 @@ describe('Codex: o turno que termina em erro do motor não é entrega', () => {
     expect(h.ledger.get('cx')).toMatchObject({ attempts: 1 });
   });
 
-  it('mensagem de login em texto puro (sem status nem tipo) e erro comum do turno: `error`; o 503 passageiro segue a retomada e não é parada', async () => {
+  it('mensagem de login em texto puro (sem status nem tipo) é `auth` (o mesmo critério do Claude); o 503 passageiro segue a retomada e não é parada', async () => {
     const a = codexBuild();
     await a.start();
     a.f.last().emit({ type: 'turn.failed', error: { message: 'Your access token could not be refreshed. Please log out and sign in again.' } });
     await settle();
-    expect(stopOf(a.m, 'cx')).toMatchObject({ why: 'error', engine: 'codex', error: expect.stringContaining('access token') });
+    expect(stopOf(a.m, 'cx')).toMatchObject({ why: 'auth', engine: 'codex', error: expect.stringContaining('access token') });
     a.f.last().close(1);
 
     const b = codexBuild();
@@ -375,6 +410,11 @@ async function club(dirName: string, opts: { engine?: Engine; repo?: boolean } =
     notifyFails: false,
     stop: null as Extract<TurnCapHit, { kind: 'engine' }> | null,
     held: [] as string[],
+    /** O selo do cabeçalho: o Claude logado pela assinatura (desligado: os testes de antes não retomam nada sozinhos). */
+    authOk: false,
+    authAsks: 0,
+    released: [] as string[],
+    paused: false,
     n: 0,
   };
   const svc = new TaskService({
@@ -397,6 +437,12 @@ async function club(dirName: string, opts: { engine?: Engine; repo?: boolean } =
     lastText: (s) => h.texts[s] ?? null,
     engineStop: () => h.stop,
     holdEngine: (s) => void h.held.push(s),
+    claudeAuthOk: async () => {
+      h.authAsks++;
+      return h.authOk;
+    },
+    releaseAuthStop: (s) => void h.released.push(s),
+    pauses: { isPaused: async () => h.paused, get: async () => null, all: async () => ({}) } as never,
     log: () => {},
   });
   const list = async () => (await svc.list('p'))!;
@@ -583,6 +629,155 @@ describe.each<Engine>(['claude', 'codex'])('o card cujo turno terminou em erro d
   });
 });
 
+describe('o login do Claude voltou: o card parado por login retoma sozinho', () => {
+  const MIN = 60_000;
+  /** Para o card de Ana por login (o fim de turno com a parada `auth`) e devolve a hora da parada gravada. */
+  const stopByAuth = async (b: Awaited<ReturnType<typeof club>>, id: string, work: string) => {
+    b.h.stop = authStop('claude');
+    await b.endTurn(work);
+    b.h.stop = null;
+    const t = await b.get(id);
+    expect(t).toMatchObject({ status: 'waiting', engineStop: { why: 'auth', engine: 'claude' } });
+    return Date.parse(t.engineStop!.since);
+  };
+
+  it('auth ok: retoma uma vez pela fila (na conversa que ele já tinha) e tira o aviso de login da caixa; sem login ok, nada', async () => {
+    const b = await club('volta-login');
+    const { id, work } = await b.begin();
+    const since = await stopByAuth(b, id, work);
+    await b.svc.tick(new Date(since + 1000));
+    expect((await b.get(id)).status).toBe('waiting');
+    expect(b.h.released).toEqual([]);
+
+    b.h.authOk = true;
+    await b.svc.tick(new Date(since + 2000));
+    const t = await b.get(id);
+    expect(t.status).toBe('doing');
+    expect(t.sessionId).toBe(work);
+    expect(t.engineStop).toBeUndefined();
+    expect(t.history.some((h) => h.note?.includes('o login do Claude voltou: retomada automática 1 de 3'))).toBe(true);
+    expect(b.h.released).toEqual([work]);
+    // Uma vez só: a rodada seguinte não mexe no card que já voltou.
+    await b.svc.tick(new Date(since + 3000));
+    expect(b.h.released).toEqual([work]);
+    expect((await b.get(id)).history.filter((h) => h.note?.includes('o login do Claude voltou'))).toHaveLength(1);
+  });
+
+  it('o gatilho do selo (`authRecovered`) retoma já; sem card parado por login, nem pergunta o login', async () => {
+    const b = await club('volta-selo');
+    b.h.authOk = true;
+    await b.svc.authRecovered();
+    await b.svc.tick();
+    expect(b.h.authAsks).toBe(0);
+    const { id, work } = await b.begin();
+    await stopByAuth(b, id, work);
+    await b.svc.authRecovered();
+    expect((await b.get(id)).status).toBe('doing');
+    expect(b.h.released).toEqual([work]);
+  });
+
+  it('a mesma conversa cai de novo por login: espera 5 e depois 10 min, e passadas 3 retomadas seguidas só à mão', async () => {
+    const b = await club('volta-laco');
+    b.h.authOk = true;
+    const { id, work } = await b.begin();
+    const s1 = await stopByAuth(b, id, work);
+    await b.svc.tick(new Date(s1 + 1000));
+    expect((await b.get(id)).status).toBe('doing');
+
+    const s2 = await stopByAuth(b, id, work);
+    await b.svc.tick(new Date(s2 + 1000));
+    expect((await b.get(id)).status).toBe('waiting');
+    await b.svc.tick(new Date(s2 + 4 * MIN));
+    expect((await b.get(id)).status).toBe('waiting');
+    await b.svc.tick(new Date(s2 + 5 * MIN + 1000));
+    expect((await b.get(id)).status).toBe('doing');
+
+    const s3 = await stopByAuth(b, id, work);
+    await b.svc.tick(new Date(s3 + 9 * MIN));
+    expect((await b.get(id)).status).toBe('waiting');
+    await b.svc.tick(new Date(s3 + 10 * MIN + 1000));
+    expect((await b.get(id)).status).toBe('doing');
+
+    const s4 = await stopByAuth(b, id, work);
+    await b.svc.tick(new Date(s4 + 30 * MIN));
+    await b.svc.authRecovered(new Date(s4 + 50 * MIN));
+    const t = await b.get(id);
+    expect(t.status).toBe('waiting');
+    expect(t.history.filter((h) => h.note?.includes('o login do Claude voltou'))).toHaveLength(3);
+    expect(b.h.released).toEqual([work, work, work]);
+  });
+
+  it('projeto pausado não retoma; retomado o projeto, a rodada seguinte com login ok retoma', async () => {
+    const b = await club('volta-pausa');
+    b.h.authOk = true;
+    const { id, work } = await b.begin();
+    b.h.paused = true;
+    const since = await stopByAuth(b, id, work);
+    await b.svc.tick(new Date(since + 1000));
+    await b.svc.authRecovered(new Date(since + 2000));
+    expect((await b.get(id)).status).toBe('waiting');
+    expect(b.h.released).toEqual([]);
+    b.h.paused = false;
+    await b.svc.tick(new Date(since + 3000));
+    expect((await b.get(id)).status).toBe('doing');
+    expect(b.h.released).toEqual([work]);
+  });
+
+  it('o card parado por login do Codex, ou por erro comum do Claude, não retoma pela volta do login do Claude', async () => {
+    const b = await club('volta-outros', { engine: 'codex' });
+    b.h.authOk = true;
+    const { id, work } = await b.begin();
+    b.h.stop = authStop('codex');
+    await b.endTurn(work);
+    await b.svc.tick(new Date(Date.now() + MIN));
+    expect((await b.get(id)).status).toBe('waiting');
+
+    const c = await club('volta-erro');
+    c.h.authOk = true;
+    const other = await c.begin();
+    c.h.stop = { kind: 'engine', why: 'error', engine: 'claude', error: 'prompt is too long' };
+    await c.endTurn(other.work);
+    await c.svc.tick(new Date(Date.now() + MIN));
+    expect((await c.get(other.id)).status).toBe('waiting');
+    expect(c.h.authAsks).toBe(0);
+  });
+
+  it('a parada gravada como erro comum antes da lista de frases, com texto de conta, também retoma', async () => {
+    const b = await club('volta-legado');
+    b.h.authOk = true;
+    const { id, work } = await b.begin();
+    b.h.stop = { kind: 'engine', why: 'error', engine: 'claude', error: 'Your organization has disabled Claude subscription access for Claude Code' };
+    await b.endTurn(work);
+    b.h.stop = null;
+    expect(await b.get(id)).toMatchObject({ status: 'waiting', engineStop: { why: 'error' } });
+    await b.svc.tick(new Date(Date.now() + MIN));
+    expect((await b.get(id)).status).toBe('doing');
+    expect(b.h.released).toEqual([work]);
+  });
+});
+
+describe('ChatManager.releaseAuthStop', () => {
+  it('tira o aviso de login da caixa e a parada em memória; outro motivo fica', async () => {
+    const h = claudeBuild();
+    const p = await h.start();
+    p.emit(authMsg);
+    p.emit(failed(AUTH_TEXT));
+    await settle();
+    h.m.holdEngineStop('s1');
+    expect(h.m.turnCapOf('s1')).toMatchObject({ why: 'auth' });
+    h.m.releaseAuthStop('s1');
+    expect(h.m.turnCapOf('s1')).toBeNull();
+    expect(stopOf(h.m, 's1')).toBeNull();
+
+    p.emit(failed('prompt is too long', 400));
+    await settle();
+    h.m.holdEngineStop('s1');
+    h.m.releaseAuthStop('s1');
+    expect(h.m.turnCapOf('s1')).toMatchObject({ why: 'error' });
+    expect(stopOf(h.m, 's1')).toMatchObject({ why: 'error' });
+  });
+});
+
 describe.each<Engine>(['claude', 'codex'])('entrega sem alteração: %s', (engine) => {
   const api = `${engine === 'codex' ? 'http://127.0.0.2:4848' : 'http://127.0.0.1:4848'}/api/projects/p`;
 
@@ -692,5 +887,146 @@ describe('a rota "revisar mesmo assim"', () => {
     const index = readFileSync(path.join(__dirname, '..', 'server', 'index.ts'), 'utf8');
     expect(index).toContain('tasks/${ID}/review-anyway$');
     expect(index).toContain('tasks.reviewAnyway(id!, taskId!, caller, fromBrowser)');
+  });
+});
+
+describe.each<Engine>(['claude', 'codex'])('concluir sem código: %s', (engine) => {
+  const api = `${engine === 'codex' ? 'http://127.0.0.2:4848' : 'http://127.0.0.1:4848'}/api/projects/p`;
+  const REASON = 'A resposta já era a entrega: o pedido estava atendido.';
+  /** O erro como a rota o mapeia: 400 é o `TaskError` puro; 403 e 409 são as subclasses. */
+  const failure = async (p: Promise<unknown>) => {
+    const err = await p.then(() => null, (e: unknown) => e as Error);
+    return err instanceof TaskForbiddenError ? 403 : err instanceof TaskConflictError ? 409 : err instanceof TaskError ? 400 : err ? 500 : 200;
+  };
+  /** O card de Ana na worktree do card (como o painel t-89d057): `codeAt.where = 'worktree'`, sem checkpoint nem `changedFiles`. */
+  const inCardWorktree = async (b: Awaited<ReturnType<typeof club>>, id: string) => {
+    const wt = await ensureCardWorktree(b.dir, id);
+    const file = path.join(b.dir, '.myco', 'tasks.json');
+    const raw = JSON.parse(await fs.readFile(file, 'utf8')) as Array<Record<string, unknown>>;
+    raw.find((t) => t.id === id)!.codeAt = { where: 'worktree', branch: wt.branch, path: wt.path, card: true };
+    await fs.writeFile(file, JSON.stringify(raw));
+    return wt;
+  };
+
+  it('o aviso traz a saída nova como a primeira opção, com a ferramenta no Claude e o curl nos dois motores', async () => {
+    const b = await club(`cns-aviso-${engine}`, { engine });
+    const { id, work } = await b.begin();
+    await b.endTurn(work);
+    const text = b.h.notified[0]!.text;
+    const close = text.indexOf('conclua sem código');
+    expect(close).toBeGreaterThan(-1);
+    expect(close).toBeLessThan(text.indexOf('cancele, com o motivo'));
+    expect(text).toContain(`${api}/tasks/${id}/close-no-code`);
+    expect(text.includes('tarefa_concluir_sem_codigo')).toBe(engine === 'claude');
+  });
+
+  it('quem pediu e o usuário concluem; o responsável, o revisor, outro gestor e quem não tem token levam 403; sem a marca, 409; motivo vazio ou longo, 400', async () => {
+    const b = await club(`cns-quem-${engine}`, { engine });
+    b.people['gio-2'] = profile('gio-2', 'Gil', { role: 'Orquestrador', engine });
+    const { id, work } = await b.begin();
+    await b.endTurn(work);
+    const gio = b.as('gio-1', 'gio-s');
+    expect(await failure(b.svc.closeNoCode('p', id, b.as('ana-1', work), false, { reason: REASON }))).toBe(403);
+    expect(await failure(b.svc.closeNoCode('p', id, b.as('rui-1', 'rui-s'), false, { reason: REASON }))).toBe(403);
+    expect(await failure(b.svc.closeNoCode('p', id, b.as('gio-2', 'gil-s'), false, { reason: REASON }))).toBe(403);
+    expect(await failure(b.svc.closeNoCode('p', id, null, false, { reason: REASON }))).toBe(403);
+    expect(await b.svc.closeNoCode('p', 't-ffffff', gio, false, { reason: REASON })).toBeNull();
+    expect(await failure(b.svc.closeNoCode('p', id, gio, false, {}))).toBe(400);
+    expect(await failure(b.svc.closeNoCode('p', id, gio, false, { reason: '   ' }))).toBe(400);
+    expect(await failure(b.svc.closeNoCode('p', id, gio, false, { reason: 'x'.repeat(501) }))).toBe(400);
+    expect((await b.get(id)).status).toBe('doing');
+    // 500 caracteres cabem; a conclusão é do gestor que pediu.
+    const out = await b.svc.closeNoCode('p', id, gio, false, { reason: 'y'.repeat(500) });
+    expect(out).toMatchObject({ status: 'done', resolution: { kind: 'noCode', by: 'gio-1' } });
+    expect(out!.resolution!.reason).toHaveLength(500);
+    // Já decidida: não há mais marca. Card que nunca foi marcado (trabalhando): também 409.
+    expect(await failure(b.svc.closeNoCode('p', id, gio, false, { reason: REASON }))).toBe(409);
+    // O usuário, pela tela, também conclui (o card dele não tem gestor).
+    const mine = await b.begin('Pedido do dono', null);
+    await b.endTurn(mine.work);
+    expect(await b.svc.closeNoCode('p', mine.id, null, true, { reason: REASON })).toMatchObject({ status: 'done', resolution: { by: 'user', reason: REASON } });
+    // Card que nunca foi marcado (está trabalhando): 409.
+    const working = await b.begin('Em andamento', 'gio-1');
+    expect(await failure(b.svc.closeNoCode('p', working.id, gio, false, { reason: REASON }))).toBe(409);
+  });
+
+  it('com a conclusão reservada ao dono, o gestor leva 403 e o usuário conclui', async () => {
+    const b = await club(`cns-dono-${engine}`, { engine });
+    (b.svc as unknown as { deps: { flow: unknown } }).deps.flow = { get: async () => ({ mode: 'custom', plan: 'auto', completion: 'owner', commit: 'auto' }) };
+    const { id, work } = await b.begin();
+    await b.endTurn(work);
+    expect(await failure(b.svc.closeNoCode('p', id, b.as('gio-1', 'gio-s'), false, { reason: REASON }))).toBe(403);
+    expect((await b.get(id)).status).toBe('doing');
+    expect(await b.svc.closeNoCode('p', id, null, true, { reason: REASON })).toMatchObject({ status: 'done' });
+  });
+
+  it('o card vai a pronto com a resolução, sem a marca nem item na caixa, e libera o card da worktree que depende dele', async () => {
+    const b = await club(`cns-efeito-${engine}`, { engine });
+    // Pedido pelo dono: o aviso é dele (item na caixa) até concluir.
+    const { id, work } = await b.begin('Dúvida do dono', null);
+    const wt = await inCardWorktree(b, id);
+    await b.endTurn(work);
+    expect((await b.get(id)).noCode).toBeDefined();
+    expect(ownAlerts(await b.list()).map((a) => a.task.id)).toContain(id);
+    const dep = (await b.svc.create('p', { title: 'Depende dela', description: 'Só depois', staffId: 'ana-1', reviewerId: 'rui-1', blockedBy: [id] }, 'gio-1', 'gio-s'))!;
+    expect(blockers((await b.get(dep.id))!, await b.list())).toEqual([id]);
+
+    const out = await b.svc.closeNoCode('p', id, null, true, { reason: REASON });
+    expect(out).toMatchObject({ id, status: 'done', resolution: { kind: 'noCode', reason: REASON, by: 'user' } });
+    expect(Number.isNaN(Date.parse(out!.resolution!.at))).toBe(false);
+    const t = await b.get(id);
+    expect(t.status).toBe('done');
+    expect(t.noCode).toBeUndefined();
+    expect(t.codeAt).toMatchObject({ where: 'worktree', card: true });
+    expect(t.checkpoint).toBeUndefined();
+    expect(t.changedFiles?.length ?? 0).toBe(0);
+    const closing = t.history.filter((h) => h.status === 'done').at(-1)!;
+    expect(closing).toMatchObject({ by: 'you' });
+    expect(closing.note).toContain('concluída sem código pelo usuário');
+    expect(ownAlerts(await b.list()).map((a) => a.task.id)).not.toContain(id);
+    // Sem revisão, sem mescla: nada foi pedido a Rui.
+    expect(b.reviews()).toEqual([]);
+    // O dependente deixa de ser bloqueado (o caso real: worktree de card, sem checkpoint nem arquivo editado).
+    expect(blockers((await b.get(dep.id))!, await b.list())).toEqual([]);
+    // A worktree estava limpa: saiu.
+    await expect(fs.stat(wt.path)).rejects.toThrow();
+  });
+
+  it('com arquivo solto na worktree do card, a conclusão vale, a pasta fica e o histórico diz', async () => {
+    const b = await club(`cns-solto-${engine}`, { engine });
+    const { id, work } = await b.begin();
+    const wt = await inCardWorktree(b, id);
+    await b.endTurn(work);
+    await fs.writeFile(path.join(wt.path, 'solto.ts'), 'export const s = 1;\n');
+    const out = await b.svc.closeNoCode('p', id, b.as('gio-1', 'gio-s'), false, { reason: REASON });
+    expect(out!.status).toBe('done');
+    const t = await b.get(id);
+    expect(t.status).toBe('done');
+    expect(t.history.some((h) => h.note?.includes('a worktree do card ficou: há arquivo solto nela'))).toBe(true);
+    expect((await fs.stat(path.join(wt.path, 'solto.ts'))).isFile()).toBe(true);
+  });
+
+  it('a resolução só o servidor grava: o PATCH da tarefa não a aceita; tirada de pronto, ela sai', async () => {
+    const b = await club(`cns-patch-${engine}`, { engine });
+    const { id, work } = await b.begin();
+    await b.endTurn(work);
+    await b.svc.update('p', id, { resolution: { kind: 'noCode', reason: 'forjada', by: 'user', at: new Date().toISOString() } }, true);
+    expect((await b.get(id)).resolution).toBeUndefined();
+    await b.svc.closeNoCode('p', id, b.as('gio-1', 'gio-s'), false, { reason: REASON });
+    expect((await b.get(id)).resolution).toBeDefined();
+    await b.svc.update('p', id, { status: 'todo' }, true);
+    expect((await b.get(id)).resolution).toBeUndefined();
+  });
+});
+
+describe('a rota "concluir sem código"', () => {
+  it('é liberada ao funcionário (e à sandbox do Codex), e a rota passa o chamador, a origem e o corpo ao serviço', () => {
+    const route = '/api/projects/p/tasks/t-abc123/close-no-code';
+    expect(staffMayPost(route)).toBe(true);
+    expect(sandboxVerdict('POST', route, 'p')).toBeNull();
+    expect(sandboxVerdict('POST', route, 'outro')).toMatchObject({ status: 403 });
+    const index = readFileSync(path.join(__dirname, '..', 'server', 'index.ts'), 'utf8');
+    expect(index).toContain('tasks/${ID}/close-no-code$');
+    expect(index).toContain('tasks.closeNoCode(id!, taskId!, caller, fromBrowser, body)');
   });
 });

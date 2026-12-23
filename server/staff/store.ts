@@ -3,9 +3,12 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { CATCH_UP_MAX_HOURS, type ConsultStamp, type McpAccess, type Recurrence, type Routine, type StaffProfile } from '../../shared/model';
+import { MAX_BROWSER_SITES, normalizeBrowserSites } from '../../shared/browserSites';
 import { cronError } from '../../shared/cron';
 import { normalizeRecurrence, recurrenceError } from '../../shared/recurrence';
 import { PERSONALITIES } from '../../shared/personality';
+import { fichaAutonomy } from '../../shared/autonomy';
+import { BUILTIN_ROLES } from '../../shared/roles';
 import { listDir, tryJson } from '../adapters/claude/fsutil';
 import { writeAtomic } from '../atomicWrite';
 import { ensureMycoGitignore } from '../mycoGitignore';
@@ -18,7 +21,7 @@ import { readMcpAccess } from './mcpAccess';
 
 export const AUTONOMY = ['plan', 'manual', 'acceptEdits', 'auto', 'bypassPermissions'] as const;
 const EFFORT = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-const PLAYBOOKS = ['plan-big-execute-small', 'scout-then-build', 'review-gate'] as const;
+const PLAYBOOKS = ['plan-big-execute-small', 'scout-then-build', 'review-gate', 'ponytail', 'shift-left-testing'] as const;
 // Alias ou id de modelo: só caracteres seguros na linha de comando.
 const ModelSchema = z.string().regex(/^[\w.[\]-]{1,60}$/, 'modelo inválido');
 const EffortSchema = z.enum(EFFORT);
@@ -48,6 +51,19 @@ export function readConsultStamp(raw: unknown): ConsultStamp | undefined {
 const line = (max: number) => z.string().trim().max(max);
 const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const list = (max: number) => z.array(line(500)).max(max).default([]);
+/**
+ * Sites do navegador limpo no Codex (`browserSites`, ver shared/browserSites.ts): cada entrada é um domínio exato ou `*.domínio`; sai normalizada e sem
+ * repetidos. Pedido com entrada inválida é recusado; o que vem do arquivo da ficha, não (ver `ProfileSchema`: vira "sem sites", e o selo acusa).
+ */
+const BrowserSitesSchema = z
+  .array(z.string().max(300))
+  .max(MAX_BROWSER_SITES, `no máximo ${MAX_BROWSER_SITES} sites no navegador`)
+  .transform((sites, ctx) => {
+    const r = normalizeBrowserSites(sites);
+    if (r.ok) return r.sites;
+    ctx.addIssue({ code: 'custom', message: `sites do navegador: ${r.error}` });
+    return z.NEVER;
+  });
 // Política legada por ferramenta (`mcpPolicy`, ver shared/model.ts): só a tela antiga manda. A entrada aceita (e converte em mcpAccess,
 // ver mcpAccessOfInput); o que é lido do arquivo antigo passa por readMcpAccess, sem recusar.
 // As chaves são checadas na entrada crua (antes do record): no zod 4 a chave que falha dentro do record sai como "Invalid key in record".
@@ -91,7 +107,8 @@ const StaffInputObject = z.object({
   ),
   mission: line(4000).min(1, 'informe a missão'),
   firstTask: line(4000).default(''),
-  autonomy: z.enum(AUTONOMY).default('manual'),
+  // `plan` (ficha antiga ou pedido de outro projeto) vira `manual`: ver shared/autonomy.ts.
+  autonomy: z.enum(AUTONOMY).default('manual').transform(fichaAutonomy),
   agents: list(100),
   skills: list(100),
   mcps: z.array(line(100)).max(100).nullable().default(null),
@@ -134,6 +151,8 @@ const StaffInputObject = z.object({
   // Conexões SSH de `servers` com escrita liberada (ver `sshWriteError`).
   sshWrite: z.array(z.string().regex(/^[\w.-]{1,60}$/, 'servidor inválido')).max(30).default([]),
   browser: z.boolean().default(true),
+  // Ausente (no PATCH: fica o que a ficha tinha) ou vazio = sem navegador limpo no Codex. Só vale no Codex: o serviço descarta nos outros motores.
+  browserSites: BrowserSitesSchema.optional(),
   portraitDataUrl: z.string().max(3_000_000, 'retrato grande demais (máx. 2 MB)').nullable().optional(),
   launch: z.boolean().optional(),
   /** Sessão aberta fora do Claudio’s Club que passa a ser deste funcionário (ganha ficha, nome e retrato). */
@@ -221,6 +240,7 @@ export const RoutineSchema = z
     message: line(4000).min(1, 'escreva a mensagem da rotina'),
     mode: z.enum(['continue', 'new', 'task']).default('continue'),
     enabled: z.boolean().default(true),
+    kind: z.enum(['agent', 'command']).optional(),
   })
   .superRefine((r, ctx) => {
     const err = routineWhenError(r);
@@ -229,10 +249,20 @@ export const RoutineSchema = z
   .transform(({ schedule, recurrence, catchUpHours, ...r }): Routine => ({ ...r, ...routineWhen({ schedule, recurrence }), ...(catchUpHours ? { catchUpHours } : {}) }));
 export const RoutinesSchema = z.array(RoutineSchema).max(10, 'no máximo 10 rotinas por funcionário');
 
+/**
+ * O `roleId` de um cargo pronto (shared/roles.ts); qualquer outro valor vira undefined: não é gravado, e o que a ficha tinha fica.
+ * Sem log do valor (pode ser qualquer texto que chegou pela API).
+ */
+export function knownRoleId(v: unknown): string | undefined {
+  return typeof v === 'string' && BUILTIN_ROLES.some((r) => r.id === v) ? v : undefined;
+}
+
 const ProfileSchema = StaffInputObject.omit({ portraitDataUrl: true, launch: true, adoptSessionId: true, force: true, roleId: true }).extend({
   id: z.string(),
   projectId: z.string(),
   portrait: z.string().nullable(),
+  // Cargo pronto de que a ficha veio (ver knownRoleId): valor desconhecido no arquivo é ignorado, sem derrubar a ficha.
+  roleId: z.unknown().transform(knownRoleId).optional(),
   // Lidos sem recusar (ver readMcpAccess, no transform abaixo): a ficha antiga vira `mcpAccess` e estes campos somem do perfil.
   mcpAccess: z.unknown().optional(),
   mcpPolicy: z.unknown().optional(),
@@ -241,6 +271,9 @@ const ProfileSchema = StaffInputObject.omit({ portraitDataUrl: true, launch: tru
   personId: z.string().regex(/^[A-Za-z0-9-]{1,60}$/).optional().catch(undefined),
   // Valor inválido no arquivo: volta ao padrão (claude) em vez de derrubar a ficha.
   engine: z.enum(['claude', 'codex']).optional().catch(undefined),
+  // Lista inválida no arquivo (editada à mão, ou pelo próprio Codex): vira "sem sites" em vez de derrubar a ficha; o selo, que guarda a lista
+  // certa, acusa a diferença e a conversa não abre (ver seal.ts).
+  browserSites: BrowserSitesSchema.optional().catch(undefined),
   routines: RoutinesSchema.optional().catch(undefined),
   hiredBy: z.string().nullable().optional().catch(undefined),
   temporary: z.boolean().optional().catch(undefined),
@@ -265,6 +298,8 @@ const ProfileSchema = StaffInputObject.omit({ portraitDataUrl: true, launch: tru
         fallback: FallbackSchema.optional().catch(undefined),
         // Conversa de revisão de tarefa (ver chatSpawn): reabrir não devolve as ferramentas de edição.
         readOnly: z.boolean().optional().catch(undefined),
+        // Conversa de revisão: a worktree do código da entrega, que ela só LÊ (`--add-dir`, ver `chatSpawn`); reabrir mantém. Só dentro de `.claude/worktrees` (conferido ao abrir).
+        readDirs: z.array(z.string()).max(4).optional().catch(undefined),
         // Conversa de consulta de outro projeto (ver server/consult/): reabrir mantém o perfil só leitura. Carimbo estragado NUNCA some (a conversa abriria
         // como uma revisão comum, com Bash e MCP): vira um carimbo vazio e o perfil de consulta segue valendo.
         consult: z.unknown().optional().transform(readConsultStamp),
@@ -296,7 +331,7 @@ export const memoryFile = (projectPath: string, id: string) => path.join(staffDi
 export const memoryDir = (projectPath: string, id: string) => path.join(staffDir(projectPath), `${id}.memory`);
 export const profileFile = (projectPath: string, id: string) => path.join(staffDir(projectPath), `${id}.json`);
 
-const SAFE_ID = /^[a-z0-9-]{1,40}$/;
+export const SAFE_ID = /^[a-z0-9-]{1,40}$/;
 
 /** O id de uma ficha pelo arquivo (`<id>.json` em .myco/staff); null se o arquivo não é ficha. */
 const fichaIdOf = (e: { name: string; isFile(): boolean }) => (e.isFile() && e.name.endsWith('.json') && SAFE_ID.test(e.name.slice(0, -5)) ? e.name.slice(0, -5) : null);
@@ -449,11 +484,13 @@ export async function createProfile(
   await assertOwner(projectPath); // antes do retrato: sem a posse, nada é gravado
   const id = `${slugify(input.name)}-${randomBytes(2).toString('hex')}`;
   // Os legados não vão para a ficha nova: quem chama já os converteu em `mcpAccess` (ver mcpAccessOfInput).
-  const { portraitDataUrl, launch: _launch, adoptSessionId: _adopt, force: _force, roleId: _role, fallback, mcpPolicy: _mp, mcpWrite: _mw, ...fields } = input;
+  const { portraitDataUrl, launch: _launch, adoptSessionId: _adopt, force: _force, roleId, fallback, mcpPolicy: _mp, mcpWrite: _mw, ...fields } = input;
   const portrait = portraitDataUrl ? await savePortrait(projectPath, id, portraitDataUrl) : null;
+  const cargo = knownRoleId(roleId);
   const profile: StaffProfile = {
     ...fields,
     ...(fallback && { fallback }),
+    ...(cargo ? { roleId: cargo } : {}),
     id,
     projectId,
     portrait,

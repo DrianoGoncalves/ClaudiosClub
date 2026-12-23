@@ -7,6 +7,10 @@
 // (`<projeto>/.claude/worktrees/...`, git-dir em `.git/worktrees/...`) e qualquer outro repositório (um temporário de teste) têm outro git-dir: liberados.
 // Projeto que não é repositório git: libera tudo (não há o que proteger). Pasta que o texto não deixa resolver (`$x`, `%x%`, curinga): barra.
 //
+// Segunda regra (t-3677c0), em qualquer repositório e não só no principal: `git worktree add|move` só com destino dentro de
+// `<raiz do repositório>/.claude/worktrees/` (a pasta que o Club conhece, limpa e mescla); worktree ao lado do projeto (`..\MyCo-x`) escapa do controle dele.
+// O destino se resolve a partir da pasta do comando (com os `-C`), e a raiz é a do repositório principal (o pai do `.git` comum).
+//
 // Não é barreira completa: string montada (`$g='git'; & $g reset --hard`), interpretador (python, node) e script escapam. É residual documentado
 // (ver o relatório da t-0ccbff): o hook pega a forma direta e as variantes óbvias (caminho até o git, `-C`, encadeamento, bash -c, cmd /c,
 // powershell -Command e -enc, env, xargs, Start-Process, alias do git).
@@ -19,7 +23,7 @@ import path from 'node:path';
 const TOOLS = new Set(['Bash', 'PowerShell']);
 const MAX_DEPTH = 5;
 const GIT_TIMEOUT_MS = 4000;
-const WAY = 'Peça ao usuário para rodar ou use uma worktree própria (git worktree add).';
+const WAY = 'Peça ao usuário para rodar ou use uma worktree própria (git worktree add .claude/worktrees/<nome>).';
 
 const out = (permissionDecision, reason) => ({
   hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason: `[MyCo] ${reason}` },
@@ -28,6 +32,14 @@ const out = (permissionDecision, reason) => ({
 /** A mensagem da recusa: o que foi barrado, por quê e a saída. */
 function denial(hit) {
   const what = `"${hit.label}"`;
+  if (hit.where === 'worktree') {
+    const dir = hit.root ? `${hit.root.replace(/\\/g, '/')}/.claude/worktrees/` : '<raiz do repositório>/.claude/worktrees/';
+    const why =
+      hit.why === 'unresolved' ? 'o destino não deu para resolver (variável ou curinga; use o caminho literal)'
+      : hit.why === 'error' ? 'não deu para conferir a raiz do repositório'
+      : 'o destino fica fora de .claude/worktrees/ do repositório';
+    return `Barrado: ${what}: ${why}. Worktree solta ao lado do projeto escapa do controle do Claudio’s Club. Crie dentro de ${dir} (ex.: git worktree add .claude/worktrees/<nome>, a partir da raiz).`;
+  }
   const risk = 'No checkout principal ele descarta o trabalho não commitado de outras conversas.';
   if (hit.where === 'unresolved') return `Barrado: ${what} numa pasta que não deu para resolver (variável ou curinga; use o caminho literal). ${risk} ${WAY}`;
   if (hit.where === 'error') return `Barrado: ${what}: não deu para conferir em que repositório ele roda (o git não respondeu ou o projeto não foi informado). ${risk} ${WAY}`;
@@ -172,7 +184,8 @@ function norm(p) {
 /** O ambiente do git do hook: o que o git lê de variável não pode vir do nosso (o `-C`, `--git-dir` e `--work-tree` vão explícitos). */
 function gitEnv() {
   const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
-  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY']) delete env[k];
+  // O token da extensão do Chrome não vai ao git (que pode rodar comandos de configuração).
+  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'PLAYWRIGHT_MCP_EXTENSION_TOKEN']) delete env[k];
   return env;
 }
 
@@ -356,6 +369,65 @@ function classifyRm(rest) {
   return BLOCK;
 }
 
+/**
+ * O destino (texto) de `git worktree add|move`, ou undefined (outro subcomando, ou sem destino: o git recusa sozinho). `add`: o 1º argumento sem
+ * opção (`-b`/`-B`/`--reason` levam valor; depois de `--` tudo é caminho). `move`: o 2º (o 1º é a worktree).
+ */
+function worktreeTarget(rest) {
+  const action = rest[0];
+  if (action !== 'add' && action !== 'move') return undefined;
+  const pos = [];
+  let literal = false;
+  for (let i = 1; i < rest.length; i++) {
+    const a = rest[i];
+    if (literal || !a.startsWith('-') || a === '-') pos.push(a);
+    else if (a === '--') literal = true;
+    else if (a.startsWith('--')) {
+      if (action === 'add' && longIs(a, 'reason') && !a.includes('=')) i++;
+    } else {
+      const { next } = cluster(a, action === 'add' ? 'bB' : '');
+      if (next) i++;
+    }
+  }
+  return pos[action === 'add' ? 0 : 1];
+}
+
+/** Como `norm`, mas para um caminho que ainda não existe: resolve o ancestral mais próximo que existe (junção, nome curto) e junta o resto. */
+function normNew(p) {
+  let base = path.resolve(p);
+  const rest = [];
+  while (!existsSync(base)) {
+    const up = path.dirname(base);
+    if (up === base) break;
+    rest.unshift(path.basename(base));
+    base = up;
+  }
+  return norm(path.join(base, ...rest));
+}
+
+/**
+ * `git worktree add|move` só vale dentro de `<raiz do repositório>/.claude/worktrees/` (a pasta que o Club conhece e limpa). Devolve a recusa
+ * (`{ label, where: 'worktree', ... }`) ou null. A raiz é a do repositório principal (o pai do `.git` comum), mesmo quando o comando roda numa worktree.
+ */
+function checkWorktree(g, st, rest) {
+  const target = worktreeTarget(rest);
+  if (target === undefined) return null;
+  const hit = (why, root) => ({ label: label('worktree', rest), where: 'worktree', why, root });
+  const eff = effective(g, st);
+  if (eff.dir === UNRESOLVED) return hit('unresolved');
+  const dest = resolveDir(eff.dir, target);
+  if (dest === UNRESOLVED) return hit('unresolved');
+  const r = runGit(eff, ['rev-parse', '--git-common-dir']);
+  if (r.error) return hit('error');
+  if (r.status !== 0) return null; // não é repositório: o git recusa o comando
+  const common = path.resolve(eff.dir, String(r.stdout).trim());
+  if (path.basename(common) !== '.git') return hit('error');
+  const root = path.dirname(common);
+  const allowed = normNew(path.join(root, '.claude', 'worktrees'));
+  const to = normNew(dest);
+  return to.startsWith(`${allowed}/`) ? null : hit('outside', root);
+}
+
 function classifyReset(rest) {
   return head(rest).some((a) => ['hard', 'merge', 'keep'].some((n) => longIs(a, n))) ? BLOCK : null;
 }
@@ -449,6 +521,7 @@ const label = (sub, rest) => ['git', sub, ...rest.slice(0, 3)].join(' ').replace
 function gitCommand(args, st, depth) {
   const g = parseGit(args);
   if (g.sub === undefined) return null;
+  if (g.sub === 'worktree') return checkWorktree(g, st, g.rest);
   const classify = CLASSIFY[g.sub];
   const verdict = classify ? classify(g.rest) : null;
   if (!verdict) {
