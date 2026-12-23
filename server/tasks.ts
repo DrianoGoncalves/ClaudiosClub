@@ -354,7 +354,12 @@ export const FollowUpBody = z.object({
     .regex(SAFE_ID, 'staffId: id de funcionário inválido')
     .nullish()
     .transform((v) => v ?? undefined),
+  /** O critério de pronto sugerido (mesmo limite do card; com as quebras de linha). Sem ele, o card nasce sem critério e não começa (ver `NO_CRITERION_WHY`). */
+  acceptance: TaskInput.shape.acceptance,
 });
+
+/** O motivo em Aguardar de um card de follow-up sem critério de pronto (o card não começa até alguém preencher). O dono preenche em Editar, no detalhe do card. */
+export const NO_CRITERION_WHY = 'não começou: sem critério de pronto (o follow-up não trouxe um); em Editar, no card, escreva o critério e mova o card para A fazer';
 
 /**
  * O corpo de `POST .../tasks/:id/followup/:fid/card`: `{ title?, description?, staffId?, start? }`, tudo opcional. O que não vier sai do follow-up: o título é o `title` dele (senão a
@@ -365,6 +370,8 @@ export const FollowUpCardBody = z.object({
   title: TaskPatch.shape.title,
   description: TaskPatch.shape.description,
   staffId: z.string({ message: 'staffId: o id de quem vai fazer' }).regex(SAFE_ID, 'staffId: id de funcionário inválido').nullable().optional(),
+  /** O critério de pronto da tarefa nova: ausente = o sugerido pelo follow-up; vazio = sem critério (o card fica em Aguardar). */
+  acceptance: TaskPatch.shape.acceptance,
   /** Como no POST de tarefa, mas o padrão é não começar: o card fica em Aguardar até o usuário mandar (ou o gestor pedir aqui). */
   start: z.boolean().default(false),
 });
@@ -1882,6 +1889,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       ...(input.impact && { impact: input.impact }),
       ...(input.size && { size: input.size }),
       ...(input.staffId && { staffId: input.staffId }),
+      ...(input.acceptance && { acceptance: input.acceptance }),
       status: 'open',
       to: manager ? 'manager' : 'owner',
       // Quem registra o que ele mesmo pediu já sabe: não há aviso a dar. Os outros ficam com a marca do aviso, gravada junto do registro.
@@ -1969,7 +1977,10 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (manager && owner && !owner.reportsTo.includes(manager.id)) throw new TaskForbiddenError('só dá para passar a tarefa a quem reporta a você (mande "staffId" de alguém da sua equipe)');
     const now = new Date().toISOString();
     const origin = `Origem: follow-up \`${current.id}\` da tarefa \`${first.id}\` (“${titleOf(first)}”).`;
-    const initial: TaskStatus = input.start ? 'todo' : 'waiting';
+    // O critério: o do corpo (vazio = nenhum), senão o que o follow-up sugeriu. Sem ele o card nasce em Aguardar e não começa (ver `startJob`).
+    const acceptance = input.acceptance !== undefined ? input.acceptance : (current.acceptance ?? null);
+    const noCriterion = acceptance ? null : NO_CRITERION_WHY;
+    const initial: TaskStatus = input.start && !noCriterion ? 'todo' : 'waiting';
     const card: Task = {
       ...(manager && { requestedBy: manager.id, requestedSession: caller?.sessionId ?? this.deps.requesterSession?.(projectId, manager.id) ?? null }),
       // Decidido pelo gestor que pediu o card de origem e parado por ele (`start: false`): ele o move depois. Decidido pelo dono (tela) não tem `requestedBy` nem marca.
@@ -1978,7 +1989,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       title: input.title ?? current.title ?? gist(current.text, 120),
       description: `${(input.description ?? current.text).slice(0, 8000 - origin.length - 2)}\n\n${origin}`,
       goal: null,
-      acceptance: null,
+      acceptance,
+      ...(noCriterion && { waitReason: noCriterion }),
+      followUp: { taskId: first.id, followUpId: current.id },
       status: initial,
       staffId,
       // Como no POST de tarefa do gestor: quem pede confere a entrega, se não é quem faz. O usuário pela tela não marca revisor.
@@ -2010,7 +2023,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (!ok) return null;
     if (seen.replay) return this.followUpCardReplay(projectId, taskId, seen.replay);
     let startError: string | undefined;
-    if (input.start) {
+    if (input.start && !noCriterion) {
       try {
         await this.start(projectId, card.id, false, { deadlineMs: START_DEADLINE_MS });
       } catch (err) {
@@ -2115,7 +2128,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * um, com o cabeçalho e o corpo, está na ficha (`followUpSection`).
    */
   private followUpHint(projectId: string, taskId: string): string {
-    return `Melhoria posterior que NÃO invalida a aprovação (nada 🔴): além de citá-la nas observações, registre-a para não se perder, sem editar nada, com o follow-up da sua ficha: POST /api/projects/${projectId}/tasks/${taskId}/followup, {"text": "<o achado e o plano>", "idempotencyKey": "<chave única, de 8 a 100 caracteres>", "recommendation": "worth" (vale fazer) | "optional", "title": "<o assunto em uma linha, em linguagem leiga>", "impact": "<o que acontece com o usuário se não fizer>", "size": "small" | "medium" | "large", "staffId": "<quem faria>"}. No máximo 1 follow-up por entrega, com os itens juntos. Quem pediu a tarefa decide se vira tarefa. Falha que invalida a aprovação continua sendo REPROVADO: o que é importante você reprova, e o ajuste volta ao responsável.`;
+    return `Melhoria posterior que NÃO invalida a aprovação (nada 🔴): além de citá-la nas observações, registre-a para não se perder, sem editar nada, com o follow-up da sua ficha: POST /api/projects/${projectId}/tasks/${taskId}/followup, {"text": "<o achado e o plano>", "idempotencyKey": "<chave única, de 8 a 100 caracteres>", "recommendation": "worth" (vale fazer) | "optional", "title": "<o assunto em uma linha, em linguagem leiga>", "impact": "<o que acontece com o usuário se não fizer>", "size": "small" | "medium" | "large", "staffId": "<quem faria>", "acceptance": "<o critério de pronto sugerido: itens numerados e checáveis, proporcionais ao risco; o que depende do dono (login, deploy, produção) marcado como \"Conferência do dono\">"}. Sem acceptance, o card nasce sem critério e não começa. No máximo 1 follow-up por entrega, com os itens juntos. Quem pediu a tarefa decide se vira tarefa. Falha que invalida a aprovação continua sendo REPROVADO: o que é importante você reprova, e o ajuste volta ao responsável.`;
   }
 
   /** O tick: card sem código cujo aviso ao gestor ainda não chegou e já passou da hora marcada (o backoff manda). Um que falha não segura os outros. */
@@ -2545,6 +2558,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (now?.sessionId) return now;
       if (isTaskBudgetReason(now?.waitReason)) return now ?? null;
       if (await this.checkTaskBudget(projectId, taskId)) return (await this.fresh(projectId, taskId)) ?? null;
+      // Card de follow-up sem critério de pronto: não começa (Aguardar, com o motivo), nem entra na fila.
+      if (!(now ?? task).acceptance && (now ?? task).followUp) return this.holdForWorktree(projectId, taskId, NO_CRITERION_WHY);
       // Bloqueada: entra na fila com o motivo, sem erro. Começa sozinha quando as dependências ficarem prontas (ver wakeDependents).
       const open = blockers(now ?? task, fresh);
       // O motivo (quem falta) não fica gravado: a caixa e o quadro o calculam na leitura (ver blockers e stuckDependencies).
@@ -2641,6 +2656,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const task = dir ? (await readTasks(dir)).find((t) => t.id === taskId) : undefined;
     // Com troca combinada (no meio do turno), a conversa antiga ainda é a da tarefa até a nova abrir.
     if (!dir || !task || (task.sessionId && !sw) || task.status === 'cancelled') return null;
+    // Card de follow-up sem critério de pronto: não começa, por nenhum caminho (começar, fila, arrastar). Ver `startJob`.
+    if (!task.acceptance && task.followUp) return this.holdForWorktree(projectId, taskId, NO_CRITERION_WHY);
     // Sem troca combinada: o limite do motor da ficha agora decide (começa, troca para o secundário, ou espera na fila).
     timer?.stage('plano');
     const plan = sw ? {} : await this.startPlan(projectId, task, profile);
@@ -2775,11 +2792,20 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     ].join(' ');
   }
 
-  /** As linhas de quem pediu a tarefa: "Pedida por…" e a regra da dúvida (vai para ele, não para o usuário). Vale para qualquer motor. */
+  /**
+   * As linhas de quem pediu a tarefa e a regra da dúvida, a mesma que roteia (ver `doubtTarget`): gestor, revisor do quadro ou dono. Vale para qualquer motor.
+   */
   private async requesterLines(projectId: string, task: Task): Promise<string[]> {
     const manager = task.requestedBy ? await this.deps.readProfile(projectId, task.requestedBy) : null;
-    if (!manager) return [];
-    return [`Pedida por ${manager.name} (${manager.role}), que vai conferir a sua entrega.`, askManagerLine(manager)];
+    const pedida = manager ? [`Pedida por ${manager.name} (${manager.role}), que vai conferir a sua entrega.`] : [];
+    const gate = (await this.flowOf(projectId)).doubts;
+    if (gate === 'owner') return manager ? [...pedida, OWNER_DOUBT_LINE] : [];
+    const target = await this.doubtTarget(projectId, task, gate);
+    if (target?.to === 'board') {
+      const reviewer = target.reviewerId ? await this.deps.readProfile(projectId, target.reviewerId) : null;
+      return reviewer ? [...pedida, boardDoubtLine(reviewer)] : pedida;
+    }
+    return manager ? [...pedida, askManagerLine(manager)] : [];
   }
 
   /**
@@ -5327,6 +5353,10 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (!answers) throw new TaskError('a pergunta é por opções: mande answers');
       const unknownKey = q.questions?.length ? Object.keys(answers).find((k) => !q.questions!.some((x) => x.question === k)) : undefined;
       if (unknownKey !== undefined) throw new TaskError(unknownAnswerKey(unknownKey, q.questions!));
+      for (const [k, v] of Object.entries(answers)) {
+        const bad = numberAnswerError(q.questions?.find((x) => x.question === k), v);
+        if (bad) throw new TaskError(bad);
+      }
       // Sem a pergunta pendente na conversa (ou sem como respondê-la), não há o que responder: 409.
       const gone = () => new TaskConflictError('essa pergunta já foi respondida (não está mais aberta na conversa do funcionário)');
       const askStaff = task.staffId;
@@ -6555,9 +6585,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
 
   /**
    * A revisão respondeu: anota o veredito (APROVADO ou REPROVADO, na primeira linha). Só a revisão
-   * atual da tarefa conta, e só com o revisor marcado nela (pela revisão automática ou pelo pedido do
-   * quadro, com `assign`) é que o veredito move a tarefa: aprovada vai para pronto; reprovada, os
-   * ajustes voltam para a conversa de trabalho.
+   * atual da tarefa conta para aprovar, e só com o revisor marcado nela (pela revisão automática ou
+   * pelo pedido do quadro, com `assign`): aprovada vai para pronto. O REPROVADO de qualquer revisão da
+   * entrega (marcada ou não) move a tarefa: os ajustes voltam para a conversa de trabalho.
    */
   private async onReviewTurn(sessionId: string): Promise<void> {
     const where = await this.whereOwned(sessionId);
@@ -6634,7 +6664,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     await this.reject(projectId, current.id, reviewer, text, { sessionId, deliveryAt: now });
   }
 
-  /** O que o pedido de revisão citou como a entrega existe no repositório?O snapshot (`review.snapshot`) pelo ref e pelo sha; sem ele, o commit da entrega. Null: nada a conferir (entrega sem commit nem snapshot). */
+  /** O que o pedido de revisão citou como a entrega existe no repositório? O snapshot (`review.snapshot`) pelo ref e pelo sha; sem ele, o commit da entrega. Null: nada a conferir (entrega sem commit nem snapshot). */
   private async reviewRefOk(projectId: string, t: Task): Promise<boolean | null> {
     const dir = await this.deps.projectPath(projectId);
     if (!dir) return null;
@@ -6908,6 +6938,10 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     // Revisor ou limite de revisões decidindo com as provas ainda por rodar: recusado (409), quem chama decide o que fazer (ver `unprovenReason`).
     const unproven = await this.unprovenReason(dir, task);
     if (unproven) throw new TaskConflictError(unproven);
+    // Reprovação em paralelo guardada (executor ocupado ou projeto pausado) e a tarefa ainda em revisão: aprovar fecharia a tarefa e `withoutClosedHeld` descartaria o ajuste, que o executor nunca leria.
+    // Recusado (409, a nota fica no card): o ajuste é enviado, o executor responde e a entrega nova é revisada. Quem pediu a tarefa ainda a finaliza pela tela, sabendo disso. Não vale no limite de revisões (`cap`): é decisão dele.
+    const heldBy = cap ? undefined : heldOverlapBy(task);
+    if (heldBy) throw new TaskConflictError(`${heldBy} também reprovou esta entrega e o ajuste dele está guardado: aprovar descartaria o ajuste; segue em revisão até o executor recebê-lo`);
     // Card de worktree por card se acha pelo que gravou, com ou sem responsável: sem `staffId` não há como pular a conferência dele.
     const place = task.staffId || task.codeAt?.card ? await locateTaskCode(dir, task, !!profile?.worktree).catch(() => null) : null;
     const head = `[MyCo] Tarefa “${titleOf(task)}” (id ${task.id}): `;
@@ -11666,6 +11700,27 @@ function askManagerLine(manager: StaffProfile): string {
   return `Dúvida ou decisão desta tarefa vai para ${manager.name}, não para o usuário: use a pergunta com opções (a plataforma leva a ele) ou escreva uma linha começando com \`DÚVIDA:\` e encerre o turno. Antes, siga no que não depende da resposta.`;
 }
 
+/** Com a política de dúvidas 'owner', a dúvida vai direto ao dono, sem gestor (ver `askManager`). */
+const OWNER_DOUBT_LINE = 'Dúvida ou decisão desta tarefa vai direto para o dono (o usuário), não para o gestor: use a pergunta com opções (a plataforma leva a ele) ou escreva uma linha começando com `DÚVIDA:` e encerre o turno. Antes, siga no que não depende da resposta.';
+
+/** Com a política 'ai' e sem gestor, a dúvida vai ao revisor do quadro (ver `doubtTarget`). */
+function boardDoubtLine(reviewer: StaffProfile): string {
+  return `Dúvida ou decisão desta tarefa vai para ${reviewer.name}, o revisor do quadro, não para o usuário: use a pergunta com opções (a plataforma leva a ele) ou escreva uma linha começando com \`DÚVIDA:\` e encerre o turno. Antes, siga no que não depende da resposta.`;
+}
+
+/**
+ * A resposta de uma pergunta de número da dúvida: um número escrito (sem vírgula nem notação científica) dentro de min..max, quando a pergunta tem faixa.
+ * Null = vale; senão, o motivo do 400. Pergunta que não é de número passa.
+ */
+function numberAnswerError(x: NonNullable<TaskQuestion['questions']>[number] | undefined, value: string | string[]): string | null {
+  if (x?.kind !== 'number') return null;
+  const faixa = x.min !== undefined && x.max !== undefined ? ` de ${x.min} a ${x.max}` : '';
+  const n = typeof value === 'string' && /^-?\d+(\.\d+)?$/.test(value.trim()) ? Number(value) : NaN;
+  const fora = (x.min !== undefined && n < x.min) || (x.max !== undefined && n > x.max);
+  if (!Number.isFinite(n) || fora) return `a resposta a "${x.question.length > 80 ? `${x.question.slice(0, 80)}…` : x.question}" tem de ser um número${faixa}`;
+  return null;
+}
+
 /** Fecha a dúvida, se é esta e ainda não foi fechada: quem respondeu e um resumo curto. Null: nada a fechar. */
 function closeQuestion(t: Task, requestId: string, by: 'manager' | 'user', summary: string): Task | null {
   const q = t.question;
@@ -12002,7 +12057,9 @@ const mayFollowUp = (t: Task, staffId: string): boolean => t.reviewerId === staf
  */
 function followUpHash(input: z.output<typeof FollowUpBody>): string {
   const fields = [input.recommendation, input.title, input.impact, input.size, input.staffId];
-  const basis = fields.every((f) => f === undefined) ? input.text : `${input.text}\n\0${JSON.stringify(fields.map((f) => f ?? null))}`;
+  // O critério entra só quando veio: os follow-ups gravados sem ele mantêm a mesma impressão (a chave deles segue repetível).
+  const basis =
+    (fields.every((f) => f === undefined) ? input.text : `${input.text}\n\0${JSON.stringify(fields.map((f) => f ?? null))}`) + (input.acceptance ? `\n\0${input.acceptance}` : '');
   return createHash('sha256').update(basis).digest('hex').slice(0, 32);
 }
 
@@ -12414,7 +12471,10 @@ const workEngineOf = (t: Task, sessionId: string, profile: StaffProfile | null):
  */
 const endsInDelivery = (t: Task, engine: Engine): boolean => t.status === 'doing' || (t.status === 'planning' && engine === 'codex');
 
-/** Uma reprovação que devolveu a tarefa para ajuste (ver `reject`). */
+/** Quem reprovou em paralelo (`Rejection.overlapped`) a entrega de agora, com o ajuste ainda guardado e sem resposta do executor (ver `approve`)? Devolve o nome dele. */
+const heldOverlapBy = (t: Task): string | undefined => (t.held?.length ? t.rejections?.find((r) => r.overlapped && !r.reply && r.deliveryAt === (t.delivery?.at ?? null))?.reviewer.name : undefined);
+
+/** Uma reprovação que devolveu a tarefa para ajuste (ver `reject`). Conta por reprovação, não por entrega: duas revisões da mesma entrega somam 2 (como as rodadas `Rejection.round` que o executor lê). */
 function rework(t: Task): Task {
   return { ...t, reworkRounds: (t.reworkRounds ?? 0) + 1 };
 }

@@ -1075,6 +1075,10 @@ export interface Task {
    */
   followUps?: FollowUp[];
   /**
+   * Card nascido de um follow-up (`createFollowUpCard`): quem o criou e de qual. Sem critério de pronto, o card não começa (fica em Aguardar, com o motivo). Só o servidor grava.
+   */
+  followUp?: { taskId: string; followUpId: string };
+  /**
    * Chave de idempotência do POST que criou a tarefa (ver `TaskService.create`): quem pediu, a chave que mandou e a impressão do conteúdo. O mesmo
    * `by` + `key` com o mesmo `hash` devolve esta tarefa em vez de criar outra; com outro `hash`, 409. Só o servidor grava.
    */
@@ -1109,7 +1113,7 @@ export interface Task {
   reviewerWait?: TaskReviewerWait;
   /** Quantas vezes o encaminhamento de quem pediu (devolver ao revisor, ou pedir a outro) já foi usado nesta tarefa: no teto, a próxima espera vai direto ao usuário (sem ciclo). Ausente = nenhuma. */
   reviewerForwards?: number;
-  /** Reprovações que devolveram a tarefa para ajuste (manuais ou automáticas). Ausente = nenhuma. */
+  /** Reprovações que devolveram a tarefa para ajuste (manuais ou automáticas), uma por reprovação e não por entrega: duas revisões da mesma entrega somam 2. Ausente = nenhuma. */
   reworkRounds?: number;
   /** As últimas reprovações com os 🔴 e a resposta do executor (ver `Rejection`); o pedido de revisão da rodada seguinte as leva. Só o servidor grava. */
   rejections?: Rejection[];
@@ -1788,6 +1792,11 @@ export interface FollowUp {
   impact?: string;
   size?: 'small' | 'medium' | 'large';
   staffId?: string;
+  /**
+   * Critério de pronto sugerido por quem registrou (até 2000 caracteres, com as quebras de linha: itens numerados e checáveis). O card criado a partir dele herda o critério;
+   * quem converte pode trocá-lo. Ausente: o follow-up antigo, ou o de quem não mandou; o card nasce sem critério e não começa (Aguardar, com o motivo).
+   */
+  acceptance?: string;
   /** open: esperando a decisão; resolved: virou card ou foi descartado (ver `resolution`). */
   status: 'open' | 'resolved';
   /**
@@ -1898,7 +1907,7 @@ export interface TaskQuestion {
   id: string;
   source: 'ask' | 'text';
   /** `kind`: pergunta livre (texto ou número, sem `options`); só chega com a política de dúvidas 'ai' (ver `FlowGates.doubts`). `hint`: a descrição ou o intervalo dela. */
-  questions?: Array<{ question: string; options: string[]; multiSelect?: boolean; kind?: 'text' | 'number'; hint?: string }>;
+  questions?: Array<{ question: string; options: string[]; multiSelect?: boolean; kind?: 'text' | 'number'; hint?: string; min?: number; max?: number }>;
   /** Da dúvida escrita: do marcador até o fim, cortado em ~2000 caracteres. */
   text?: string;
   /** open: com o gestor; escalated: com você; answered: resolvida. */
@@ -3416,6 +3425,11 @@ export interface InboxItem {
      */
     planWait?: true;
     /**
+     * O revisor não achou o código da entrega (`Task.reviewMiss`, `SEM ENTREGA`; `humanAction` é 'review'): falha do Club, não do responsável. A tela troca a frase de "sem revisão" por esta;
+     * `reason` leva o que o revisor disse.
+     */
+    reviewMiss?: true;
+    /**
      * A tarefa em "revisão" espera a SUA aprovação (`Task.ownerGate`; `humanAction` é 'decide'): 'approved' = o revisor IA aprovou e falta você; 'no-reviewer' = a política de fluxo
      * manda a IA concluir e não há revisor configurado. A saída é "Aprovar" no card (ou reprovar/devolver).
      */
@@ -3450,6 +3464,8 @@ export interface InboxItem {
     size?: 'small' | 'medium' | 'large';
     staffId?: string;
     staffName?: string;
+    /** O critério de pronto sugerido pelo follow-up (ver `FollowUp.acceptance`), quando veio. */
+    acceptance?: string;
   };
   /**
    * Ação barrada numa conversa de tarefa (kind 'denied', ver `deniedInboxItem` em server/inboxItems.ts): uma regra de permissão negou uma ferramenta (plano, regra do Club,
