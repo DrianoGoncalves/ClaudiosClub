@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import type { Project } from '../../../shared/model';
+import { HOME_IN_TEMP } from '../../mycoHome';
 import { exists, listDir, tryJson } from './fsutil';
 import { encodeProjectDir, isInside, pathKey, worktreeParent, type ClaudeLocations } from './paths';
 import { readTranscriptCwd } from './sessions';
@@ -17,7 +18,7 @@ export interface ProjectRef {
 }
 
 export interface DiscoverOptions {
-  /** Inclui projetos dentro da pasta temporária do sistema (pastas de teste, scratchpads). */
+  /** Inclui projetos dentro da pasta temporária do sistema (pastas de teste, scratchpads). Padrão: sim só se a casa de dados (MYCO_HOME) estiver na temporária (prova de tela). */
   includeTemp?: boolean;
   /** Pastas que entram mesmo sem histórico no Claude Code (o demo antigo, as do "Novo projeto"), se existirem. */
   extraPaths?: string[] | (() => Promise<string[]>);
@@ -50,7 +51,8 @@ export async function discoverProjects(loc: ClaudeLocations, opts: DiscoverOptio
   }
 
   const tmp = os.tmpdir();
-  return [...byKey.values()].filter((r) => opts.includeTemp || !isInside(r.path, tmp));
+  const includeTemp = opts.includeTemp ?? HOME_IN_TEMP;
+  return [...byKey.values()].filter((r) => includeTemp || !isInside(r.path, tmp));
 }
 
 async function readConfigProjectPaths(configFile: string): Promise<string[]> {

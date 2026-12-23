@@ -597,13 +597,14 @@ describe('git-guard: ligado nos dois motores', () => {
     const r = await prepareCodexRun({ ...profile, engine: 'codex' } as never, ctx() as never, 'sess-x', proj);
     const hooks = path.join(root, 'run', 'sess-x', 'hooks');
     expect(r.heavyGuard?.git).toEqual({ hook: path.join(hooks, 'git-guard.mjs'), projectPath: proj });
-    for (const f of ['git-guard.mjs', 'git-guard-lib.mjs']) await expect(fs.stat(path.join(hooks, f))).resolves.toBeTruthy();
+    expect(r.heavyGuard?.remote).toEqual({ hook: path.join(hooks, 'remote-guard.mjs') });
+    for (const f of ['git-guard.mjs', 'git-guard-lib.mjs', 'remote-guard.mjs']) await expect(fs.stat(path.join(hooks, f))).resolves.toBeTruthy();
     for (const platform of ['win32', 'linux'] as const) {
       const args = buildCodexArgs({ cwd: proj, sandbox: 'workspace', network: 'loopback', secrets, heavyGuard: r.heavyGuard, platform });
       const pre = args.find((a) => a.startsWith('hooks.PreToolUse='))!;
       const post = args.find((a) => a.startsWith('hooks.PostToolUse='))!;
       expect(args).toContain('--dangerously-bypass-hook-trust');
-      expect(pre.match(/matcher="Bash"/g)).toHaveLength(2);
+      expect(pre.match(/matcher="Bash"/g)).toHaveLength(3);
       expect(pre).toContain(`${fwd(path.join(hooks, 'git-guard.mjs'))}\\" \\"${proj}\\"`);
       expect(pre).toContain(platform === 'win32' ? 'command="& \\"' : 'command="\\"');
       expect(post.match(/matcher="Bash"/g)).toHaveLength(1);

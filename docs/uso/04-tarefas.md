@@ -87,6 +87,24 @@ A fila de cada funcionário anda na ordem em que os cartões entraram, até algu
 - Se a ordem mudou enquanto você olhava (o quadro relê a cada 5 segundos), o Club recusa o que já não vale ("já é o primeiro da fila", "a tarefa saiu da fila") e a mensagem aparece no quadro; nada é movido pela metade.
 - Ao tirar o cartão da fila, mudar de coluna ou trocar o responsável, ele perde a posição e, ao voltar, entra no fim.
 
+## Mover entre Aguardar e A fazer (o gestor)
+
+O gestor que pediu um cartão pode movê-lo entre **Aguardar** e **A fazer**, sem esperar por você. Antes, o cartão criado parado (sem **começar**) só andava quando você o arrastava, e a fila do funcionário ficava presa. As outras colunas continuam só suas.
+
+| Quem | O que pode |
+| --- | --- |
+| **Você** | Qualquer cartão, em qualquer coluna, pelo quadro. Nada mudou. |
+| **O gestor** (o funcionário que pediu o cartão) | Só os cartões que ele pediu, só entre **Aguardar** e **A fazer** (nos dois sentidos), e só os que ainda **não começaram** (sem conversa, plano, entrega nem histórico de trabalho). |
+| **Os demais** (quem faz a tarefa, o revisor, outro gestor) | Nada. |
+
+- **De Aguardar para A fazer**: só se foi o próprio gestor quem deixou o cartão parado: criado sem começar, ou levado por ele a **Aguardar**. Ele segue o caminho normal de **Começar**: começa na hora ou entra na fila do funcionário, e respeita dependências (**Esperando: …**), dúvida aberta, projeto pausado, versão em preparo e o limite de consumo (fica na fila e tenta de novo).
+- **De A fazer para Aguardar**: o cartão sai da fila do funcionário e fica parado, como se ele o tivesse criado sem começar.
+- **O que só você move**: cartão que foi para **Aguardar** por outro motivo (impasse de revisão, ação cortada ou de efeito incerto, erro do motor, plano recusado, limite de consumo, conversa caída) ou porque você o deixou lá; o cartão que você criou (inclusive o de follow-up decidido por você, o criado pela extensão do Chrome e o **Manual e doc da versão**, que entra na fila sozinho). O gestor recebe uma recusa com o motivo.
+- **O que não existe por aqui**: **Planejando**, **Fazendo**, **Revisão**, **Finalizado** e **Cancelada**. Passar por elas sem revisão é caminho só seu. Para tirar do trabalho um cartão que já começou, o gestor usa o **pedido de cancelamento** (capítulo abaixo).
+- **Histórico**: cada movimento deixa uma nota com o nome do gestor ("movida de Aguardar para A fazer por Gio (quem pediu a tarefa)"), no mesmo selo "automático" dos avisos do Club.
+- Cartão parado em **Aguardar** há tempo, de antes desta regra e sem outra marca, vale a mesma conta: se foi criado pelo gestor e ninguém mais mexeu, ele ainda o move.
+- Para o gestor, no Claude é a ferramenta `tarefa_mover` do MCP de tarefa, e no Codex a mesma rota (`POST /tasks/{id}/move`) pelo terminal; as duas estão explicadas na ficha dele, em **Sua equipe**. A edição da tarefa (título, descrição, critério) segue sem mudar de coluna.
+
 ## Pausar o projeto
 
 Fila grande e você quer o time parado para focar em outro projeto? **Pausar projeto** segura tudo o que começaria sozinho, em um clique (mais a confirmação).
@@ -222,6 +240,7 @@ Quando a revisão automática para (o item **parada** em **Inbox**), o mesmo ped
 - **Rodada seguinte**: na nova revisão, o Club entrega ao revisor os itens anteriores e a resposta do funcionário, e **pede que ele confira esses primeiro** (`R1: RESOLVIDO` ou `NÃO RESOLVIDO`). O Club pede também que item não resolvido volte com o **mesmo id** e que os novos sigam a numeração (se um id já usado e fechado reaparecer, o Club só anota um aviso). A regra de item **novo** é um **pedido ao revisor**, não um filtro do Club: ele deve reprovar por item novo só se for bug, regressão, falha de segurança ou critério de aceite descumprido, e tratar preferência nova (estilo, outro jeito de fazer) como follow-up. O Club não recusa nem separa os 🔴 por tipo.
 - **Segunda reprovação seguida: atacar a premissa**: a 1ª reprovação do card segue como sempre. A partir da **2ª reprovação seguida**, o ajuste que volta ao funcionário exige, **antes de qualquer novo ajuste**, escrever em **uma frase a premissa** que as tentativas anteriores assumiram e **testá-la** com uma observação que daria outro resultado se ela fosse falsa (rodar um comando, ler o código, reproduzir o erro). Na resposta, a primeira linha é `PREMISSA: <a frase> — observação: <o que fez e o que viu>`. O Club **não tenta saber se é a "mesma falha"** (o 🔴 não traz o item do critério): vale para toda 2ª reprovação seguida e as seguintes. Na nova revisão (a **3ª rodada** em diante), o revisor recebe o aviso de que a linha veio ou não, e a rubrica manda **reprovar com 🔴 a entrega sem a premissa escrita e testada**. Vale para Claude e Codex e para todos os projetos. Não muda o limite de revisões, o impasse nem a contagem de rodadas.
 - **Sem o bloco**: REPROVADO sem a lista, ou com ela fora do formato, **não vale como reprovação**: nada vai a quem fez a tarefa e nenhuma rodada é contada. O Club pede a revisão de novo, **uma vez por entrega**, numa **conversa nova** do revisor (com o pedido completo, o motivo no topo e o formato exigido); a conversa antiga deixa de valer, e o que ela disser depois é ignorado. Se a nova também vier sem a lista, ou não abrir, o card fica em **Revisão**, aparece como **parada** (**Delegar revisão**) e quem pediu a tarefa recebe um aviso. Vale para qualquer revisor que responde por conversa (outra IA ou gestor). A reprovação que **você** faz na tela é uma mensagem na conversa da tarefa e não passa por essa regra. O revisor que não consegue revisar (sem contexto) deve escrever **SEM CONTEXTO** na primeira linha, em vez de reprovar: cai no caso "revisão sem veredito" da tabela de paradas.
+- **Revisor que não achou o código**: se o revisor não consegue ler a entrega (a referência citada não existe, o caminho não abre, o diff vem vazio), ele escreve **SEM ENTREGA** na primeira linha em vez de reprovar. É **falha do Claudio's Club, não de quem fez a tarefa**: não vira reprovação, não conta rodada nem contestação. Na 1ª vez o Club refaz a referência e repete o pedido; na 2ª o card fica em **Revisão**, aparece como **parada** com a frase "sem revisão por falha do Claudio's Club: o revisor não achou o código da entrega", e quem pediu a tarefa escolhe entre **Delegar revisão** e conferir o código. A conversa de revisão lê a cópia do card só para **ler**: ela não edita arquivo, e o terminal dela não tem os comandos que escrevem (apagar, copiar, mover, `Set-Content`, `git checkout` e parecidos).
 - O card guarda as últimas **10** reprovações.
 
 ### Revisão automática
@@ -279,15 +298,17 @@ Quando o revisor aprova e ainda vê uma melhoria (uma limpeza, um risco menor, u
   - o selo **Vale fazer** ou **Opcional** (o "vale fazer" vem antes);
   - o título em linguagem simples e **Se não fizer:** (o que acontece sem o ajuste);
   - o **tamanho** (pequeno, médio ou grande) e **quem faria**;
+  - o **Critério de pronto sugerido** pelo revisor (um item por linha), quando ele mandou um; o mesmo bloco aparece no item da caixa e no detalhe da tarefa;
   - **Detalhes técnicos**, fechado: o achado e o plano do revisor.
 - **Na caixa**: o item **follow-up** mostra a recomendação e **abre essa conversa** ao clicar. Follow-up de tarefa que um gestor pediu, ou de tarefa sem conversa, abre o card.
 - **No quadro**: o cartão não mostra o texto do follow-up, só um selo: **N follow-ups, M vale fazer** (sem nenhum "vale fazer", **N follow-ups abertos**; amarelo quando algum espera você). Enquanto houver follow-up aberto, o selo **Aprovada** do cartão não aparece, porque a tarefa não está toda resolvida; quando todos forem decididos, ele volta. O detalhe da tarefa traz o resumo no topo e o botão **Abrir conversa**, que leva ao balão (sem conversa, o detalhe mostra o follow-up e as saídas ali mesmo).
 - **Follow-up antigo**, sem os campos acima (título, recomendação, "se não fizer", tamanho), aparece com o texto, como antes. Um e outro seguem a mesma regra para as saídas: no detalhe, enquanto estiver aberto e não esperar na conversa, você vê **Criar card** e **Descartar** (ou **Revisar** e **Concluir**), mesmo que esteja com o gestor (a nota diz quem pediu a tarefa).
+- **Critério de pronto**: o revisor manda junto o critério que sugere (itens numerados e checáveis; o que depende de você, como login ou deploy, vem marcado **Conferência do dono**). O card criado herda esse critério, e você o confere e ajusta antes de criar o card (veja **Criar card**, abaixo). Se ficar sem critério (o follow-up não trouxe um, como os antigos, ou você o apagou no formulário), o card nasce em **Aguardar**, com o motivo no cartão, e **não começa** até você escrever o critério em **Editar**, no detalhe do card, e mover o card para **A fazer**.
 - **No detalhe da tarefa**, cada follow-up traz quem achou (ou **revisão**, se a ficha dele saiu do projeto; a caixa chama do mesmo jeito), quando, com quem está (ou quem decidiu e quando) e o selo **Aberto**, **Virou card** ou **Descartado**. O follow-up **aberto** (que ainda espera decisão) aparece com **texto e borda azuis**; os já decididos ficam neutros. Depois de decidido, o follow-up que tem os campos acima continua mostrando o selo da recomendação, o título e o **Se não fizer:**, e não só o texto. Cada decisão também entra no **Histórico** da tarefa.
 
 Em cada follow-up aberto (no balão, na caixa ou no detalhe) há duas saídas:
 
-- **Criar card**: são dois toques. O primeiro abre o formulário, com **Responsável**, **Título** e **Descrição** já preenchidos e editáveis (o responsável é o que o revisor sugeriu; a descrição é o achado inteiro); o segundo, em **Criar card** dentro dele, confirma. O card nasce em **Aguardar**: você manda começar depois, no quadro. O follow-up passa a mostrar um link para ele.
+- **Criar card**: são dois toques. O primeiro abre o formulário, com **Responsável**, **Título**, **Descrição** e **Critério de pronto** já preenchidos e editáveis (o responsável é o que o revisor sugeriu; a descrição é o achado inteiro; o critério é o que o revisor sugeriu); o segundo, em **Criar card** dentro dele, confirma. O texto que estiver em **Critério de pronto** na hora de confirmar é o do card: deixado como veio, vale o sugerido; editado, vale o seu; apagado, o card fica sem critério. Com o campo vazio, um aviso diz que **sem critério o card não começa**: ele fica em **Aguardar** até você escrever o critério. O card nasce em **Aguardar**: você manda começar depois, no quadro. O follow-up passa a mostrar um link para ele.
 - **Descartar**: não vira card. Escolha o motivo: **Não vale o custo**, **Já resolvido**, **Fora do escopo** ou **Outro motivo** (texto livre, uma linha). O motivo aparece no follow-up.
 
 Quando a tarefa de origem já está **Finalizado** (a aprovação costuma fechá-la), o balão e o item da caixa mostram o selo **Finalizado**, e as saídas passam a ser:
@@ -308,6 +329,7 @@ Card é para trabalho de código. Se o funcionário **termina o turno sem editar
 - **Na caixa** (rótulo **parada**): a frase diz que o card terminou sem editar código, **ver o que ele disse** abre o resumo, e os botões são **Cancelar** (pede o motivo) e **Devolver ao responsável**.
 - **Devolver ao responsável** manda uma mensagem na conversa de trabalho dele: o card sai de "sem código" e ele volta a trabalhar. Se a conversa não existe mais, o aviso diz para cancelar o card. Se a mensagem ficou guardada (o funcionário está ocupado em outra tarefa e a recebe quando terminar), a tela avisa em texto comum, sem ser erro: não mande de novo.
 - No diálogo de **Cancelar**, o card sem código diz que o turno já terminou (não há o que interromper), em vez do aviso de tarefa em andamento.
+- **Concluir sem código** (quando a resposta já resolve o pedido: a resposta era a entrega, o pedido já estava atendido, a premissa era falsa): leva o card a **Finalizado** como concluído, não como falha, com o motivo (até 500 caracteres) guardado como resolução, e libera quem espera por ele. Sem revisão, mescla nem commit. O gestor que pediu o card usa a rota `POST .../tasks/<id>/close-no-code` (corpo `{"reason": "..."}`) ou a ferramenta `tarefa_concluir_sem_codigo` do MCP `myco-tarefa`, e o aviso ao gestor traz essa saída como a primeira opção. Em projeto que reserva o "pronto" a você, o gestor recebe 403 e só você conclui. A tela dessa saída chega em outra versão; por enquanto é pela rota e pela ferramenta.
 - Mover o card de coluna também desfaz a marca.
 
 ### Contestando a revisão
@@ -455,6 +477,14 @@ No **detalhe do projeto**, a seção **Usar o CI do GitHub** tem um botão **Lig
 - **Testa aqui, como antes**, quando: o botão está desligado; o `origin` não é do GitHub; não há workflow; o HEAD está destacado; o branch atual é protegido (`main`, `master` ou o padrão do GitHub, onde o Club nunca empurra, então o CI não rodaria); ou o Club não sabe o branch padrão do `origin` (resolva com `git remote set-head origin --auto` no projeto).
 - **Mescla aqui num projeto com workflows**: se a mescla roda na máquina (fora do modo CI) e o card tem mais de 15 testes diretos, ela roda o `tsc` e os 15 testes mais ligados aos arquivos mudados; a nota do cartão diz quantos ficaram para o CI do PR. Sem workflows, roda tudo.
 - **Testes aqui temporários**: se o CI não pôde rodar (push recusado ou sem rede por um tempo, nenhuma checagem, checagem que não termina, run cancelado ou com tempo esgotado, cobrança do GitHub Actions), o projeto volta a testar aqui, a caixa avisa o motivo e os cards do lote que ficaram sem CI recebem a prova feita aqui. O push continua (um por janela) e o primeiro resultado de verdade (verde ou falha de teste) devolve o projeto ao modo CI. A cobrança vale para a conta do GitHub: os repositórios privados dela também testam aqui até um deles ter resultado.
+- **O CI no cartão do quadro**: o cartão mesclado no modo CI ganha, logo abaixo dele, um selo com a marca do GitHub e um desenho do estado (a cor ajuda, mas o desenho basta). Passe o mouse (ou use o leitor de tela) para ler o texto. Cartão sem CI não muda.
+  - **Ampulheta** (tracejado): mesclado, esperando o push.
+  - **Arco girando** (azul): o CI está rodando os testes.
+  - **Visto** (verde): o CI passou.
+  - **X** (vermelho, borda grossa): o CI falhou num teste.
+  - **Aviso** (tracejado): o CI não rodou até o fim e o cartão recebeu a prova feita aqui.
+  - Quando o GitHub já mostrou a checagem, o selo é um link que abre o run no GitHub.
+  - **O selo é do lote, não do cartão**: o CI roda por push, e um run cobre todos os cartões mesclados na mesma janela de 10 minutos. Vermelho em vários cartões do mesmo lote não prova que cada um causou a falha: abra o run e veja qual teste falhou.
 - **Push depois da mescla** (só no modo CI): depois que uma tarefa (ou a pasta de trabalho de um funcionário) é mesclada no branch atual do projeto, o Club empurra esse branch com `git push origin <branch>`, em segundo plano, sem atrasar a fila.
   - **Nunca com force. Nunca em `main`, `master` nem no branch padrão do GitHub** (nesse caso o aviso diz para publicar por PR).
   - **Agrupado**: no máximo um push a cada 10 minutos por projeto; as mesclas desse intervalo saem juntas no push seguinte. Falha de rede: tenta três vezes com espera crescente e, se não der, tenta de novo na próxima janela.
@@ -463,6 +493,15 @@ No **detalhe do projeto**, a seção **Usar o CI do GitHub** tem um botão **Lig
 - **CI do commit empurrado**: o Club acompanha as checagens daquele commit pelo login do `gh` desta máquina. **Vermelho**: aviso na caixa com o link da checagem que falhou e os **cards mesclados desde o último CI verde**. Verde: nada a avisar (e a lista de cards zera). Sem nenhuma checagem em 15 minutos: aviso de que o branch parece não ter CI. Checagem que não termina em 90 minutos: aviso. Sem login do `gh`, sem acesso ou sem rede: aviso de que não dá para acompanhar o CI daqui.
 - **A tela** mostra, junto do botão, se o `origin` é do GitHub, se há workflows, o último push, se há mescla esperando o próximo push, o commit em acompanhamento e quantos cards entraram desde o último CI verde.
 - Nenhum token aparece em tela, aviso ou log.
+
+### Provas da entrega: lote de testes menor
+
+Quando um funcionário entrega código, o Club roda a checagem de tipos e os testes ligados aos arquivos alterados (os que o card alterou e os que importam o código dele direto) e anexa o resultado ao pedido de revisão. O corte de tempo de cada rodada é o padrão do Club (10 minutos) ou o `timeoutSec` do projeto em `.myco/proofs.json`.
+
+- **Arquivo central**: se os testes diretos passam de 15 (o caso de um card que mexe em `server/tasks.ts`), a prova já começa por um **lote reduzido** com os 15 mais ligados ao card (os que ele alterou, depois os de mesmo nome do arquivo, depois os demais em ordem). O comando é o mesmo da mescla, só com menos testes. A prova diz "REDUZIDA ao tema do card: os testes diretos do card eram N (teto 15) e rodaram 15" e que a suíte inteira fica no CI do PR.
+- **Rodada cortada por tempo não se repete com o mesmo lote**: a tentativa seguinte roda a **metade** dos testes que foram cortados (15, 8, 4, 2, 1), e a prova diz que a rodada anterior foi cortada e que este lote é menor. A fila cheia e o corte do tsc não mexem no lote. Cortada num lote que não encolhe (um teste só, `vitest related`, comando de testes próprio do projeto), a prova sai **indisponível**, sem segurar o card nem se repetir.
+- **O que vale**: a prova reduzida vale como passada só para os testes que rodou; o restante roda no CI do PR e na junção, e o revisor confere à mão o que os arquivos fazem e esses testes não exercitam. Ser reduzida não reprova a entrega.
+- **Não muda**: a fila de uma suíte por vez, o orçamento total das provas e o CI. No projeto em que você declarou que a suíte inteira roda no CI do PR, vale a redução ao tema de **Cada card na sua cópia**.
 
 ### Estado da fila de cada funcionário
 
@@ -559,7 +598,7 @@ Cancelar fecha a tarefa sem entrega: ela não conta como pronta, o histórico e 
 | --- | --- |
 | **Você** | Qualquer tarefa que não esteja pronta nem cancelada, pelo botão **Cancelar tarefa** no detalhe. O motivo é opcional, e para cada tarefa que espera por ela você escolhe **Liberar**, **Cancelar junto** ou **Continuar esperando**. |
 | **O funcionário que faz a tarefa** | A própria, e só pela conversa da tarefa (por exemplo, quando você pede lá). Também aceita o pedido de cancelamento (abaixo), cancelando, ou o recusa dizendo por quê. |
-| **Quem pediu a tarefa** (o gestor) | A que **nunca começou** (sem conversa, plano, entrega nem ajuste guardado: em **Aguardar** ou **A fazer** sem ter andado), direto e com motivo obrigatório. A que **já começou** ele não cancela: pede o cancelamento a quem a faz. |
+| **Quem pediu a tarefa** (o gestor) | A que **nunca começou** (sem conversa, plano, entrega nem ajuste guardado: em **Aguardar** ou **A fazer** sem ter andado), direto e com motivo obrigatório. A que **já começou** ele não cancela: pede o cancelamento a quem a faz. Mover o cartão entre **Aguardar** e **A fazer** também é dele (veja **Mover entre Aguardar e A fazer**). |
 | **O revisor e qualquer outro funcionário** | Nada. Não há botão de cancelar para eles. |
 
 O botão **Cancelar tarefa** e o diálogo dele não mudaram: é o único caminho da tela, e fica disponível em toda tarefa aberta, mesmo com um pedido de cancelamento esperando.
