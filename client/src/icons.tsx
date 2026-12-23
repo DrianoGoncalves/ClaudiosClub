@@ -379,6 +379,28 @@ export function TrashIcon({ size = 14 }: { size?: number }) {
   );
 }
 
+/** Olho: mostrar o valor (revelar, ou ver o que foi digitado). */
+export function EyeIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} aria-hidden="true" {...base}>
+      <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
+
+/** Olho riscado: esconder o valor. */
+export function EyeOffIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} aria-hidden="true" {...base}>
+      <path d="M10.7 5.1A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-2.2 3.2" />
+      <path d="M6.6 6.6A17.4 17.4 0 0 0 2 12s3.6 7 10 7a10.3 10.3 0 0 0 5.4-1.6" />
+      <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+      <path d="M2 2l20 20" />
+    </svg>
+  );
+}
+
 /** Cadeado: arquivo de segredo, listado mas fechado. */
 export function LockIcon({ size = 14 }: { size?: number }) {
   return (
@@ -478,6 +500,35 @@ export function CheckIcon({ size = 16 }: { size?: number }) {
   );
 }
 
+/** Marca do GitHub (Octocat, preenchida): o CI do GitHub no cartão do quadro. */
+export function GitHubIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z" />
+    </svg>
+  );
+}
+
+/** Arco aberto de círculo: algo em andamento (gira por CSS em `.task-ci-run`). */
+export function LoaderIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg className="task-ci-run" width={size} height={size} aria-hidden="true" {...base}>
+      <path d="M21 12a9 9 0 1 1-6.2-8.55" />
+    </svg>
+  );
+}
+
+/** Triângulo com exclamação: aviso que não bloqueia. */
+export function WarnIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} aria-hidden="true" {...base}>
+      <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" />
+      <path d="M12 9v4" />
+      <path d="M12 17h.01" />
+    </svg>
+  );
+}
+
 /** X: recusar. */
 export function XIcon({ size = 16 }: { size?: number }) {
   return (
@@ -494,6 +545,28 @@ export function UndoIcon({ size = 16 }: { size?: number }) {
     <svg width={size} height={size} aria-hidden="true" {...base}>
       <path d="M9 14 4 9l5-5" />
       <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+    </svg>
+  );
+}
+
+/** Bandeja com seta para baixo: baixar um arquivo (exportar). */
+export function DownloadIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} aria-hidden="true" {...base}>
+      <path d="M12 3v12" />
+      <path d="m7 10 5 5 5-5" />
+      <path d="M5 21h14" />
+    </svg>
+  );
+}
+
+/** Bandeja com seta para cima: escolher um arquivo para enviar (importar). */
+export function UploadIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} aria-hidden="true" {...base}>
+      <path d="M12 15V3" />
+      <path d="m7 8 5-5 5 5" />
+      <path d="M5 21h14" />
     </svg>
   );
 }

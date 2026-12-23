@@ -4,10 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { FlowPolicies } from '../server/flowPolicy';
+import { ProjectPauses } from '../server/projectPause';
 import { ensureWorktree } from '../server/staff/worktree';
-import { CodeError, locateCode, mergeCode } from '../server/taskCode';
+import { readFlaky } from '../server/flakyTests';
+import { CodeError, locateCode, mergeCode, type TestExec } from '../server/taskCode';
 import { TaskService, ownAlerts, readTasks } from '../server/tasks';
-import { FLOW_PRESETS, type StaffProfile, type Task } from '../shared/model';
+import { FLOW_PRESETS, type StaffProfile, type Task, type TestRun } from '../shared/model';
 import { removeTemp } from './support/tmp';
 import { BLOCK } from './support/reviewText';
 
@@ -16,7 +18,7 @@ import { BLOCK } from './support/reviewText';
 // Cada teste começa cards (a worktree avança à base, git de verdade) e roda `npm test` na mescla: na máquina cheia passa de 3 min.
 vi.setConfig({ testTimeout: 600_000, hookTimeout: 60_000 });
 
-const probe = vi.hoisted(() => ({ active: 0, max: 0, calls: 0, integrated: 0, pause: 0, fail: null as Error | null, onRun: null as (() => void) | null }));
+const probe = vi.hoisted(() => ({ active: 0, max: 0, calls: 0, integrated: 0, pause: 0, fail: null as Error | null, onRun: null as (() => void) | null, exec: null as import('../server/taskCode').TestExec | null }));
 vi.mock('../server/taskCode', async (original) => {
   const actual = await original<typeof import('../server/taskCode')>();
   return {
@@ -34,7 +36,9 @@ vi.mock('../server/taskCode', async (original) => {
         if (probe.pause) await new Promise((r) => setTimeout(r, probe.pause));
         probe.onRun?.();
         if (probe.fail) throw probe.fail;
-        return await actual.mergeCode(...args);
+        // Um runner falso de testes (a repetição de teste instável, t-49bd89), no lugar do `npm test` de verdade.
+        const [dir, place, title, opts] = args;
+        return await actual.mergeCode(dir, place, title, probe.exec ? { ...opts, exec: probe.exec } : opts);
       } finally {
         probe.active--;
       }
@@ -69,7 +73,7 @@ const until = async (fn: () => Promise<unknown>, ms = 240_000) => {
 type Policy = 'auto' | 'unchosen' | 'none';
 
 /** Projeto git com testes que passam ou falham conforme `ok.txt`; Ana e Bia têm worktree, Rui revisa. `policy`: 'auto' = preset Automático (conclusão por IA escolhida); 'unchosen' = só o commit mexido (conclusão 'ai' herdada); 'none' = sem política gravada. */
-async function proj(name: string, opts: { policy?: Policy; tests?: boolean } = {}) {
+async function proj(name: string, opts: { policy?: Policy; tests?: boolean; vitest?: boolean } = {}) {
   const dir = path.join(root, name);
   await fs.mkdir(path.join(dir, '.myco'), { recursive: true });
   git(dir, 'init', '-q', '-b', 'main');
@@ -81,12 +85,19 @@ async function proj(name: string, opts: { policy?: Policy; tests?: boolean } = {
     await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { test } }));
     await fs.writeFile(path.join(dir, 'ok.txt'), 'sim');
   }
+  // Projeto "vitest" (o runner é falso: ver `probe.exec`): `npm test` é `vitest run` e o arquivo que falha existe.
+  if (opts.vitest) {
+    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'vitest run' } }));
+    await fs.mkdir(path.join(dir, 'tests'), { recursive: true });
+    await fs.writeFile(path.join(dir, 'tests', 'a.test.ts'), "import { it } from 'vitest';\nit('a', () => {});\n");
+  }
   await fs.writeFile(path.join(dir, 'app.txt'), 'v1\n');
   await fs.writeFile(path.join(dir, '.gitignore'), '.claude/\n');
   git(dir, 'add', '.');
   git(dir, 'commit', '-qm', 'início');
 
   const policies = new FlowPolicies(path.join(root, `${name}-flow.json`), () => {});
+  const pauses = new ProjectPauses(path.join(root, `${name}-pausas.json`), () => {});
   const people: Record<string, StaffProfile> = { 'ana-1': person('ana-1', 'Ana', true), 'bia-1': person('bia-1', 'Bia', true), 'rev-1': person('rev-1', 'Rui', false), 'gio-1': person('gio-1', 'Giovana', false) };
   const texts = new Map<string, string>();
   const sent: Array<{ staffId: string; session: string; text: string }> = [];
@@ -109,6 +120,7 @@ async function proj(name: string, opts: { policy?: Policy; tests?: boolean } = {
         told.push(text);
       },
       flow: policies,
+      pauses,
     });
   const svc = mk();
   if (opts.policy === 'auto') await svc.setFlowPolicy('p', { mode: 'auto' }, true);
@@ -157,7 +169,7 @@ async function proj(name: string, opts: { policy?: Policy; tests?: boolean } = {
     (svc as unknown as { mergeSoon(p: string, now: Date): void }).mergeSoon('p', at);
     await svc.mergesSettled();
   };
-  return { dir, svc, mk, policies, texts, sent, told, get, patch, deliver, approve, settle, head, merges, clean, sweep, wts };
+  return { dir, svc, mk, policies, pauses, texts, sent, told, get, patch, deliver, approve, settle, head, merges, clean, sweep, wts };
 }
 
 const notes = (t: Task) => t.history.map((h) => h.note ?? '');
@@ -186,10 +198,37 @@ describe('mescla automática na aprovação', () => {
     expect(probe.max).toBe(1);
   });
 
+  it('projeto pausado: "Pausar" mescla o aprovado e o leva a Finalizado; "Parar agora" não mescla, e ao retomar a mescla sai', async () => {
+    const p = await proj('pausa-mescla', { policy: 'auto' });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
+    const b = await p.deliver('ana-1', 'Tarefa B', { 'b.txt': 'do B\n' });
+    await p.svc.setPaused('p', true, true);
+    await p.approve(a);
+    await p.settle();
+    expect(await p.get(a.id)).toMatchObject({ status: 'done', merged: { branch: 'myco/ana-1', base: 'main' } });
+    expect(await fs.readFile(path.join(p.dir, 'a.txt'), 'utf8')).toBe('do A\n');
+    expect(p.merges()).toBe(1);
+
+    await p.svc.setPaused('p', true, true, { mode: 'stop' }); // Pausar -> Parar agora: o freio
+    await p.approve(b);
+    await p.settle();
+    await p.svc.tick();
+    await p.settle();
+    expect(await p.get(b.id)).toMatchObject({ status: 'review', autoMerge: expect.objectContaining({ since: expect.any(String) }) });
+    expect(existsSync(path.join(p.dir, 'b.txt'))).toBe(false);
+    expect(p.merges()).toBe(1);
+
+    await p.svc.setPaused('p', false, true);
+    await until(async () => (await p.get(b.id)).status === 'done');
+    await p.settle();
+    expect(await fs.readFile(path.join(p.dir, 'b.txt'), 'utf8')).toBe('do B\n');
+    expect(p.merges()).toBe(2);
+  });
+
   it('impasse de revisão decidido por quem pediu ("accept"): o card volta a Revisão aprovado, pede a mescla automática (testes obrigatórios) e vai a Finalizado, sem o dono', async () => {
     const p = await proj('impasse-aceito', { policy: 'auto' });
     const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
-    p.texts.set(a.review, ['REPROVADO', '', '🔴 a.txt:1 falta', '', '[BLOQUEADORES]', 'R1 | a.txt:1 | falta | conferir a.txt', '[/BLOQUEADORES]'].join('\n'));
+    p.texts.set(a.review, ['REPROVADO', '', '🔴 a.txt:1 falta', '', '[BLOQUEADORES]', 'R1 | a.txt:1 | falta | conferir a.txt | bug', '[/BLOQUEADORES]'].join('\n'));
     await p.svc.onTurnDone(a.review);
     const rejected = await p.get(a.id);
     expect(rejected).toMatchObject({ status: 'doing', rejections: [{ round: 1 }] });
@@ -416,6 +455,194 @@ describe('mescla automática na aprovação', () => {
     expect(p.head()).toBe(before);
     expect(p.clean()).toBe('');
     expect(await fs.readFile(path.join(p.dir, 'ok.txt'), 'utf8')).toBe('sim');
+    // t-e7a5a6: o revisor aprovou, e a mescla (etapa seguinte) falhou por culpa do card: o veredito fica gravado, marcado como superado, e o histórico diz.
+    expect(card.review).toMatchObject({ verdict: 'approved', overruled: { by: 'merge' } });
+    expect(notes(card).some((n) => /a aprovação do revisor, Rui, foi superada por esta entrega/.test(n))).toBe(true);
+  });
+
+  it('teste vermelho com o ajuste guardado (o responsável não recebe agora): o card fica em revisão SEM estado de aprovado, e a aprovação do revisor não o põe na mescla de novo (t-e7a5a6)', async () => {
+    const p = await proj('vermelho-guardado', { policy: 'auto' });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'ok.txt': 'nao' });
+    sendRefused = true;
+    try {
+      await p.approve(a);
+      await p.settle();
+    } finally {
+      sendRefused = false;
+    }
+
+    const card = await p.get(a.id);
+    expect(card).toMatchObject({ status: 'review', held: [expect.objectContaining({ mergeBounce: true })] });
+    expect(card.review).toMatchObject({ verdict: 'approved', overruled: { by: 'merge' } });
+    const stage = ((await p.svc.withReviewStage('p', [card])) ?? [])[0]!.reviewStage;
+    expect(stage).toMatchObject({ reviewer: 'overruled', merge: 'fail', approved: false });
+    // O tick não trata como aprovado parado (sem loop de suíte de 25 min).
+    const calls = probe.calls;
+    await p.sweep(new Date(Date.now() + 3_600_000));
+    expect(probe.calls).toBe(calls);
+    expect((await p.get(a.id)).autoMerge).toBeUndefined();
+  });
+
+  /**
+   * Um runner de testes falso: a 1ª rodada falha (2 testes de `tests/a.test.ts`), a repetição devolve `again` e a 3ª rodada (os mesmos arquivos no principal sem o card, t-e7a5a6) devolve `onBase`
+   * (padrão: passa, ou seja, a falha é só do card).
+   */
+  const flakyExec = (again: Partial<TestRun>, onBase: Partial<TestRun> = {}) => {
+    const calls: Array<{ dir: string; command: string }> = [];
+    const exec: TestExec = async (dir, command) => {
+      calls.push({ dir, command });
+      const base = { command, output: calls.length === 1 ? 'FAIL tests/a.test.ts' : '', ms: 10, at: '2026-11-26T12:00:00Z' };
+      if (calls.length > 2) return { ...base, ok: true, files: 1, counts: { passed: 2, failed: 0, total: 2 }, ...onBase };
+      if (calls.length > 1) return { ...base, ok: true, files: 1, counts: { passed: 2, failed: 0, total: 2 }, ...again };
+      return {
+        ...base,
+        ok: false,
+        exitCode: 1,
+        files: 4,
+        counts: { passed: 8, failed: 2, total: 10 },
+        failedFiles: [{ file: 'tests/a.test.ts', failed: 2 }],
+        failureIds: ['tests/a.test.ts > grupo > primeiro', 'tests/a.test.ts > grupo > segundo'],
+      };
+    };
+    return { exec, calls };
+  };
+
+  it('teste instável: falha na mescla e passa na repetição (uma vez, mesma pasta): a mescla conclui, o card ganha a nota com o teste e o projeto registra na lista de instáveis', async () => {
+    const p = await proj('instavel', { policy: 'auto', vitest: true });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
+    const fake = flakyExec({});
+    probe.exec = fake.exec;
+    try {
+      await p.approve(a);
+      await p.settle();
+    } finally {
+      probe.exec = null;
+    }
+
+    const card = await p.get(a.id);
+    expect(card).toMatchObject({ status: 'done', merged: { branch: 'myco/ana-1', base: 'main' }, tests: { ok: true, flaky: ['tests/a.test.ts > grupo > primeiro', 'tests/a.test.ts > grupo > segundo'] } });
+    expect(notes(card).some((n) => /^teste instável: tests\/a\.test\.ts > grupo > primeiro; tests\/a\.test\.ts > grupo > segundo \(falhou na mescla e passou na repetição\)$/.test(n))).toBe(true);
+    // Uma repetição só, só o arquivo que falhou, na mesma pasta (a mescla do principal).
+    expect(fake.calls.map((c) => c.command)).toEqual(['npm test', 'npm test -- tests/a.test.ts']);
+    expect(new Set(fake.calls.map((c) => path.resolve(c.dir))).size).toBe(1);
+    expect(await fs.readFile(path.join(p.dir, 'a.txt'), 'utf8')).toBe('do A\n');
+    expect(p.merges()).toBe(1);
+    const list = await readFlaky(p.dir);
+    expect(list.map((e) => [e.id, e.file, e.count, e.task])).toEqual([
+      ['tests/a.test.ts > grupo > primeiro', 'tests/a.test.ts', 1, a.id],
+      ['tests/a.test.ts > grupo > segundo', 'tests/a.test.ts', 1, a.id],
+    ]);
+  });
+
+  it('teste que falha de novo na repetição: nada é mesclado e o card volta ao responsável com a saída da 1ª rodada, como sempre (e nada vai à lista de instáveis)', async () => {
+    const p = await proj('instavel-repete', { policy: 'auto', vitest: true });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
+    const before = p.head();
+    const fake = flakyExec({ ok: false, exitCode: 1, counts: { passed: 1, failed: 1, total: 2 }, failedFiles: [{ file: 'tests/a.test.ts', failed: 1 }] });
+    probe.exec = fake.exec;
+    try {
+      await p.approve(a);
+      await p.settle();
+    } finally {
+      probe.exec = null;
+    }
+
+    const card = await p.get(a.id);
+    expect(card).toMatchObject({ status: 'doing', tests: { ok: false } });
+    expect(card.tests?.flaky).toBeUndefined();
+    expect(notes(card).at(-1)).toMatch(/^mescla automática falhou: os testes ficaram vermelhos com a mescla; .*devolvida ao responsável/);
+    // 1ª rodada, repetição e, como o arquivo ainda falha, a conferência no principal sem o card (passa lá: a falha é do card, então devolve).
+    expect(fake.calls).toHaveLength(3);
+    expect(path.resolve(fake.calls[2]!.dir)).not.toBe(path.resolve(fake.calls[0]!.dir));
+    expect(p.head()).toBe(before);
+    expect(p.clean()).toBe('');
+    expect(await readFlaky(p.dir)).toEqual([]);
+  });
+
+  const BOTH = ['tests/a.test.ts > grupo > primeiro', 'tests/a.test.ts > grupo > segundo'];
+  /** A repetição falha de novo (1 arquivo, os mesmos 2 testes). */
+  const stillRed = { ok: false, exitCode: 1, counts: { passed: 0, failed: 2, total: 2 }, failedFiles: [{ file: 'tests/a.test.ts', failed: 2 }], failureIds: BOTH } as Partial<TestRun>;
+
+  it('teste que falha também no principal sem o card (t-e7a5a6): não devolve, não gasta rodada, o aprovado segue aprovado em revisão (etapa mescla) e quem pediu recebe os testes e o último commit; o principal não muda', async () => {
+    const p = await proj('principal-vermelho', { policy: 'auto', vitest: true });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
+    await p.patch(a.id, { requestedBy: 'gestor-1', requestedSession: 's-gestor' });
+    const before = p.head();
+    const roundsBefore = (await p.get(a.id)).reviewRounds ?? 0;
+    const fake = flakyExec(stillRed, stillRed);
+    probe.exec = fake.exec;
+    try {
+      await p.approve(a);
+      await p.settle();
+    } finally {
+      probe.exec = null;
+    }
+
+    const card = await p.get(a.id);
+    expect(card.status).toBe('review');
+    expect(card.reviewRounds ?? 0).toBe(roundsBefore); // a falha não é do card: não gasta rodada
+    expect(card.autoMerge).toMatchObject({ wait: { why: 'main-red' }, red: { sha: before.slice(0, 12), files: [{ file: 'tests/a.test.ts', commit: expect.stringContaining('início') }] } });
+    expect(card.autoMerge?.stopped).toBeUndefined();
+    expect(card.review).toMatchObject({ verdict: 'approved' });
+    expect(card.review?.overruled).toBeUndefined();
+    expect(card.held ?? []).toEqual([]);
+    expect(p.sent.some((s) => s.session === a.work)).toBe(false); // nada foi devolvido ao responsável
+    expect(notes(card).at(-1)).toMatch(/^mescla em espera: o principal \(.{12}\) já está vermelho nestes testes/);
+    const told = p.told.filter((t) => /o principal está vermelho/.test(t));
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain('tests/a.test.ts');
+    expect(told[0]).toContain('início');
+    expect(card.autoMerge?.red?.notified).toBe(card.autoMerge?.red?.key);
+    expect(fake.calls).toHaveLength(3);
+    expect(p.head()).toBe(before);
+    expect(p.clean()).toBe('');
+    const stage = ((await p.svc.withReviewStage('p', [card])) ?? [])[0]!.reviewStage;
+    expect(stage).toMatchObject({ stage: 'merge', proofs: expect.anything(), reviewer: 'pass', merge: 'waiting', approved: false, mergeWait: 'main-red' });
+
+    // Principal igual: o tick não gasta a suíte de novo nem repete o aviso.
+    await p.sweep(new Date(Date.now() + 3_600_000));
+    expect(fake.calls).toHaveLength(3);
+    expect(p.told.filter((t) => /o principal está vermelho/.test(t))).toHaveLength(1);
+  });
+
+  it('principal volta a ficar verde (alguém commita a correção): a mescla do card retoma sozinha, sem ação manual, e vai a Finalizado', async () => {
+    const p = await proj('principal-verde', { policy: 'auto', vitest: true });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
+    probe.exec = flakyExec(stillRed, stillRed).exec;
+    try {
+      await p.approve(a);
+      await p.settle();
+      expect((await p.get(a.id)).autoMerge?.wait?.why).toBe('main-red');
+
+      await fs.writeFile(path.join(p.dir, 'correcao.txt'), 'x\n'); // o dono commita a correção do principal
+      git(p.dir, 'add', 'correcao.txt');
+      git(p.dir, 'commit', '-qm', 'corrige o principal');
+      probe.exec = flakyExec({}).exec; // agora a suíte passa de primeira
+      await p.sweep(new Date(Date.now() + 60_000));
+    } finally {
+      probe.exec = null;
+    }
+
+    const card = await p.get(a.id);
+    expect(card).toMatchObject({ status: 'done', merged: { branch: 'myco/ana-1', base: 'main' } });
+    expect(card.autoMerge).toBeUndefined();
+    expect(p.merges()).toBe(1);
+    expect(await fs.readFile(path.join(p.dir, 'a.txt'), 'utf8')).toBe('do A\n');
+  });
+
+  it('só alguns dos testes que falham já falham no principal (os outros só com o card): devolve como hoje', async () => {
+    const p = await proj('principal-metade', { policy: 'auto', vitest: true });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
+    const fake = flakyExec(stillRed, { ok: false, exitCode: 1, counts: { passed: 1, failed: 1, total: 2 }, failedFiles: [{ file: 'tests/a.test.ts', failed: 1 }], failureIds: [BOTH[0]!] });
+    probe.exec = fake.exec;
+    try {
+      await p.approve(a);
+      await p.settle();
+    } finally {
+      probe.exec = null;
+    }
+    expect(await p.get(a.id)).toMatchObject({ status: 'doing' });
+    expect(fake.calls).toHaveLength(3);
   });
 
   it('principal sujo num arquivo da mescla: espera sem contar tentativa nem teto, sem tocar o principal nem o quadro, e retoma sozinha no tick quando o dono limpa', async () => {
@@ -837,7 +1064,7 @@ describe('aprovados que ficaram parados voltam sozinhos (t-9bcd2c)', () => {
       });
     };
     await stop(a.id, 'desisti depois de 5 tentativas: o projeto principal tem 18 arquivos alterados sem commit: commite ou guarde antes de mesclar');
-    await stop(b.id, 'não achei testes neste projeto (npm test, composer test ou phpunit) (a mescla automática exige testes verdes e nunca os pula)');
+    await stop(b.id, 'os testes ficaram vermelhos com a mescla; a tarefa não tem conversa de trabalho para devolver'); // falta de testes é reavaliada (t-70bf0a), esta não
     await turnOnBehindTheBack(p);
     const calls = probe.calls;
 
@@ -851,8 +1078,76 @@ describe('aprovados que ficaram parados voltam sozinhos (t-9bcd2c)', () => {
     expect(notes(done)).toContain('mescla automática retomada: o principal sujo só trava a mescla nos arquivos dela');
     expect(await fs.readFile(path.join(p.dir, 'x1.md'), 'utf8')).toBe('sujo do dono\n');
     // A outra parou por causa que esperar não resolve: continua parada, para o dono.
-    expect(await p.get(b.id)).toMatchObject({ status: 'review', autoMerge: { stopped: { detail: expect.stringMatching(/não achei testes/) } } });
+    expect(await p.get(b.id)).toMatchObject({ status: 'review', autoMerge: { stopped: { detail: expect.stringMatching(/testes ficaram vermelhos/) } } });
     expect(probe.calls).toBe(calls + 1);
+  });
+
+  // t-f616e9 (t-4ce360: a suíte inteira cortada em 30 min, 5 vezes seguidas).
+  const timedOut = (command: string) =>
+    new CodeError('os testes passaram do tempo-limite de 30 min no worktree do card: nada foi mesclado (não é falha de teste)', 'tests-timeout', {
+      command,
+      ok: false,
+      output: '',
+      ms: 1,
+      at: new Date().toISOString(),
+      timedOut: true,
+      limitMs: 1_800_000,
+    });
+
+  it('suíte inteira cortada no tempo: para na hora, com o motivo, e nenhuma nova tentativa', async () => {
+    const p = await proj('tempo-suite', { policy: 'auto' });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
+    const before = p.head();
+    const calls = probe.calls;
+    try {
+      probe.fail = timedOut('npm test');
+      await p.approve(a);
+      await p.settle();
+      for (let i = 1; i <= 3; i++) await p.sweep(new Date(Date.now() + i * 3_600_000));
+    } finally {
+      probe.fail = null;
+    }
+    const card = await p.get(a.id);
+    expect(card).toMatchObject({ status: 'review', autoMerge: { stopped: { detail: expect.stringMatching(/suíte inteira \(`npm test`\) passou do tempo-limite de 30 min: tentar de novo sairia igual/) } } });
+    expect(card.autoMerge?.retry).toBeUndefined();
+    expect(probe.calls).toBe(calls + 1);
+    expect(p.head()).toBe(before);
+  });
+
+  it('testes escopados cortados no tempo: uma nova tentativa, só uma, e para dizendo por quê', async () => {
+    const p = await proj('tempo-escopo', { policy: 'auto' });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n' });
+    const calls = probe.calls;
+    try {
+      probe.fail = timedOut('npx vitest run tests/a.test.ts --passWithNoTests --maxWorkers=2');
+      await p.approve(a);
+      await p.settle();
+      let card = await p.get(a.id);
+      expect(card.autoMerge).toMatchObject({ retry: { attempts: 1 }, wait: { why: 'retry' } });
+      expect(card.autoMerge?.stopped).toBeUndefined();
+
+      for (let i = 1; i <= 4; i++) await p.sweep(new Date(Date.now() + i * 3_600_000));
+      card = await p.get(a.id);
+      expect(card.autoMerge).toMatchObject({ retry: { attempts: 2 }, stopped: { detail: expect.stringMatching(/passaram do tempo-limite de 30 min em 2 tentativas seguidas, então não tento mais/) } });
+      expect(probe.calls).toBe(calls + 2);
+    } finally {
+      probe.fail = null;
+    }
+  });
+
+  it('a mescla que parou com 5 tentativas de tempo esgotado (t-4ce360) é reaberta no tick e entra', async () => {
+    const { p, a } = await approvedBefore('parada-tempo');
+    const card = await p.get(a.id);
+    const at = new Date().toISOString();
+    const detail = 'desisti depois de 5 tentativas: os testes passaram do tempo-limite de 30 min no worktree do card: nada foi mesclado (não é falha de teste: confira se a máquina está cheia e tente de novo)';
+    await p.patch(a.id, { autoMerge: { verdict: { sessionId: card.review!.sessionId, deliveryAt: card.delivery!.at }, sha: card.checkpoint!.sha, by: 'Rui', since: at, retry: { attempts: 5, nextAt: at, firstAt: at, lastError: detail }, stopped: { detail, at } } });
+    await turnOnBehindTheBack(p);
+
+    const boot = p.mk();
+    await boot.tick(new Date());
+    await boot.mergesSettled();
+    await until(async () => (await p.get(a.id)).status === 'done');
+    expect(notes(await p.get(a.id))).toContain('mescla automática retomada: acima do teto de testes diretos a mescla local roda o tsc e os testes diretos até o teto, e o resto fica para o CI do PR');
   });
 });
 

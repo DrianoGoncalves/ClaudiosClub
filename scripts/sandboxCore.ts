@@ -24,7 +24,7 @@ export interface SandboxState {
   /** PID do servidor e do Vite (árvore inteira é encerrada pelo `stopProcess`). */
   server: number;
   vite: number;
-  /** Projeto de exemplo (`--seed`), fora da temporária: a descoberta do Club ignora pastas dentro dela. */
+  /** Projeto de exemplo (`--seed`), dentro do `home` da prova (ver `seedDirOf`). */
   project?: string;
   /** Quem abriu a prova (`ownerOf`): `--stop` e `--link` sem `--all` agem só nas provas deste dono. */
   owner?: string;
@@ -44,23 +44,20 @@ export function ownedStates(states: SandboxState[], owner: string, all = false):
   return all ? states : states.filter((s) => s.owner === owner);
 }
 
-/** Pasta do projeto de exemplo: irmã das pastas de prova, fora da temporária (ver `SandboxState.project`). */
-export function seedDirOf(root: string, base = seedBase()): string {
-  return path.join(base, path.basename(path.resolve(root)));
-}
-
-function seedBase(): string {
-  return path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), '.cache'), 'projetos-prova-tela');
-}
-
 /**
- * O projeto de exemplo só é apagado se for uma pasta de prova, filha direta da base (a própria base não entra: ela
- * guarda as de todas as provas), e fora da temporária.
+ * Pasta do projeto de exemplo: dentro do MYCO_HOME da prova (`home/projeto-exemplo`). A posse do projeto (server/projectOwner.ts)
+ * deixa a instância registrar o que está dentro do próprio MYCO_HOME; fora dele, a prova só lê. A limpeza apaga tudo junto.
  */
-export function assertSeedDir(dir: string, tmp = os.tmpdir(), base = seedBase()): string {
+export function seedDirOf(root: string): string {
+  return path.join(path.resolve(root), 'home', 'projeto-exemplo');
+}
+
+/** O projeto de exemplo só é apagado se estiver dentro do `home` de uma pasta de prova (nunca o `home` nem a pasta da prova). */
+export function assertSeedDir(dir: string, root: string): string {
+  const r = assertSandboxRoot(root);
   const d = path.resolve(dir);
-  if (!path.basename(d).startsWith(SANDBOX_PREFIX) || path.dirname(d) !== path.resolve(base) || isInside(d, tmp)) {
-    throw new Error(`o projeto de exemplo não está numa pasta de prova: ${d}`);
+  if (d === path.join(r, 'home') || !isInside(d, path.join(r, 'home'))) {
+    throw new Error(`o projeto de exemplo não está dentro do home da prova ${r}: ${d}`);
   }
   return d;
 }

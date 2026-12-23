@@ -138,7 +138,9 @@ describe('volta ao motor principal: ajuste guardado (fila do funcionário)', () 
       // A conversa nova no principal: sem override (é o motor da ficha), com o handoff e o ajuste no fim.
       expect(c.sent).toHaveLength(1);
       const args = c.sent[0]!;
-      expect(args).toHaveLength(4);
+      expect(args).toHaveLength(9); // o contrato de deps.send: 4 a 7 vazios, 8 a decisão de provas do card
+      expect(args[4]).toBeUndefined(); // sem override
+      expect(args[8]).toBe(true);
       expect(args[3]).toBe(false);
       const text = String(args[2]);
       expect(text).toContain('Você é o substituto desta tarefa');
@@ -372,7 +374,9 @@ describe('volta ao motor principal: reprovação do revisor', () => {
     // A conversa nova no principal: do funcionário (não do revisor), sem override, com o handoff e a reprovação do revisor no fim.
     expect(c.sent).toHaveLength(1);
     const args = c.sent[0]!;
-    expect(args).toHaveLength(4);
+    expect(args).toHaveLength(9); // o contrato de deps.send: 4 a 7 vazios, 8 a decisão de provas do card
+    expect(args[4]).toBeUndefined(); // sem override
+    expect(args[8]).toBe(true);
     expect(args[1]).toBe('ana-1');
     expect(args[3]).toBe(false);
     const text = String(args[2]);
@@ -446,11 +450,22 @@ describe('volta ao motor principal: boot', () => {
     expect((await c.task()).fallback).toBeDefined();
   });
 
-  it('conversa que não é a de trabalho de uma tarefa trocada: o resume não devolve nada', async () => {
-    const c = await club('boot-outra', [{ id: 't', status: 'doing', fallback: undefined }]);
+  it('tarefa sem troca (sem limite e conversa no motor da ficha): o resume não devolve nada', async () => {
+    // A fixture antiga dava à conversa o motor secundário sem fallback: isso agora é "a ficha trocou de motor" (ver `lostEngine`), e o resume devolveria true. Aqui a conversa é do motor da ficha.
+    const c = await club('boot-outra', [{ id: 't', status: 'doing', fallback: undefined, sessions: [{ id: 'sess-sec', role: 'work', staffId: 'ana-1', engine: 'claude', at: iso(NOW - 30 * MIN) }] }]);
     expect(await c.svc.resumeOnPrimary('p', 'sess-sec', 'continue')).toBe(false);
     expect(await c.svc.resumeOnPrimary('p', 'nao-existe', 'continue')).toBe(false);
     expect(c.sent).toHaveLength(0);
+  });
+
+  it('ficha trocou de motor com a conversa aberta, sem limite: o resume do reinício devolve, em conversa nova no motor da ficha', async () => {
+    const c = await club('boot-troca', [{ id: 't', status: 'doing', fallback: undefined }]);
+    expect(await c.svc.resumeOnPrimary('p', 'sess-sec', 'o servidor reiniciou: continue')).toBe(true);
+    expect(c.sent).toHaveLength(1);
+    expect(String(c.sent[0]![2]).endsWith('o servidor reiniciou: continue')).toBe(true);
+    const t = await c.task();
+    expect(t.sessionId).toBe('sess-novo-1');
+    expect(t.history.map((h) => h.note)).toContain('a ficha trocou de motor (Codex → Claude): a sessão sess-sec não foi retomada; aberta sess-novo-1, com o contexto do card');
   });
 
   it('resumeAfterRestart: a devolvida não é retomada (nem confere o limite da antiga); falha ou "não" retomam como sempre', async () => {
@@ -485,7 +500,8 @@ describe('volta ao motor principal: sem laço de trocas', () => {
     // 1) retomada com o principal livre: UMA conversa nova, sem override.
     await c.svc.kickStaff('p', 'ana-1');
     expect(c.sent).toHaveLength(1);
-    expect(c.sent[0]).toHaveLength(4);
+    expect(c.sent[0]).toHaveLength(9);
+    expect(c.sent[0]![4]).toBeUndefined(); // "conversa nova, sem override"
     expect(await c.task()).toMatchObject({ status: 'doing', sessionId: 'sess-novo-1' });
     // 2) o principal estoura o limite no meio do turno: a regra de sempre troca para o secundário (conversa nova, com override).
     limits.claude = hit(120);
@@ -507,7 +523,8 @@ describe('volta ao motor principal: sem laço de trocas', () => {
     await c.hold('t', 'terceiro ajuste');
     await c.svc.kickStaff('p', 'ana-1');
     expect(c.sent).toHaveLength(3);
-    expect(c.sent[2]).toHaveLength(4);
+    expect(c.sent[2]).toHaveLength(9);
+    expect(c.sent[2]![4]).toBeUndefined(); // volta ao principal: sem override
     expect(await c.task()).toMatchObject({ sessionId: 'sess-novo-3' });
     expect((await c.task()).fallback).toBeUndefined();
   });

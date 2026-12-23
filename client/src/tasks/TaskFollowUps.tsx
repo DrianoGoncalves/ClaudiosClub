@@ -370,7 +370,7 @@ function FollowUpItem({ task, followUp: f, tasks, team, nameOf, now, projectId, 
     <FollowUpDecide projectId={projectId} taskId={task.id} followUp={f} task={task} team={team} onDone={onChanged} onGone={onGone} onDecided={onDecided} />
   );
   return (
-    <li className={`task-fu${open ? '' : ' is-decided'}`}>
+    <li className={`task-fu${open ? ' is-open' : ' is-decided'}`}>
       <div className="task-doubt-head">
         <span className="small">
           <b>{followUpAuthor(f, nameOf)}</b>
