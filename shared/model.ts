@@ -1344,6 +1344,13 @@ export interface Task {
    * fechada, nem quem trabalha numa worktree (a cópia dela é outra). No máximo `FILE_OVERLAPS_MAX`. Só o servidor grava.
    */
   fileOverlaps?: FileOverlap[];
+  /**
+   * O que a conversa de trabalho escreveu FORA da cópia do card (onde `codeAt` aponta) enquanto o card esteve aberto, vista pelas ferramentas de edição: `main` são arquivos da pasta
+   * principal do projeto (relativos a ela; fora `.myco/`), `other` as edições em OUTRA worktree do projeto (`path`, `files` relativos a ela; `branch`, `head` e `ahead` lidos do git na entrega:
+   * `ahead` = o HEAD dela tem commit que o branch do card não tem). `told` = o aviso ao executor já saiu. A revisão cita o que há aqui, e `other` trava a mescla automática (o código estaria
+   * em outro branch que o `codeAt`). Só o servidor grava.
+   */
+  offCopy?: { main?: string[]; other?: Array<{ path: string; files: string[]; branch?: string | null; head?: string | null; ahead?: boolean }>; told?: string };
   /** O aviso de `fileOverlaps` que ainda não chegou falhou ao enviar: tentativas e a próxima hora (o tick refaz). Some quando chega. Só o servidor grava. */
   overlapRetry?: RetryState;
   /**
@@ -1391,8 +1398,8 @@ export interface Task {
   /** Pedidos de permissão vencidos desde a última parada por este teto. */
   permissionTimeoutCount?: number;
   /**
-   * Só na listagem (derivado, não gravado; não confundir com `pause`, a dúvida escalada): o projeto está pausado (ver `ProjectPause`) e esta tarefa, ainda aberta, não
-   * começa nem segue sozinha até ele ser retomado. Ausente = projeto rodando (ou tarefa encerrada).
+   * Só na listagem (derivado, não gravado; não confundir com `pause`, a dúvida escalada): o projeto está pausado (ver `ProjectPause`) e esta tarefa, ainda aberta, está sujeita a ela: não
+   * começa sozinha e, em "Parar agora" (ou fora de voo), não segue até ele ser retomado; o card em voo na pausa comum segue (a tela cruza `mode` e `status`). Ausente = projeto rodando (ou tarefa encerrada).
    */
   projectPaused?: ProjectPause;
   /**
@@ -2168,17 +2175,19 @@ export interface TaskProgress {
 }
 
 /**
- * Projeto pausado (ver server/projectPause.ts): nada de execução começa sozinho nele (fila, ajuste da reprovação, rotinas, despertador, "continue", retomada do reinício, troca de
- * motor); a revisão automática da entrega já feita roda. O que já roda termina o turno e para; as suas ações manuais (chat, mover cartão, "Começar") seguem. Só você pausa e despausa, pelo navegador.
+ * Projeto pausado (ver server/projectPause.ts): nada de execução NOVA começa sozinho nele (fila, início de tarefa, rotinas, despertador de conversa fora de card). Na pausa comum ("Pausar") o card já
+ * em voo (planejando, fazendo ou em revisão) segue sozinho até ser aprovado (continue, retomada, troca de motor, ajuste da reprovação, rodadas de revisão e mescla automática); "Parar agora"
+ * (`mode: 'stop'`) é o freio: o turno que roda termina e nada automático começa, nem no card em voo. As suas ações manuais (chat, mover cartão, "Começar") seguem. Só você pausa e despausa, pelo navegador.
  */
 export interface ProjectPause {
   /** Quando pausou (ISO). */
   at: string;
   /**
-   * Ausente = pausa comum. `version` = pausa de versão (montar uma versão do working tree compartilhado): nada novo começa (fila, início de tarefa, rotinas, "continue", despertador,
-   * órfãs, troca de motor), mas o que já está em voo termina (turno, revisão da entrega e o ajuste de um card já em fazendo, planejando ou revisão, como a reprovação). Sai sozinha em `until`.
+   * Ausente = "Pausar" (a pausa comum, que drena: o card em voo segue até aprovar; também o que já estava gravado como `{ at }`). `stop` = "Parar agora": o que roda termina o turno e para; nada automático
+   * começa, nem o do card em voo. `version` = pausa de versão (montar uma versão do working tree compartilhado): nada novo começa (fila, início de tarefa, rotinas, "continue", despertador,
+   * órfãs, troca de motor, mescla), mas o que já está em voo termina (turno, revisão da entrega e o ajuste de um card já em fazendo, planejando ou revisão, como a reprovação). Sai sozinha em `until`.
    */
-  mode?: 'version';
+  mode?: 'version' | 'stop';
   /** Só na pausa de versão: até quando (ISO); passado esse horário o projeto volta ao normal sozinho. */
   until?: string;
   /** Só na pausa de versão: quem ligou (funcionário com `canRelease`); ausente = você, pela tela. */
