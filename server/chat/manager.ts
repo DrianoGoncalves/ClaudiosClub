@@ -1080,7 +1080,7 @@ export class ChatManager {
     }
   }
 
-  /** O modo de permissão da conversa mudou: o MCP de git (se a conversa tem) confere o novo na próxima chamada (ver gitMcp.ts, `git-policy.json`). */
+  /** O modo de permissão foi aplicado na conversa (ver `onPermissionMode`): o MCP de git (se a conversa tem) confere o novo na próxima chamada (ver gitMcp.ts, `git-policy.json`). */
   private gitMode(sessionId: string, mode: string): void {
     const autonomy = (Object.keys(CLI_MODE) as Autonomy[]).find((a) => CLI_MODE[a] === mode);
     if (autonomy) void updateGitPolicyAutonomy(path.join(this.runDir, sessionId), autonomy).catch(() => {});
@@ -1105,7 +1105,6 @@ export class ChatManager {
       if (restart) chat.stale = true;
       const mode = CLI_MODE[next.autonomy];
       if (prev.autonomy !== next.autonomy || (chat.permissionMode && chat.permissionMode !== mode)) {
-        this.gitMode(id, mode);
         chat.setPermissionMode(mode, `Autonomia agora: ${AUTONOMY_NAME[next.autonomy]}`);
       }
     }
@@ -1151,7 +1150,6 @@ export class ChatManager {
     if (s.model) chat.setModel(s.model, `Modelo desta conversa: ${s.model}`);
     if (s.effort) chat.setEffort(s.effort, `Esforço desta conversa: ${s.effort}`);
     if (s.autonomy) {
-      this.gitMode(chat.sessionId, CLI_MODE[s.autonomy]);
       chat.setPermissionMode(CLI_MODE[s.autonomy], `Autonomia desta conversa: ${AUTONOMY_NAME[s.autonomy]}`);
     }
     // Fica na ficha para a conversa reabrir assim; falha ao gravar não desfaz a troca já feita.
@@ -1186,8 +1184,8 @@ export class ChatManager {
     const message = rejectPlan ? PLAN_REJECTED_MESSAGE : opts.message;
     if (!chat?.answer(requestId, allow, message, opts.remember, { answers: opts.answers, annotations: opts.annotations })) return false;
     if (allow && opts.executeAs) {
-      this.gitMode(sessionId, CLI_MODE[opts.executeAs]);
-      chat.setPermissionMode(CLI_MODE[opts.executeAs], `Executando como: ${AUTONOMY_NAME[opts.executeAs]}`);
+      // Aprovar o plano: o turno espera esta troca, então não fica para o fim dele.
+      chat.setPermissionMode(CLI_MODE[opts.executeAs], `Executando como: ${AUTONOMY_NAME[opts.executeAs]}`, { now: true });
     }
     if (allow && plan !== undefined) this.opts.onPlanApproved?.(sessionId, plan);
     if (rejectPlan) this.opts.onPlanRejected?.(sessionId);
@@ -1891,6 +1889,7 @@ export class ChatManager {
       },
       onTurnWithoutLimit: () => void this.limitStreak.delete(spawn.sessionId),
       onTurnEnd: (end) => this.turnEnded(spawn.sessionId, projectId, staffId, codex ? 'codex' : 'claude', end),
+      onPermissionMode: (mode) => this.gitMode(spawn.sessionId, mode),
       onSecret: (hit, source, file, command) =>
         this.noteSecret(spawn.sessionId, hit, source, file ? { path: file, cwd: spawn.cwd } : undefined, command ? { command, cwd: spawn.cwd, projectId } : undefined),
       onDenied: (denied, turn) => void this.noteDenied(spawn.sessionId, turn, denied).catch(() => {}),
