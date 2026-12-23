@@ -1433,6 +1433,13 @@ a.task-ci:focus-visible { outline: 2px solid var(--ink-blue); outline-offset: 2p
 .inbox-list li.is-resolved > .inbox-item .inbox-who b { font-weight: 500; }
 .task-badge.fu-done { color: var(--ink); }
 .fu-meta { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+/* Critério de pronto sugerido (SuggestedAcceptance): itens em linhas, com a barra da citação; rola se for longo (até 2000 caracteres). Na caixa, alinhado com o texto do item. */
+.fu-accept { display: grid; gap: 2px; min-width: 0; }
+.fu-accept-text { margin: 0; white-space: pre-line; max-height: 180px; overflow-y: auto; font-size: var(--fs-md); color: var(--ink); border-left: 2px solid var(--line); padding-left: 8px; overflow-wrap: anywhere; }
+.inbox-fu-accept { padding: 0 10px 6px calc(var(--inbox-kind-w) + 20px); }
+/* Sem critério o card não começa: aviso no formulário (ícone + texto; o laranja é só o reforço, o texto fica em --ink). */
+.fu-no-criterion { display: flex; align-items: flex-start; gap: 6px; color: var(--ink); border-left: 3px solid var(--warn); padding-left: 8px; overflow-wrap: anywhere; }
+.fu-no-criterion svg { flex: none; margin-top: 2px; color: var(--warn); }
 .fu-details summary { cursor: pointer; color: var(--muted); width: fit-content; min-height: 24px; font-size: var(--fs-md); }
 .fu-details .fu-text { margin: 4px 0 0; white-space: pre-wrap; max-height: 220px; overflow-y: auto; font-size: var(--fs-md); color: var(--ink); }
 @media (max-width: 640px) { .fu-details summary { min-height: 36px; padding: 8px 0; box-sizing: border-box; } }
