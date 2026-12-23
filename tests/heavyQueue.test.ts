@@ -236,7 +236,8 @@ describe('a trava', () => {
 
 /** Roda o hook de verdade. `done` resolve quando ele sai; `stdout` é tudo o que ele escreveu. */
 function runGuard(dir: string, stage: 'pre' | 'post', ev: unknown, env: Record<string, string | undefined> = {}) {
-  const child = spawn(process.execPath, [guard, dir, stage], { env: { ...process.env, MYCO_SESSION_ID: undefined, ...env } as NodeJS.ProcessEnv });
+  // Sem o ambiente da conversa de quem roda os testes (o Club põe MYCO_PROJECT e MYCO_STAFF_ID nele): cada caso põe o que quer.
+  const child = spawn(process.execPath, [guard, dir, stage], { env: { ...process.env, MYCO_SESSION_ID: undefined, MYCO_PROJECT: undefined, MYCO_STAFF_ID: undefined, ...env } as NodeJS.ProcessEnv });
   let stdout = '';
   child.stdout.on('data', (c) => (stdout += c));
   child.stdin.end(typeof ev === 'string' ? ev : JSON.stringify(ev));
@@ -281,6 +282,18 @@ describe('hook do terminal (heavy-guard.mjs)', () => {
     expect((await currentHolder(dir))?.key).toBe('toolu_b');
   }, 30_000);
 
+  it('o hook grava quem é com o ambiente da conversa (projeto e funcionário, sem token); sem eles, a trava sai só com o tipo', async () => {
+    const dir = lockDir();
+    await runGuard(dir, 'pre', call('conv-i', 'toolu_i', 'npx vitest run'), { MYCO_PROJECT: 'Painel', MYCO_STAFF_ID: 'ada-215f', MYCO_TOKEN: 'segredo' }).done;
+    const held = await currentHolder(dir);
+    expect(held?.info).toEqual({ project: 'Painel', staffId: 'ada-215f', kind: 'terminal' });
+    expect(JSON.stringify(held)).not.toContain('segredo');
+    await runGuard(dir, 'post', call('conv-i', 'toolu_i', 'npx vitest run')).done;
+    await runGuard(dir, 'pre', call('conv-j', 'toolu_j', 'npx vitest run')).done;
+    expect((await currentHolder(dir))?.info).toEqual({ kind: 'terminal' });
+    await runGuard(dir, 'post', call('conv-j', 'toolu_j', 'npx vitest run')).done;
+  }, 30_000);
+
   it('passou do prazo da espera: o hook NEGA (com quem segura e desde quando) e nunca segue sem trava; a chamada repetida volta a esperar', async () => {
     const dir = lockDir();
     await hold(dir, { key: 'toolu_x', label: 'npx vitest run', owner: 'conv-x' });
@@ -290,6 +303,25 @@ describe('hook do terminal (heavy-guard.mjs)', () => {
     expect(body.hookSpecificOutput.permissionDecisionReason).toMatch(/fila de validação da máquina segue ocupada \(npx vitest run\) desde \d\d:\d\d UTC.*NÃO rodou.*rode de novo/);
     expect((await currentHolder(dir))?.key).toBe('toolu_x'); // a trava de quem estava na frente não foi mexida e a dele não foi pega
   }, 30_000);
+
+  it('card com provas automáticas (MYCO_CARD_PROOFS=1) e vaga ocupada: NEGA na hora, sem esperar a vez, dizendo que a entrega segue', async () => {
+    const dir = lockDir();
+    await hold(dir, { key: 'toolu_x', label: 'npx vitest run', owner: 'conv-x' });
+    // Sem `MYCO_HEAVY_WAIT_MAX_MS`: se esperasse, o teste estouraria o prazo (13 min). A negativa tem de sair logo.
+    const out = await runGuard(dir, 'pre', call('conv-card', 'toolu_c', 'npm test -- tests/novo.test.ts'), { MYCO_CARD_PROOFS: '1' }).done;
+    expect(out.ms).toBeLessThan(5000);
+    const body = JSON.parse(out.stdout);
+    expect(body.hookSpecificOutput).toMatchObject({ hookEventName: 'PreToolUse', permissionDecision: 'deny' });
+    expect(body.hookSpecificOutput.permissionDecisionReason).toMatch(/ocupada \(npx vitest run\)\. O comando NÃO rodou.*entrega pode seguir.*testes diretos do tema.*teste novo que você criou.*Siga para a entrega/);
+    expect((await currentHolder(dir))?.key).toBe('toolu_x'); // a trava de quem está na frente não foi mexida
+  }, 30_000);
+
+  it('card com provas e vaga livre: o comando passa e pega a vez (a exceção só nega com a vaga ocupada)', async () => {
+    const dir = lockDir();
+    const out = await runGuard(dir, 'pre', call('conv-card', 'toolu_c', 'npm test -- tests/novo.test.ts'), { MYCO_CARD_PROOFS: '1' }).done;
+    expect(out.stdout).toBe(''); // livre: nada a dizer, o comando segue
+    expect((await currentHolder(dir))?.key).toBe('toolu_c');
+  });
 
   it('a chamada negada ou interrompida (sem hook de saída) não prende a conversa: a próxima do mesmo dono reaproveita a trava', async () => {
     const dir = lockDir();
@@ -733,8 +765,9 @@ describe('o lançamento leva o hook e a lib para a pasta da conversa (o agente n
       lockDir: heavyLockDir(),
       ownerPid: process.pid,
       git: { hook: path.join(proj, 'run', 'sess-h', 'hooks', 'git-guard.mjs'), projectPath: proj }, // o bloqueio do git destrutivo (t-0ccbff)
+      remote: { hook: path.join(proj, 'run', 'sess-h', 'hooks', 'remote-guard.mjs') }, // o terminal que não grava nos arquivos de política do ~/.myco (t-00e2ce)
     });
-    for (const f of ['heavy-guard.mjs', 'heavy-lock.mjs', 'git-guard.mjs', 'git-guard-lib.mjs']) {
+    for (const f of ['heavy-guard.mjs', 'heavy-lock.mjs', 'git-guard.mjs', 'git-guard-lib.mjs', 'remote-guard.mjs']) {
       expect(await fs.readFile(path.join(proj, 'run', 'sess-h', 'hooks', f), 'utf8')).toBe(await fs.readFile(fileURLToPath(new URL(`../scripts/hooks/${f}`, import.meta.url)), 'utf8'));
     }
   });

@@ -53,7 +53,8 @@ describe('auth', () => {
     });
     expect(parseAuthStatus('{"loggedIn": true, "authMethod": "claude.ai"}')).toMatchObject({ loggedIn: true, subscription: true });
     expect(parseAuthStatus('{"loggedIn": true, "authMethod": "console"}')).toMatchObject({ loggedIn: true, subscription: false });
-    expect(parseAuthStatus('quebrado')).toMatchObject({ loggedIn: false, error: expect.any(String) });
+    // Saída que não dá para ler não é deslogado: null (o caso fica em tests/authStatus.test.ts).
+    expect(parseAuthStatus('quebrado')).toBeNull();
   });
 });
 

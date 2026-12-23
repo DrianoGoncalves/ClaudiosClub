@@ -1,4 +1,5 @@
 import type { FollowUp, InboxItem, StaffProfile, Task } from '../../../shared/model';
+import { ownerOverrulesRejection } from '../../../shared/ownerApproval';
 import { t } from '../i18n';
 import type { Tr } from '../inbox/secretText';
 import { decisionOf, followUpBadgeText, followUpLine, openFollowUps, type FollowUpDecision } from './followUp';
@@ -7,13 +8,13 @@ import { decisionOf, followUpBadgeText, followUpLine, openFollowUps, type Follow
 // (o "vale fazer" antes), o texto do selo, o rascunho do card que nasce dele, os motivos prontos de descarte e o "Finalizado" (a tarefa de origem já fechou).
 
 /** Os campos estruturados do follow-up (o do `FollowUp` e o do item da caixa têm os mesmos). */
-export type FollowUpFields = Pick<FollowUp, 'recommendation' | 'title' | 'impact' | 'size' | 'staffId'>;
+export type FollowUpFields = Pick<FollowUp, 'recommendation' | 'title' | 'impact' | 'size' | 'staffId' | 'acceptance'>;
 
 /** Quem faria é da equipe: o que o select de responsável precisa. */
 export type TeamMember = Pick<StaffProfile, 'id' | 'name'>;
 
 /** O follow-up traz os campos que o revisor preenche? Os antigos (e os de quem não os mandou) não: a tela cai no texto, como antes. */
-export const hasFields = (f: FollowUpFields): boolean => !!(f.recommendation || f.title || f.impact || f.size || f.staffId);
+export const hasFields = (f: FollowUpFields): boolean => !!(f.recommendation || f.title || f.impact || f.size || f.staffId || f.acceptance);
 
 /** Vale fazer (0), opcional (1), sem recomendação (2). */
 export const followUpRank = (f: Pick<FollowUp, 'recommendation'>): number => (f.recommendation === 'worth' ? 0 : f.recommendation === 'optional' ? 1 : 2);
@@ -83,6 +84,16 @@ export function verdictShown(task: Pick<Task, 'review' | 'followUps' | 'delivery
   return openFollowUps(task).length === 0;
 }
 
+/**
+ * O que o selo do cartão diz sobre a revisão: o veredito do revisor, ou, se o dono aprovou depois da reprovação, a aprovação dele (`byOwner`), que vale mesmo com a reprovação já superada por uma entrega nova.
+ * Como o "Aprovada" do revisor, a do dono some com follow-up aberto. Nada a mostrar: null.
+ */
+export function cardVerdict(task: Pick<Task, 'review' | 'followUps' | 'delivery'> & Partial<Pick<Task, 'history'>>): { verdict: 'approved' | 'rejected'; byOwner: boolean } | null {
+  if (ownerOverrulesRejection(task)) return openFollowUps(task).length === 0 ? { verdict: 'approved', byOwner: true } : null;
+  const verdict = task.review?.verdict;
+  return verdict && verdictShown(task) ? { verdict, byOwner: false } : null;
+}
+
 /** Espelha `liveReview` do servidor: a tarefa foi entregue de novo depois do pedido de revisão (marca `superseded`, ou entrega gravada depois do pedido, em tarefa de antes da marca). */
 export const reviewSuperseded = (task: Pick<Task, 'review' | 'delivery'>): boolean => {
   const r = task.review;
@@ -103,40 +114,47 @@ export function whoWouldDo(f: Pick<FollowUp, 'staffId'> & { staffName?: string }
   return f.staffName || team.find((s) => s.id === f.staffId)?.name || null;
 }
 
-/** O que se edita antes de criar o card: responsável, título e descrição (a descrição é o achado inteiro). */
+/** O que se edita antes de criar o card: responsável, título, descrição (a descrição é o achado inteiro) e critério de pronto (começa com o sugerido; vazio = sem critério). */
 export interface CardDraft {
   staffId: string;
   title: string;
   description: string;
+  acceptance: string;
 }
 
 const TITLE_MAX = 120;
 
 /**
- * O rascunho do card: título do follow-up (ou a primeira linha do achado, até 120), descrição = o achado, responsável = quem o revisor sugeriu. Com a tarefa Finalizada ("Revisar"),
- * o responsável é o da tarefa, que é quem ajusta o que entregou. Só vale quem está na equipe; senão "sem responsável" (o select mostra, o dono escolhe).
+ * O rascunho do card: título do follow-up (ou a primeira linha do achado, até 120), descrição = o achado, critério = o sugerido (ou vazio), responsável = quem o revisor sugeriu. Com a tarefa
+ * Finalizada ("Revisar"), o responsável é o da tarefa, que é quem ajusta o que entregou. Só vale quem está na equipe; senão "sem responsável" (o select mostra, o dono escolhe).
  */
-export function cardDraft(f: Pick<FollowUp, 'title' | 'text' | 'staffId'>, ctx: { taskStaffId: string | null; finished: boolean; team: readonly TeamMember[] }): CardDraft {
+export function cardDraft(f: Pick<FollowUp, 'title' | 'text' | 'staffId' | 'acceptance'>, ctx: { taskStaffId: string | null; finished: boolean; team: readonly TeamMember[] }): CardDraft {
   const prefer = ctx.finished ? [ctx.taskStaffId, f.staffId] : [f.staffId, ctx.taskStaffId];
   const staffId = prefer.find((id): id is string => !!id && ctx.team.some((s) => s.id === id)) ?? '';
   const title = followUpTitle(f);
-  return { staffId, title: title.length > TITLE_MAX ? `${title.slice(0, TITLE_MAX - 1)}…` : title, description: f.text };
+  return { staffId, title: title.length > TITLE_MAX ? `${title.slice(0, TITLE_MAX - 1)}…` : title, description: f.text, acceptance: f.acceptance ?? '' };
 }
 
-/** O corpo de `POST .../followup/:id/card`: o responsável sempre; título e descrição só se o dono mexeu (sem eles o servidor usa o título e o achado inteiro do follow-up). */
+/**
+ * O corpo de `POST .../followup/:id/card`: o responsável sempre; título, descrição e critério só se o dono mexeu (sem eles o servidor usa o título, o achado inteiro e o critério sugerido do
+ * follow-up). `acceptance: ''` é o dono ter apagado o critério: o card nasce sem ele (e não começa).
+ */
 export interface CardBody {
   staffId: string | null;
   title?: string;
   description?: string;
+  acceptance?: string;
 }
 
 export function cardBody(draft: CardDraft, initial: CardDraft): CardBody {
   const title = draft.title.trim();
   const description = draft.description.trim();
+  const acceptance = draft.acceptance.trim();
   return {
     staffId: draft.staffId || null,
     ...(title && title !== initial.title.trim() && { title }),
     ...(description && description !== initial.description.trim() && { description }),
+    ...(acceptance !== initial.acceptance.trim() && { acceptance }),
   };
 }
 

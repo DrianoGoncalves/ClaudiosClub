@@ -27,7 +27,7 @@
 ## Motor por ficha
 
 - Na ficha do funcionário, campo **Motor**: **Claude** ou **Codex (GPT)**.
-- **Codex (GPT)** roda numa sandbox: só o projeto, sem internet. Precisa de **Usar o Codex (GPT)** ligado. Com ele desligado, a conversa de quem roda no Codex não abre. Se a ficha já é do Claude, a sua mensagem segue numa **conversa nova no Claude**, com o resumo da antiga (se a antiga não tinha mensagem nenhuma, a nova traz só o aviso e a sua mensagem) e o aviso **Conversa em outro motor**; a antiga fica no histórico. Conversa de tarefa não muda: a mensagem diz que ela abriu no Codex e o que fazer.
+- **Codex (GPT)** roda numa sandbox: só o projeto, sem internet. Precisa de **Usar o Codex (GPT)** ligado. Com ele desligado, quem roda no Codex e tem o **Claude como motor secundário** na ficha segue no Claude (tarefa e conversa direta; ver **Codex desligado: o secundário Claude assume**); sem esse secundário, a conversa não abre. Se a ficha já é do Claude, a sua mensagem segue numa **conversa nova no Claude**, com o resumo da antiga (se a antiga não tinha mensagem nenhuma, a nova traz só o aviso e a sua mensagem) e o aviso **Conversa em outro motor**; a antiga fica no histórico. Conversa de tarefa não muda: a mensagem diz que ela abriu no Codex e o que fazer.
 - **SSH** vale nos dois motores: quem roda no Codex também opera servidores, pelo mesmo MCP `myco-ssh` do Club (ver **Servidores (SSH e FTP)** em `02-funcionarios.md`). Nessa conversa o Codex fica sem busca na web e sem o Chrome.
 - **FTP** só funciona no Claude. Com conexão FTP marcada na ficha, o botão do Codex fica desligado: para escolher o Codex, tire as conexões FTP na aba **Projeto**.
 
@@ -52,6 +52,7 @@ Os agents da ficha (os do projeto e os da conta, em `.claude/agents`) rodam no C
 - **Somente leitura é só instrução.** O agent sem ferramenta de escrita nem de terminal (como o **Pesquisador**) recebe a ordem de só ler. Mas no Codex ele roda na mesma sandbox de quem o chamou e **consegue escrever**: não conte com isso como trava de proteção.
 - Os agents do roteiro da ficha (**Executor**, **Executor rápido**, **Pesquisador**, **Revisor**, conforme o roteiro) são criados na hora, se faltarem. Na ficha, **Quem ajuda neste roteiro** mostra, para cada um, "modelo da conversa" e o esforço.
 - No Codex, a diferença entre o **Executor** (implementa) e o **Executor rápido** (tarefa mecânica) é só o esforço (Medium e Low): o modelo é o da conversa. Para o Codex gastar menos, o ganho está no esforço, não no modelo.
+- Todo subagent, nos dois motores, leva as **regras-base** do Club: o critério de pronto é o inteiro (sem checagem extra), problema que já existia vira uma linha no relato, a prova sai do artefato real (não do "compila"), a dúvida volta a quem chamou em vez de perguntar ao usuário, e cada afirmação vem marcada como medida, inferida ou chute. No Claude, o Club as soma ao prompt do agent e entrega por `--agents` a cada abertura (o arquivo `.claude/agents` do projeto não muda); no Codex, entram no fim da definição.
 - Agent que a ficha pede e não existe em `.claude/agents` fica de fora: a ficha da conversa lista os que faltam e manda o funcionário avisar você.
 - Precisa de subagents no Codex instalado (recurso `multi_agent`). Sem ele, os agents não rodam.
 
@@ -111,6 +112,18 @@ Sinais na tela:
 - Se a ficha trocar o secundário depois, a conversa volta ao motor principal.
 - Tarefa que espera sem trocar: no cartão, o selo **Sem troca: espera o limite do {motor} voltar** (laranja em **A fazer**, neutro nas outras colunas). O tooltip e o detalhe da tarefa dizem o motor que não serve, o motivo (**sandbox indisponível**, **agents indisponíveis**, **modelo indisponível** ou **a troca não abre**, com a mensagem do servidor) e a hora em que o limite volta. O selo some quando o limite passa ou a tarefa começa.
 - Na caixa de avisos, a tarefa aparece como parada, sem botão: é só informação (**Volta sozinha, sem ação sua**) e some sozinha quando o limite baixa.
+
+## Codex desligado: o secundário Claude assume
+
+Vale para qualquer projeto e ficha com o **Codex como motor principal** e o **Claude como secundário**. Com **Usar o Codex (GPT)** desligado nas **Configurações**:
+
+- **Tarefa nova:** começa direto no Claude, sem esperar limite nenhum. O cartão ganha o selo **no secundário: Claude · {modelo}**, e o **Histórico** anota "Codex desligado nas configurações: começou no motor secundário (Claude)".
+- **Tarefa que já estava no Codex:** o turno que está rodando termina onde está (o Club não o interrompe). Na próxima retomada (ajuste guardado, vez na fila, resposta de dúvida, ajuste depois de reprovação, retomada depois de reinício), ela passa para uma **conversa nova no Claude**, com o resumo da anterior. O Histórico anota "Codex desligado nas configurações: passou para o motor secundário (Claude) em conversa nova, com o resumo da anterior". Mensagem com imagem vai sem ela, com aviso.
+- **Conversa direta** (você escrevendo pela tela): vai para uma conversa nova no Claude, com o aviso **Conversa em outro motor**. Vale também para conversa nova. Mensagem de outro funcionário (pela API) não troca: segue com o erro de antes.
+- **Trava de consumo:** vale a do Claude. Se ela barrar, a tarefa espera na fila com o motivo.
+- **Religou o Codex:** na **próxima retomada** a tarefa volta ao Codex, em conversa nova (nota "motor principal liberado: voltou ao Codex…"), como quando o limite volta. Enquanto ele estiver desligado, ela fica no Claude. Ligar e desligar sem retomada no meio não muda nada.
+- **Ficha sem o Claude como secundário:** nada muda. A conversa não abre, e a mensagem diz para ligar o Codex ou trocar o motor da ficha. O Club não põe um Claude "padrão" no lugar.
+- A **revisão** feita por quem roda no Codex já abria no Claude (só leitura) com o Codex desligado, e segue assim.
 
 ## Segunda opinião do Codex (tarefas)
 

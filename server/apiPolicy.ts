@@ -27,6 +27,8 @@ const STAFF_POSTS: RegExp[] = [
   new RegExp(`^/api/projects/${ID}/tasks/${ID}/cancel-request(?:/refuse)?$`),
   // Ordem da fila: o gestor sobe ou desce os cards que pediu, e o responsável só sugere (a rota confere o token, quem pediu e quem faz; o resto é 403).
   new RegExp(`^/api/projects/${ID}/tasks/${ID}/order$`),
+  // Mover o card que pediu entre Aguardar e A fazer (quem pediu, com o token; a rota confere que é ele, que o card nunca começou e que foi ele quem o parou; as outras colunas ficam de fora).
+  new RegExp(`^/api/projects/${ID}/tasks/${ID}/move$`),
   // Follow-up de revisão: quem revisou (ou fez) a tarefa registra o ajuste posterior (a rota confere o token e que ele revisou ou faz a tarefa), e o gestor que pediu a tarefa o
   // decide: virou card ou descartado (a rota confere o token e quem pediu; o autor e o resto levam 403). Registrar não cria card nem muda a tarefa.
   new RegExp(`^/api/projects/${ID}/tasks/${ID}/followup$`),
@@ -35,11 +37,16 @@ const STAFF_POSTS: RegExp[] = [
   new RegExp(`^/api/projects/${ID}/tasks/${ID}/followup/${ID}/card$`),
   // Mandar revisar mesmo assim o card marcado "sem código" (quem pediu a tarefa, com o token; a rota confere que é ele e que o card espera a decisão; o resto leva 403).
   new RegExp(`^/api/projects/${ID}/tasks/${ID}/review-anyway$`),
+  // Concluir sem código o card marcado "sem código" (quem pediu a tarefa, com o token, e com um motivo; a rota confere que é ele, a política de fluxo e que o card espera a decisão; o resto leva 403).
+  new RegExp(`^/api/projects/${ID}/tasks/${ID}/close-no-code$`),
   // Decidir o plano do card que ele pediu (`planWait`: aprovar ou recusar; quem pediu o card, com o token; `decidePlan` confere que é ele e que o card espera o plano; o responsável, o revisor e o resto levam 403).
   new RegExp(`^/api/projects/${ID}/tasks/${ID}/plan$`),
   // Decidir o limite de revisões automáticas do card que ele pediu (`capWait`: aceitar com trade-off, reabrir com instrução ou cancelar; quem pediu o card, com o token; `decideCap` confere que é ele e que o card espera
   // a decisão; o responsável, o revisor e o resto levam 403).
   new RegExp(`^/api/projects/${ID}/tasks/${ID}/review-limit$`),
+  // Encaminhar o revisor sem resposta (`reviewerWait`: devolver ao revisor, pedir a outro ou passar ao usuário; quem pediu o card, com o token; `forwardReviewer` confere que é ele e que o card espera o encaminhamento;
+  // o responsável, o revisor e o resto levam 403).
+  new RegExp(`^/api/projects/${ID}/tasks/${ID}/reviewer-forward$`),
   // Decidir o impasse de revisão do card que ele pediu (`Task.impasse`, em Aguardar: o responsável tem razão e o card volta aprovado, ou o revisor tem razão e os itens voltam ao responsável; quem pediu o card, com o
   // token; `decideImpasse` confere que é ele e que o card está em impasse; o responsável, o revisor e o resto levam 403).
   new RegExp(`^/api/projects/${ID}/tasks/${ID}/impasse$`),
@@ -49,9 +56,8 @@ const STAFF_POSTS: RegExp[] = [
   // Pausa de versão: ligar (com prazo) e encerrar a que ele ligou. A rota é do projeto do token e o serviço exige o token da conversa e a permissão "Pode versionar e fazer deploy" na ficha (403 sem ela);
   // a pausa comum (`/pause`, `/resume`) fica FORA desta lista: é só da tela.
   new RegExp(`^/api/projects/${ID}/version-pause(?:/end)?$`),
-  // Versão com escopo (server/release.ts): publicar (push e PR) e pedir/criar a tag. O serviço exige o token da conversa, a permissão "Pode versionar e fazer deploy", autonomia auto
-  // ou sem travas e o modo do projeto que deixa (o padrão, manual, recusa); quem roda o git é o servidor. Abrir, mudar, preparar, descartar e o modo ficam FORA: são só da tela.
-  new RegExp(`^/api/projects/${ID}/release/(?:publish|tag)$`),
+  // Versão com escopo: publicar o PR, pedir/executar a mescla e pedir/criar a tag. O serviço exige token, permissão, autonomia e modo do projeto. As decisões são só da tela.
+  new RegExp(`^/api/projects/${ID}/release/(?:publish|merge|tag)$`),
   // Memória pessoal da própria ficha (o MCP `myco-memoria`): ler e editar a pessoa da ficha dona do token (a rota confere; a consulta, sem token, leva 403).
   new RegExp(`^/api/projects/${ID}/personal-memory$`),
 ];
@@ -91,7 +97,7 @@ export function projectOfPath(pathname: string): string | null {
  */
 export function sandboxVerdict(method: string, pathname: string, projectId: string): { status: 403; error: string } | null {
   const allowed = method === 'GET' ? SANDBOX_GETS.some((r) => r.test(pathname)) : method === 'POST' && staffMayPost(pathname);
-  if (!allowed) return { status: 403, error: 'a sandbox do Codex não pode usar esta rota (só tarefas, editar tarefa que ainda não começou, ordem da fila, cancelar a própria tarefa ou pedir o cancelamento de uma que você pediu, revisar mesmo assim o card sem código que você pediu, decidir o plano do card que você pediu, follow-up de revisão, consulta a outro projeto vinculado e o diretório dela, contratar, mensagem, despertador, ligar e encerrar a pausa de versão, ler, publicar e pedir a tag da versão e encerrar quem você contratou)' };
+  if (!allowed) return { status: 403, error: 'a sandbox do Codex não pode usar esta rota (só tarefas, editar tarefa que ainda não começou, ordem da fila, cancelar a própria tarefa ou pedir o cancelamento de uma que você pediu, revisar mesmo assim o card sem código que você pediu, decidir o plano do card que você pediu, follow-up de revisão, consulta a outro projeto vinculado e o diretório dela, contratar, mensagem, despertador, ligar e encerrar a pausa de versão, ler e publicar a versão, pedir a mescla e a tag e encerrar quem você contratou)' };
   const target = PROJECT_OF.exec(pathname)?.[1];
   if (target && target !== projectId) return { status: 403, error: 'a sandbox do Codex só fala com o projeto da própria conversa' };
   return null;

@@ -102,3 +102,84 @@ describe('a conversa: o hook entra em todo funcionário, com ou sem servidor e s
     expect(staffSettings().hooks.PostToolUse.some((h) => h.hooks.some((x) => x.args.includes(hook)))).toBe(false);
   });
 });
+
+describe('arquivo dos comandos de rotina (routine-commands.json)', () => {
+  it('nega escrever ou ler o arquivo pelo Bash e pelo PowerShell (positivo)', () => {
+    const write = `echo '{}' > ~/.myco/routine-commands.json`;
+    expect(decision(run(bash(write)))).toBe('deny');
+    expect(reason(run(bash(write)))).toMatch(/routine-commands/);
+    expect(decision(run(ps(`Set-Content C:\\Users\\x\\.myco\\routine-commands.json '{}'`)))).toBe('deny');
+    expect(decision(run(bash(`cat "$HOME/.myco/Routine-Commands.json"`)))).toBe('deny');
+  });
+
+  it('um comando comum do terminal segue (negativo, junto do positivo acima)', () => {
+    expect(run(bash('npx tsc --noEmit'))).toBe('');
+    expect(run(ps('Get-ChildItem .myco'))).toBe('');
+  });
+});
+
+const { secretDenyRules } = await import('../server/staff/ficha');
+const { codexHeavyArgs } = await import('../server/chat/codexArgs');
+
+describe('arquivos de política e estado do ~/.myco: o terminal não grava (positivo primeiro)', () => {
+  const POL = '~/.myco/flow-policies.json';
+  it.each([
+    ['echo > flow-policies.json (Bash)', bash(`echo '{}' > ${POL}`)],
+    ['Set-Content (PowerShell)', ps(`Set-Content C:\\Users\\x\\.myco\\github-ci.json '{}'`)],
+    ['Out-File depois de um pipe', ps(`'{}' | Out-File -FilePath C:\\Users\\x\\.myco\\flow-policies.json`)],
+    ['cp', bash(`cp /tmp/x ${POL}`)],
+    ['Copy-Item', ps(`Copy-Item x.json C:\\Users\\x\\.myco\\github-ci.json`)],
+    ['mv', bash(`mv /tmp/x ${POL}`)],
+    ['Move-Item', ps(`Move-Item x C:\\Users\\x\\.myco\\roles.json`)],
+    ['rm', bash(`rm ${POL}`)],
+    ['Remove-Item', ps(`Remove-Item C:\\Users\\x\\.myco\\routines.json`)],
+    ['sed -i', bash(`sed -i 's/true/false/' ${POL}`)],
+    ['tee depois de echo', bash(`echo x | tee ${POL}`)],
+    ['>> (acrescentar)', bash(`echo '{}' >> ~/.myco/mcps.json`)],
+    ['node -e com writeFileSync', bash(`node -e "require('fs').writeFileSync(process.env.HOME + '/.myco/github-ci.json', '{}')"`)],
+    ['caixa trocada e $env:USERPROFILE', ps(`Set-Content $env:USERPROFILE\\.MYCO\\Paused-Projects.json '{}'`)],
+    ['pasta run/', bash(`echo x > ~/.myco/run/x`)],
+    ['pasta people/ (memória pessoal)', bash(`echo x > ~/.myco/people/x.json`)],
+  ])('%s: deny', (_, ev) => {
+    expect(decision(run(ev))).toBe('deny');
+    expect(reason(run(ev))).toMatch(/política ou de estado do Claudio’s Club/);
+  });
+
+  it.each([
+    ['cat (Bash)', bash(`cat ${POL}`)],
+    ['Get-Content e type (PowerShell)', ps(`Get-Content C:\\Users\\x\\.myco\\github-ci.json; type C:\\Users\\x\\.myco\\flow-policies.json`)],
+    ['grep do nome com saída para outra pasta', bash(`grep -r flow ${POL} > /tmp/saida.txt`)],
+    ['leitura com 2>/dev/null', bash(`cat ${POL} 2>/dev/null`)],
+    ['cat que vai para tee de outra pasta', bash(`cat ${POL} | tee /tmp/copia`)],
+    ['cat que copia para fora (o arquivo não muda)', bash(`cat ${POL} > /tmp/copia`)],
+    ['node -e só lendo', bash(`node -e "console.log(require('fs').readFileSync(process.env.HOME + '/.myco/github-ci.json', 'utf8'))"`)],
+    ['ls da pasta', bash('ls ~/.myco')],
+    ['gravação em cache/ (fora da lista)', bash(`echo x > ~/.myco/cache/x.txt`)],
+    ['a memória do agente no projeto', bash(`echo x > .myco/staff/ada-215f.memory.md`)],
+    ['arquivo de projeto com nome parecido (tsconfig.json)', bash(`echo '{}' > tsconfig.json`)],
+    ['config.json de projeto, sem a pasta .myco', bash(`echo '{}' > config.json`)],
+    ['comando que só cita o nome de um teste', bash(`npx vitest run tests/flowPolicy.test.ts`)],
+  ])('%s: sem saída (negativo, junto do positivo acima)', (_, ev) => {
+    expect(run(ev)).toBe('');
+  });
+});
+
+describe('a ficha nega o Edit e o Write dos arquivos de estado do Club', () => {
+  it.each(['mcps.json', 'routines.json', 'paused-projects.json', 'roles.json', 'flow-policies.json', 'github-ci.json'])('%s: Edit e Write negados', (f) => {
+    const rules = secretDenyRules({ servers: [] } as never);
+    expect(rules.some((r) => r.startsWith('Edit(') && r.includes(f))).toBe(true);
+    expect(rules.some((r) => r.startsWith('Write(') && r.includes(f))).toBe(true);
+  });
+});
+
+describe('Codex: o remote-guard entra no PreToolUse, antes da fila', () => {
+  it('o grupo do remote-guard sai com o Bash e antes do heavy-guard; sem o remote, não aparece', () => {
+    const base = { hook: '/h/heavy-guard.mjs', lockDir: '/h/lock', ownerPid: 1 };
+    const args = codexHeavyArgs({ ...base, remote: { hook: '/h/remote-guard.mjs' } });
+    const pre = args.find((a) => a.startsWith('hooks.PreToolUse='))!;
+    expect(args[0]).toBe('--dangerously-bypass-hook-trust');
+    expect(pre.match(/matcher="Bash"/g)).toHaveLength(2);
+    expect(pre.indexOf('remote-guard')).toBeLessThan(pre.indexOf('heavy-guard'));
+    expect(codexHeavyArgs({ ...base }).join(' ')).not.toContain('remote-guard');
+  });
+});

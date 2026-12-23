@@ -101,8 +101,34 @@ const demoFollowUps = [
   },
 ];
 
+/** t-demo08: o revisor reprovou e o dono usou "Aprovar entrega" depois: o selo e o resumo da seção de código dizem "Aprovada por você". */
+const ownerApproved = {
+  ...task('t-demo08', P1, 'Exportar relatório', 'done', 'ana-0002'),
+  sessionId: 's-ana',
+  review: { staffId: 'bruno-0003', sessionId: 's-bruno', at: ago(300), doneAt: ago(280), verdict: 'rejected', superseded: true },
+  history: [
+    { at: ago(600), status: 'doing', by: 'you' },
+    { at: ago(280), status: 'review', by: 'auto', note: 'reprovada por Bruno' },
+    { at: ago(30), status: 'done', by: 'you' },
+  ],
+} as unknown as Task;
+
+/** t-demo09 a t-demo13: cards mesclados no modo CI, um por estado do CI do GitHub (só os dois últimos com link do run). */
+const ciRun = 'https://github.com/exemplo/loja-demo/actions/runs/1';
+const withCi = (id: string, title: string, ci: NonNullable<Task['ci']>): Task =>
+  ({ ...task(id, P1, title, 'done', 'bruno-0003'), ci }) as unknown as Task;
+const ciCards = [
+  withCi('t-demo09', 'Cupom no checkout', { state: 'queued', at: ago(15) }),
+  withCi('t-demo10', 'Frete por CEP', { state: 'running', sha: 'a1b2c3d', url: ciRun, at: ago(8) }),
+  withCi('t-demo11', 'Busca por nome', { state: 'success', sha: 'b2c3d4e', url: ciRun, at: ago(40) }),
+  withCi('t-demo12', 'Lista de desejos', { state: 'failure', sha: 'c3d4e5f', url: ciRun, at: ago(25) }),
+  withCi('t-demo13', 'Avaliações de produto', { state: 'infra', sha: 'd4e5f6a', at: ago(30) }),
+];
+
 export const tasks: Record<string, Task[]> = {
   [P1]: [
+    ownerApproved,
+    ...ciCards,
     task('t-demo01', P1, 'Tela de checkout no celular', 'doing', 'ana-0002'),
     task('t-demo02', P1, 'API de pedidos', 'todo', 'bruno-0003'),
     task('t-demo03', P1, 'Revisar carrinho', 'review', 'ana-0002'),

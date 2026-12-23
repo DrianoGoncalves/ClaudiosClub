@@ -4,9 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTO_REVIEW_ROUNDS, type DeliveryProofs, type StaffProfile, type TestRun } from '../shared/model';
-import type { generateProofs as GenerateProofs } from '../server/deliveryProofs';
+import { generateProofs, type generateProofs as GenerateProofs } from '../server/deliveryProofs';
 import { PROOF_MAX_TRIES } from '../server/retryPolicy';
 import { TaskConflictError, TaskService, stuckState } from '../server/tasks';
+import { themeCommand } from '../server/testScope';
 import { removeTemp } from './support/tmp';
 
 // t-ad6eef: a entrega só vai ao revisor com as provas (tsc e testes relacionados) rodadas. Prova que não rodou por causa passageira (fila da máquina, tempo, comando) deixa o card em Revisão na etapa
@@ -76,7 +77,7 @@ const later = (ms: number) => new Date(Date.now() + ms);
 const HOUR = 3_600_000;
 
 /** Ana executa, Rui revisa, Gio pediu. O projeto não tem git (o card não tem worktree): as provas vêm do `gen`. */
-async function club(name: string) {
+async function club(name: string, over: Partial<ConstructorParameters<typeof TaskService>[0]> = {}) {
   const dir = path.join(root, name);
   await write(dir, 'package.json', JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { test: 'vitest run', typecheck: 'tsc --noEmit' } }));
   await write(dir, 'src/feature.ts', 'export const feature = 1;\n');
@@ -106,6 +107,7 @@ async function club(name: string) {
     awaitingLimit: async () => false,
     apiUrl: 'http://127.0.0.1:4848',
     runTests: async (_cwd, command) => ({ command, ok: true, output: '', ms: 1, at: now(), exitCode: 0 }),
+    ...over,
   });
   const patch = async (id: string, fields: Record<string, unknown>) => {
     const file = path.join(dir, '.myco', 'tasks.json');
@@ -260,6 +262,53 @@ describe('1. prova indisponível por causa passageira: "aguardando provas"', () 
   }, 60_000);
 });
 
+describe('1b. rodada de testes cortada por tempo: a repetição leva um lote menor, nunca o mesmo (t-0c685a)', () => {
+  // O corte vem do `runTests` (`limitMs`), então o texto não fixa os 10 min: o projeto pode ter `timeoutSec` (ver `generateProofs`).
+  const testsOf = (n: number) => Array.from({ length: n }, (_, i) => `tests/t${String(i).padStart(2, '0')}.test.ts`);
+  const cut = (n: number): DeliveryProofs => ({
+    at: proofAt(),
+    typecheck: { status: 'ran', command: TSC, exitCode: 0, ms: 10 },
+    tests: { status: 'unavailable', command: themeCommand(testsOf(n)), reason: 'tempo esgotado: cortado aos 25 min; não diz nada sobre o código', transient: 'timeout' },
+  });
+  const lastLot = () => vi.mocked(generateProofs).mock.calls.at(-1)![0].lot;
+
+  it('cortou N testes: a espera guarda a metade para a próxima rodada; a fila não muda o lote; o tsc cortado não encolhe os testes', async () => {
+    const c = await club('lote-desce');
+    proof(cut(15));
+    const t = await c.deliver();
+    expect(lastLot()).toBeUndefined(); // a primeira rodada: o lote do plano
+    expect(t.proofWait).toMatchObject({ kind: 'timeout', tries: 1, lot: 8 });
+
+    proof(cut(8));
+    await c.tick(later(HOUR));
+    expect(lastLot()).toBe(8); // a repetição NÃO roda o mesmo lote
+    expect((await c.get(t.id)).proofWait).toMatchObject({ tries: 2, lot: 4 });
+
+    proof(hung('queue'));
+    await c.tick(later(2 * HOUR));
+    expect(lastLot()).toBe(4);
+    expect((await c.get(t.id)).proofWait).toMatchObject({ kind: 'queue', tries: 2, lot: 4 }); // a fila não cortou lote nenhum
+
+    proof(ranOk());
+    await c.tick(later(3 * HOUR));
+    expect(lastLot()).toBe(4);
+    const after = await c.get(t.id);
+    expect(after.proofWait).toBeUndefined();
+    expect(c.reviews()).toHaveLength(1); // com as provas rodadas, o pedido de revisão sai
+  }, 90_000);
+
+  it('só o tempo dos TESTES encolhe o lote: o tsc cortado repete a rodada como era', async () => {
+    const c = await club('lote-tsc');
+    proof(hung('timeout', 'tempo esgotado: cortado aos 5 min; não diz nada sobre o código'));
+    const t = await c.deliver();
+    expect(t.proofWait?.lot).toBeUndefined();
+    proof(ranOk());
+    await c.tick(later(HOUR));
+    expect(lastLot()).toBeUndefined();
+    expect((await c.get(t.id)).proofWait).toBeUndefined();
+  }, 60_000);
+});
+
 describe('2. aprovação com as provas pendentes: 409 com o motivo', () => {
   it('o dono (levar a pronto), o pedido manual de revisão e a aprovação do revisor/limite são recusados, e o card segue em Revisão', async () => {
     const c = await club('aprovar');
@@ -349,4 +398,35 @@ describe('3. falha nova dos arquivos da tarefa devolve ao responsável sem passa
     expect(c.sentTo).toEqual([]);
     expect(c.reviews()).toEqual([]);
   }, 60_000);
+});
+
+describe('4. a prova na fila pergunta se a entrega ainda vale', () => {
+  it('enquanto o card segue nesta entrega e o servidor não fecha, a prova quer a vez; card devolvido (quadro relido após 30 s) ou servidor fechando, não', async () => {
+    let closing = false;
+    let asked: { stillWanted?: () => Promise<boolean> } | undefined;
+    const c = await club('quer-a-vez', {
+      closing: () => closing,
+      runTests: async (_cwd, command, _t, _q, _w, _s, _g, o) => {
+        asked = o;
+        return { command, ok: true, output: '', ms: 1, at: now(), exitCode: 0 };
+      },
+    });
+    const t = await c.deliver();
+    const wanted = asked!.stillWanted!;
+    expect(await wanted()).toBe(true);
+    // O quadro é relido só depois de 30 s: o card devolvido conta a partir daí.
+    const real = Date.now;
+    let offset = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => real() + offset);
+    try {
+      await c.patch(t.id, { status: 'doing' });
+      expect(await wanted()).toBe(true); // ainda dentro do prazo: a resposta de antes vale
+      offset = 31_000;
+      expect(await wanted()).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
+    closing = true;
+    expect(await wanted()).toBe(false);
+  });
 });

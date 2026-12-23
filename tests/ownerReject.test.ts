@@ -17,7 +17,7 @@ beforeAll(async () => {
 afterAll(() => removeTemp(root));
 
 const person = (id: string, name: string, over: Partial<StaffProfile> = {}) => ({ id, name, role: 'Dev', autonomy: 'acceptEdits', worktree: false, servers: [], reportsTo: [], projectId: 'p', ...over }) as unknown as StaffProfile;
-const R1 = 'R1 | a.ts:1 | quebrou o export | rode o teste do export';
+const R1 = 'R1 | a.ts:1 | quebrou o export | rode o teste do export | bug';
 const block = (...lines: string[]) => ['[BLOQUEADORES]', ...lines, '[/BLOQUEADORES]'].join('\n');
 let keys = 0;
 /** Uma chave de idempotência nova (8 a 100 caracteres). */

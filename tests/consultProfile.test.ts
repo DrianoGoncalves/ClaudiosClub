@@ -100,8 +100,10 @@ describe('Claude: a consulta só lê a pasta do projeto (critério 4, R2)', () =
 
   it('as regras: pasta com espaço entra com `?` no lugar do espaço (a regra não quebra na linha de comando), e as regras de caminho não têm espaço', async () => {
     const p = await hire('Cris');
-    const rules = consultDenyRules(p, { otherProjects: ['C:\\meus projetos\\com espaco', 'C:\\www\\outro'] });
-    expect(rules).toContain('Read(//c/meus?projetos/com?espaco/**)');
+    // Caminho de Windows só vale no Windows: no Linux o `path` não o lê como absoluto e o resolveria dentro da pasta atual (e da home).
+    const win = process.platform === 'win32';
+    const rules = consultDenyRules(p, { otherProjects: win ? ['C:\\meus projetos\\com espaco', 'C:\\www\\outro'] : ['/meus projetos/com espaco', '/www/outro'] });
+    expect(rules).toContain(win ? 'Read(//c/meus?projetos/com?espaco/**)' : 'Read(//meus?projetos/com?espaco/**)');
     expect(rules.some((r) => r.endsWith('www/outro/**)'))).toBe(true);
     expect(rules.filter((r) => r.startsWith('Read(') && /\s/.test(r))).toEqual([]);
     expect(rules).toContain('Read(**/.env*)');

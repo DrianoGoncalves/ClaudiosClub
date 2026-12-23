@@ -90,6 +90,8 @@ const HOUR_MS = 3_600_000;
 /** Quantas ocorrências descartadas se contam uma a uma (passou disso, o registro diz "pelo menos"). */
 const DISCARD_SCAN_MAX = 500;
 const STATES: ReadonlySet<string> = new Set<RoutineOutcomeState>(['ran', 'failed', 'discarded', 'uncertain']);
+/** Motivo de a ocorrência não rodar porque a execução anterior da mesma rotina de comando ainda roda. */
+const PULADA_EM_VOO = 'pulada: a execução anterior ainda roda';
 
 const blank = (): RoutineState => ({ fp: null, cursor: null, since: null, pending: null, last: null, history: [] });
 const floorMinute = (d: Date) => Math.floor(d.getTime() / 60_000) * 60_000;
@@ -160,7 +162,17 @@ export class RoutineScheduler {
     const r = profile.routines?.find((x) => x.id === routineId);
     if (!r) return null;
     const now = new Date();
-    await this.load(now);
+    const state = await this.load(now);
+    if (r.kind === 'command') {
+      const key = routineKey(profile.projectId, profile.id, r.id);
+      if (!this.claim(key)) {
+        this.record(state[key] ??= blank(), { state: 'discarded', due: now.toISOString(), at: now.toISOString(), text: PULADA_EM_VOO, manual: true });
+        await this.flush();
+        return { ok: false, text: PULADA_EM_VOO };
+      }
+      this.commandJob(key, profile, r, now, null);
+      return { ok: true, text: 'rodando em segundo plano' };
+    }
     return this.execute(profile, r, now, null);
   }
 
@@ -238,6 +250,15 @@ export class RoutineScheduler {
       this.log(`rotina "${r.name}" de ${profile.name}: ${older.length + 1}${truncated ? '+' : ''} ocorrência(s) descartada(s) (${why})`);
       return;
     }
+    // Rotina de comando já rodando (o comando leva minutos): esta ocorrência é pulada, sem sobrepor a execução anterior.
+    const command = r.kind === 'command';
+    if (command && !this.claim(key)) {
+      this.record(st, discard(older, last, truncated, PULADA_EM_VOO, at));
+      st.cursor = due;
+      this.dirty = true;
+      this.log(`rotina "${r.name}" de ${profile.name}: ${older.length + 1}${truncated ? '+' : ''} ocorrência(s) pulada(s) (a execução anterior ainda roda)`);
+      return;
+    }
     // Reserva gravada antes de executar; se não gravou, não executa (e o cursor volta: o próximo tick tenta de novo).
     const before = { cursor: st.cursor, pending: st.pending };
     st.cursor = due;
@@ -245,11 +266,42 @@ export class RoutineScheduler {
     if (!(await this.save())) {
       st.cursor = before.cursor;
       st.pending = before.pending;
+      if (command) this.running.delete(key);
       this.log(`rotina "${r.name}" de ${profile.name}: não consegui gravar a reserva do horário; não rodou (tento de novo no próximo ciclo)`);
       return;
     }
     if (older.length) this.record(st, discard(older, null, truncated, 'perdida: uma ocorrência mais recente rodou no lugar', at));
-    await this.execute(profile, r, now, due);
+    // Rotina de comando: o comando pode levar minutos; fora do tick, para não travar as outras rotinas (a reserva já está gravada).
+    if (command) this.commandJob(key, profile, r, now, due);
+    else await this.execute(profile, r, now, due);
+  }
+
+  /** Rotinas de comando em voo (chave da rotina): uma execução por vez. Só na memória; um reinício já derruba o comando. */
+  private readonly running = new Set<string>();
+  /** Marca a rotina como em voo; false se já roda. Síncrono: entre ver e marcar não há espera (o tick e o "Rodar agora" não entram juntos). */
+  private claim(key: string): boolean {
+    if (this.running.has(key)) return false;
+    this.running.add(key);
+    return true;
+  }
+
+  /** Execução que o tick não espera (rotina de comando). `drain()` espera as que estiverem em voo. */
+  private readonly jobs = new Set<Promise<unknown>>();
+  private background(work: Promise<unknown>) {
+    const job: Promise<unknown> = work
+      .catch((err: unknown) => this.log(`erro numa execução em segundo plano: ${String(err)}`))
+      .finally(() => this.jobs.delete(job));
+    this.jobs.add(job);
+  }
+
+  /** Rotina de comando em segundo plano; quem marcou a rotina (`claim`) a libera ao terminar, mesmo com erro. */
+  private commandJob(key: string, profile: StaffProfile, r: Routine, now: Date, dueMs: number | null) {
+    this.background(this.execute(profile, r, now, dueMs).finally(() => this.running.delete(key)));
+  }
+
+  /** Espera as execuções em segundo plano que estiverem em voo (os testes e o desligamento). */
+  async drain(): Promise<void> {
+    while (this.jobs.size) await Promise.all([...this.jobs]);
   }
 
   /** `dueMs` null = "Rodar agora". */

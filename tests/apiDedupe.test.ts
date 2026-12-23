@@ -73,6 +73,32 @@ describe('GET em voo dividido (sharedFetch)', () => {
     expect(await api.tasks('p-outro')).not.toBe(changed); // outra URL, outra entrada
   });
 
+  it('leitura estável com ETag: a 2ª manda If-None-Match e o 304 devolve o mesmo objeto; corpo novo troca o ETag', async () => {
+    let etag = 'W/"v1"';
+    let body = JSON.stringify(list);
+    const seen: Array<string | null> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const sent = new Headers(init?.headers).get('if-none-match');
+        seen.push(sent);
+        if (sent === etag) return new Response(null, { status: 304, headers: { etag } });
+        return new Response(body, { status: 200, headers: { etag } });
+      }),
+    );
+    const first = await api.tasks('p-etag', { lite: true });
+    const again = await api.tasks('p-etag', { lite: true });
+    expect(again).toBe(first); // 304: nada baixado, o mesmo objeto
+    expect(seen).toEqual([null, 'W/"v1"']);
+    etag = 'W/"v2"';
+    body = JSON.stringify([{ id: 't-1', title: 'mudou' }]);
+    const changed = await api.tasks('p-etag', { lite: true });
+    expect(changed).not.toBe(first);
+    expect(changed).toEqual([{ id: 't-1', title: 'mudou' }]);
+    expect(await api.tasks('p-etag', { lite: true })).toBe(changed); // o ETag novo foi guardado
+    expect(seen).toEqual([null, 'W/"v1"', 'W/"v1"', 'W/"v2"']);
+  });
+
   it('falha de rede não fica guardada: a tentativa seguinte faz um fetch novo', async () => {
     let calls = 0;
     vi.stubGlobal(

@@ -26,9 +26,9 @@ function fakeClaude() {
   const proc = Object.assign(new EventEmitter(), { stdin, stdout, stderr, pid: 4242, kill: () => proc.emit('exit', 0) });
   const written: unknown[] = [];
   stdin.on('data', (d: Buffer) => d.toString().split('\n').filter(Boolean).forEach((l) => written.push(JSON.parse(l))));
-  let spawned: { cmd: string; args: string[]; cwd: string } | null = null;
-  const spawnImpl = (cmd: string, args: string[], opts: { cwd: string }) => {
-    spawned = { cmd, args, cwd: opts.cwd };
+  let spawned: { cmd: string; args: string[]; cwd: string; env?: NodeJS.ProcessEnv } | null = null;
+  const spawnImpl = (cmd: string, args: string[], opts: { cwd: string; env?: NodeJS.ProcessEnv }) => {
+    spawned = { cmd, args, cwd: opts.cwd, env: opts.env };
     return proc as never;
   };
   const emit = (ev: object) => stdout.write(JSON.stringify(ev) + '\n');
@@ -38,6 +38,17 @@ function fakeClaude() {
 const tick = () => new Promise((r) => setTimeout(r, 10));
 
 describe('ChatProcess', () => {
+  it('o ambiente da conversa leva quem ela é para a fila de validação (MYCO_PROJECT e MYCO_STAFF_ID); sem eles, não põe as variáveis', () => {
+    const f = fakeClaude();
+    const chat = new ChatProcess({ sessionId: 's-env', cwd: '.', args: [], spawnImpl: f.spawnImpl, projectName: 'Painel', staffId: 'ada-215f' });
+    chat.start();
+    expect(f.spawned()?.env).toMatchObject({ MYCO_SESSION_ID: 's-env', MYCO_PROJECT: 'Painel', MYCO_STAFF_ID: 'ada-215f' });
+    const bare = fakeClaude();
+    new ChatProcess({ sessionId: 's-bare', cwd: '.', args: [], spawnImpl: bare.spawnImpl }).start();
+    expect(bare.spawned()?.env).not.toHaveProperty('MYCO_PROJECT');
+    expect(bare.spawned()?.env).not.toHaveProperty('MYCO_STAFF_ID');
+  });
+
   it('abre o claude em stream-json, manda mensagens e monta a conversa a partir dos eventos', async () => {
     const f = fakeClaude();
     const usage: UsageLimit[][] = [];
@@ -210,6 +221,83 @@ describe('ChatProcess', () => {
       ['warn', expect.stringContaining('auto_mode_unavailable')],
     ]);
     expect(chat.stale).toBe(true); // não deu: reabre com a ficha nova
+  });
+
+  describe('troca de autonomia com o turno em andamento', () => {
+    /** Processo com um turno aberto (init) no modo `from`; `sets` lista os modos que foram pedidos ao claude. */
+    function openTurn(from: string) {
+      const f = fakeClaude();
+      const applied: string[] = [];
+      const chat = new ChatProcess({ sessionId: 's-mode', cwd: '.', args: [], spawnImpl: f.spawnImpl, onPermissionMode: (m) => applied.push(m) });
+      chat.start();
+      f.emit({ type: 'system', subtype: 'init', permissionMode: from });
+      const sets = () => (f.written as Array<{ request?: { subtype: string; mode?: string } }>).filter((w) => w.request?.subtype === 'set_permission_mode').map((w) => w.request?.mode);
+      return { f, chat, applied, sets };
+    }
+
+    it('subir a autonomia no meio do turno fica pendente e vale no fim dele, com aviso e gitMode só então', async () => {
+      const { f, chat, applied, sets } = openTurn('acceptEdits');
+      chat.send('faz algo longo');
+      await tick();
+      chat.setPermissionMode('bypassPermissions', 'Autonomia agora: sem travas');
+      await tick();
+      expect(sets()).toEqual([]);
+      expect(applied).toEqual([]);
+      expect(chat.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', text: 'Autonomia agora: sem travas. Vale quando o turno atual terminar; até lá a conversa segue no modo anterior.' });
+
+      f.emit({ type: 'result', is_error: false });
+      await tick();
+      expect(sets()).toEqual(['bypassPermissions']);
+      expect(applied).toEqual(['bypassPermissions']);
+      const req = f.written.at(-1) as { request_id: string };
+      f.emit({ type: 'control_response', response: { subtype: 'success', request_id: req.request_id, response: {} } });
+      await tick();
+      expect(chat.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', text: 'Autonomia agora: sem travas (aplicada ao fim do turno)' });
+    });
+
+    it('baixar a autonomia no meio do turno aplica na hora', async () => {
+      const { chat, applied, sets } = openTurn('acceptEdits');
+      chat.send('faz algo longo');
+      await tick();
+      chat.setPermissionMode('default', 'Autonomia agora: pede aprovação');
+      await tick();
+      expect(sets()).toEqual(['default']);
+      expect(applied).toEqual(['default']);
+    });
+
+    it('com a conversa parada, subir a autonomia aplica na hora', async () => {
+      const { f, chat, applied, sets } = openTurn('acceptEdits');
+      f.emit({ type: 'result', is_error: false });
+      await tick();
+      chat.setPermissionMode('auto', 'Autonomia agora: automático');
+      await tick();
+      expect(sets()).toEqual(['auto']);
+      expect(applied).toEqual(['auto']);
+    });
+
+    it('duas trocas no mesmo turno: vale a última; se ela baixa, aplica já e descarta a pendente', async () => {
+      const a = openTurn('acceptEdits');
+      a.chat.send('faz');
+      await tick();
+      a.chat.setPermissionMode('auto', 'Autonomia agora: automático');
+      a.chat.setPermissionMode('bypassPermissions', 'Autonomia agora: sem travas');
+      await tick();
+      a.f.emit({ type: 'result', is_error: false });
+      await tick();
+      expect(a.sets()).toEqual(['bypassPermissions']);
+
+      const b = openTurn('acceptEdits');
+      b.chat.send('faz');
+      await tick();
+      b.chat.setPermissionMode('auto', 'Autonomia agora: automático');
+      b.chat.setPermissionMode('plan', 'Autonomia agora: só planeja');
+      await tick();
+      expect(b.sets()).toEqual(['plan']);
+      b.f.emit({ type: 'result', is_error: false });
+      await tick();
+      expect(b.sets()).toEqual(['plan']);
+      expect(b.applied).toEqual(['plan']);
+    });
   });
 
   it('fim do modo plano vira cartão com o plano; pendentes ficam listados; negar leva a mensagem', async () => {
@@ -850,6 +938,20 @@ describe('ChatManager: ficha editada com a conversa aberta', () => {
     expect(procs).toHaveLength(1);
   });
 
+  it('ficha mais permissiva no meio do turno: o modo só sobe no fim dele (o subagent que entrega ainda passa)', async () => {
+    const { m, procs } = manager();
+    await m.send('p', 'sx', 'ana', 'faça');
+    const f = procs[0]!;
+    f.emit({ type: 'system', subtype: 'init', permissionMode: 'acceptEdits' });
+    await tick();
+    m.profileChanged(profile(), profile({ autonomy: 'auto', updatedAt: '2' }));
+    await tick();
+    expect(f.written.some((w) => (w as { request?: { subtype?: string } }).request?.subtype === 'set_permission_mode')).toBe(false);
+    f.emit({ type: 'result', is_error: false });
+    await tick();
+    expect(f.written.at(-1)).toMatchObject({ request: { subtype: 'set_permission_mode', mode: 'auto' } });
+  });
+
   it('"aprovar e executar": aprova o plano e troca a autonomia; a caixa lista pendentes e erros', async () => {
     const { m, procs } = manager();
     await m.send('p', 'sx', 'ana', 'planeje');
@@ -1344,6 +1446,38 @@ describe('ChatManager: folga de cota', () => {
     w = sent();
     expect(controls(w)).toEqual([{ subtype: 'set_model', model: 'haiku' }]);
     expect(notice(w)).toBeUndefined();
+  });
+
+  it('abriu em max (pela ficha): a folga xhigh não rebaixa, não troca nem avisa; abriu em high: xhigh sobe (controle)', async () => {
+    const quotaBoost = async () => ({ until: '2026-10-31T17:00:00.000Z', level: 'xhigh' as const, perDay: 20 });
+    const open = (effort: string) => {
+      const f = fakeClaude();
+      const m = new ChatManager({
+        transcriptsDir: root,
+        usageFile: path.join(root, `usage-boost-${effort}.json`),
+        listLive: async () => [],
+        resolve: async () => ({ sessionId: 's-e', cwd: root, args: ['--session-id', 's-e', '--model', 'sonnet', '--effort', effort] }),
+        spawnImpl: f.spawnImpl,
+        quotaBoost,
+      });
+      return { f, m };
+    };
+    type Msg = { type: string; request?: Record<string, unknown>; message?: { content: Array<{ text?: string }> } };
+    const written = (f: ReturnType<typeof fakeClaude>) => f.written as Msg[];
+    const applies = (f: ReturnType<typeof fakeClaude>) => written(f).filter((x) => x.type === 'control_request' && x.request?.subtype === 'apply_flag_settings').map((x) => x.request);
+    const folga = (f: ReturnType<typeof fakeClaude>) => written(f).find((x) => x.type === 'user')?.message?.content.find((b) => b.text?.startsWith('[MyCo] Folga'));
+
+    const max = open('max');
+    await max.m.send('p', null, 'bia', 'oi');
+    await tick();
+    expect(applies(max.f)).toEqual([]);
+    expect(folga(max.f)).toBeUndefined();
+
+    const high = open('high'); // controle: o mesmo nível sobe quando a conversa abriu abaixo dele
+    await high.m.send('p', null, 'bia', 'oi');
+    await tick();
+    expect(applies(high.f)).toEqual([{ subtype: 'apply_flag_settings', settings: { effortLevel: 'xhigh' } }]);
+    expect(folga(high.f)).toBeDefined();
   });
 });
 

@@ -1,5 +1,6 @@
 import type { HumanAction, InboxItem, InboxKind } from '../../../shared/model';
 import { t } from '../i18n';
+import { budgetWhat } from '../tasks/budgetWait';
 import type { Tr } from './secretText';
 
 // Itens da caixa "precisa de mim" que vêm de tarefa parada na linha de produção: dúvida escalada (`question`), revisão ou ajuste que
@@ -125,6 +126,9 @@ export function stuckText(item: Kinded & Pick<InboxItem, 'summary'> & { id?: str
   if (s && isFallbackWait(item)) return tr('inbox.stuck.fallback', { task: s.taskTitle });
   if (s?.noCode) return tr('inbox.stuck.noCode', { task: s.taskTitle });
   if (s?.planWait) return tr('inbox.stuck.plan', { task: s.taskTitle });
+  if (s?.reviewMiss) return tr('inbox.stuck.reviewMiss', { task: s.taskTitle });
+  const budget = budgetWhat(s?.reason, tr);
+  if (s && budget) return tr('inbox.stuck.budget', { task: s.taskTitle, what: budget });
   if (!s?.humanAction) return item.summary;
   return tr(`inbox.stuck.${s.humanAction}`, { task: s.taskTitle });
 }

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { readAgentSource, type AgentSource } from '../adapters/claude/agentWrite';
 import { pathKey } from '../adapters/claude/paths';
 import { CODEX_AGENT_NAME, tomlString, type CodexAgentRole } from '../chat/codexArgs';
+import { SUBAGENT_BASE_RULES } from '../deliveryRules';
 import { writeAtomic } from './store';
 
 // Os agents da ficha (`.claude/agents/<nome>.md`) viram subagents nativos do Codex: um TOML por agent, numa pasta da conversa em run/
@@ -36,10 +37,13 @@ export function isReadOnlyAgent(tools: string[] | null): boolean {
 const READ_ONLY_NOTE =
   '\n\nNo Codex você roda na mesma sandbox de quem te chamou e consegue escrever; mesmo assim, só leia: não altere, crie nem apague arquivos e não rode comando que mude algo.';
 
-/** O TOML do agent para o Codex: só as chaves que ele lê, sem `model` nem `sandbox_mode` (este não restringe). */
+/**
+ * O TOML do agent para o Codex: só as chaves que ele lê, sem `model` nem `sandbox_mode` (este não restringe). As regras-base do Club entram
+ * depois do prompt do agent, em todo TOML (o arquivo do projeto é a fonte, e ele é relido a cada abertura).
+ */
 export function renderCodexAgentToml(a: AgentSource): string {
   const effort = codexEffortOf(a);
-  const instructions = a.prompt + (isReadOnlyAgent(a.tools) ? READ_ONLY_NOTE : '');
+  const instructions = `${a.prompt}\n\n${SUBAGENT_BASE_RULES}` + (isReadOnlyAgent(a.tools) ? READ_ONLY_NOTE : '');
   return (
     [
       `name = ${tomlString(a.name)}`,

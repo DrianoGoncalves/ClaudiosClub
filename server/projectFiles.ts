@@ -1,6 +1,6 @@
-import { randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { writeAtomic } from './atomicWrite';
 
 // Arquivos do projeto na aba de arquivos: listar, ler, gravar um arquivo que já existe e criar arquivo vazio
 // ou pasta (sem sobrescrever) e apagar (sem seguir links). Tudo fica preso à pasta do projeto: o caminho é resolvido e o realpath
@@ -83,6 +83,19 @@ export function isSecretFileRel(rel: string): boolean {
   const name = parts.at(-1) ?? '';
   if (ENV_TEMPLATES.has(name)) return false;
   return SECRET_NAME.test(name);
+}
+
+const ENV_NAME = /^\.env(\..+)?$/;
+const KEY_EXT = /\.(pem|key|p12|pfx|keystore)$/;
+/**
+ * Arquivo de variáveis (`.env` e `.env.*`, inclusive o modelo `.env.example`), para o cofre do Club (`server/envFile.ts`). Chave e certificado com esse
+ * prefixo (`.env.pem`) não entram, nem nada dentro de pasta de segredo, de dependência ou de build. Não substitui `isSecretRel`: é a exceção só para o cofre.
+ */
+export function isEnvFileRel(rel: string): boolean {
+  const parts = rel.split('/').filter(Boolean).map((p) => p.toLowerCase());
+  if (parts.some((p) => HIDDEN.has(p) || SECRET_DIRS.has(p) || p === '.myco')) return false;
+  const name = parts.at(-1) ?? '';
+  return ENV_NAME.test(name) && !KEY_EXT.test(name);
 }
 
 /** Valida o caminho pedido e devolve a forma normalizada ("a/b", sem "." nem barras sobrando). */
@@ -259,7 +272,7 @@ export async function writeProjectFile(root: string, input: WriteInput): Promise
   if (st.mtimeMs !== input.baseMtimeMs) {
     throw new ProjectFileError(409, 'o arquivo mudou no disco desde que foi aberto', { mtimeMs: st.mtimeMs });
   }
-  await writeAtomic(abs, input.content, st.mode & 0o777);
+  await writeAtomic(abs, input.content, { mode: st.mode & 0o777 });
   return { mtimeMs: (await fs.stat(abs)).mtimeMs };
 }
 
@@ -434,17 +447,5 @@ async function unlinkEntry(abs: string): Promise<void> {
     if (st.isSymbolicLink()) throw err;
     await fs.chmod(abs, 0o666);
     await fs.unlink(abs);
-  }
-}
-
-async function writeAtomic(abs: string, text: string, mode: number): Promise<void> {
-  // Temporário na mesma pasta (o rename só é atômico no mesmo volume). O conteúdo vai exatamente como veio.
-  const tmp = path.join(path.dirname(abs), `.${path.basename(abs)}.${randomBytes(6).toString('hex')}.tmp`);
-  try {
-    await fs.writeFile(tmp, text, { encoding: 'utf8', flag: 'wx', mode });
-    await fs.rename(tmp, abs);
-  } catch (err) {
-    await fs.rm(tmp, { force: true }).catch(() => {});
-    throw err;
   }
 }

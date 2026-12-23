@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { mycoHomeOf } from '../server/mycoHome';
 
 // A pasta de estado só é um caminho absoluto. Antes, `MYCO_HOME` com o texto `undefined` (o que `process.env.X = undefined` grava) virava um caminho
@@ -24,5 +24,19 @@ describe('pasta de estado (MYCO_HOME)', () => {
   it('caminho absoluto vale como está', () => {
     const dir = path.resolve('meu-myco');
     expect(mycoHomeOf({ MYCO_HOME: dir })).toBe(dir);
+  });
+
+  it('MYCO_HOME relativo cai no ~/.myco e avisa uma vez, sem o valor', async () => {
+    vi.resetModules();
+    const fresh = await import('../server/mycoHome');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(fresh.mycoHomeOf({ MYCO_HOME: 'segredo-relativo' })).toBe(HOME);
+      expect(fresh.mycoHomeOf({ MYCO_HOME: 'undefined' })).toBe(HOME);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).not.toContain('segredo-relativo');
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

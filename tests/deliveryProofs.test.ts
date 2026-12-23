@@ -591,7 +591,10 @@ describe('tempo limitado e não bloqueante: indisponível, nunca reprovação', 
     const dir = await ts('tempo-corta');
     const run: RunFn = async (_c, command) => (command === 'npm run typecheck' ? tr({ ok: true, exitCode: 0 }) : tr({ timedOut: true, limitMs: 600_000, ms: 600_000, output: 'cortada' }));
     const { proofs, testRun } = await generateProofs(input(dir), { run });
-    expect(proofs.tests).toMatchObject({ status: 'unavailable', command: 'npx vitest related src/lib.ts --run --passWithNoTests --maxWorkers=2', reason: 'tempo esgotado: cortado aos 10 min; não diz nada sobre o código', transient: 'timeout' });
+    // O `related` não tem lista de testes para encolher: repetir seria o mesmo lote cortado de novo (t-0c685a). A prova sai indisponível SEM `transient` (não segura o card, nem se repete).
+    expect(proofs.tests).toMatchObject({ status: 'unavailable', command: 'npx vitest related src/lib.ts --run --passWithNoTests --maxWorkers=2', reason: expect.stringContaining('tempo esgotado: cortado aos 10 min; não diz nada sobre o código') });
+    expect(proofs.tests.reason).toContain('este lote não tem como encolher, então a rodada não se repete');
+    expect(proofs.tests.transient).toBeUndefined();
     expect(proofs.tests.failures).toBeUndefined();
     expect(proofs.typecheck.transient).toBeUndefined(); // a que rodou não segura nada
     expect(proofs.typecheck).toMatchObject({ status: 'ran', exitCode: 0 });
@@ -683,6 +686,26 @@ describe('tempo limitado e não bloqueante: indisponível, nunca reprovação', 
     expect(unavailableProofs('x', '2026-01-01T00:00:00Z')).toEqual({ at: '2026-01-01T00:00:00Z', typecheck: { status: 'unavailable', reason: 'x' }, tests: { status: 'unavailable', reason: 'x' } });
     // Sem 	ransient (limitação do projeto, .myco/proofs.json inválido): não segura o card. Com ele, é prova que o Club repete.
     expect(unavailableProofs('quebrou', '2026-01-01T00:00:00Z', 'error').tests).toEqual({ status: 'unavailable', reason: 'quebrou', transient: 'error' });
+  });
+});
+
+describe('a prova do servidor leva quem a pede à fila da máquina', () => {
+  it('projeto, card, título, funcionário e o tipo `prova` chegam a cada rodada; sem `info`, a rodada vai sem ele', async () => {
+    const r = await repo('info-prova');
+    const INFO = { project: 'Painel', taskId: 't-47034f', title: 'Fila por ordem de chegada', staffId: 'ada-215f', kind: 'prova' as const };
+    const seen: unknown[] = [];
+    const run: RunFn = async (_cwd, _command, _timeoutMs, _queueAs, _onWait, o) => {
+      seen.push((o as { info?: unknown } | undefined)?.info);
+      return tr({ ok: true, exitCode: 0 });
+    };
+    await generateProofs({ projectDir: r.dir, cwd: r.dir, changed: ['src/lib.ts'], baseSha: r.base, info: INFO }, { run });
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((i) => JSON.stringify(i) === JSON.stringify(INFO))).toBe(true);
+
+    seen.length = 0;
+    await generateProofs({ projectDir: r.dir, cwd: r.dir, changed: ['src/lib.ts'], baseSha: r.base }, { run });
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((i) => i === undefined)).toBe(true);
   });
 });
 
@@ -830,11 +853,13 @@ describe('na entrega (TaskService): quem recebe prova, e a paridade entre os mot
    * Ana executa, Rui revisa, Gio pediu. `requested`: o card é pedido por Gio (senão é do dono); `board`: a revisão automática do quadro está ligada (Rui); `reviewer`: o card tem revisor próprio.
    * O projeto tem `src/feature.ts` e `tests/`: os testes relacionados "rodam" (`ran`) e voltam vermelhos com uma falha que toca a entrega.
    */
-  async function club(name: string, engine: Engine, opts: { requested?: boolean; board?: boolean; reviewer?: boolean } = {}) {
+  async function club(name: string, engine: Engine, opts: { requested?: boolean; board?: boolean; reviewer?: boolean; central?: boolean } = {}) {
     const dir = path.join(root, name);
     await write(dir, 'package.json', JSON.stringify({ devDependencies: { vitest: '^5.1.0' }, scripts: { test: 'vitest run', typecheck: 'tsc --noEmit' } }));
     await write(dir, 'src/feature.ts', 'export const feature = 1;\n');
     await write(dir, 'tests/feature.test.ts', "import { feature } from '../src/feature';\n");
+    // `central`: o arquivo da tarefa é importado direto por mais testes que o teto de testes diretos (como o server/tasks.ts do Club).
+    if (opts.central) for (let i = 0; i < 20; i++) await write(dir, `tests/extra${String(i).padStart(2, '0')}.test.ts`, "import { feature } from '../src/feature';\n");
     if (opts.board) await write(dir, '.myco/board.json', JSON.stringify({ autoReview: true, reviewerId: 'rui-1' }));
     const profile = (id: string, extra: Partial<StaffProfile> = {}) => ({ id, name: id, role: 'Back-end', autonomy: 'acceptEdits', worktree: false, reportsTo: [], engine, ...extra }) as StaffProfile;
     const people: Record<string, StaffProfile> = {
@@ -863,6 +888,7 @@ describe('na entrega (TaskService): quem recebe prova, e a paridade entre os mot
       runTests: async (_cwd, command) => {
         ran.push(command);
         if (command === 'npm run typecheck') return typeErr(['src/feature.ts: TS2322 tipo errado'], { ms: 3000, command });
+        if (opts.central && command.startsWith('npx vitest run ')) return tr({ ok: true, exitCode: 0, ms: 4000, command, files: 15, counts: { passed: 40, failed: 0, total: 40 } });
         if (command === 'npx vitest run tests/feature.test.ts --passWithNoTests --maxWorkers=2') return failing(['tests/feature.test.ts > soma'], { ms: 2000, command });
         return failing(['tests/feature.test.ts > soma'], { ms: 1000, command }); // a nova rodada só dos arquivos que falharam: falha de novo
       },
@@ -934,6 +960,20 @@ describe('na entrega (TaskService): quem recebe prova, e a paridade entre os mot
     expect(none.ran).toEqual([]);
     expect(u.proofs).toBeUndefined();
   }, 90_000);
+
+  it('arquivo central (t-0c685a): a prova começa pelo lote reduzido ao teto de testes diretos; o pedido de revisão, o aviso ao gestor e a rubrica dizem que ela é REDUZIDA e para o que vale', async () => {
+    const c = await club('central', 'claude', { requested: true, reviewer: true, central: true });
+    const t = await c.deliver();
+    const run = c.ran.find((cmd) => cmd.startsWith('npx vitest run '))!;
+    expect(run.match(/tests\/\S+\.test\.ts/g)).toHaveLength(15); // 21 diretos, teto 15
+    expect(run.split(' ')[3]).toBe('tests/feature.test.ts'); // o de mesmo nome do arquivo alterado entra primeiro
+    expect(t.proofs?.tests).toMatchObject({ status: 'ran', reduced: { related: 21, ran: 15, cap: 15, basis: 'direct' } });
+    const review = c.sent.at(-1)!;
+    expect(review).toContain('REDUZIDA ao tema do card: os testes diretos do card eram 21 (teto 15) e rodaram 15; a suíte inteira fica no CI do PR.');
+    expect(review).toContain('Prova marcada REDUZIDA (lote menor de testes'); // a rubrica
+    expect(c.told.join('\n')).toContain('REDUZIDA ao tema do card'); // o gestor recebe o mesmo
+    expect(t.status).toBe('review');
+  }, 60_000);
 
   it('card sem arquivo alterado detectado: as duas provas são "não se aplica" (sem lista), nada roda e a revisão segue', async () => {
     const c = await club('sem-lista', 'claude', { requested: true, reviewer: true });

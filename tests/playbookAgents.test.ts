@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { StaffProfile } from '../shared/model';
 import { readAgentSource } from '../server/adapters/claude/agentWrite';
+import { SUBAGENT_BASE_RULES } from '../server/deliveryRules';
 import { buildClaudeArgs } from '../server/staff/ficha';
 import { staffSettings } from '../server/staff/launch';
 import { ensurePlaybookAgents } from '../server/staff/playbookAgents';
@@ -28,9 +29,11 @@ describe('agents do roteiro', () => {
   it('cria no projeto os que faltam, com o modelo do pronto', async () => {
     const d = await dirs('a');
     const r = await ensurePlaybookAgents({ playbook: 'review-gate' }, d);
-    expect(r).toEqual({ created: ['executor', 'revisor'], inline: {} });
+    expect(r.created).toEqual(['executor', 'executor-rapido', 'revisor']);
+    expect(Object.keys(r.inline).sort()).toEqual(['executor', 'executor-rapido', 'revisor']); // os criados também vão por --agents, com as regras-base
     const executor = await readAgentSource(path.join(d.projectPath, '.claude', 'agents'), 'executor');
     expect(executor).toMatchObject({ model: 'sonnet', effort: 'medium', tools: expect.arrayContaining(['Edit', 'Bash']) });
+    expect((await readAgentSource(path.join(d.projectPath, '.claude', 'agents'), 'executor-rapido'))?.model).toBe('haiku');
     expect((await readAgentSource(path.join(d.projectPath, '.claude', 'agents'), 'revisor'))?.model).toBe('sonnet');
     // Na segunda vez não cria nada.
     expect((await ensurePlaybookAgents({ playbook: 'review-gate' }, d)).created).toEqual([]);
@@ -44,7 +47,7 @@ describe('agents do roteiro', () => {
     await fs.mkdir(d.userAgentsDir, { recursive: true });
     await fs.writeFile(path.join(d.userAgentsDir, 'pesquisador.md'), '---\nname: pesquisador\ndescription: pesquisador da conta inteira\n---\n\nda conta\n');
     const r = await ensurePlaybookAgents({ playbook: 'scout-then-build' }, d);
-    expect(r.created).toEqual([]);
+    expect(r.created).toEqual(['executor-rapido']); // o executor é do projeto e o pesquisador é da conta: só falta o rápido
     expect(await fs.readFile(own, 'utf8')).toContain('model: sonnet');
     expect(await readAgentSource(path.join(d.projectPath, '.claude', 'agents'), 'pesquisador')).toBeNull();
   });
@@ -58,6 +61,32 @@ describe('agents do roteiro', () => {
     expect(r.created).toEqual(['pesquisador', 'executor', 'executor-rapido', 'revisor']);
     expect(r.inline.executor).toMatchObject({ model: 'sonnet', effort: 'medium', prompt: expect.stringMatching(/^Você é um executor/), tools: expect.any(Array) });
     expect(r.inline['executor-rapido']).toMatchObject({ model: 'haiku', effort: 'low', prompt: expect.stringMatching(/^Você é um executor rápido/) });
+  });
+
+  it('as regras-base somam ao prompt de cada agent entregue, sem trocar o que o projeto escreveu', async () => {
+    const d = await dirs('d');
+    const own = path.join(d.projectPath, '.claude', 'agents', 'executor.md');
+    await fs.mkdir(path.dirname(own), { recursive: true });
+    await fs.writeFile(own, '---\nname: executor\ndescription: o executor do projeto\nmodel: opus\ntools: Read, Edit\n---\n\nFaça só o que o projeto pede.\n');
+    const r = await ensurePlaybookAgents({ playbook: null, agents: ['executor'] }, d);
+    expect(r.inline.executor).toEqual({
+      description: 'o executor do projeto',
+      prompt: `Faça só o que o projeto pede.\n\n${SUBAGENT_BASE_RULES}`,
+      tools: ['Read', 'Edit'],
+      model: 'opus',
+    });
+    expect(r.inline.executor!.prompt.startsWith('Faça só o que o projeto pede.')).toBe(true);
+    expect(await fs.readFile(own, 'utf8')).toContain('Faça só o que o projeto pede.\n'); // o arquivo não foi tocado
+    expect(await fs.readFile(own, 'utf8')).not.toContain('Regras-base');
+  });
+
+  it('o agent que só existe na conta também vai por --agents (com as regras-base), como no Codex', async () => {
+    const d = await dirs('e');
+    await fs.mkdir(d.userAgentsDir, { recursive: true });
+    await fs.writeFile(path.join(d.userAgentsDir, 'pesquisador.md'), '---\nname: pesquisador\ndescription: pesquisador da conta\n---\n\nda conta\n');
+    const r = await ensurePlaybookAgents({ playbook: null, agents: ['pesquisador'] }, d);
+    expect(r.created).toEqual([]);
+    expect(r.inline.pesquisador?.prompt).toBe(`da conta\n\n${SUBAGENT_BASE_RULES}`);
   });
 });
 

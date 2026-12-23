@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { isClosed, type InboxItem, type InboxKind, type StaffProfile, type Task } from '../../../shared/model';
+import { TURN_CONTINUE_MAX, isClosed, type InboxItem, type InboxKind, type StaffProfile, type Task } from '../../../shared/model';
 import { api, filesApi, withUsageConfirm } from '../api';
 import { fixNoteOf, fixTargetOf, runFix, type FixNote, type FixTarget } from '../chat/fixSecret';
 import { secretFileOf } from '../chat/secretAlerts';
 import { SecretVerdictRow } from '../chat/SecretVerdictRow';
 import { formatAgo } from '../format';
 import { t } from '../i18n';
-import { RecommendationBadge } from '../tasks/FollowUpFields';
+import { RecommendationBadge, SuggestedAcceptance } from '../tasks/FollowUpFields';
 import { followUpHasMore } from '../tasks/followUp';
 import { fullText, hasFields, taskFinished } from '../tasks/followUpNotice';
 import { giveBackBody, giveBackHeldNote } from '../tasks/noCode';
@@ -17,9 +17,11 @@ import { FollowUpDecide, FollowUpDoneNote, FollowUpGoneNote } from '../tasks/Tas
 import { TaskCloseDialog } from '../tasks/TaskCloseDialog';
 import { taskIn, useProjectTasks } from '../tasks/useProjectTasks';
 import { isInsideDialog } from '../lib/dialogStore';
+import { PlayIcon } from '../icons';
 import { isLocalPage } from '../office/folderPick';
 import { sandboxOf } from './codexSandbox';
 import { CARD_TONE, cardTone, inboxTone, toneClass } from './alertTone';
+import { capContinueOf, isMinutesCap } from './capContinue';
 import { commitAlertOf } from './commitAlert';
 import { CommitLeftoverBody } from './CommitLeftover';
 import { deniedAction } from './deniedAlert';
@@ -137,12 +139,13 @@ export function InboxMenu({
   const waiting = inbox.commitWaiting;
   // O follow-up pede a tarefa de origem (Finalizado?, o responsável dela, o texto inteiro) e o atalho "Delegar revisão" o estado da revisão (status, quem revisou):
   // lê o quadro dos projetos que têm um desses itens, só com o menu aberto.
+  // O "Continuar" do aviso do teto de minutos pede a tarefa da conversa (quantas continuações sobram).
   const fuWants = inbox.items.flatMap((i) => {
     const taskId = i.kind === 'followUp' && i.followUp ? i.followUp.taskId : stuckOf(i)?.humanAction === 'review' ? stuckOf(i)!.taskId : null;
-    return taskId ? [{ projectId: i.projectId, taskId }] : [];
+    if (taskId) return [{ projectId: i.projectId, taskId }];
+    return isMinutesCap(i) ? [{ projectId: i.projectId, session: i.sessionId }] : [];
   });
   const fuTasks = useProjectTasks(fuWants, open, initialTasks);
-
   /** Lê a lista leve do quadro (para achar quem espera a tarefa; só as abertas importam e vêm inteiras) e abre o diálogo de cancelar a tarefa `taskId` do item. */
   const askCancel = (item: InboxItem, taskId: string) =>
     run(item, async () => {
@@ -309,6 +312,7 @@ export function InboxMenu({
                 const delegate = stuckTask ? reviewShortcutOf(item, stuckTask, staff) : null;
                 const sandbox = sandboxOf(item);
                 const commit = commitAlertOf(item);
+                const capCont = isMinutesCap(item) ? capContinueOf(item, fuTasks.byProject.get(item.projectId)) : null;
                 const tone = toneClass(isResolved(item) ? CARD_TONE.resolved : inboxTone(item));
                 const row = (
                   <>
@@ -430,11 +434,14 @@ export function InboxMenu({
                         {taskFinished(fuTask) && <span className={`task-badge small fu-done ${cardTone('resolved')}`}>{t('tasks.statusDone')}</span>}
                       </div>
                       {hasFields(fu) ? (
-                        fu.impact && (
-                          <p className="small inbox-fu-impact">
-                            <b>{t('tasks.fuImpact')}</b> {fu.impact}
-                          </p>
-                        )
+                        <>
+                          {fu.impact && (
+                            <p className="small inbox-fu-impact">
+                              <b>{t('tasks.fuImpact')}</b> {fu.impact}
+                            </p>
+                          )}
+                          <SuggestedAcceptance acceptance={fu.acceptance} className="fu-accept inbox-fu-accept" />
+                        </>
                       ) : (
                         /* Follow-up antigo, sem os campos do revisor: o achado inteiro (até 600 caracteres) só quando a linha do item não o mostra por completo. */
                         followUpHasMore(fu.text) && (
@@ -448,7 +455,7 @@ export function InboxMenu({
                         compact
                         projectId={item.projectId}
                         taskId={fu.taskId}
-                        followUp={{ id: fu.followUpId, title: fu.title, text: fullText(fuTask, fu.followUpId, fu.text), staffId: fu.staffId }}
+                        followUp={{ id: fu.followUpId, title: fu.title, text: fullText(fuTask, fu.followUpId, fu.text), staffId: fu.staffId, acceptance: fu.acceptance }}
                         task={fuTask}
                         loading={!fuTasks.byProject.has(item.projectId)}
                         team={staff.filter((s) => s.projectId === item.projectId)}
@@ -545,6 +552,26 @@ export function InboxMenu({
                         </button>
                       )}
                       {action.direct && failed?.id === item.id && <span className="error small" role="alert">{failed.message}</span>}
+                    </span>
+                  )}
+                  {capCont && (
+                    <span className="inbox-dismiss inbox-cap">
+                      {capCont.left === 0 && <span className="muted small inbox-cap-spent">{t('inbox.cap.spent', { max: TURN_CONTINUE_MAX })}</span>}
+                      <button
+                        className="btn-secondary btn-icon inbox-cap-continue"
+                        title={capCont.left === 0 ? t('inbox.cap.spent', { max: TURN_CONTINUE_MAX }) : t('inbox.cap.continueTitle', { left: capCont.left, max: TURN_CONTINUE_MAX })}
+                        aria-label={t('inbox.cap.continue')}
+                        disabled={busy === item.id || capCont.left === 0}
+                        onClick={() =>
+                          void run(item, async () => {
+                            await api.continueCapped(item.projectId, capCont.taskId);
+                            await fuTasks.reload();
+                          })
+                        }
+                      >
+                        <PlayIcon />
+                      </button>
+                      {failed?.id === item.id && <span className="error small" role="alert">{failed.message}</span>}
                     </span>
                   )}
                   {delegate && stuckTask && delegating === item.id && (

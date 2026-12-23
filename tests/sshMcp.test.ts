@@ -897,3 +897,186 @@ describe('como o funcionário sobe o MCP', () => {
     expect(cfg.args.join(' ')).not.toContain('.ts');
   });
 });
+
+describe('staging_subir: deploy de branch no staging remoto, sem comando livre', () => {
+  const SHA = 'c'.repeat(40);
+  const CFG = { connection: 'srv5', deployScript: '/srv/app/deploy.sh', url: 'https://stg.example.com', health: { url: 'https://stg.example.com/health' }, timeoutSec: 600, healthRetries: 6 };
+  let stgHome: string;
+  const stagingFile = () => path.join(stgHome, 'staging.json');
+  const writeStaging = (cfg: unknown) => fs.writeFile(stagingFile(), JSON.stringify({ version: 1, projects: { 'proj-1': cfg } }));
+
+  beforeAll(async () => {
+    stgHome = path.join(root, 'stg-home');
+    await fs.mkdir(stgHome, { recursive: true });
+    await fs.mkdir(path.join(proj, '.git'), { recursive: true });
+    await writeStaging(CFG);
+  });
+
+  /** git falso: o repositório é o do projeto, a config é limpa e o origin tem a branch `feat/ok` em SHA. */
+  const git = async (_cwd: string, args: string[]) => {
+    if (args[0] === 'rev-parse') return path.join(proj, '.git');
+    if (args[0] === 'config') return '';
+    if (args[0] === 'ls-remote') return args[2] === 'refs/heads/feat/ok' ? `${SHA}\trefs/heads/feat/ok\n` : '';
+    throw new Error(`git inesperado: ${args.join(' ')}`);
+  };
+  const mkStg = (over: Partial<Parameters<typeof createSshMcp>[0]> = {}, script?: Script) => mk({ mycoHome: stgHome, projectId: 'proj-1', git, ...over }, script);
+  /** O ssh que responde como o VPS: lê o nonce do comando e devolve as linhas de resultado. */
+  const vps = (corpo: (m: string) => string): Script => (args) => {
+    const m = /::myco:[0-9a-f]+::/.exec(args.at(-1)!)![0];
+    return { code: 0, stdout: corpo(m) };
+  };
+  const tools = async (mcp: ReturnType<typeof createSshMcp>) =>
+    ((await mcp.handle({ jsonrpc: '2.0', id: 4, method: 'tools/list' })) as { result: { tools: Array<{ name: string }> } }).result.tools.map((t) => t.name);
+
+  it('ficha sem a conexão de staging não vê a ferramenta (nem sem staging no projeto)', async () => {
+    expect(await tools(mkStg({ staffId: 'ana-2', allowed: ['srv1'] }).mcp)).not.toContain('staging_subir'); // ana-2 só tem srv1
+    expect(await tools(mkStg({ allowed: ['srv1'] }).mcp)).not.toContain('staging_subir'); // fora das liberadas do lançamento
+    expect(await tools(mk().mcp)).not.toContain('staging_subir'); // sem projectId
+    await fs.writeFile(stagingFile(), '{ estragado');
+    expect(await tools(mkStg().mcp)).not.toContain('staging_subir');
+    await writeStaging(CFG);
+  });
+
+  it('ficha com staging e sem a escrita do ssh vê staging_subir, mas ssh_executar e ssh_enviar seguem recusados', async () => {
+    const { mcp, calls } = mkStg();
+    expect(await tools(mcp)).toEqual(expect.arrayContaining(['staging_subir', 'ssh_executar']));
+    const exec = await call(mcp, 'ssh_executar', { servidor: 'srv5', comando: 'ls' });
+    expect(isError(exec)).toBe(true);
+    expect(text(exec)).toContain('escrita não liberada para srv5');
+    expect(isError(await call(mcp, 'ssh_enviar', { servidor: 'srv5', origem: 'a.txt', destino: '/srv/app/a.txt' }))).toBe(true);
+    expect(calls).toHaveLength(0);
+  });
+
+  it.each(['a;rm -rf /', '$(id)', '`id`', 'x y', '-x', 'a\nb', 'a..b', 'refs/heads/x', 'x|y', "x'y", '', 'a'.repeat(300)])('branch com injeção ou fora do padrão é recusada antes de qualquer comando: %j', async (branch) => {
+    const { mcp, calls } = mkStg();
+    const r = await call(mcp, 'staging_subir', { branch });
+    expect(isError(r)).toBe(true);
+    expect(text(r)).toContain('argumentos inválidos');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('branch que não está no origin: erro claro e nenhum ssh', async () => {
+    const { mcp, calls } = mkStg();
+    const r = await call(mcp, 'staging_subir', { branch: 'feat/nao-publicada' });
+    expect(isError(r)).toBe(true);
+    expect(text(r)).toContain('não está publicada no origin');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('sobe: um ssh só, com o script fixo e o SHA do origin; devolve URL, SHA e saúde; o log marca o modo staging', async () => {
+    const logHome = path.join(root, 'stg-log');
+    await fs.mkdir(logHome, { recursive: true });
+    await fs.copyFile(stagingFile(), path.join(logHome, 'staging.json'));
+    const { mcp, calls } = mkStg({ mycoHome: logHome }, vps((m) => `build ok\n${m} deploy 0\n${m} health 0 200\n`));
+    const r = await call(mcp, 'staging_subir', { branch: 'feat/ok' });
+    expect(isError(r)).toBe(false);
+    expect(body(r)).toContain('url: https://stg.example.com');
+    expect(body(r)).toContain(`sha: ${SHA}`);
+    expect(body(r)).toContain('deploy: ok');
+    expect(body(r)).toContain('saúde: ok (200)');
+    expect(body(r)).toContain('build ok');
+    expect(body(r)).not.toContain('::myco:');
+    expect(calls).toHaveLength(1);
+    const cmd = calls[0]!.args.at(-1)!;
+    expect(calls[0]!.args.slice(0, 4)).toEqual(['-F', expect.stringContaining('ssh_config.ana-1'), 'srv5', '--']);
+    expect(cmd.startsWith("exec /bin/sh -c '")).toBe(true);
+    // dentro do `sh -c '…'` as aspas simples do script saem escapadas ('\'')
+    expect(cmd).toContain(`'\\''/srv/app/deploy.sh'\\'' '\\''${SHA}'\\''`);
+    expect(cmd).not.toContain('feat/ok 2>'); // a branch só vai ao arquivo do lock, nunca como comando
+    expect(cmd).toContain('"$HOME/.myco-staging-proj-1.lock"'); // um lock por projeto, não por usuário do VPS
+    const lines = (await fs.readFile(path.join(logHome, 'logs', 'ssh-comandos.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lines[0]).toMatchObject({ ferramenta: 'staging_subir', modo: 'staging', servidor: 'staging', status: 'início' });
+    expect(lines[1]).toMatchObject({ status: 'fim', comando: `staging_subir feat/ok ${SHA}`, exit: 0 });
+  });
+
+  it('deploy ou saúde que falham voltam como erro, com o motivo', async () => {
+    const d = await call(mkStg({}, vps((m) => `quebrou\n${m} deploy 3\n`)).mcp, 'staging_subir', { branch: 'feat/ok' });
+    expect(isError(d)).toBe(true);
+    expect(body(d)).toContain('deploy: falhou (exit 3)');
+    expect(body(d)).toContain('saúde: não conferida: o deploy falhou');
+    const h = await call(mkStg({}, vps((m) => `${m} deploy 0\n${m} health 1 503\n`)).mcp, 'staging_subir', { branch: 'feat/ok' });
+    expect(isError(h)).toBe(true);
+    expect(body(h)).toContain('saúde: falhou (503) depois de 6 tentativa(s)');
+  });
+
+  it('staging ocupado: diz quem usa e desde quando (e quando o lock expira), sem deploy', async () => {
+    const desde = Math.floor(Date.UTC(2026, 11, 17, 10, 0, 0) / 1000);
+    const { mcp } = mkStg({}, vps((m) => `${m} busy ${desde} beto-2 feat/outra ${'d'.repeat(40)} \n`));
+    const r = await call(mcp, 'staging_subir', { branch: 'feat/ok' });
+    expect(isError(r)).toBe(true);
+    expect(body(r)).toContain('em uso por beto-2 desde 2026-12-17T10:00:00.000Z');
+    expect(body(r)).toContain('branch feat/outra');
+    expect(body(r)).toContain('o lock expira sozinho em 2026-12-17T10:14:00.000Z'); // 600 + 6*20 + 120 s
+  });
+
+  it('VPS sem `timeout`: recusa clara, nada rodou', async () => {
+    const r = await call(mkStg({}, vps((m) => `${m} notimeout\n`)).mcp, 'staging_subir', { branch: 'feat/ok' });
+    expect(isError(r)).toBe(true);
+    expect(text(r)).toContain('não tem o comando `timeout`');
+    expect(text(r)).toContain('Nada foi executado');
+  });
+
+  it('a saída sai sem segredo e cortada', async () => {
+    const { mcp } = mkStg({}, vps((m) => `token ${TOKEN}\n${'x'.repeat(200_000)}\n${m} deploy 0\n${m} health 0 200\n`));
+    const r = await call(mcp, 'staging_subir', { branch: 'feat/ok' });
+    expect(text(r)).not.toContain(TOKEN);
+    expect(text(r)).toContain('[segredo removido]');
+    expect(text(r)).toContain('saída cortada');
+    expect(text(r).length).toBeLessThan(70 * 1024);
+  });
+
+  it('linha de resultado forjada pelo script (outro nonce) não vale', async () => {
+    const { mcp } = mkStg({}, vps((m) => `::myco:0000:: deploy 0\n::myco:0000:: health 0 200\n${m} deploy 9\n`));
+    const r = await call(mcp, 'staging_subir', { branch: 'feat/ok' });
+    expect(isError(r)).toBe(true);
+    expect(body(r)).toContain('deploy: falhou (exit 9)');
+  });
+
+  it('autonomia que não escreve (plan, manual) recusa o deploy, no lançamento e na ficha', async () => {
+    for (const autonomy of ['plan', 'manual', null]) {
+      const { mcp, calls } = mkStg({ autonomy });
+      const r = await call(mcp, 'staging_subir', { branch: 'feat/ok' });
+      expect(isError(r), String(autonomy)).toBe(true);
+      expect(text(r)).toContain('deploy no staging bloqueado');
+      expect(calls).toHaveLength(0);
+    }
+    await writeFicha('ana-1', { ...FICHA_ANA, autonomy: 'plan' }); // lançamento `auto`, mas a ficha de agora é só leitura
+    try {
+      const { mcp, calls } = mkStg();
+      expect(text(await call(mcp, 'staging_subir', { branch: 'feat/ok' }))).toContain('deploy no staging bloqueado');
+      expect(calls).toHaveLength(0);
+    } finally {
+      await writeFicha('ana-1', FICHA_ANA);
+    }
+  });
+
+  it('conexão tirada da ficha: recusa e não roda nada', async () => {
+    await writeFicha('ana-1', { ...FICHA_ANA, servers: ['srv1'] });
+    try {
+      const { mcp, calls } = mkStg();
+      const r = await call(mcp, 'staging_subir', { branch: 'feat/ok' });
+      expect(isError(r)).toBe(true);
+      expect(text(r)).toContain('saiu da sua ficha');
+      expect(calls).toHaveLength(0);
+    } finally {
+      await writeFicha('ana-1', FICHA_ANA);
+    }
+  });
+
+  it('sem staging no projeto: recusa clara; script de caminho de segredo: recusa mesmo gravado à mão', async () => {
+    expect(text(await call(mk().mcp, 'staging_subir', { branch: 'feat/ok' }))).toContain('não tem staging configurado');
+    await writeStaging({ ...CFG, deployScript: '/srv/app/.env.sh' });
+    try {
+      const { mcp, calls } = mkStg();
+      expect(isError(await call(mcp, 'staging_subir', { branch: 'feat/ok' }))).toBe(true);
+      expect(calls).toHaveLength(0);
+    } finally {
+      await writeStaging(CFG);
+    }
+  });
+
+  it('a config leva o id do projeto ao MCP (--project-id)', () => {
+    const cfg = sshMcpServerConfig({ projectPath: proj, root: proj, staffId: 'ana-1', connections: ['srv5'], write: [], autonomy: 'auto', bundle: '/x/ssh-mcp.mjs', projectId: 'proj-1' });
+    expect(cfg.args).toEqual(expect.arrayContaining(['--project-id', 'proj-1']));
+  });
+});

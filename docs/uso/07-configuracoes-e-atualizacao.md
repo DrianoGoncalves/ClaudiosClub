@@ -32,6 +32,7 @@
 | **Retomar sozinho quando a conversa cair por falha passageira** | Conversa (avançado) | Ligado por padrão: se a conversa de um funcionário parar por falha passageira (API sobrecarregada, erro 5xx, limite de taxa, queda de conexão) ou o processo cair no meio do turno, ela segue sozinha, com espera de 30 s, 2 min e 8 min e até 3 tentativas por turno. Não retoma erro de login, cobrança nem limite de uso, e não repete uma ação que mexia fora do projeto: nesses casos avisa em **Inbox**. Desligado, a conversa fica parada até você mandar mensagem. Detalhes na página 03. Só no Avançado; no Simples a retomada fica ligada. |
 | **Usar o Codex (GPT)** | Geral, seção Internet e GPT (avançado) | Liga o Codex. Ao ligar, o Club instala o Codex CLI se ele faltar. Gasta a cota do seu ChatGPT. |
 | **Modelo do GPT** | Geral, seção Internet e GPT (avançado) | Modelo do Codex usado nas perguntas ao GPT. **Padrão do Codex** deixa o Codex escolher. Só aparece com o Codex ligado. |
+| **Token da extensão (sem clicar em Permitir)** | Geral, seção Internet e GPT (avançado) | Campo de senha só de escrita para o token da extensão Playwright MCP Bridge, logo abaixo de **Permitir que o GPT use meu Chrome**. Com ele o GPT conecta ao seu Chrome sem o **Permitir**. Onde achar o token e o risco: "Chrome do GPT: token da extensão" abaixo. |
 | **Avisos e tarefa rápida no Chrome** | Geral, seção Extensão do Chrome | Baixa a extensão do Chrome, mostra como instalar, gera o código de pareamento e lista os pareamentos, com **Revogar**. Ver a página 09. |
 | **Atualizações** | Geral, seção Sistema | Mostra a versão e tem **Procurar agora**. Ver "Atualizar o Club" abaixo. |
 | **Bloquear o Claudio’s Club no navegador dos funcionários** | Geral (avançado) | Ligado por padrão: o navegador do funcionário (que é o seu, já pareado) não abre a tela do Club, para ele não aprovar nem mesclar no seu lugar. Vale para qualquer endereço que mostre a tela do Club, não só a porta do servidor: `claudio.localhost`, e também `localhost` e `127.0.0.1` na porta do Vite do `npm run dev` (5173). Desligue só para testar o próprio Club. Para o funcionário ver uma tela sem o servidor, use a prévia (`npm run preview:ui`, `http://127.0.0.1:5199`, com dados fictícios): ela segue aberta. Vale para conversas novas; no Codex a lista de endereços fica fixa ao abrir a conversa, então suba o `npm run dev` antes dela. |
@@ -48,12 +49,26 @@ Se você não acha **Usar o Codex (GPT)**, mude **Nível de uso** para **Avança
    - **Codex desconectado - Entrar** (botão vermelho), se está sem login. O login abre no navegador. A tela espera até 3 minutos ("Codex · aguardando login…").
 3. Conectado, a linha mostra só o texto verde **Codex Conectado** (sem ícone nem botão); a versão fica na dica ao passar o mouse. No celular, os textos encurtam: "Codex ✓" e "Codex · Entrar" (o texto completo continua na dica e na leitura de tela).
 4. Com o Codex ligado, o GPT é usado em três casos: funcionário que roda no motor Codex, pergunta ao GPT e segunda opinião nas tarefas. A segunda opinião envia o diff para a OpenAI.
-5. Com o Codex desligado, as conversas de quem roda no Codex não abrem. Numa conversa direta de ficha que já é do Claude, a mensagem segue numa conversa nova no Claude (ver 06).
+5. Com o Codex desligado, quem roda no Codex e tem o **Claude como motor secundário** na ficha segue no Claude: a tarefa começa e retoma numa conversa nova nele, e a conversa direta também; ligado de novo, a próxima retomada volta ao Codex. Sem esse secundário, as conversas de quem roda no Codex não abrem. Numa conversa direta de ficha que já é do Claude, a mensagem segue numa conversa nova no Claude (ver 06, **Codex desligado: o secundário Claude assume**).
+
+## Chrome do GPT: token da extensão
+
+Com **Permitir que o GPT use meu Chrome** ligado, a extensão **Playwright MCP Bridge** pergunta **Permitir** (Allow) a cada pedido do GPT, e se você não vê a pergunta na hora, ela se perde. O token da extensão tira essa pergunta.
+
+1. No Chrome, clique no **ícone da extensão** Playwright MCP Bridge, abra a página **Manage clients** e copie o valor de `PLAYWRIGHT_MCP_EXTENSION_TOKEN`.
+2. Em **Configurações** → **Geral** (avançado), no item **Token da extensão (sem clicar em Permitir)**, logo abaixo de **Permitir que o GPT use meu Chrome**, cole o token no campo de senha e clique no ícone **Salvar token** (a dica aparece ao passar o mouse). O estado muda para **Configurado**.
+3. Para trocar, cole um token novo e salve. Para tirar, clique no ícone da lixeira (**Apagar token**): volta **Não configurado**.
+
+- **Com token**: o GPT se conecta ao seu Chrome logado **sem nenhum clique**. Vale para as conversas que abrirem depois de salvar.
+- **Sem token**: tudo segue como antes, com o **Permitir** a cada pedido.
+- O campo é **só de escrita**: depois de salvo, o valor fica no cofre do Club e **nunca volta para a tela** (nem no campo, nem na página). Só o navegador do Club salva ou apaga o token; funcionário não consegue.
+- **Risco aceito**: o token dá **controle do Chrome sem o Permitir**, e **qualquer programa rodando com o mesmo usuário do Windows consegue ler o token** do ambiente dos processos do Club durante a conversa. Quem não aceitar isso deixa o campo **vazio**.
 
 ## Claude
 
 - Na linha **Claude**, no topo, o status é um elemento só: **Claude Conectado** (texto verde, sem botão) é o estado normal, com o CLI logado pela assinatura. A dica ao passar o mouse traz o detalhe ("CLI logado pela assinatura").
 - **Claude desconectado - Entrar** (botão vermelho) aparece quando o CLI está deslogado. Sem o `claude` no computador, o texto vermelho diz "Claude desconectado - CLI não encontrado".
+- **Claude sessão expirada - Entrar** (botão vermelho) aparece quando uma conversa do Claude recusou o login (o OAuth expirou), mesmo com o CLI ainda mostrando a credencial salva. Sai do verde na hora, e volta ao normal quando você entra de novo pelo botão (o Club vê a credencial nova) ou quando uma conversa do Claude conclui um turno.
 - **Claude via API - Entrar pela assinatura** (botão com borda âmbar) aparece quando o CLI está logado pela API, e não pela assinatura.
 
 ## Atualizar o Club
@@ -72,8 +87,31 @@ O botão **Atualizar** fica desligado nestes casos, com o motivo escrito na tela
 | Motivo na tela | O que fazer |
 | --- | --- |
 | "há arquivos do Clube dos Claudios mudados à mão: guarde ou desfaça (git stash) para atualizar por aqui" | Guarde (`git stash`) ou desfaça as mudanças nos arquivos do Club, e tente de novo. Arquivo novo que o git ainda não conhece não impede. |
-| "este código tem commits que a {versão} não tem: atualize pelo terminal (git merge {versão})" | Faça a atualização pelo terminal, com o comando indicado. |
+| "este código tem commits que a {versão} não tem: atualize pelo terminal (git merge {versão})" | O Club simulou a mescla e ela sai limpa (ou o Git é anterior ao 2.38 e não deu para simular). Faça a atualização pelo terminal, com o comando indicado. |
+| "Este código tem commits que a {versão} não tem, e mesclá-la aqui vai dar conflito em {N} arquivos. Com conflito sem resolver, o Clube dos Claudios nem sobe. …" | **Não** rode o `git merge` na pasta do Club. O aviso lista os primeiros arquivos que dariam conflito. Mescle numa pasta separada (ver "Mesclar a versão numa pasta separada", abaixo). |
 | "Esta cópia não veio de um git clone do GitHub: para atualizar, baixe de novo" | Baixe o Club de novo, pelo git clone do GitHub. |
+
+### Mesclar a versão numa pasta separada
+
+Quando a sua branch tem commits que a versão não tem, o Club simula o `git merge` antes de avisar (Git 2.38 ou mais novo). A simulação não mexe na pasta. Se ela acusa conflito, a mescla na pasta do Club deixa os arquivos com as marcas `<<<<<<<` e o servidor não sobe até resolver.
+
+Faça a mescla numa worktree (outra pasta do mesmo repositório). O Club segue no ar enquanto você resolve. Troque `v1.6.3` pela versão do aviso:
+
+```
+git worktree add -b mescla-v1.6.3 ../claudios-mescla
+cd ../claudios-mescla
+git merge v1.6.3
+```
+
+Resolva os conflitos lá, rode `git add` nos arquivos e `git commit`. Depois, na pasta do Club:
+
+```
+git merge --ff-only mescla-v1.6.3
+git worktree remove ../claudios-mescla
+git branch -d mescla-v1.6.3
+```
+
+O código novo só entra no ar pelo **Reiniciar** das configurações. Se o `package-lock.json` mudou, pare o Club (`npm run daily:stop`), rode `npm install` e suba de novo (`npm run daily:start`). Nunca rode `npm install` com o Club no ar. Já rodou o `git merge` na pasta do Club e deu conflito? `git merge --abort` desfaz.
 
 ## Problemas comuns
 
@@ -81,6 +119,7 @@ O botão **Atualizar** fica desligado nestes casos, com o motivo escrito na tela
 | --- | --- |
 | "Não consegui buscar no GitHub: {erro}" | Sem rede, ou o GitHub está fora. Tente **Procurar agora** depois. |
 | "o Clube dos Claudios não voltou em 3 min: veja o log com npm run daily:status" | Rode `npm run daily:status` para ver o log. |
+| "mescla com conflito em andamento ({N} arquivos: ...): o servidor não sobe com as marcas de conflito no código" (log e página de início) | Você rodou `git merge` na pasta do Club e deu conflito. O vigia não fica religando o servidor: escreve o motivo e espera. Na pasta do Club, `git status` mostra os arquivos. Resolva e faça o commit, ou desfaça com `git merge --abort`. Quando a mescla acabar, o vigia sobe o Club sozinho, em até 10 segundos, com o código que estiver na pasta. Para mesclar sem derrubar o Club, use uma pasta separada (`git worktree add`). |
 | "o código foi atualizado (...), mas o npm install falhou" | Rode `npm run setup` no terminal. |
 | "consumo: instale o myco-tap" | Rode `npm run mod:install`. |
 | "consumo: abra uma sessão nova no app" | Abra uma sessão nova no app e mande uma mensagem. |
