@@ -329,10 +329,11 @@ describe('veredito gravado e não aplicado', () => {
 
 // t-c083f4: o histórico guarda só as últimas MAX_HISTORY (30) notas; a decisão aplicada fica também em `review.decidedAt`, e `decided` não depende da nota.
 describe('decisão aplicada não depende do histórico limitado', () => {
-  /** O histórico depois de muitas notas por cima da decisão (o loop da mescla): 30 notas de ruído, todas depois da resposta da revisão, e a nota da decisão já cortada. */
+  /** O histórico depois de muitas notas por cima da decisão (o loop da mescla): a nota da decisão já cortada e 30 notas de ruído depois da resposta da revisão. O resto do histórico fica (só a decisão some). */
   const flood = (t: Record<string, any>) => {
     const base = Date.parse(t.review.doneAt) + 1000;
-    t.history = Array.from({ length: 30 }, (_, i) => ({ at: new Date(base + i * 1000).toISOString(), status: 'review', by: 'auto', note: `mescla automática pedida ${i}` }));
+    const noise = Array.from({ length: 30 }, (_, i) => ({ at: new Date(base + i * 1000).toISOString(), status: 'review', by: 'auto', note: `mescla automática pedida ${i}` }));
+    t.history = [...t.history.filter((e: { note?: string }) => !/^(aprovada|reprovada) por /.test(e.note ?? '')), ...noise];
   };
 
   it('1. aprovada (falta a sua aprovação) com a nota cortada por 30 notas: a varredura não aprova de novo', async () => {
@@ -356,19 +357,11 @@ describe('decisão aplicada não depende do histórico limitado', () => {
 
   it('1. reprovada com o ajuste guardado (Ana ocupada) e a nota cortada: a varredura não reprova de novo (rodada e ajuste uma vez só)', async () => {
     const b = await board();
-    const { id } = await crashedAfter(b, 'REPROVADO\n🔴 a.ts:1 quebrou');
+    const { id } = await crashedAfter(b, 'REPROVADO\n🔴 a.ts:1 quebrou' + BLOCK); // sem o bloco de bloqueadores não é reprovação: `recoverReview` pede a revisão de novo e nada fica guardado
     b.h.busyStaff.add('ana-1');
     const boot = b.service(true);
-    // Sob carga a primeira varredura pode chegar antes de o fim do turno que caiu terminar de gravar: repete até o ajuste ficar guardado (a decisão se aplica uma vez só).
-    await vi.waitFor(
-      async () => {
-        await b.tick(boot);
-        const now = await b.get(id);
-        expect({ status: now.status, held: now.held?.length ?? 0 }).toEqual({ status: 'review', held: 1 });
-      },
-      { timeout: 30_000, interval: 200 },
-    );
-    expect((await b.get(id)).rejections).toHaveLength(1);
+    await b.tick(boot);
+    expect(await b.get(id)).toMatchObject({ status: 'review', held: [expect.anything()], rejections: [expect.anything()] });
     await b.edit(id, flood);
     await b.tick(boot);
     await b.tick(b.service(true));
