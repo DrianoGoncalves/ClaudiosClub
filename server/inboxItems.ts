@@ -120,6 +120,8 @@ export function stuckInboxItem({ task, state }: OwnAlert, w: Place): InboxItem {
   const noCode = !!task.noCode && state.humanAction === 'decide';
   const planWait = !!task.planWait && task.status === 'planning' && state.humanAction === 'decide';
   const ownerGate = ownerGateOf(task)?.why;
+  // `stuckState` devolve `since: reviewMiss.at` só nos dois ramos do SEM ENTREGA (a revisão que não começou tem outro `since`).
+  const reviewMiss = state.humanAction === 'review' && !!task.reviewMiss && state.since === task.reviewMiss.at;
   return {
     id: `stuck:${task.id}:${state.humanAction ?? 'fallback'}`,
     kind: 'stuck',
@@ -136,6 +138,7 @@ export function stuckInboxItem({ task, state }: OwnAlert, w: Place): InboxItem {
       ...(noCode && { noCode: true as const, ...(task.noCode!.summary && { summary: task.noCode!.summary }) }),
       ...(planWait && { planWait: true as const, summary: task.planWait!.text.slice(0, PLAN_SUMMARY_MAX) }),
       ...(ownerGate && state.humanAction === 'decide' && { ownerGate }),
+      ...(reviewMiss && { reviewMiss: true as const }),
     },
   };
 }
@@ -242,6 +245,7 @@ export function followUpInboxItem({ task, followUp: f }: FollowUpAlert, w: Omit<
       ...(f.impact && { impact: f.impact }),
       ...(f.size && { size: f.size }),
       ...(f.staffId && { staffId: f.staffId, staffName }),
+      ...(f.acceptance && { acceptance: f.acceptance }),
     },
   };
 }
