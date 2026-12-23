@@ -21,6 +21,7 @@ describe('POST de funcionário pela API (lista fechada)', () => {
       '/api/projects/p1/tasks/t-1a2b3c',
       // Decidir o plano do card que pediu (t-5a9ef6): a rota exige o token e `decidePlan` confere quem pediu.
       '/api/projects/p1/tasks/t-1a2b3c/plan',
+      '/api/projects/p1/release/merge',
     ]) {
       expect(staffMayPost(p), p).toBe(true);
     }
@@ -57,6 +58,8 @@ describe('POST de funcionário pela API (lista fechada)', () => {
       '/api/projects/p1/tasks/t1/answer/extra',
       '/api/projects/p1/tasks/t1/plan/extra',
       '/api/projects/p1/tasks/t1/plan/',
+      '/api/projects/p1/release/merge/approve',
+      '/api/projects/p1/release/merge/decline',
       '/api/server/restart',
       '/api/rota-nova',
       // Sem truque de prefixo ou sufixo.
@@ -67,6 +70,13 @@ describe('POST de funcionário pela API (lista fechada)', () => {
       expect(staffMayPost(p), p).toBe(false);
     }
   });
+});
+
+it('restringe a mescla da sandbox ao projeto do token e deixa as decisões para o navegador', () => {
+  expect(sandboxVerdict('POST', '/api/projects/p1/release/merge', 'p1')).toBeNull();
+  expect(sandboxVerdict('POST', '/api/projects/p2/release/merge', 'p1')).toMatchObject({ status: 403 });
+  expect(sandboxVerdict('POST', '/api/projects/p1/release/merge/approve', 'p1')).toMatchObject({ status: 403 });
+  expect(sandboxVerdict('POST', '/api/projects/p1/release/merge/decline', 'p1')).toMatchObject({ status: 403 });
 });
 
 describe('sandbox do Codex: editar tarefa que ainda não começou', () => {
@@ -171,7 +181,7 @@ describe('rotas POST citadas na ficha × lista de POST de funcionário', () => {
     }
     const routes = new Set(fichas.flatMap(postedPaths));
     // Sanidade: o extrator enxerga as rotas conhecidas (senão o teste passaria vazio se a ficha mudasse de forma).
-    for (const known of ['/tasks', '/tasks/x-1', '/staff', '/staff/x-1/done', '/chat/send', '/chat/x-1/wake', '/consult', '/tasks/x-1/cancel', '/tasks/x-1/cancel-request', '/tasks/x-1/order', '/tasks/x-1/followup', '/tasks/x-1/review-anyway', '/tasks/x-1/plan']) {
+    for (const known of ['/tasks', '/tasks/x-1', '/staff', '/staff/x-1/done', '/chat/send', '/chat/x-1/wake', '/consult', '/tasks/x-1/cancel', '/tasks/x-1/cancel-request', '/tasks/x-1/order', '/tasks/x-1/followup', '/tasks/x-1/review-anyway', '/tasks/x-1/close-no-code', '/tasks/x-1/plan']) {
       expect([...routes], known).toContain(`${API}${known}`);
     }
     const fora = [...routes].filter((u) => !staffMayPost(u.slice(MYCO.length)));

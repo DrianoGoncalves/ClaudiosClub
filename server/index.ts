@@ -15,7 +15,7 @@ import { CodexModels } from './codexModels';
 import { ClaudeAdapter } from './adapters/claude';
 import { defaultLocations } from './adapters/claude/paths';
 import type { ProjectLite, ToolAdapter } from './adapters/types';
-import { getAuthStatus, openLoginTerminal } from './auth';
+import { getRawAuthStatus, openLoginTerminal, withAuthExpired } from './auth';
 import { serveStartFiles } from './startPage';
 import {
   addExtraProject,
@@ -850,8 +850,9 @@ const tasks = new TaskService({
   engineStop: (sessionId) => chats.engineStopOf(sessionId),
   holdEngine: (sessionId) => chats.holdEngineStop(sessionId),
   // O login do Claude voltou (o critério do selo do cabeçalho, com o cache de 5 min): o card parado por login retoma sozinho, com o anti-laço (ver TaskService.resumeAuthStops).
+  // Cru, sem o sinal de sessão expirada: o login que volta é o do CLI (o turno retomado é quem limpa o sinal).
   claudeAuthOk: async () => {
-    const s = await getAuthStatus();
+    const s = await getRawAuthStatus();
     return s.loggedIn && s.subscription;
   },
   releaseAuthStop: (sessionId) => chats.releaseAuthStop(sessionId),
@@ -899,7 +900,7 @@ const tasks = new TaskService({
   afterMerge: (projectId, m) => void ciPusher.afterMerge(projectId, m),
   budgets: new TaskBudgets(path.join(MYCO_HOME, 'task-budgets')),
 });
-// Versão com escopo (ver server/release.ts): o git e o gh sem hooks do projeto e com ambiente controlado, como o MCP de git; push e tag só pelos botões do dono.
+// Versão com escopo (ver server/release.ts): o git e o gh sem hooks do projeto e com ambiente controlado, como o MCP de git.
 const releaseHooks = path.join(MYCO_HOME, 'run', 'release-nohooks');
 const releaseTools: ReleaseDeps['tools'] = (() => {
   const t = createSafeTools({ hooksDir: releaseHooks });
@@ -2122,7 +2123,7 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   // A política de fluxo do projeto (ver server/flowPolicy.ts e FLOW_PRESETS em shared/model.ts): `{ mode, plan, completion, commit, source, completionChosen }`. Ler é livre; gravar só pela tela
   // (preset `{ mode }` ou portões `{ plan, completion, commit }`, que gravam 'custom'): o serviço responde 403 a quem não é a tela e o funcionário nem tem este POST na lista de apiPolicy.ts.
   ['GET', new RegExp(`^/api/projects/${ID}/flow-policy$`), ({ params: [id] }) => tasks.flowPolicy(id!)],
-  // Com o portão `publish` de volta a "só você", o pedido de tag pendente de um funcionário é recusado na hora (ver ReleaseService.publishModeChanged).
+  // Com o portão `publish` de volta a "só você", os pedidos pendentes de funcionários são recusados (ver ReleaseService.publishModeChanged).
   ['POST', new RegExp(`^/api/projects/${ID}/flow-policy$`), ({ params: [id], body, fromBrowser }) => tasks.setFlowPolicy(id!, body, fromBrowser).then(async (policy) => {
     if (policy) await releases.publishModeChanged(id!, publishOf(policy));
     return policy;
@@ -2187,6 +2188,9 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   // Publicar e criar a tag: a tela, ou o funcionário com "Pode versionar e fazer deploy" conforme o modo do projeto (o serviço confere o token, a permissão, a autonomia e o modo; as duas
   // rotas estão em STAFF_POSTS, apiPolicy.ts). Quem executa o git é sempre o servidor.
   ['POST', new RegExp(`^/api/projects/${ID}/release/publish$`), ({ params: [id], fromBrowser, caller }) => releases.publish(id!, fromBrowser, caller)],
+  ['POST', new RegExp(`^/api/projects/${ID}/release/merge$`), ({ params: [id], caller }) => releases.merge(id!, caller)],
+  ['POST', new RegExp(`^/api/projects/${ID}/release/merge/approve$`), ({ params: [id], fromBrowser, body }) => releases.decideMerge(id!, fromBrowser, body, 'approve')],
+  ['POST', new RegExp(`^/api/projects/${ID}/release/merge/decline$`), ({ params: [id], fromBrowser, body }) => releases.decideMerge(id!, fromBrowser, body, 'decline')],
   ['POST', new RegExp(`^/api/projects/${ID}/release/tag$`), ({ params: [id], body, fromBrowser, caller }) => releases.tag(id!, fromBrowser, caller, body)],
   // Status do CI do GitHub (ver server/ciStatus.ts): só sob demanda (a tela pede ao abrir a versão, o histórico ou o cartão, e em intervalo longo enquanto roda); o servidor guarda e
   // consulta cada commit no máximo uma vez por minuto enquanto roda. Sempre o repositório do origin do projeto; o token do `gh` nunca sai do servidor.
@@ -2416,6 +2420,13 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     'POST',
     new RegExp(`^/api/projects/${ID}/tasks/${ID}/review-anyway$`),
     ({ params: [id, taskId], fromBrowser, caller }) => tasks.reviewAnyway(id!, taskId!, caller, fromBrowser),
+  ],
+  // Card sem código (`Task.noCode`): quem pediu conclui sem código, quando a resposta já resolve o pedido (o usuário pelo Claudio’s Club, o gestor com o token da conversa dele). Corpo: `{ reason }`
+  // (obrigatório, até 500 caracteres: 400 sem ele). O card vai a "pronto" com `Task.resolution`; 403 para o responsável e os outros (e para o gestor com a conclusão reservada ao dono), 409 sem a marca.
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/tasks/${ID}/close-no-code$`),
+    ({ params: [id, taskId], body, fromBrowser, caller }) => tasks.closeNoCode(id!, taskId!, caller, fromBrowser, body),
   ],
   // Plano primeiro (`Task.planWait`): quem pediu o card aprova ou recusa o plano que o responsável entregou (o usuário pelo Claudio’s Club, o gestor com o token da conversa dele).
   [
@@ -3129,10 +3140,10 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     'GET',
     /^\/api\/auth$/,
     async ({ url }) => {
-      const status = await getAuthStatus({ fresh: url.searchParams.has('fresh') });
-      // O selo diz "logado": o card parado por erro de login do Claude retoma já, sem esperar a rodada do tick (fora da resposta; ver TaskService.authRecovered).
-      if (status.loggedIn && status.subscription) void tasks.authRecovered().catch(() => {});
-      return status;
+      const raw = await getRawAuthStatus({ fresh: url.searchParams.has('fresh') });
+      // O login do CLI (cru) diz "logado": o card parado por erro de login do Claude retoma já, sem esperar a rodada do tick (fora da resposta; ver TaskService.authRecovered).
+      if (raw.loggedIn && raw.subscription) void tasks.authRecovered().catch(() => {});
+      return withAuthExpired(raw);
     },
   ],
   [
@@ -3851,7 +3862,7 @@ async function getInbox(): Promise<InboxItem[]> {
     const w = where(c.sessionId, liveById.get(c.sessionId));
     if (hidden(w)) continue;
     const owner = boards.find((b) => b.p.id === w.projectId)?.tasks.find((t) => t.sessionId === c.sessionId);
-    const item = resolver.cap({ id: `cap:${c.sessionId}`, kind: 'error', ...w, summary: capText(c), at: c.at }, owner);
+    const item = resolver.cap({ id: `cap:${c.sessionId}`, kind: 'error', ...w, summary: capText(c), at: c.at, cap: { kind: c.kind, ...(owner && { taskId: owner.id }) }, ...(c.kind === 'engine' && { why: c.why }) }, owner);
     if (item) out.push(item);
   }
   // Também as tarefas que só você destrava (ver ownAlerts): dúvida escalada ('question') e revisão ou ajuste parados ('stuck').
