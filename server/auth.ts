@@ -1,4 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
+import { statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { z } from 'zod';
 import type { AuthStatus } from '../shared/model';
 import { openTerminal } from './terminal';
@@ -25,17 +28,22 @@ export function withoutMycoToken(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return rest;
 }
 
-export function parseAuthStatus(stdout: string, checkedAt = new Date()): AuthStatus {
+/** Sem o token da extensão do Chrome herdado: o do cofre entra só na execução que tem o MCP do Chrome (ver codexProcess.ts). */
+export function withoutChromeToken(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const { PLAYWRIGHT_MCP_EXTENSION_TOKEN: _, ...rest } = env;
+  return rest;
+}
+
+/** Lê o JSON do `claude auth status`. Null quando não dá para ler (timeout, saída vazia, JSON fora do formato): isso não é "deslogado". */
+export function parseAuthStatus(stdout: string, checkedAt = new Date()): AuthStatus | null {
   const json = stdout.slice(stdout.indexOf('{'), stdout.lastIndexOf('}') + 1);
   let parsed: z.ZodSafeParseResult<z.infer<typeof StatusOutput>>;
   try {
     parsed = StatusOutput.safeParse(JSON.parse(json));
   } catch {
-    parsed = StatusOutput.safeParse(null);
+    return null;
   }
-  if (!parsed.success) {
-    return { cliFound: true, loggedIn: false, authMethod: null, subscription: false, error: 'resposta inesperada do `claude auth status`', checkedAt: checkedAt.toISOString() };
-  }
+  if (!parsed.success) return null;
   const { loggedIn, authMethod = null } = parsed.data;
   return {
     cliFound: true,
@@ -47,28 +55,108 @@ export function parseAuthStatus(stdout: string, checkedAt = new Date()): AuthSta
   };
 }
 
-let cache: { at: number; status: Promise<AuthStatus> } | null = null;
 /**
  * Quanto o status do login vale sem perguntar de novo. Cada pergunta sobe o CLI do `claude` inteiro (centenas de MB; no HDD, segundos), e o selo da
  * barra relê a cada minuto por aba: com 20 s, era um `claude` novo por minuto à toa. O login muda raramente, e o fluxo de entrar pede `fresh`.
  */
 const AUTH_TTL_MS = 5 * 60_000;
+let cache: { at: number; life: { ttl: number }; status: Promise<AuthStatus> } | null = null;
+/** Consulta que falhou (timeout, saída que não é JSON) fica pouco tempo guardada: a próxima pergunta vem logo. */
+const AUTH_FAIL_TTL_MS = 30_000;
+/** Último status lido com sucesso: uma consulta que falha mantém este, em vez de virar "deslogado". */
+let lastKnown: AuthStatus | null = null;
 
-export function getAuthStatus(opts: { fresh?: boolean } = {}): Promise<AuthStatus> {
-  if (!opts.fresh && cache && Date.now() - cache.at < AUTH_TTL_MS) return cache.status;
+/**
+ * Sessão recusada num turno (login expirado, ver `isAuthFailure`): desde quando. O `claude auth status` segue dizendo `loggedIn: true` enquanto a credencial
+ * existir, mesmo com o refresh do OAuth falhando, então este sinal manda no selo (`getAuthStatus`) até um turno concluir (`clearAuthExpired`). O login de
+ * verdade (o que o retomar usa) continua sendo o do CLI cru (`getRawAuthStatus`).
+ */
+let expiredSince: string | null = null;
+
+/** Marca a sessão como expirada e descarta o cache: a próxima consulta já mostra. Repetir não muda a data da primeira falha. */
+export function markAuthExpired(at = new Date()): void {
+  expiredSince ??= at.toISOString();
+  cache = null;
+}
+
+/** Um turno do Claude concluiu: o token funciona, então a sessão não está mais expirada. */
+export function clearAuthExpired(): void {
+  expiredSince = null;
+}
+
+export function authExpiredSince(): string | null {
+  return expiredSince;
+}
+
+/**
+ * O login pelo botão: a data de modificação da credencial do CLI (`~/.claude/.credentials.json`, só o metadado; o conteúdo nunca é lido) no momento em que o terminal
+ * de login abriu. Quando ela passa dessa, o login foi refeito e o sinal sai na próxima leitura crua. O CLI em si não diz se a sessão é nova (o JSON não tem validade).
+ * Sem o arquivo (outro sistema, p.ex. chaveiro), o login não limpa: sai com um turno concluído.
+ */
+const CREDENTIALS_FILE = join(homedir(), '.claude', '.credentials.json');
+let statCredentials = (): number | null => {
+  try {
+    return statSync(CREDENTIALS_FILE).mtimeMs;
+  } catch {
+    return null;
+  }
+};
+let loginArmed: { mtimeMs: number } | null = null;
+
+/** Teste: troca a leitura da data da credencial (`null` volta à real). */
+export function setCredentialsStatForTest(fn: (() => number | null) | null): void {
+  statCredentials = fn ?? ((): number | null => null);
+}
+
+function noteLoginDone(status: AuthStatus): void {
+  if (!loginArmed || !expiredSince || !status.loggedIn || !status.subscription) return;
+  const mtime = statCredentials();
+  if (mtime === null || mtime <= loginArmed.mtimeMs) return;
+  loginArmed = null;
+  clearAuthExpired();
+}
+
+/** O status que o selo mostra: o do CLI, com a sessão recusada por um turno (`markAuthExpired`) por cima. */
+export async function getAuthStatus(opts: { fresh?: boolean } = {}): Promise<AuthStatus> {
+  return withAuthExpired(await getRawAuthStatus(opts));
+}
+
+/** Põe o sinal de sessão expirada por cima de um status cru (o selo e a rota `/api/auth` usam este; o retomar, não). */
+export function withAuthExpired(status: AuthStatus): AuthStatus {
+  return expiredSince && status.cliFound ? { ...status, loggedIn: false, subscription: false, expiredSince } : status;
+}
+
+/** O que o `claude auth status` diz, sem o sinal de sessão expirada: é o que vale para retomar um card parado por login (`claudeAuthOk`, `authRecovered`). */
+export function getRawAuthStatus(opts: { fresh?: boolean } = {}): Promise<AuthStatus> {
+  const cur = cache;
+  if (!opts.fresh && cur && Date.now() - cur.at < cur.life.ttl) return cur.status;
+  // O prazo (`ttl`) fica num objeto à parte: a resposta pode chegar antes de `cache` existir (no teste, o execFile é síncrono).
+  const life = { ttl: AUTH_TTL_MS };
   const status = new Promise<AuthStatus>((resolve) => {
-    // Deslogado, o CLI sai com código 1 mas ainda imprime o JSON: o stdout decide, não o código.
-    // No Windows o `claude` do npm é um .cmd: sem shell o execFile não o acha (os argumentos são fixos, sem aspas).
-    execFile('claude', ['auth', 'status', '--json'], { env: cleanEnv(), timeout: 15_000, windowsHide: true, shell: process.platform === 'win32' }, (err, stdout) => {
-      if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
-        resolve({ cliFound: false, loggedIn: false, authMethod: null, subscription: false, error: '`claude` não encontrado no PATH', checkedAt: new Date().toISOString() });
-        return;
-      }
-      resolve(parseAuthStatus(stdout));
+      // Deslogado, o CLI sai com código 1 mas ainda imprime o JSON: o stdout decide, não o código.
+      // No Windows o `claude` do npm é um .cmd: sem shell o execFile não o acha (os argumentos são fixos, sem aspas).
+      execFile('claude', ['auth', 'status', '--json'], { env: cleanEnv(), timeout: 15_000, windowsHide: true, shell: process.platform === 'win32' }, (err, stdout) => {
+        if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+          resolve({ cliFound: false, loggedIn: false, authMethod: null, subscription: false, error: '`claude` não encontrado no PATH', checkedAt: new Date().toISOString() });
+          return;
+        }
+        const known = parseAuthStatus(stdout);
+        if (known) {
+          lastKnown = known;
+          resolve(known);
+          return;
+        }
+        // Não deu para ler: não é deslogado. Vale o último estado bom; sem ele, neutro (sem botão "Entrar").
+        life.ttl = AUTH_FAIL_TTL_MS;
+        resolve(lastKnown ?? { cliFound: true, loggedIn: false, authMethod: null, subscription: false, error: 'não consegui ler o status do `claude auth status`', checkedAt: new Date().toISOString(), unknown: true });
+      });
     });
+  const seen = status.then((s) => {
+    noteLoginDone(s);
+    return s;
   });
-  cache = { at: Date.now(), status };
-  return status;
+  cache = { at: Date.now(), life, status: seen };
+  return seen;
 }
 
 export const LOGIN_COMMAND = 'claude auth login --claudeai';
@@ -76,7 +164,10 @@ export const LOGIN_COMMAND = 'claude auth login --claudeai';
 /** Abre uma janela de terminal com o login pela assinatura. O usuário conclui no navegador. */
 export function openLoginTerminal(): { ok: boolean; command: string; error: string | null } {
   const r = openCliLoginTerminal(LOGIN_COMMAND, 'login no Claude');
-  if (r.ok) cache = null;
+  if (r.ok) {
+    cache = null;
+    loginArmed = { mtimeMs: statCredentials() ?? 0 };
+  }
   return { ...r, command: LOGIN_COMMAND };
 }
 

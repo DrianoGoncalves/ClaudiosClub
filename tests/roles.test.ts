@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AGENT_PRESETS, PLAYBOOK_AGENTS } from '../shared/agentPresets';
-import { BUILTIN_ROLES } from '../shared/roles';
+import { BUILTIN_NICHES, BUILTIN_ROLES, NICHES } from '../shared/roles';
 import { listRoles, removeRole, restoreBuiltins, saveRole, setDefaultRole } from '../server/roles';
 import { removeTemp } from './support/tmp';
 
@@ -44,6 +44,13 @@ describe('cargos que implementam: pensam e delegam', () => {
     expect(BUILTIN_ROLES.find((r) => r.id === 'orquestrador')).toMatchObject({ pickExecutors: true, playbook: 'plan-big-execute-small' });
   });
 
+  it('o orquestrador sabe como criar tag à mão: bloco "Tarefas:" com "- t-xxxxxx Título" e "(t-xxxxxx)" no título do commit', () => {
+    const rule = BUILTIN_ROLES.find((r) => r.id === 'orquestrador')!.rules.find((r) => r.includes('Tag de versão'))!;
+    expect(rule).toContain('"Tarefas:"');
+    expect(rule).toContain('"- t-xxxxxx Título"');
+    expect(rule).toContain('"(t-xxxxxx)"');
+  });
+
   it('a versão que o dono já gravou de um pronto não é tocada (só o pronto novo muda)', async () => {
     const file = path.join(root, 'versao-antiga.json');
     const dev = BUILTIN_ROLES.find((r) => r.id === 'desenvolvedor')!;
@@ -64,6 +71,35 @@ describe('cargos', () => {
     expect(list.every((r) => r.builtin && !r.edited && r.model)).toBe(true);
     // O padrão é o orquestrador, que já vem podendo contratar.
     expect(list.filter((r) => r.isDefault).map((r) => [r.id, r.canHire])).toEqual([['orquestrador', true]]);
+  });
+
+  it('sem arquivo: cada pronto nasce com o modelo e o esforço que o dono calibrou (ia e infra seguem o código)', async () => {
+    const calibrado: Record<string, [string, string]> = {
+      orquestrador: ['opus', 'high'],
+      planejador: ['opus', 'high'],
+      produto: ['sonnet', 'high'],
+      desenvolvedor: ['sonnet', 'high'],
+      dados: ['sonnet', 'medium'],
+      frontend: ['opus', 'medium'],
+      'design-system': ['sonnet', 'high'],
+      'web-designer': ['sonnet', 'high'],
+      trafego: ['sonnet', 'medium'],
+      testador: ['sonnet', 'medium'],
+      revisor: ['opus', 'high'],
+      seguranca: ['opus', 'high'],
+      documentacao: ['haiku', 'high'],
+    };
+    const list = await listRoles(path.join(root, 'calibrado.json'));
+    for (const [id, [model, effort]] of Object.entries(calibrado)) {
+      expect(list.find((r) => r.id === id), id).toMatchObject({ model, effort });
+    }
+  });
+
+  it('a configuração salva do dono vence o padrão de fábrica', async () => {
+    const file = path.join(root, 'salvo-do-dono.json');
+    const dev = BUILTIN_ROLES.find((r) => r.id === 'desenvolvedor')!;
+    await saveRole({ ...dev, model: 'opus', effort: 'low' }, file);
+    expect((await listRoles(file)).find((r) => r.id === 'desenvolvedor')).toMatchObject({ model: 'opus', effort: 'low', edited: true });
   });
 
   it('padrão: "nenhum" escolhido continua nenhum', async () => {
@@ -104,5 +140,43 @@ describe('cargos', () => {
     await expect(setDefaultRole('fantasma', file)).rejects.toThrow(/não encontrado/);
     await expect(saveRole({ ...custom, label: ' ' }, file)).rejects.toThrow(/nome/);
     await expect(saveRole({ ...custom, model: 'opus; rm -rf' }, file)).rejects.toThrow(/modelo inválido/);
+  });
+});
+
+describe('nichos dos cargos', () => {
+  it('cada cargo pronto está nos nichos da descrição, e o orquestrador em todos', () => {
+    for (const n of NICHES) {
+      const ids = BUILTIN_ROLES.filter((r) => r.niches?.includes(n)).map((r) => r.id);
+      expect(ids.sort()).toEqual([...BUILTIN_NICHES[n]].sort());
+      expect(ids).toContain('orquestrador');
+    }
+    expect(BUILTIN_ROLES.find((r) => r.id === 'dados')!.niches).toEqual(['software-factory', 'ecommerce', 'ai-product', 'infra', 'data-bi']);
+    for (const r of BUILTIN_ROLES) expect(r.niches!.length).toBeGreaterThan(0);
+  });
+
+  it('salva e devolve os nichos do cargo seu (sem repetir) e rejeita nicho que não existe', async () => {
+    const file = path.join(root, 'niches.json');
+    const list = await saveRole({ ...custom, niches: ['sites', 'infra', 'sites'] }, file);
+    expect(list.find((r) => r.label === 'Copywriter')!.niches).toEqual(['sites', 'infra']);
+    await expect(saveRole({ ...custom, niches: ['agencia'] }, file)).rejects.toThrow();
+    const sem = await saveRole({ ...custom, label: 'Sem nicho' }, file);
+    expect(sem.find((r) => r.label === 'Sem nicho')!.niches).toBeUndefined();
+  });
+
+  it('pronto sem nichos salvos usa os do código; com nichos salvos usa os da sua versão', async () => {
+    const file = path.join(root, 'niches-builtin.json');
+    const base = BUILTIN_ROLES.find((r) => r.id === 'infra')!;
+    const { niches: _n, ...semNichos } = base;
+    let list = await saveRole(semNichos, file);
+    expect(list.find((r) => r.id === 'infra')).toMatchObject({ edited: true, niches: base.niches });
+    list = await saveRole({ ...semNichos, niches: ['sites'] }, file);
+    expect(list.find((r) => r.id === 'infra')!.niches).toEqual(['sites']);
+  });
+
+  it('nicho que não existe mais no arquivo sai da lista sem derrubar o cargo', async () => {
+    const file = path.join(root, 'niches-old.json');
+    await fs.writeFile(file, JSON.stringify({ items: [{ ...custom, id: 'velho', niches: ['sites', 'extinto'] }], removed: [], defaultId: null }));
+    const list = await listRoles(file);
+    expect(list.find((r) => r.id === 'velho')!.niches).toEqual(['sites']);
   });
 });

@@ -103,11 +103,14 @@ async function serve(b: Board) {
       if (req.method !== 'POST' || req.headers['x-myco'] !== '1') return send(400, { error: 'tarefas só pelo Claudio’s Club' });
       const who = resolveCaller(false, req.headers['x-myco-token'], b.tokens);
       if (!who.ok) return send(who.status, { error: who.error });
-      const m = /^\/api\/projects\/([A-Za-z0-9-]+)\/tasks\/([A-Za-z0-9-]+)\/(cancel|cancel-request|cancel-request\/refuse|review-limit)$/.exec(req.url ?? '');
+      const m = /^\/api\/projects\/([A-Za-z0-9-]+)\/tasks\/([A-Za-z0-9-]+)\/(cancel|cancel-request|cancel-request\/refuse|review-limit|impasse|reviewer-forward|move)$/.exec(req.url ?? '');
       if (!m) return send(404, { error: 'não encontrado' });
       const [, p, id, route] = m as unknown as [string, string, string, string];
       let out: Task | null;
       if (route === 'review-limit') out = await b.svc.decideCap(p, id, who.caller, false, body);
+      else if (route === 'reviewer-forward') out = await b.svc.forwardReviewer(p, id, who.caller, false, body);
+      else if (route === 'impasse') out = await b.svc.decideImpasse(p, id, who.caller, false, body);
+      else if (route === 'move') out = await b.svc.moveFrom(p, id, who.caller, body);
       else if (route === 'cancel') out = await b.svc.cancelFrom(p, id, who.caller, cancelRequest(body, false).reason);
       else if (route === 'cancel-request') out = await b.svc.requestCancel(p, id, who.caller, reasonRequest(body, 'do pedido de cancelamento'));
       else out = await b.svc.refuseCancel(p, id, who.caller, reasonRequest(body, 'da recusa'));
@@ -218,7 +221,15 @@ describe('o MCP chama as mesmas rotas, com o token da conversa', () => {
     for (const [quem, token] of strangers) {
       const call = mcpOf(srv.api, token);
       for (const tool of TAREFA_TOOLS) {
-        const r = await call(tool, tool === 'tarefa_decidir_limite' ? { tarefa: t.id, decisao: 'aceitar', texto: 'tento' } : { tarefa: t.id, motivo: 'tento' });
+        const args =
+          tool === 'tarefa_decidir_limite' || tool === 'tarefa_decidir_impasse'
+            ? { tarefa: t.id, decisao: 'aceitar', texto: 'tento' }
+            : tool === 'tarefa_encaminhar_revisor'
+              ? { tarefa: t.id, acao: 'devolver' }
+              : tool === 'tarefa_mover'
+                ? { tarefa: t.id, para: 'a-fazer' }
+                : { tarefa: t.id, motivo: 'tento' };
+        const r = await call(tool, args);
         expect(r.isError, `${quem} ${tool}`).toBe(true);
         expect(r.text, `${quem} ${tool}`).toMatch(/^403: /);
       }
@@ -362,6 +373,135 @@ describe('a decisão do limite de revisões: tarefa_decidir_limite chama a mesma
   });
 });
 
+/** Põe a tarefa em Aguardar por impasse de revisão (o que `holdContest` grava): reprovada, com a revisão e a entrega, e o impasse dos dois lados. */
+function impasseIt(b: Board, id: string) {
+  const file = path.join(b.dir, '.myco', 'tasks.json');
+  const all = JSON.parse(readFileSync(file, 'utf8')) as Array<Record<string, any>>;
+  const t = all.find((x) => x.id === id)!;
+  const at = new Date().toISOString();
+  t.status = 'waiting';
+  t.waitReason = 'segundo impasse no mesmo item (teste)';
+  t.delivery = { at, summary: 'feito' };
+  t.review = { sessionId: 'rv-1', staffId: 'rev-1', at, doneAt: at, verdict: 'rejected' };
+  t.reviewerId = 'rev-1';
+  t.rejections = [{ round: 1, at, deliveryAt: at, reviewer: { staffId: 'rev-1', name: 'Rui', sessionId: 'rv-1' }, block: 'ok', blockers: [{ id: 'R1', where: 'a.ts:1', problem: 'quebrou', proof: 'rodar o teste' }] }];
+  t.impasse = { at, round: 1, why: 'repeated', reviewer: { staffId: 'rev-1', name: 'Rui' }, items: [{ id: 'R1', where: 'a.ts:1', problem: 'quebrou', answer: 'R1: feito', decision: 'keep', reason: 'ainda quebra' }] };
+  writeFileSync(file, JSON.stringify(all, null, 2));
+}
+
+describe('mover entre Aguardar e A fazer: tarefa_mover chama a mesma rota, com o token da conversa', () => {
+  it('quem pediu leva o card de Aguardar para A fazer (a rota recebe `to`) e de volta; a resposta diz a coluna', async () => {
+    const b = board('mover-ok');
+    const srv = await serve(b);
+    await b.started('Ocupa a Ana');
+    const t = await b.make('Exportar CSV');
+    const gio = mcpOf(srv.api, b.tokenOf('gio-1', { session: 'c-gio-1' }));
+    const up = await gio('tarefa_mover', { tarefa: t.id, para: 'a-fazer' });
+    expect(up).toMatchObject({ isError: false, text: `movida para A fazer: ${t.id} (status todo)` });
+    expect(srv.calls.at(-1)!.url).toBe(`/api/projects/p/tasks/${t.id}/move`);
+    expect(srv.calls.at(-1)!.body).toEqual({ to: 'todo' });
+    expect(await b.get(t.id)).toMatchObject({ status: 'todo' });
+    expect((await b.get(t.id)).queuedAt).toBeTruthy();
+    const down = await gio('tarefa_mover', { tarefa: t.id, para: 'aguardar' });
+    expect(down).toMatchObject({ isError: false, text: `movida para Aguardar: ${t.id} (status waiting)` });
+    expect(srv.calls.at(-1)!.body).toEqual({ to: 'waiting' });
+    await srv.close();
+  });
+
+  it('o 409 e o 403 da rota voltam como estão (card que já começou, outra pessoa), sem mudar nada', async () => {
+    const b = board('mover-recusa');
+    const srv = await serve(b);
+    const doing = await b.started('Já começou');
+    const draft = await b.make('Rascunho');
+    const before = b.raw();
+    const gio = mcpOf(srv.api, b.tokenOf('gio-1', { session: 'c-gio-1' }));
+    expect((await gio('tarefa_mover', { tarefa: doing.id, para: 'aguardar' })).text).toMatch(/^409: a tarefa está em “Fazendo”/);
+    expect((await mcpOf(srv.api, b.tokenOf('bia-1'))('tarefa_mover', { tarefa: draft.id, para: 'a-fazer' })).text).toMatch(/^403: só quem pediu a tarefa a move/);
+    expect((await gio('tarefa_mover', { tarefa: 't-000000', para: 'a-fazer' })).text).toMatch(/^404: /);
+    expect(b.raw()).toBe(before);
+    await srv.close();
+  });
+
+  it('coluna fora de aguardar/a-fazer (ou inventada) é recusada antes de chamar a rota', async () => {
+    const never: typeof fetch = () => Promise.reject(new Error('não devia chamar'));
+    const mcp = createTarefaMcp({ api: 'http://127.0.0.1:4848', projectId: 'p', token: () => 'a'.repeat(64), fetchImpl: never });
+    for (const para of ['fazendo', 'revisao', 'finalizado', 'cancelada', 'todo', 'waiting', 'constructor', '__proto__', '', undefined, 5]) {
+      const r = await mcp.callTool('tarefa_mover', { tarefa: 't-1a2b3c', para });
+      expect(r.isError, String(para)).toBe(true);
+      expect(r.content[0]!.text, String(para)).toContain('`para`');
+    }
+  });
+});
+
+describe('a decisão do impasse de revisão: tarefa_decidir_impasse chama a mesma rota, com o token da conversa', () => {
+  it('quem pediu aceita ("o responsável tem razão"): a rota recebe o motivo e o card segue a aprovação (aqui, pronto), com a decisão no histórico', async () => {
+    const b = board('impasse-aceita');
+    const srv = await serve(b);
+    const t = await b.started('Exportar CSV');
+    impasseIt(b, t.id);
+    const gio = mcpOf(srv.api, b.tokenOf('gio-1', { session: 'c-gio-1' }));
+    const r = await gio('tarefa_decidir_impasse', { tarefa: t.id, decisao: 'aceitar', texto: 'o responsável provou' });
+    expect(r).toMatchObject({ isError: false, text: `impasse de revisão: o responsável tem razão, aprovação em curso: ${t.id} (status done)` });
+    const call = srv.calls.at(-1)!;
+    expect(call.url).toBe(`/api/projects/p/tasks/${t.id}/impasse`);
+    expect(call.headers['x-myco-token']).toBe(b.tokenOf('gio-1', { session: 'c-gio-1' }));
+    expect(call.body).toEqual({ decision: 'accept', reason: 'o responsável provou' });
+    const done = await b.get(t.id);
+    expect(done.impasse).toBeUndefined();
+    expect(done.history.map((h) => h.note ?? '')).toContain('impasse: Gio decidiu que o responsável tem razão (R1): o responsável provou; a aprovação segue');
+    await srv.close();
+  });
+
+  it('devolver ("o revisor tem razão"): o item vai ao responsável, o card volta a "fazendo" e a rodada conta', async () => {
+    const b = board('impasse-devolve');
+    const srv = await serve(b);
+    const t = await b.started('Exportar CSV');
+    impasseIt(b, t.id);
+    const r = await mcpOf(srv.api, b.tokenOf('gio-1', { session: 'c-gio-1' }))('tarefa_decidir_impasse', { tarefa: t.id, decisao: 'devolver', texto: 'rode o teste' });
+    expect(r).toMatchObject({ isError: false, text: `impasse de revisão: itens devolvidos ao responsável: ${t.id} (status doing)` });
+    expect(srv.calls.at(-1)!.body).toEqual({ decision: 'return', reason: 'rode o teste' });
+    expect(await b.get(t.id)).toMatchObject({ status: 'doing', reworkRounds: 1 });
+    expect((await b.get(t.id)).impasse).toBeUndefined();
+    await srv.close();
+  });
+
+  it('o responsável, o revisor e outros levam 403 e nada muda; sem impasse, 409; id inexistente, 404', async () => {
+    const b = board('impasse-403');
+    const srv = await serve(b);
+    const t = await b.started('Exportar CSV');
+    expect((await mcpOf(srv.api, b.tokenOf('gio-1', { session: 'c-gio-1' }))('tarefa_decidir_impasse', { tarefa: t.id, decisao: 'aceitar', texto: 'x' })).text).toMatch(/^409: a tarefa não está em Aguardar por impasse de revisão/);
+    impasseIt(b, t.id);
+    const waiting = b.raw();
+    for (const [quem, token] of [
+      ['responsável (Ana)', b.workerToken(t)],
+      ['revisor (Rui)', b.tokenOf('rev-1')],
+      ['outro funcionário (Bia)', b.tokenOf('bia-1')],
+      ['de fora (Dev)', b.tokenOf('dev-1')],
+    ] as const) {
+      const r = await mcpOf(srv.api, token)('tarefa_decidir_impasse', { tarefa: t.id, decisao: 'aceitar', texto: 'tento' });
+      expect(r.isError, quem).toBe(true);
+      expect(r.text, quem).toMatch(/^403: /);
+    }
+    expect(b.raw()).toBe(waiting);
+    expect((await mcpOf(srv.api, b.tokenOf('gio-1', { session: 'c-gio-1' }))('tarefa_decidir_impasse', { tarefa: 't-000000', decisao: 'aceitar', texto: 'x' })).text).toMatch(/^404: /);
+    await srv.close();
+  });
+
+  it('decisão fora do formato ou texto vazio, longo ou com controle: recusados antes de chamar a rota', async () => {
+    const never: typeof fetch = () => Promise.reject(new Error('não devia chamar'));
+    const mcp = createTarefaMcp({ api: 'http://127.0.0.1:4848', projectId: 'p', token: () => 'a'.repeat(64), fetchImpl: never });
+    const call = (args: Record<string, unknown>) => mcp.callTool('tarefa_decidir_impasse', args).then((r) => ({ text: r.content[0]!.text, isError: r.isError === true }));
+    for (const decisao of ['approve', 'reabrir', 'cancelar', 'constructor', '__proto__', '', undefined, 5]) {
+      const r = await call({ tarefa: 't-1a2b3c', decisao, texto: 'x' });
+      expect(r.isError, String(decisao)).toBe(true);
+      expect(r.text, String(decisao)).toContain('`decisao`');
+    }
+    for (const texto of ['', '   ', undefined, 7, 'a\u0000b', 'x'.repeat(2001)]) {
+      expect((await call({ tarefa: 't-1a2b3c', decisao: 'devolver', texto })).isError, String(texto)).toBe(true);
+    }
+  });
+});
+
 describe('a entrada: só uma rota, só loopback, nada fora do formato', () => {
   const never: typeof fetch = () => Promise.reject(new Error('não devia chamar'));
   const call = (args: Record<string, unknown>, o: { token?: string } = {}) =>
@@ -425,18 +565,50 @@ describe('a entrada: só uma rota, só loopback, nada fora do formato', () => {
   });
 });
 
+describe('tarefa_encaminhar_revisor: a ação vira o corpo da rota `reviewer-forward`, com o token da conversa', () => {
+  const run = async (args: Record<string, unknown>) => {
+    const calls: Array<{ url: string; body: unknown; token: unknown }> = [];
+    const fetchImpl = (async (url: string, init: { body: string; headers: Record<string, string> }) => {
+      calls.push({ url, body: JSON.parse(init.body), token: init.headers['x-myco-token'] });
+      return new Response(JSON.stringify({ status: 'doing' }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const mcp = createTarefaMcp({ api: 'http://127.0.0.1:4848', projectId: 'p', token: () => 'tok', fetchImpl });
+    const r = await mcp.callTool('tarefa_encaminhar_revisor', args);
+    return { calls, text: r.content[0]!.text, isError: r.isError === true };
+  };
+
+  it('devolver, outro (com o id) e escalar (motivo opcional) chamam a rota certa com o corpo certo', async () => {
+    expect(await run({ tarefa: 't-1a2b3c', acao: 'devolver' })).toMatchObject({ isError: false, text: 'revisor sem resposta: devolvido ao mesmo revisor: t-1a2b3c (status doing)', calls: [{ url: 'http://127.0.0.1:4848/api/projects/p/tasks/t-1a2b3c/reviewer-forward', body: { action: 'again' }, token: 'tok' }] });
+    expect((await run({ tarefa: 't-1a2b3c', acao: 'outro', revisor: 'rev-2' })).calls[0]!.body).toEqual({ action: 'other', reviewerId: 'rev-2' });
+    expect((await run({ tarefa: 't-1a2b3c', acao: 'escalar' })).calls[0]!.body).toEqual({ action: 'escalate' });
+    expect((await run({ tarefa: 't-1a2b3c', acao: 'escalar', motivo: 'o usuário decide' })).calls[0]!.body).toEqual({ action: 'escalate', reason: 'o usuário decide' });
+  });
+
+  it('ação desconhecida, "outro" sem o id ou id da tarefa inválido: erro de ferramenta, sem chamar a rota', async () => {
+    for (const args of [{ tarefa: 't-1a2b3c', acao: 'responder' }, { tarefa: 't-1a2b3c' }, { tarefa: 't-1a2b3c', acao: 'outro' }, { tarefa: '../x', acao: 'devolver' }]) {
+      const r = await run(args);
+      expect(r.isError, JSON.stringify(args)).toBe(true);
+      expect(r.calls).toEqual([]);
+    }
+  });
+});
+
 describe('JSON-RPC: initialize, tools/list e tools/call', () => {
   const server = createTarefaMcp({ api: 'http://127.0.0.1:4848', projectId: 'p', token: () => undefined });
 
-  it('initialize, ping e a lista com as 4 ferramentas (e só elas): as de cancelamento com tarefa e motivo, a do limite com tarefa, decisão e texto', async () => {
+  it('initialize, ping e a lista com as 7 ferramentas (e só elas): as de cancelamento com tarefa e motivo, as do limite e do impasse com tarefa, decisão e texto, a do revisor sem resposta com tarefa e ação, a de mover com tarefa e coluna', async () => {
     const init = (await server.handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })) as { result: { serverInfo: { name: string }; protocolVersion: string } };
     expect(init.result.serverInfo.name).toBe(TAREFA_MCP_NAME);
     expect(init.result.protocolVersion).toBe('2025-06-18');
     expect(await server.handle({ jsonrpc: '2.0', id: 2, method: 'ping' })).toEqual({ jsonrpc: '2.0', id: 2, result: {} });
     const list = (await server.handle({ jsonrpc: '2.0', id: 3, method: 'tools/list' })) as { result: { tools: Array<{ name: string; inputSchema: { required: string[]; properties: Record<string, { enum?: string[] }> } }> } };
-    expect(list.result.tools.map((t) => t.name)).toEqual(['tarefa_cancelar', 'tarefa_pedir_cancelamento', 'tarefa_recusar_cancelamento', 'tarefa_decidir_limite']);
-    for (const t of list.result.tools) expect(t.inputSchema.required).toEqual(t.name === 'tarefa_decidir_limite' ? ['tarefa', 'decisao', 'texto'] : ['tarefa', 'motivo']);
+    expect(list.result.tools.map((t) => t.name)).toEqual(['tarefa_cancelar', 'tarefa_pedir_cancelamento', 'tarefa_recusar_cancelamento', 'tarefa_decidir_limite', 'tarefa_decidir_impasse', 'tarefa_encaminhar_revisor', 'tarefa_mover']);
+    const required: Record<string, string[]> = { tarefa_decidir_limite: ['tarefa', 'decisao', 'texto'], tarefa_decidir_impasse: ['tarefa', 'decisao', 'texto'], tarefa_encaminhar_revisor: ['tarefa', 'acao'], tarefa_mover: ['tarefa', 'para'] };
+    for (const t of list.result.tools) expect(t.inputSchema.required).toEqual(required[t.name] ?? ['tarefa', 'motivo']);
+    expect(list.result.tools[6]!.inputSchema.properties.para!.enum).toEqual(['aguardar', 'a-fazer']);
     expect(list.result.tools[3]!.inputSchema.properties.decisao!.enum).toEqual(['aceitar', 'reabrir', 'cancelar']);
+    expect(list.result.tools[4]!.inputSchema.properties.decisao!.enum).toEqual(['aceitar', 'devolver']);
+    expect(list.result.tools[5]!.inputSchema.properties.acao!.enum).toEqual(['devolver', 'outro', 'escalar']);
     expect(await server.handle({ jsonrpc: '2.0', method: 'notifications/initialized' })).toBeNull();
   });
 

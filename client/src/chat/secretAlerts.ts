@@ -29,6 +29,14 @@ export function errorNoticesFor(inbox: readonly InboxItem[] | undefined, session
 }
 
 /**
+ * O aviso de ação barrada da caixa (kind `denied`) desta conversa, ou null: o servidor guarda no máximo um por conversa (o do turno mais recente).
+ * O "Ignorar" do aviso da conversa dispensa este mesmo item, pela mesma rota do × da caixa.
+ */
+export function deniedNoticeFor(inbox: readonly InboxItem[] | undefined, sessionId: string | null): InboxItem | null {
+  return noticesOf('denied', inbox, sessionId)[0] ?? null;
+}
+
+/**
  * O aviso do sandbox do Codex (política de senha do Windows) como balão na conversa de quem roda no Codex: o terminal dele não funciona enquanto o item da caixa estiver vivo,
  * então vale para toda conversa do Codex, não só a que o disparou (o item é da máquina, sem conversa). Conversa do Claude não vê (o terminal dela não depende disso).
  * O balão é o mesmo item da caixa (mesmo id, mesmo "ignorar"): some dos dois lados juntos.
@@ -36,6 +44,16 @@ export function errorNoticesFor(inbox: readonly InboxItem[] | undefined, session
 export function sandboxNoticesFor(inbox: readonly InboxItem[] | undefined, engine: Engine): InboxItem[] {
   if (!inbox || engine !== 'codex') return [];
   return pendingOf(inbox).filter((item) => item.kind === 'error' && sandboxOf(item) !== null);
+}
+
+/**
+ * O aviso é o de erro de autenticação do motor (turno não entregue por login vencido)? Vale o campo `why` do item (`auth`, ver InboxItem). Item sem o campo (servidor
+ * antigo, ou caixa salva antes dele): cai na frase que o servidor escreve (`capText` em server/chat/turnCap.ts). Só esse aviso ganha o "Tentar novamente".
+ */
+export function isAuthErrorNotice(item: Pick<InboxItem, 'id' | 'kind' | 'summary' | 'why'>): boolean {
+  if (item.kind !== 'error' || !item.id.startsWith('cap:')) return false;
+  if (item.why !== undefined) return item.why === 'auth';
+  return /^Erro de autenticação d[oe] \S+ \(/.test(item.summary);
 }
 
 /**

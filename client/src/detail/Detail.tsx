@@ -30,6 +30,7 @@ import { BrowserCheck } from '../staff/BrowserCheck';
 import type { StaffFormTab } from '../staff/HireForm';
 import { TeamTemplateApply } from '../staff/TeamTemplatePicker';
 import { ModelObsoleteNote } from '../staff/ModelObsoleteNote';
+import { DelegationBlock } from '../staff/DelegationBlock';
 import { StaffHistory } from '../staff/StaffHistory';
 import { TeamFile } from '../staff/TeamFile';
 import { MAX_INPUT_BYTES, PROJECT_IMAGE_MAX, shrinkImage } from '../lib/shrinkImage';
@@ -37,6 +38,7 @@ import { Attachments } from './Attachments';
 import { type ArchivedConversations, isConversationArchived, splitArchived } from './conversationArchive';
 import { type ConversationTitles, conversationTitle, manualTitle, titleToSave } from './conversationTitle';
 import { ConsultSection } from '../consult/ConsultSection';
+import { ProjectFile } from './ProjectFile';
 import { ProjectGuide } from './ProjectGuide';
 import { ProjectName } from './ProjectName';
 import { Routines } from './Routines';
@@ -48,6 +50,7 @@ import { isLoss, RANKING_PERIODS, type RankingGroup, type RankingRow, rankingRow
 import { t, locale } from '../i18n';
 import { ServerLog } from '../office/ServerLog';
 import { ArchiveIcon, ArchiveRestoreIcon, CopyIcon, GhostIcon, MessageIcon, PencilIcon, PlusIcon, PowerIcon } from '../icons';
+import { forProject } from '../tasks/openTaskCard';
 import { PausedTag } from '../tasks/ProjectPauseBar';
 import { OpenTerminalButton } from './OpenTerminalButton';
 import { employeeBarPlan, PlanBar, projectBarPlan, useArchiveAction } from './PanelBars';
@@ -58,6 +61,7 @@ import { CopyToLibrary, SkillLibrary } from '../office/SkillLibrary';
 import { GithubInstall } from '../skills/GithubInstall';
 import { GithubBadges, GithubOrigin } from '../skills/GithubOrigin';
 import { SkillManage } from './SkillManage';
+import { ProjectMetricsTab } from './ProjectMetrics';
 import { skillRef } from './skillAccess';
 
 // A conversa (com o markdown e o remark) carrega ao abrir o painel do funcionário, não no pacote inicial.
@@ -133,6 +137,8 @@ export function EmployeePanel(props: {
   onInboxChanged?: () => void | Promise<void>;
   /** A equipe do projeto: quem pode receber o card criado pelo balão de follow-up. */
   team?: ReadonlyArray<Pick<StaffProfile, 'id' | 'name'>>;
+  /** O id do balão "Aberta pela tarefa" da conversa abre o card dela no quadro (projeto, tarefa). */
+  onOpenTask?: (projectId: string, taskId: string) => void;
   /**
    * Editando pelo RH: as mesmas abas do "Mais", mas no lugar da conversa, com o seletor de projeto (a mesma pessoa em
    * outros projetos) e o "Conversar", que abre o painel dela no chat do projeto escolhido.
@@ -558,6 +564,12 @@ export function EmployeePanel(props: {
         </p>
       )}
       {s && <p className="muted small mono">{t('detail.sessionId', { id: s.id })}</p>}
+      {staff && (
+        <>
+          <h4>{t('delegation.title')}</h4>
+          <DelegationBlock key={staff.id} projectId={staff.projectId} staffId={staff.id} />
+        </>
+      )}
       {staff && staff.servers.length > 0 && (
         <>
           <h4>{t('detail.servers')}</h4>
@@ -726,6 +738,7 @@ export function EmployeePanel(props: {
         onDismissAlert={props.onDismissAlert}
         onInboxChanged={props.onInboxChanged}
         team={props.team}
+        onOpenTask={forProject(project.id, props.onOpenTask)}
       />
     </Suspense>
   );
@@ -1026,6 +1039,16 @@ export function ProjectPanel({
             {project.exists && !project.worktreeOf && office}
             {project.exists && !project.worktreeOf && <ConsultSection projectId={project.id} projectName={project.name} team={team.map((r) => ({ id: r.staff.id, name: r.staff.name }))} />}
             {project.exists && <Attachments projectId={project.id} />}
+            {project.exists && !project.worktreeOf && (
+              <ProjectFile
+                projectId={project.id}
+                projectName={project.name}
+                onImported={() => {
+                  onTeamImported?.();
+                  api.project(id).then(setDetail, (e: Error) => setError(e.message));
+                }}
+              />
+            )}
           </>
         )}
         {tab === 'team' && (
@@ -1055,6 +1078,7 @@ export function ProjectPanel({
             {project.exists && <TeamFile projectId={project.id} projectName={project.name} staff={team.map((r) => r.staff)} onImported={() => onTeamImported?.()} />}
           </>
         )}
+        {tab === 'metrics' && <ProjectMetricsTab projectId={project.id} team={team} />}
         {tab === 'tools' && (
           <>
             <AgentList
@@ -1091,10 +1115,11 @@ export function ProjectPanel({
   );
 }
 
-type ProjectTab = 'project' | 'team' | 'tools' | 'look';
+type ProjectTab = 'project' | 'team' | 'metrics' | 'tools' | 'look';
 const PROJECT_TABS: Array<[ProjectTab, string]> = [
   ['project', t('detail.tabProject')],
   ['team', t('detail.tabTeam')],
+  ['metrics', t('detail.tabMetrics')],
   ['tools', t('detail.tabTools')],
   ['look', t('detail.tabLook')],
 ];
@@ -1349,7 +1374,7 @@ export function RankingPanel({
   onOpenTask?: (projectId: string, taskId: string) => void;
 }) {
   const [limit, setLimit] = useState(10);
-  const [period, setPeriod] = useState('90');
+  const [period, setPeriod] = useState('1');
   const [report, setReport] = useState<SavingsReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Carrega ao abrir e ao trocar o período, e rebusca: a cada 5 s enquanto os transcripts são lidos,

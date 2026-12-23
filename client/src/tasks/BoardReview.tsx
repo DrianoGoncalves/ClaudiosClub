@@ -3,6 +3,7 @@ import type { BoardCommitConfig, BoardConfig, BoardWriterConfig, FlowGates, Flow
 import { api } from '../api';
 import { t } from '../i18n';
 import { ReviewIcon } from '../icons';
+import { FlowPermissions } from './FlowPermissions';
 
 // Revisão automática do quadro (`<projeto>/.myco/board.json`): liga/desliga e o funcionário responsável. Quem revisa cada tarefa
 // está em reviewRule.ts; a opção por tarefa (formulário e detalhe) continua valendo e tem prioridade sobre esta.
@@ -166,6 +167,8 @@ export interface FlowCompletionState {
   error: string | null;
   saving: boolean;
   save: (completion: FlowGates['completion']) => Promise<void>;
+  /** Grava as permissões liberadas e/ou os tetos por tarefa; true quando o servidor aceitou (o erro fica em `error`). */
+  saveLimits?: (body: Parameters<typeof api.setFlowLimits>[1]) => Promise<boolean>;
 }
 
 const isPolicy = (x: unknown): x is FlowPolicy =>
@@ -190,24 +193,28 @@ export function useFlowCompletion(projectId: string): FlowCompletionState {
     };
   }, [projectId]);
 
-  const save = useCallback(
-    async (completion: FlowGates['completion']) => {
+  const write = useCallback(
+    async (send: () => Promise<FlowPolicy | null>): Promise<boolean> => {
       setSaving(true);
       setError(null);
       try {
-        const saved = await api.setFlowCompletion(projectId, completion);
+        const saved = await send();
         setPolicy(isPolicy(saved) ? saved : await api.flowPolicy(projectId));
+        return true;
       } catch (e) {
         setError((e as Error).message);
         await api.flowPolicy(projectId).then((p) => isPolicy(p) && setPolicy(p), () => undefined);
+        return false;
       } finally {
         setSaving(false);
       }
     },
     [projectId],
   );
+  const save = useCallback(async (completion: FlowGates['completion']) => void (await write(() => api.setFlowCompletion(projectId, completion))), [projectId, write]);
+  const saveLimits = useCallback((body: Parameters<typeof api.setFlowLimits>[1]) => write(() => api.setFlowLimits(projectId, body)), [projectId, write]);
 
-  return { policy, error, saving, save };
+  return { policy, error, saving, save, saveLimits };
 }
 
 /** "Ligado" só quando o servidor mescla de fato (`autoMergeOn`): política gravada pelo dono, conclusão 'ai' e escolhida. O 'ai' herdado do projeto antigo (padrão/legado) não mescla, então aparece desligado. */
@@ -238,14 +245,22 @@ interface Props {
   flow?: FlowCompletionState;
   /** Funcionários do projeto, na ordem da hierarquia. */
   staff: StaffProfile[];
+  /** Fecha o diálogo (X e Esc). */
+  onClose?: () => void;
 }
 
-export function BoardReview({ review, commit, writer, flow, staff }: Props) {
+export function BoardReview({ review, commit, writer, flow, staff, onClose }: Props) {
   const { config, missing, error, saving, save: saveReview } = review;
   const labelId = useId();
   const flowLabelId = useId();
   const commitLabelId = useId();
   const writerLabelId = useId();
+  useEffect(() => {
+    if (!onClose) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose]);
   if (missing || (!config && !error)) return null;
   const on = !!config?.autoReview;
   const reviewerId = config?.reviewerId ?? null;
@@ -257,11 +272,20 @@ export function BoardReview({ review, commit, writer, flow, staff }: Props) {
   const finishOn = completionIsOn(policy);
   const save = (next: BoardConfig) => saveWithCompletionDefault(saveReview, flow, next);
   return (
-    <details className="collapse board-review">
-      <summary>
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
+    <div className="modal board-review" role="dialog" aria-modal="true" aria-label={t('tasks.boardSettings')}>
+      <header className="tasks-head">
+        <h2>{t('tasks.boardSettings')}</h2>
+        {onClose && (
+          <button type="button" className="drawer-close in-head" onClick={onClose} aria-label={t('tasks.boardSettingsClose')}>
+            ×
+          </button>
+        )}
+      </header>
+      <p className="muted small board-review-status">
         <ReviewIcon /> {on ? t('tasks.boardReviewSummaryOn', { name }) : t('tasks.boardReviewSummaryOff')}
         {commitOn && ` · ${t('tasks.boardCommitSummaryOn')}`}
-      </summary>
+      </p>
       {config && (
         <div className="board-review-body">
           <div className="board-review-row">
@@ -320,6 +344,7 @@ export function BoardReview({ review, commit, writer, flow, staff }: Props) {
               )}
             </>
           )}
+          {flow?.saveLimits && policy && <FlowPermissions flow={flow} save={flow.saveLimits} />}
           {commit?.config && (
             <>
               <div className="board-review-row board-commit-row">
@@ -363,6 +388,7 @@ export function BoardReview({ review, commit, writer, flow, staff }: Props) {
           {error ?? commit?.error ?? writer?.error ?? flow?.error}
         </p>
       )}
-    </details>
+    </div>
+    </div>
   );
 }

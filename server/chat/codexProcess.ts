@@ -1,20 +1,22 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { promises as fs, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ChatAttachment, SendPriority } from '../../shared/model';
 import { CODEX_CONTEXT_WINDOW } from '../adapters/claude/pricing';
 import { resolveCodexCommand, type CodexEnvStatus } from '../codexEnv';
 import { pickCodexSubstitute, type CodexModelInfo } from '../codexModels';
-import { cleanEnv, withoutMycoToken } from '../auth';
-import { buildCodexArgs, CodexBlockedError, codexModelOrNull, instructionsInArgv, promptWithInstructions, sandboxFor, type CodexAgentRole, type CodexConsultPolicy, type CodexExtraMcp, type CodexHeavyGuard, type CodexMcpServer, type CodexSecrets } from './codexArgs';
+import { cleanEnv, withoutChromeToken, withoutMycoToken } from '../auth';
+import { buildCodexArgs, CHROME_TOKEN_ENV, CodexBlockedError, codexModelOrNull, instructionsInArgv, promptWithInstructions, sandboxFor, type CodexAgentRole, type CodexConsultPolicy, type CodexExtraMcp, type CodexHeavyGuard, type CodexMcpServer, type CodexSecrets } from './codexArgs';
 import { codexEditedFiles, codexToolCommand, codexToolFile } from './codeEdits';
 import { codexDeclinedTool, codexRolloutDenial, sandboxDenied } from './denied';
+import { buildExitCause, type ExitCause } from './exitCause';
 import { contextUsed, isModelUnavailable, isToolCall, itemFromCodex, parseCodexFailure, type CodexItem, type CodexPhase } from './codexEvents';
 import { isPasswordPolicyFailure } from '../codexPasswordPolicy';
 import { isSandboxFailure } from '../engineCapability';
-import { hasCheckpoint, stripCheckpoint } from './items';
-import { ChatProcess, type ChatProcessOptions } from './process';
+import { CONTINUE_TEXT } from './autoContinue';
+import { hasCheckpoint, RESTART_PREFIX, RESUME_TEXT, RESUME_TEXT_V1, RETRY_TEXT, staffSenderName, stripCheckpoint } from './items';
+import { ChatProcess, imageBlock, type ChatProcessOptions } from './process';
 import { CodexSubagentWatch, firstLineOf } from './codexSubagents';
 import { killTree } from './registry';
 import { findRollout } from '../adapters/codex/rollout';
@@ -48,6 +50,8 @@ export interface CodexProcessOptions extends Omit<ChatProcessOptions, 'args'> {
   consult?: CodexConsultPolicy;
   /** MCP do Chrome do usuário (null = sem ele). Ver `codexChromeMcpArgs` em codexArgs.ts. */
   chromeMcp?: CodexMcpServer | null;
+  /** Token da extensão do Chrome (do cofre): vai ao ambiente desta execução só com o MCP que o leva pelo nome (ver `codexShellEnvArgs`). */
+  chromeToken?: string | null;
   /** MCP do navegador limpo (null = sem ele). Ver `codexCleanBrowserMcpArgs` em codexArgs.ts. */
   cleanMcp?: CodexMcpServer | null;
   /** MCPs da biblioteca e da ficha (projeto, usuário, local). Ver `codexExtraMcpArgs` em codexArgs.ts. */
@@ -129,12 +133,74 @@ async function writeCodexThread(file: string, threadId: string): Promise<void> {
   await fs.writeFile(file, JSON.stringify({ threadId, savedAt: new Date().toISOString() }) + '\n');
 }
 
+/** Onde fica o pedido original, ao lado do `codex-thread.json`: só vale enquanto a conversa não tem thread (ver `CodexProcess.withOriginal`). */
+const ORIGINAL_FILE = 'codex-pedido.json';
+const ORIGINAL_MAX = 32_000;
+
+/** As mensagens que a plataforma manda para retomar uma conversa: não são o pedido, e sozinhas não dizem o que fazer. */
+const RESUME_TEXTS = new Set([CONTINUE_TEXT, RESUME_TEXT, RESUME_TEXT_V1, RETRY_TEXT]);
+const isResumeText = (text: string): boolean => RESUME_TEXTS.has(text) || text.startsWith(RESTART_PREFIX);
+
+/** O pedido original que o primeiro turno guardou (null: não há arquivo, ou não vale). Síncrono: o arquivo é pequeno e só se lê com a conversa sem thread. */
+function readOriginal(file: string): string | null {
+  try {
+    const prompt = (tryJson(readFileSync(file, 'utf8')) as { prompt?: unknown } | null)?.prompt;
+    return typeof prompt === 'string' && prompt ? prompt : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Pasta dos anexos de imagem e PDF (`<mycoHome>/codex-anexos/<sessão>`): fora de `<mycoHome>/run`, que a sandbox nega, para o Codex ler o PDF.
+ * Cada arquivo só existe durante a execução da mensagem dele (gravado no `exec`, apagado no `closeRun`); a pasta sai com a conversa.
+ */
+const ATTACH_DIR = 'codex-anexos';
+
+/** Imagem ou PDF de uma mensagem, a gravar em arquivo na execução dela: a imagem vai em `--image`, o PDF o Codex lê pelo terminal. */
+export interface CodexAttachment {
+  file: string;
+  data: Buffer;
+  image: boolean;
+}
+
+/**
+ * Imagens (data URL) e PDFs da mensagem → os arquivos a gravar em `dir` (nomes gerados, nunca o do usuário) e as linhas que vão no prompt.
+ * Imagem vai em `--image` e não precisa de linha; só a de caminho com vírgula (que o `--image` partiria) vai pelo caminho, para o `view_image`.
+ * Imagem que não é data URL de PNG, JPEG, WebP ou GIF fica de fora (quem chama avisa).
+ */
+export function codexAttachments(dir: string, key: string, images: string[], files: ChatAttachment[]): { files: CodexAttachment[]; lines: string[] } {
+  const out: CodexAttachment[] = [];
+  const lines: string[] = [];
+  images.forEach((url, i) => {
+    const block = imageBlock(url);
+    if (!block) return;
+    const file = path.join(dir, `${key}-${i + 1}.${block.source.media_type.slice('image/'.length).replace('jpeg', 'jpg')}`);
+    out.push({ file, data: Buffer.from(block.source.data, 'base64'), image: true });
+    if (file.includes(',')) lines.push(`Imagem anexada (abra com a ferramenta view_image): ${file}`);
+  });
+  files
+    .filter((f) => f.mediaType === 'application/pdf')
+    .forEach((f, i) => {
+      const file = path.join(dir, `${key}-${i + 1}.pdf`);
+      out.push({ file, data: Buffer.from(f.data, 'base64'), image: false });
+      lines.push(`PDF anexado: ${f.name}, em ${file}. O arquivo só existe durante este turno: leia agora, pelo terminal.`);
+    });
+  return { files: out, lines };
+}
+
 interface Job {
   prompt: string;
+  /** Imagens e PDFs da mensagem (ver `codexAttachments`). */
+  attachments?: CodexAttachment[];
+  /** O texto da mensagem, sem o aviso da plataforma nem os anexos: é por ele que se sabe se é uma retomada. */
+  text: string;
   /** Id do item da mensagem na conversa (perde o `queued` quando a vez dela chega). */
   itemId: string;
   /** O plano B (outro modelo) já foi usado nesta mensagem: uma vez só. */
   retried?: boolean;
+  /** Esta mensagem é o pedido original guardado (ver `withOriginal`): o plano B a refaz sem o aviso que a repete. */
+  original?: boolean;
 }
 
 /** O que se sabe de uma execução enquanto ela roda. */
@@ -148,6 +214,8 @@ interface Run {
   /** Última mensagem de `error` (o texto do erro, se o turno acabar sem turn.failed). */
   lastError: string | null;
   stderr: string;
+  /** Quando a execução abriu (ms): a duração do turno na queda. */
+  startedAt: number;
   buf: string;
   closed: boolean;
   /** A mensagem desta execução e o modelo que foi em `-m` (null: o padrão do Codex), para o plano B. */
@@ -165,13 +233,15 @@ interface Run {
  */
 type FailOrigin = 'turn' | 'lost' | 'config';
 
-const newRun = (): Run => ({ key: randomUUID().slice(0, 8), ended: false, tools: new Set(), lastError: null, stderr: '', buf: '', closed: false, job: null, model: null, fresh: false, retry: false });
+const newRun = (): Run => ({ key: randomUUID().slice(0, 8), ended: false, tools: new Set(), lastError: null, stderr: '', startedAt: Date.now(), buf: '', closed: false, job: null, model: null, fresh: false, retry: false });
 
 export class CodexProcess extends ChatProcess {
   private current: ChildProcessWithoutNullStreams | null = null;
   private run: Run | null = null;
   private readonly queue: Job[] = [];
   private thread: string | null;
+  /** O pedido original da conversa sem thread (ver `withOriginal`); undefined = ainda não lido do disco. */
+  private original: string | null | undefined;
   private closing = false;
   /** O plano B está escolhendo o modelo, ou o Codex está sendo conferido: a fila espera (não abre outra execução no meio). */
   private holding = false;
@@ -223,12 +293,13 @@ export class CodexProcess extends ChatProcess {
     const queued = this.state.busy ? priority : undefined;
     // Mesma regra do processo Claude: o que você escreve é "owner"; o que outro funcionário manda não tem origem.
     this.scan(text, fromStaff ? undefined : 'owner');
-    // Arquivo de texto vai dentro do prompt; imagem e PDF ainda não vão ao Codex (aviso).
-    const inline = files.filter((f) => f.mediaType !== 'application/pdf');
-    const skipped = images.length + (files.length - inline.length);
-    if (skipped) this.addNotice(`${skipped === 1 ? 'Um anexo' : `${skipped} anexos`} (imagem ou PDF) não ${skipped === 1 ? 'foi' : 'foram'} enviado${skipped === 1 ? '' : 's'} ao Codex: este motor ainda lê só texto.`, 'warn');
-    const prompt = [notice, ...inline.map((f) => `Arquivo anexado: ${f.name}\n\`\`\`\n${f.data}\n\`\`\``), text].filter(Boolean).join('\n\n') || '(mensagem vazia)';
+    // Arquivo de texto vai dentro do prompt; imagem e PDF vão como arquivo (ver `codexAttachments`).
     const id = `u:${randomUUID()}`;
+    const inline = files.filter((f) => f.mediaType !== 'application/pdf');
+    const attached = codexAttachments(this.attachDir(), id.slice(2, 10), images, files);
+    const skipped = images.length - attached.files.filter((f) => f.image).length;
+    if (skipped) this.addNotice(`${skipped === 1 ? 'Uma imagem' : `${skipped} imagens`} não ${skipped === 1 ? 'foi' : 'foram'} ao Codex: só PNG, JPEG, WebP ou GIF.`, 'warn');
+    const prompt = [notice, ...inline.map((f) => `Arquivo anexado: ${f.name}\n\`\`\`\n${f.data}\n\`\`\``), ...attached.lines, text].filter(Boolean).join('\n\n') || '(mensagem vazia)';
     this.putItem({
       kind: 'user',
       id,
@@ -237,8 +308,10 @@ export class CodexProcess extends ChatProcess {
       ...(queued && { queued }),
       ...(images.length && { images: images.length }),
       ...(files.length && { files: files.map((f) => f.name) }),
+      ...(fromStaff && { fromStaff }),
+      ...(fromStaff && staffSenderName(notice) && { fromStaffName: staffSenderName(notice) }),
     });
-    const job: Job = { prompt, itemId: id };
+    const job: Job = { prompt, text, itemId: id, ...(attached.files.length && { attachments: attached.files }) };
     this.waitingReply = true;
     this.setState({ busy: true, error: null });
     if (queued === 'now' && this.current) {
@@ -373,14 +446,23 @@ export class CodexProcess extends ChatProcess {
     // O mesmo ambiente do Claude (MYCO_SESSION_ID e MYCO_TOKEN para o despertador e as tarefas por curl), sem as variáveis CLAUDE*/ANTHROPIC*, e
     // MYCO_URL: o endereço do Claudio’s Club que a sandbox alcança. O token é o mesmo em todas as execuções da conversa (uma por mensagem).
     const env = {
-      ...withoutMycoToken(cleanEnv()),
+      ...withoutChromeToken(withoutMycoToken(cleanEnv())),
+      // O token da extensão só vai com o MCP do Chrome que o leva pelo nome (env_vars); o shell não o recebe (ver codexShellEnvArgs).
+      ...(o.chromeToken && o.chromeMcp?.envVars?.includes(CHROME_TOKEN_ENV) && { [CHROME_TOKEN_ENV]: o.chromeToken }),
       MYCO_SESSION_ID: o.sessionId,
+      // Quem é a conversa para a fila de validação da máquina (ver process.ts).
+      ...(o.projectName && { MYCO_PROJECT: o.projectName }),
+      ...(o.staffId && { MYCO_STAFF_ID: o.staffId }),
       ...(o.mycoToken && { MYCO_TOKEN: o.mycoToken }),
+      ...(o.cardProofs && { MYCO_CARD_PROOFS: '1' }),
       ...(o.mycoUrl && { MYCO_URL: o.mycoUrl }),
     };
     let args: string[];
     const guardOff: { file?: string } = {};
+    const attached = job.attachments ?? [];
     try {
+      if (attached.length) mkdirSync(this.attachDir(), { recursive: true });
+      for (const a of attached) writeFileSync(a.file, a.data);
       args = buildCodexArgs({
         cwd: o.cwd,
         model,
@@ -406,6 +488,7 @@ export class CodexProcess extends ChatProcess {
         consult: o.consult,
         threadId: this.thread,
         platform: o.platform,
+        images: attached.filter((a) => a.image).map((a) => a.file),
       });
     } catch (err) {
       this.closeRun(run, null, err instanceof CodexBlockedError ? err.message : `não foi possível preparar o codex: ${err instanceof Error ? err.message : String(err)}`);
@@ -424,7 +507,8 @@ export class CodexProcess extends ChatProcess {
       this.heavyGuardChanged(null);
     }
     // Ficha grande demais para a linha de comando: vai no começo do prompt da primeira mensagem (as seguintes continuam a mesma thread).
-    const prompt = o.instructions && !instructionsInArgv(o.instructions, o.platform) && this.thread === null ? promptWithInstructions(o.instructions, job.prompt) : job.prompt;
+    const body = this.withOriginal(job);
+    const prompt = o.instructions && !instructionsInArgv(o.instructions, o.platform) && this.thread === null ? promptWithInstructions(o.instructions, body) : body;
     // No Unix o processo vira líder do próprio grupo: encerrar o grupo leva também os comandos que ele abriu. No Windows o `codex` é um
     // `.cmd` do npm: `resolveCodexCommand` acha o JS dele, sem shell (ver codexEnv.ts). Só o spawn padrão passa por aí.
     const make =
@@ -451,7 +535,35 @@ export class CodexProcess extends ChatProcess {
       run.stderr = (run.stderr + chunk.toString('utf8')).slice(-2_000);
     });
     child.on('error', (err) => this.closeRun(run, null, `não foi possível iniciar o codex: ${err.message}`));
-    child.on('close', (code) => this.closeRun(run, code));
+    child.on('close', (code, signal) => this.closeRun(run, code, undefined, signal));
+  }
+
+  /**
+   * Conversa SEM thread (o primeiro turno caiu antes do `thread.started`, ou o `codex-thread.json` se perdeu): o Codex abre uma thread vazia, e a retomada
+   * ("O turno foi interrompido…", "continue") chegaria sozinha, sem dizer o que fazer. Por isso a primeira mensagem de verdade fica guardada (na memória e
+   * em `codex-pedido.json`, que sobrevive ao fechamento da conversa) e vai junto de qualquer mensagem seguinte enquanto a thread não existe. Com thread,
+   * nada muda: o histórico dela já tem o pedido. Sem pedido guardado (a conversa abriu já numa retomada), o aviso diz que o histórico não está aqui.
+   */
+  private withOriginal(job: Job): string {
+    if (this.thread !== null) return job.prompt;
+    const file = this.codex.threadFile ? path.join(path.dirname(this.codex.threadFile), ORIGINAL_FILE) : null;
+    this.original ??= file ? readOriginal(file) : null;
+    if (this.original === null) {
+      if (isResumeText(job.text)) {
+        return `[MyCo] Esta é uma conversa nova do Codex: o histórico anterior desta conversa não está disponível e o pedido original não foi guardado. Não pergunte qual é a tarefa: veja o que está em andamento (git status e git log da pasta de trabalho, a sua memória e o quadro) e retome dali.\n\n${job.prompt}`;
+      }
+      this.original = job.prompt.slice(0, ORIGINAL_MAX);
+      job.original = true;
+      if (file) void fs.mkdir(path.dirname(file), { recursive: true }).then(() => fs.writeFile(file, JSON.stringify({ prompt: this.original, savedAt: new Date().toISOString() }) + '\n')).catch(() => {});
+      return job.prompt;
+    }
+    if (job.original) return job.prompt;
+    return `[MyCo] O turno anterior desta conversa caiu antes de o Codex gravá-la: ela recomeçou sem histórico. O pedido original, que vale, segue abaixo; depois dele, a mensagem de agora.\n\nPedido original:\n${this.original}\n\n---\n\nMensagem de agora:\n${job.prompt}`;
+  }
+
+  /** Pasta dos anexos desta conversa (ver `ATTACH_DIR`); o id entra só com letras, números e hífen. */
+  private attachDir(): string {
+    return path.join(this.codex.secrets.mycoHome, ATTACH_DIR, this.codex.sessionId.replace(/[^\w-]/g, '') || 'sem-id');
   }
 
   private heavyGuardChanged(off: string | null) {
@@ -483,7 +595,7 @@ export class CodexProcess extends ChatProcess {
   }
 
   /** A execução terminou (o processo fechou os canais, ou nem abriu). Sem turn.completed/turn.failed no caminho, o turno acaba aqui. */
-  private closeRun(run: Run, code: number | null, spawnError?: string) {
+  private closeRun(run: Run, code: number | null, spawnError?: string, signal: NodeJS.Signals | null = null) {
     if (run.closed) return;
     run.closed = true;
     this.subagents.stop();
@@ -504,10 +616,14 @@ export class CodexProcess extends ChatProcess {
         const failed = spawnError ?? (code && code !== 0 ? (run.lastError ?? (run.stderr.trim() || `o codex saiu com código ${code}`)) : run.lastError);
         // Execução que fechou sem `turn.completed` nem `turn.failed` (e que abriu): o processo caiu no meio, sem causa conhecida. Um `error` solto não vale
         // como erro do turno. Falha ao abrir ou preparar o codex (`spawnError`) é configuração: nunca é retomada sozinha.
-        this.failTurn(run, failed ?? 'O Codex terminou sem responder.', spawnError ? 'config' : 'lost');
+        // Na queda, como a execução saiu (código, sinal, stderr, duração) segue junto: o manager a registra e a retomada a mostra.
+        const exit = spawnError ? undefined : buildExitCause({ code, signal, stderr: run.stderr, durationMs: Date.now() - run.startedAt });
+        this.failTurn(run, failed ?? 'O Codex terminou sem responder.', spawnError ? 'config' : 'lost', exit);
       }
     }
     if (this.run === run) this.run = null;
+    // Os anexos já foram lidos (a imagem entrou na thread): saem do disco. No plano B ficam, porque a nova execução os grava de novo e um `rm` atrasado a apagaria.
+    if (!run.retry) for (const a of run.job?.attachments ?? []) void fs.rm(a.file, { force: true }).catch(() => {});
     if (this.closing) this.finishSession(null);
     else if (run.retry) void this.retryWithSubstitute(run);
     else this.pump();
@@ -533,7 +649,7 @@ export class CodexProcess extends ChatProcess {
    * O turno falhou. Se foi porque a conta não aceita o modelo (o caso do `gpt-6.1-sol` configurado mas recusado), o turno não termina:
    * o plano B o refaz uma vez com outro modelo (ver `retryWithSubstitute`). Qualquer outra falha, ou a segunda, vira o erro da conversa.
    */
-  private failTurn(run: Run, text: string, origin: FailOrigin = 'turn') {
+  private failTurn(run: Run, text: string, origin: FailOrigin = 'turn', exit?: ExitCause) {
     if (run.ended) return;
     this.noteSandboxFailure(text);
     if (run.job && !run.job.retried && run.model && isModelUnavailable(text)) {
@@ -548,7 +664,7 @@ export class CodexProcess extends ChatProcess {
       run.retry = true;
       return;
     }
-    this.endTurn(run, { kind: 'failed', text, origin });
+    this.endTurn(run, { kind: 'failed', text, origin, ...(exit && { exit }) });
   }
 
   /**
@@ -577,7 +693,7 @@ export class CodexProcess extends ChatProcess {
     this.launch(job, { model: substitute });
   }
 
-  private endTurn(run: Run, outcome: { kind: 'ok' } | { kind: 'stopped' } | { kind: 'failed'; text: string; origin?: FailOrigin }) {
+  private endTurn(run: Run, outcome: { kind: 'ok' } | { kind: 'stopped' } | { kind: 'failed'; text: string; origin?: FailOrigin; exit?: ExitCause }) {
     if (run.ended) return;
     run.ended = true;
     this.subagents.stop();
@@ -602,7 +718,7 @@ export class CodexProcess extends ChatProcess {
     // Erro do turno (`turn.failed`) ou execução que caiu no meio, com o limite de uso fora: o manager decide a retomada antes de a conversa ser dada como
     // parada. Configuração (falha ao abrir ou preparar o codex, modelo do secundário recusado) nunca é retomada sozinha.
     if (outcome.kind === 'failed' && outcome.origin !== 'config' && !limit && !this.closing) {
-      this.codex.onTurnEnd?.({ kind: outcome.origin === 'lost' ? 'lost' : 'failed', error: { text: outcome.text.slice(0, 500) }, ...this.turnContext() });
+      this.codex.onTurnEnd?.({ kind: outcome.origin === 'lost' ? 'lost' : 'failed', error: { text: outcome.text.slice(0, 500), ...(outcome.exit && { exit: outcome.exit }) }, ...this.turnContext() });
     }
     this.idleCheck('turn');
   }
@@ -610,6 +726,7 @@ export class CodexProcess extends ChatProcess {
   private finishSession(error: string | null) {
     // O arquivo de lançamento dos MCPs da ficha sai com a conversa. Falhar ao apagar não derruba nada (o `force` ignora o que não existe).
     if (this.codex.mcpSnapshotFile) void fs.rm(this.codex.mcpSnapshotFile, { force: true }).catch(() => {});
+    void fs.rm(this.attachDir(), { recursive: true, force: true }).catch(() => {});
     if (!this.state.running) return;
     this.subagents.stop();
     this.endTurnBudget();

@@ -34,7 +34,7 @@
 | **Modelo do GPT** | Geral, seção Internet e GPT (avançado) | Modelo do Codex usado nas perguntas ao GPT. **Padrão do Codex** deixa o Codex escolher. Só aparece com o Codex ligado. |
 | **Avisos e tarefa rápida no Chrome** | Geral, seção Extensão do Chrome | Baixa a extensão do Chrome, mostra como instalar, gera o código de pareamento e lista os pareamentos, com **Revogar**. Ver a página 09. |
 | **Atualizações** | Geral, seção Sistema | Mostra a versão e tem **Procurar agora**. Ver "Atualizar o Club" abaixo. |
-| **Bloquear o Claudio’s Club no navegador dos funcionários** | Geral (avançado) | Ligado por padrão: o navegador do funcionário (que é o seu, já pareado) não abre a tela do Club, para ele não aprovar nem mesclar no seu lugar. Desligue só para testar o próprio Club. Para só ver a tela, use `http://localhost:5173` (sem pareamento). Vale para conversas novas. |
+| **Bloquear o Claudio’s Club no navegador dos funcionários** | Geral (avançado) | Ligado por padrão: o navegador do funcionário (que é o seu, já pareado) não abre a tela do Club, para ele não aprovar nem mesclar no seu lugar. Vale para qualquer endereço que mostre a tela do Club, não só a porta do servidor: `claudio.localhost`, e também `localhost` e `127.0.0.1` na porta do Vite do `npm run dev` (5173). Desligue só para testar o próprio Club. Para o funcionário ver uma tela sem o servidor, use a prévia (`npm run preview:ui`, `http://127.0.0.1:5199`, com dados fictícios): ela segue aberta. Vale para conversas novas; no Codex a lista de endereços fica fixa ao abrir a conversa, então suba o `npm run dev` antes dela. |
 | **Servidor** | Geral, seção Sistema (avançado) | **Reiniciar** e **Parar o Clube dos Claudios**. Ao parar, as conversas abertas fecham e as rotinas param até o servidor voltar. |
 | **Parar ao fechar a aba** | Geral, seção Sistema (avançado) | Desligado por padrão: fechar a aba ou o navegador deixa o servidor rodando em segundo plano. Ligado, o Clube dos Claudios para sozinho cerca de 30 segundos depois que a **última** aba dele fechar. Recarregar (F5), navegar dentro do app ou fechar só uma de várias abas não para. Para do mesmo jeito que o botão **Parar**: as conversas em andamento são interrompidas (ficam salvas) e as rotinas só voltam quando você iniciar o servidor de novo. Se o servidor subir sem nenhuma aba aberta (início automático, `npm run daily:start`), ele não para por isso: só conta depois que uma aba o abriu. |
 
@@ -45,16 +45,17 @@ Se você não acha **Usar o Codex (GPT)**, mude **Nível de uso** para **Avança
 1. Ligue **Usar o Codex (GPT)** em Geral. O Club instala o Codex se faltar.
 2. Na linha **Codex**, no topo do quadro (ou nas configurações):
    - **Instalar o Codex**, se o CLI não está instalado. Enquanto instala, aparece "Instalando Codex…".
-   - **Entrar no Codex**, se está sem login. O login abre no navegador. A tela espera até 3 minutos ("aguardando login…").
-3. Conectado, o ícone mostra "Codex conectado" com a versão.
+   - **Codex desconectado - Entrar** (botão vermelho), se está sem login. O login abre no navegador. A tela espera até 3 minutos ("Codex · aguardando login…").
+3. Conectado, a linha mostra só o texto verde **Codex Conectado** (sem ícone nem botão); a versão fica na dica ao passar o mouse. No celular, os textos encurtam: "Codex ✓" e "Codex · Entrar" (o texto completo continua na dica e na leitura de tela).
 4. Com o Codex ligado, o GPT é usado em três casos: funcionário que roda no motor Codex, pergunta ao GPT e segunda opinião nas tarefas. A segunda opinião envia o diff para a OpenAI.
-5. Com o Codex desligado, as conversas de quem roda no Codex não abrem.
+5. Com o Codex desligado, as conversas de quem roda no Codex não abrem. Numa conversa direta de ficha que já é do Claude, a mensagem segue numa conversa nova no Claude (ver 06).
 
 ## Claude
 
-- Na linha **Claude**, no topo: "CLI logado pela assinatura" é o estado normal.
-- **Entrar no Claude** aparece quando o CLI está deslogado.
-- **Entrar pela assinatura** aparece quando o CLI está logado pela API, e não pela assinatura.
+- Na linha **Claude**, no topo, o status é um elemento só: **Claude Conectado** (texto verde, sem botão) é o estado normal, com o CLI logado pela assinatura. A dica ao passar o mouse traz o detalhe ("CLI logado pela assinatura").
+- **Claude desconectado - Entrar** (botão vermelho) aparece quando o CLI está deslogado. Sem o `claude` no computador, o texto vermelho diz "Claude desconectado - CLI não encontrado".
+- **Claude sessão expirada - Entrar** (botão vermelho) aparece quando uma conversa do Claude recusou o login (o OAuth expirou), mesmo com o CLI ainda mostrando a credencial salva. Sai do verde na hora, e volta ao normal quando você entra de novo pelo botão (o Club vê a credencial nova) ou quando uma conversa do Claude conclui um turno.
+- **Claude via API - Entrar pela assinatura** (botão com borda âmbar) aparece quando o CLI está logado pela API, e não pela assinatura.
 
 ## Atualizar o Club
 
@@ -72,8 +73,31 @@ O botão **Atualizar** fica desligado nestes casos, com o motivo escrito na tela
 | Motivo na tela | O que fazer |
 | --- | --- |
 | "há arquivos do Clube dos Claudios mudados à mão: guarde ou desfaça (git stash) para atualizar por aqui" | Guarde (`git stash`) ou desfaça as mudanças nos arquivos do Club, e tente de novo. Arquivo novo que o git ainda não conhece não impede. |
-| "este código tem commits que a {versão} não tem: atualize pelo terminal (git merge {versão})" | Faça a atualização pelo terminal, com o comando indicado. |
+| "este código tem commits que a {versão} não tem: atualize pelo terminal (git merge {versão})" | O Club simulou a mescla e ela sai limpa (ou o Git é anterior ao 2.38 e não deu para simular). Faça a atualização pelo terminal, com o comando indicado. |
+| "Este código tem commits que a {versão} não tem, e mesclá-la aqui vai dar conflito em {N} arquivos. Com conflito sem resolver, o Clube dos Claudios nem sobe. …" | **Não** rode o `git merge` na pasta do Club. O aviso lista os primeiros arquivos que dariam conflito. Mescle numa pasta separada (ver "Mesclar a versão numa pasta separada", abaixo). |
 | "Esta cópia não veio de um git clone do GitHub: para atualizar, baixe de novo" | Baixe o Club de novo, pelo git clone do GitHub. |
+
+### Mesclar a versão numa pasta separada
+
+Quando a sua branch tem commits que a versão não tem, o Club simula o `git merge` antes de avisar (Git 2.38 ou mais novo). A simulação não mexe na pasta. Se ela acusa conflito, a mescla na pasta do Club deixa os arquivos com as marcas `<<<<<<<` e o servidor não sobe até resolver.
+
+Faça a mescla numa worktree (outra pasta do mesmo repositório). O Club segue no ar enquanto você resolve. Troque `v1.6.3` pela versão do aviso:
+
+```
+git worktree add -b mescla-v1.6.3 ../claudios-mescla
+cd ../claudios-mescla
+git merge v1.6.3
+```
+
+Resolva os conflitos lá, rode `git add` nos arquivos e `git commit`. Depois, na pasta do Club:
+
+```
+git merge --ff-only mescla-v1.6.3
+git worktree remove ../claudios-mescla
+git branch -d mescla-v1.6.3
+```
+
+O código novo só entra no ar pelo **Reiniciar** das configurações. Se o `package-lock.json` mudou, pare o Club (`npm run daily:stop`), rode `npm install` e suba de novo (`npm run daily:start`). Nunca rode `npm install` com o Club no ar. Já rodou o `git merge` na pasta do Club e deu conflito? `git merge --abort` desfaz.
 
 ## Problemas comuns
 
@@ -81,13 +105,15 @@ O botão **Atualizar** fica desligado nestes casos, com o motivo escrito na tela
 | --- | --- |
 | "Não consegui buscar no GitHub: {erro}" | Sem rede, ou o GitHub está fora. Tente **Procurar agora** depois. |
 | "o Clube dos Claudios não voltou em 3 min: veja o log com npm run daily:status" | Rode `npm run daily:status` para ver o log. |
+| "mescla com conflito em andamento ({N} arquivos: ...): o servidor não sobe com as marcas de conflito no código" (log e página de início) | Você rodou `git merge` na pasta do Club e deu conflito. O vigia não fica religando o servidor: escreve o motivo e espera. Na pasta do Club, `git status` mostra os arquivos. Resolva e faça o commit, ou desfaça com `git merge --abort`. Quando a mescla acabar, o vigia sobe o Club sozinho, em até 10 segundos, com o código que estiver na pasta. Para mesclar sem derrubar o Club, use uma pasta separada (`git worktree add`). |
 | "o código foi atualizado (...), mas o npm install falhou" | Rode `npm run setup` no terminal. |
 | "consumo: instale o myco-tap" | Rode `npm run mod:install`. |
 | "consumo: abra uma sessão nova no app" | Abra uma sessão nova no app e mande uma mensagem. |
-| "`claude` não encontrado no PATH" ou **CLI não encontrado** | O comando `claude` precisa estar acessível no terminal do computador. |
+| "`claude` não encontrado no PATH" ou **Claude desconectado - CLI não encontrado** | O comando `claude` precisa estar acessível no terminal do computador. |
 | **Codex CLI não instalado** | Clique em **Instalar o Codex**. |
-| **Codex sem login** | Clique em **Entrar no Codex**. |
+| **Codex desconectado - Entrar** (ou **Codex sem login**, na dica) | Clique no botão. |
 | "Codex: sem leitura" ou "Não deu para ler os limites do Codex" | Tente de novo. Se continuar, confira o login do Codex. |
 | "atualize: {comando}" (Codex) | Rode o comando mostrado. Há uma versão nova do Codex CLI. |
 | "O terminal dos funcionários no Codex não funciona nesta máquina" (Windows) | A política de senha do Windows trava a sandbox do Codex. Abra o PowerShell como administrador e rode `net accounts /minpwage:0` (o aviso tem o botão **Copiar**). Ver `06-consumo-e-motores.md`, "Codex no Windows". |
+| Linha `[cofre] Sem chaveiro do sistema (...)` no log do servidor (Linux) | As senhas (FTP e valores de MCP) ficam no chaveiro do sistema (Secret Service). Sem ele, o Club segue funcionando, mas guarda em arquivo protegido só por permissão (0600, sem cifra). Quem salva pela tela também vê o aviso **Salvo, mas sem cifra**, no formulário de FTP e no de MCP, até clicar em **Entendi**. Para cifrar: instale o `secret-tool` (pacote `libsecret-tools` ou `libsecret`) e um chaveiro (GNOME Keyring, KWallet ou KeePassXC) e reinicie o Club. As senhas que estavam em arquivo migram sozinhas na subida (o log diz quantas). `MYCO_VAULT_KEYRING=off` desliga o chaveiro. Só vale na pasta padrão `~/.myco`; com `MYCO_HOME` diferente, use `MYCO_VAULT_KEYRING=on`. |
 | Dúvida sobre o que falta para rodar | Rode `npm run doctor`. Ele só lê e mostra o que falta. |
