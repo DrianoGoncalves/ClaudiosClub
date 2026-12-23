@@ -7264,6 +7264,11 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const signature = mainHead ? [mainHead, t.delivery?.at ?? '', r.sessionId, on ? 'ai' : owner ? 'owner' : 'other'].join('|') : null;
       // O card em mescla manual por falta de testes é conferido a cada rodada (a assinatura não vê o projeto ganhar testes): uma leitura de `testsNow` por rodada, partilhada entre os cards.
       const manualCard = manualNoTests(t);
+      if (manualCard) {
+        // Sem testes de novo: nada a fazer, e nenhuma leitura de git nem vaga do teto (o `testsNow` é a única conferência, uma por rodada).
+        testable ??= this.testsNow(projectId, dir);
+        if (!(await testable)) continue;
+      }
       if (onlyChanged && signature && !manualCard && this.mergeChecked.get(key) === signature) continue;
       if (onlyChanged && ++looked > MERGE_RECONCILE_PER_TICK) break;
       const verdict: Verdict = { sessionId: r.sessionId, deliveryAt: t.delivery?.at ?? null };
@@ -7286,7 +7291,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
           testable ??= this.testsNow(projectId, dir);
           const found = await testable;
           if (!found) {
-            if (on && !manualCard) await this.change(projectId, t.id, (x) => (approvedIdle(x) && isVerdictOf(x, verdict) ? noted(withManualNoTests(x, new Date().toISOString()), 'mescla automática não tentada: mescla manual (projeto sem testes)') : x));
+            if (on) await this.change(projectId, t.id, (x) => (approvedIdle(x) && isVerdictOf(x, verdict) ? noted(withManualNoTests(x, new Date().toISOString()), 'mescla automática não tentada: mescla manual (projeto sem testes)') : x));
           } else if (!on) {
             await this.change(projectId, t.id, (x) => (manualNoTests(x) ? { ...x, mergeNotice: undefined } : x));
           } else {

@@ -20,7 +20,7 @@ export function buildMergeNotice(code: MergeNoticeCode, detail: string, since: s
 export function stopNoticeCode(stoppedCode: 'policy' | 'worktree' | 'no-tests' | undefined, noSha: boolean): MergeNoticeCode {
   if (stoppedCode === 'policy') return 'policy';
   if (stoppedCode === 'worktree') return 'worktree-changed';
-  if (stoppedCode === 'no-tests') return 'no-tests';
+  // 'no-tests' não tem linha de parada: sem testes o card vai a mescla manual (`manualNoTests`), nunca a `autoMerge.stopped`.
   return noSha ? 'no-delivery' : 'other';
 }
 

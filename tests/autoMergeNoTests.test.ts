@@ -15,7 +15,7 @@ import { removeTemp } from './support/tmp';
 vi.setConfig({ testTimeout: 600_000, hookTimeout: 60_000 });
 delete process.env.MYCO_CARD_WORKTREE_DEFAULT; // padrão de produção: worktree por card ligada
 
-const probe = vi.hoisted(() => ({ detect: 0 }));
+const probe = vi.hoisted(() => ({ detect: 0, integrated: 0, read: 0 }));
 vi.mock('../server/taskCode', async (original) => {
   const actual = await original<typeof import('../server/taskCode')>();
   return {
@@ -24,6 +24,14 @@ vi.mock('../server/taskCode', async (original) => {
       probe.detect++;
       return actual.detectTest(...args);
     }) as typeof actual.detectTest,
+    integratedSha: ((...args: Parameters<typeof actual.integratedSha>) => {
+      probe.integrated++;
+      return actual.integratedSha(...args);
+    }) as typeof actual.integratedSha,
+    readCode: ((...args: Parameters<typeof actual.readCode>) => {
+      probe.read++;
+      return actual.readCode(...args);
+    }) as typeof actual.readCode,
   };
 });
 
@@ -162,6 +170,23 @@ describe('projeto sem testes: mescla manual, sem parada nem alerta (t-fd91d5, pa
     expect(t.autoMerge).toBeUndefined();
     expect(t.history.length).toBe(a.history.length); // sem nota repetida a cada tick
     await expect(fs.stat(path.join(p.dir, 'a.txt'))).rejects.toThrow(); // nada foi mesclado
+  });
+
+  it('card em mescla manual sem testes: os ticks seguintes só conferem os testes (uma leitura por rodada), sem git do card (merge-base, readCode) e sem gastar o teto do tick', async () => {
+    const p = await proj('manual-sem-git');
+    await p.setTests(false);
+    await p.on();
+    const a = await p.deliver('ana-1', 'A', { 'a.txt': 'do A\n' });
+    const b = await p.deliver('bia-1', 'B', { 'b.txt': 'do B\n' });
+    for (const c of [a, b]) expect(c).toMatchObject({ mergeNotice: { code: 'no-tests' } });
+    const before = { ...probe };
+    await p.tick();
+    await p.tick();
+    await p.tick();
+    expect(probe.integrated).toBe(before.integrated);
+    expect(probe.read).toBe(before.read);
+    expect(probe.detect - before.detect).toBeLessThanOrEqual(3); // no máximo uma por rodada, não uma por card
+    for (const c of [a, b]) expect(await p.get(c.id)).toMatchObject({ status: 'review', mergeNotice: { code: 'no-tests' } });
   });
 
   it('projeto com testes: a aprovação pede a mescla, os testes rodam e o card vai a pronto, sem aviso de mescla manual (comportamento de sempre)', async () => {
