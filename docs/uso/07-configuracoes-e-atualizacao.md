@@ -54,6 +54,7 @@ Se você não acha **Usar o Codex (GPT)**, mude **Nível de uso** para **Avança
 
 - Na linha **Claude**, no topo, o status é um elemento só: **Claude Conectado** (texto verde, sem botão) é o estado normal, com o CLI logado pela assinatura. A dica ao passar o mouse traz o detalhe ("CLI logado pela assinatura").
 - **Claude desconectado - Entrar** (botão vermelho) aparece quando o CLI está deslogado. Sem o `claude` no computador, o texto vermelho diz "Claude desconectado - CLI não encontrado".
+- **Claude sessão expirada - Entrar** (botão vermelho) aparece quando uma conversa do Claude recusou o login (o OAuth expirou), mesmo com o CLI ainda mostrando a credencial salva. Sai do verde na hora, e volta ao normal quando você entra de novo pelo botão (o Club vê a credencial nova) ou quando uma conversa do Claude conclui um turno.
 - **Claude via API - Entrar pela assinatura** (botão com borda âmbar) aparece quando o CLI está logado pela API, e não pela assinatura.
 
 ## Atualizar o Club

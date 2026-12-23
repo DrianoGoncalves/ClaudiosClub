@@ -3185,6 +3185,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <div class="cards c3">
       <div class="card"><h4><span class="tag good">Claude Conectado</span></h4><p>Texto verde, sem botão: é o estado normal (CLI logado pela assinatura, dito na dica ao passar o mouse).</p></div>
       <div class="card"><h4><span class="mb p">Claude desconectado - Entrar</span></h4><p>Botão vermelho, quando o CLI está <b>deslogado</b>. Sem o <code>claude</code> no computador, o texto diz “CLI não encontrado”.</p></div>
+      <div class="card"><h4><span class="mb p">Claude sessão expirada - Entrar</span></h4><p>Botão vermelho, quando uma conversa do Claude recusou o login (o OAuth expirou), mesmo com o CLI ainda mostrando a credencial salva. Sai do verde na hora, e volta quando você entra de novo pelo botão (o Club vê a credencial nova) ou quando uma conversa do Claude conclui um turno.</p></div>
       <div class="card"><h4><span class="mb p">Claude via API - Entrar pela assinatura</span></h4><p>Botão com borda âmbar, quando o CLI está logado pela <b>API</b>, e não pela assinatura.</p></div>
     </div>
   </article>
