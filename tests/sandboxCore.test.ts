@@ -54,23 +54,21 @@ describe('pasta da prova', () => {
 });
 
 describe('projeto de exemplo', () => {
-  it('fica numa pasta irmã da prova, fora da temporária (a descoberta do Club ignora a temporária)', () => {
-    const base = path.join(os.homedir(), 'AppData', 'Local', 'projetos-prova-tela');
+  it('fica dentro do home da prova (o caso que a posse aceita: dados da própria instância)', () => {
     const root = path.join(os.tmpdir(), `${SANDBOX_PREFIX}abc123`);
-    const dir = seedDirOf(root, base);
-    expect(dir).toBe(path.join(base, `${SANDBOX_PREFIX}abc123`));
-    expect(assertSeedDir(dir, os.tmpdir(), base)).toBe(dir);
+    const dir = seedDirOf(root);
+    expect(dir).toBe(path.join(root, 'home', 'projeto-exemplo'));
+    expect(assertSeedDir(dir, root)).toBe(dir);
   });
 
-  it('recusa apagar fora da base, a própria base, dentro da temporária e sem o prefixo', () => {
-    const base = path.join(os.homedir(), 'AppData', 'Local', 'projetos-prova-tela');
-    expect(() => assertSeedDir(path.join(base, '..', 'outra'), os.tmpdir(), base)).toThrow(/não está numa pasta de prova/);
-    expect(() => assertSeedDir(base, os.tmpdir(), base)).toThrow(/não está numa pasta de prova/);
-    expect(() => assertSeedDir(path.join(base, `${SANDBOX_PREFIX}x`, '..'), os.tmpdir(), base)).toThrow();
-    expect(() => assertSeedDir(path.join(base, `${SANDBOX_PREFIX}x`, 'aninhada'), os.tmpdir(), base)).toThrow(/não está numa pasta de prova/);
-    expect(() => assertSeedDir(path.join(base, 'sem-prefixo'), os.tmpdir(), base)).toThrow(/não está numa pasta de prova/);
-    const inTmp = path.join(os.tmpdir(), `${SANDBOX_PREFIX}y`);
-    expect(() => assertSeedDir(inTmp, os.tmpdir(), os.tmpdir())).toThrow(/não está numa pasta de prova/);
+  it('recusa apagar fora do home da prova, o próprio home, a pasta da prova e pasta sem o prefixo', () => {
+    const root = path.join(os.tmpdir(), `${SANDBOX_PREFIX}abc123`);
+    const home = path.join(root, 'home');
+    expect(() => assertSeedDir(path.join(root, 'outra'), root)).toThrow(/não está dentro do home/);
+    expect(() => assertSeedDir(home, root)).toThrow(/não está dentro do home/);
+    expect(() => assertSeedDir(root, root)).toThrow(/não está dentro do home/);
+    expect(() => assertSeedDir(path.join(home, 'x'), path.join(os.tmpdir(), 'sem-prefixo'))).toThrow();
+    expect(() => assertSeedDir(path.join(home, 'x'), root)).not.toThrow();
   });
 });
 
