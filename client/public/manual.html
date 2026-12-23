@@ -2634,6 +2634,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <ul>
       <li><b class="ui">Rodar agora</b> manda a mensagem já, sem esperar o horário. <b class="ui">Apagar</b> para a rotina e some com o histórico dela. Os dois pedem confirmação na própria linha.</li>
       <li>No histórico, cada linha tem o estado, o horário, o motivo (texto do servidor), “rodou N min depois do horário” quando atrasou, o selo <b class="ui">Rodar agora</b> (execução manual) e “N execuções” quando um descarte cobre várias.</li>
+      <li>Uma rotina de comando não roda duas vezes ao mesmo tempo: se o horário chega com a execução anterior ainda rodando (ou se você clica em <b class="ui">Rodar agora</b> nesse caso), a ocorrência fica como pulada, com o motivo “a execução anterior ainda roda”.</li>
     </ul>
     <h4>Estados</h4>
     <p>O símbolo e o texto dizem o estado; a cor só reforça. Valem para o histórico e para o calendário.</p>
