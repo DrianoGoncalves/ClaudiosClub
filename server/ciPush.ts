@@ -5,7 +5,7 @@ import type { CiStatus, GithubCiView, TaskCi } from '../shared/ci';
 import type { Task } from '../shared/model';
 import type { GitRun } from './autoCommit';
 import { writeAtomic } from './atomicWrite';
-import { assertSafeConfig, GitMcpError, isProtectedBranch, isTransientGitError, validBranchName, withNetworkRetry, type RetryOptions } from './staff/gitSafe';
+import { assertSafeConfig, githubDirChanges, GitMcpError, isProtectedBranch, isTransientGitError, validBranchName, withNetworkRetry, type RetryOptions } from './staff/gitSafe';
 
 // Depois de uma mescla no branch atual de um projeto no modo CI (server/ciMode.ts): o Club empurra o branch (`git push origin <branch>`, sem force, nunca main, master nem o branch padrão do
 // origin, no máximo um push a cada `PUSH_WINDOW_MS`: as mesclas da janela viram UM lote) e acompanha o CI daquele commit pelo adaptador do GitHub (server/ciStatus.ts). Tudo em segundo plano: a
@@ -352,22 +352,6 @@ export class CiPusher {
     return ids;
   }
 
-  /**
-   * O que o lote muda em `.github/` desde o que o remoto já tem (`origin/<branch>` ou, num branch novo, o padrão do origin; diff de três pontos: só o que é daqui). Null: sem referência no
-   * remoto para comparar (fail closed: não empurra). Risco aceito (SPEC "Desempenho" 9): código e testes fora de `.github/` rodam no CI como em qualquer push; o job de teste não deve expor
-   * segredos.
-   */
-  private async workflowChanges(dir: string, base: string, def: string | null): Promise<string[] | null> {
-    for (const ref of [`refs/remotes/origin/${base}`, def && validBranchName(def) ? `refs/remotes/origin/${def}` : null]) {
-      if (!ref) continue;
-      const sha = (await this.deps.git(dir, ['rev-parse', '--verify', '-q', `${ref}^{commit}`]).catch(() => '')).trim();
-      if (!SHA.test(sha)) continue;
-      const out = await this.deps.git(dir, ['diff', '--name-only', `${sha}...refs/heads/${base}`, '--', '.github']);
-      return out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    }
-    return null;
-  }
-
   private async push(projectId: string, rec: Rec): Promise<void> {
     const pending = rec.pending!;
     const last = Date.parse(rec.lastPushAt ?? '');
@@ -410,7 +394,8 @@ export class CiPusher {
       return stop('unsafe', `Não empurrei ${base}: ${firstLine(err)}`);
     }
     // Lote que mexe em `.github/` (workflows, actions compostas, scripts que eles chamam): roda no GitHub com os segredos do repositório. Não sai sozinho.
-    const workflows = await this.workflowChanges(dir, base, def).catch(() => null);
+    // Referência: `origin/<branch>` ou, num branch novo, o padrão do origin. Null: sem referência no remoto (fail closed: não empurra).
+    const workflows = await githubDirChanges(this.deps.git, dir, [`refs/heads/${base}`], [base, def]).catch(() => null);
     if (workflows === null) {
       return stop('workflow', `Não empurrei ${base}: não achei no remoto uma referência (origin/${base} ou o branch padrão) para conferir se o lote muda .github/. Empurre à mão uma vez (git push origin ${base}).`);
     }
