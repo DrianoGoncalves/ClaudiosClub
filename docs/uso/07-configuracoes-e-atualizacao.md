@@ -32,6 +32,7 @@
 | **Retomar sozinho quando a conversa cair por falha passageira** | Conversa (avançado) | Ligado por padrão: se a conversa de um funcionário parar por falha passageira (API sobrecarregada, erro 5xx, limite de taxa, queda de conexão) ou o processo cair no meio do turno, ela segue sozinha, com espera de 30 s, 2 min e 8 min e até 3 tentativas por turno. Não retoma erro de login, cobrança nem limite de uso, e não repete uma ação que mexia fora do projeto: nesses casos avisa em **Inbox**. Desligado, a conversa fica parada até você mandar mensagem. Detalhes na página 03. Só no Avançado; no Simples a retomada fica ligada. |
 | **Usar o Codex (GPT)** | Geral, seção Internet e GPT (avançado) | Liga o Codex. Ao ligar, o Club instala o Codex CLI se ele faltar. Gasta a cota do seu ChatGPT. |
 | **Modelo do GPT** | Geral, seção Internet e GPT (avançado) | Modelo do Codex usado nas perguntas ao GPT. **Padrão do Codex** deixa o Codex escolher. Só aparece com o Codex ligado. |
+| **Token da extensão (sem clicar em Permitir)** | Geral, seção Internet e GPT (avançado) | Campo de senha só de escrita para o token da extensão Playwright MCP Bridge, logo abaixo de **Permitir que o GPT use meu Chrome**. Com ele o GPT conecta ao seu Chrome sem o **Permitir**. Onde achar o token e o risco: "Chrome do GPT: token da extensão" abaixo. |
 | **Avisos e tarefa rápida no Chrome** | Geral, seção Extensão do Chrome | Baixa a extensão do Chrome, mostra como instalar, gera o código de pareamento e lista os pareamentos, com **Revogar**. Ver a página 09. |
 | **Atualizações** | Geral, seção Sistema | Mostra a versão e tem **Procurar agora**. Ver "Atualizar o Club" abaixo. |
 | **Bloquear o Claudio’s Club no navegador dos funcionários** | Geral (avançado) | Ligado por padrão: o navegador do funcionário (que é o seu, já pareado) não abre a tela do Club, para ele não aprovar nem mesclar no seu lugar. Vale para qualquer endereço que mostre a tela do Club, não só a porta do servidor: `claudio.localhost`, e também `localhost` e `127.0.0.1` na porta do Vite do `npm run dev` (5173). Desligue só para testar o próprio Club. Para o funcionário ver uma tela sem o servidor, use a prévia (`npm run preview:ui`, `http://127.0.0.1:5199`, com dados fictícios): ela segue aberta. Vale para conversas novas; no Codex a lista de endereços fica fixa ao abrir a conversa, então suba o `npm run dev` antes dela. |
@@ -48,7 +49,20 @@ Se você não acha **Usar o Codex (GPT)**, mude **Nível de uso** para **Avança
    - **Codex desconectado - Entrar** (botão vermelho), se está sem login. O login abre no navegador. A tela espera até 3 minutos ("Codex · aguardando login…").
 3. Conectado, a linha mostra só o texto verde **Codex Conectado** (sem ícone nem botão); a versão fica na dica ao passar o mouse. No celular, os textos encurtam: "Codex ✓" e "Codex · Entrar" (o texto completo continua na dica e na leitura de tela).
 4. Com o Codex ligado, o GPT é usado em três casos: funcionário que roda no motor Codex, pergunta ao GPT e segunda opinião nas tarefas. A segunda opinião envia o diff para a OpenAI.
-5. Com o Codex desligado, as conversas de quem roda no Codex não abrem. Numa conversa direta de ficha que já é do Claude, a mensagem segue numa conversa nova no Claude (ver 06).
+5. Com o Codex desligado, quem roda no Codex e tem o **Claude como motor secundário** na ficha segue no Claude: a tarefa começa e retoma numa conversa nova nele, e a conversa direta também; ligado de novo, a próxima retomada volta ao Codex. Sem esse secundário, as conversas de quem roda no Codex não abrem. Numa conversa direta de ficha que já é do Claude, a mensagem segue numa conversa nova no Claude (ver 06, **Codex desligado: o secundário Claude assume**).
+
+## Chrome do GPT: token da extensão
+
+Com **Permitir que o GPT use meu Chrome** ligado, a extensão **Playwright MCP Bridge** pergunta **Permitir** (Allow) a cada pedido do GPT, e se você não vê a pergunta na hora, ela se perde. O token da extensão tira essa pergunta.
+
+1. No Chrome, clique no **ícone da extensão** Playwright MCP Bridge, abra a página **Manage clients** e copie o valor de `PLAYWRIGHT_MCP_EXTENSION_TOKEN`.
+2. Em **Configurações** → **Geral** (avançado), no item **Token da extensão (sem clicar em Permitir)**, logo abaixo de **Permitir que o GPT use meu Chrome**, cole o token no campo de senha e clique no ícone **Salvar token** (a dica aparece ao passar o mouse). O estado muda para **Configurado**.
+3. Para trocar, cole um token novo e salve. Para tirar, clique no ícone da lixeira (**Apagar token**): volta **Não configurado**.
+
+- **Com token**: o GPT se conecta ao seu Chrome logado **sem nenhum clique**. Vale para as conversas que abrirem depois de salvar.
+- **Sem token**: tudo segue como antes, com o **Permitir** a cada pedido.
+- O campo é **só de escrita**: depois de salvo, o valor fica no cofre do Club e **nunca volta para a tela** (nem no campo, nem na página). Só o navegador do Club salva ou apaga o token; funcionário não consegue.
+- **Risco aceito**: o token dá **controle do Chrome sem o Permitir**, e **qualquer programa rodando com o mesmo usuário do Windows consegue ler o token** do ambiente dos processos do Club durante a conversa. Quem não aceitar isso deixa o campo **vazio**.
 
 ## Claude
 

@@ -79,6 +79,7 @@ Rotina com `kind: 'command'` roda um comando fixo do projeto, sem conversa e sem
 - Comando é argv, sem shell. No Windows, `.cmd` (npm, npx) não roda: a rotina chama `node <script>` ou um `.exe`.
 - O comando fica em `~/.myco/routine-commands.json`, fora da ficha, com chave projeto + funcionário + rotina. Só a tela grava (rota `routines/command/save`); a lista genérica de rotinas não cria nem muda uma de comando (só liga ou desliga). Apagar a rotina ou a ficha apaga o comando.
 - A ficha nega o Edit e o Write desse arquivo; o hook `remote-guard.mjs` nega o Bash e o PowerShell que citem `routine-commands`. Não é barreira completa: interpretador que monta o nome escapa (residual, como o resto do hook).
+- Os arquivos de política e estado do dono em `~/.myco` (flow-policies, github-ci, config, mcps, routines, paused-projects, roles e as pastas de estado) são negados no Edit e no Write da ficha; o `remote-guard.mjs` nega o Bash e o PowerShell que gravem neles (leitura passa). Claude e Codex (o Codex pelo `codexHeavyArgs`).
 - Ambiente do comando: o do Club sem CLAUDE/ANTHROPIC, sem o que parece segredo (TOKEN, KEY, SECRET, PASSWORD) e sem MYCO_*. PATH, HOME, APPDATA e TEMP ficam. Logo, `gh` com `GH_TOKEN` não se autentica por ali.
 - Pausa do projeto, fila de validação pesada (suíte e tsc esperam a vez, como no terminal) e tempo-limite (padrão 120 s, máximo 900 s) valem como nas outras rotinas e nos comandos da máquina.
 - Roda fora do tick do agendador: a execução não trava as outras rotinas. "Rodar agora" também não espera o comando.

@@ -24,6 +24,8 @@ import { DEFAULT_SECRETS_DIR } from './secretVault';
 
 export const PAIR_KEY_FILE = path.join(DEFAULT_SECRETS_DIR, 'pairing.key');
 export const PAIR_COOKIE = 'myco_pair';
+/** Cookie da prova de tela (scripts/sandbox.ts): o cookie vale por host, não por porta, então a prova não usa o nome do dono. */
+export const PAIR_COOKIE_PROVA = 'myco_pair_prova';
 export const PAIR_PATH = '/api/pair';
 export const PAIR_ROTATE_PATH = '/api/pair/rotate';
 export const PAIR_REQUEST_PATH = '/api/pair/request';
@@ -114,6 +116,12 @@ export function pairUrl(base: string, code: string): string {
   return `${base.replace(/\/+$/, '')}${PAIR_PATH}?code=${encodeURIComponent(code)}`;
 }
 
+/** Nome do cookie deste Club: o da prova de tela quando o ambiente manda (MYCO_PAIR_COOKIE, ver sandboxEnv); senão o do dono. */
+export function pairCookieName(env: NodeJS.ProcessEnv = process.env): string {
+  const v = env.MYCO_PAIR_COOKIE?.trim();
+  return v && /^[A-Za-z0-9_-]{1,40}$/.test(v) ? v : PAIR_COOKIE;
+}
+
 /** O valor de um cookie no cabeçalho Cookie (todos com esse nome: pode haver mais de um caminho). */
 export function cookieValues(header: string | undefined, name: string): string[] {
   if (!header) return [];
@@ -137,6 +145,7 @@ export class Pairing {
   constructor(
     private readonly file = PAIR_KEY_FILE,
     private readonly now: () => number = Date.now,
+    private readonly cookie: string = pairCookieName(),
   ) {
     this.key = readOrCreatePairKey(file);
   }
@@ -211,11 +220,11 @@ export class Pairing {
   isPaired(cookieHeader: string | undefined): boolean {
     const expected = this.cookieValue();
     // Todos conferidos (sem sair no primeiro), para o tempo não depender de qual bateu.
-    return cookieValues(cookieHeader, PAIR_COOKIE).reduce((ok, v) => sameSecret(v, expected) || ok, false);
+    return cookieValues(cookieHeader, this.cookie).reduce((ok, v) => sameSecret(v, expected) || ok, false);
   }
 
   setCookieHeader(): string {
-    return `${PAIR_COOKIE}=${this.cookieValue()}; Max-Age=${PAIR_COOKIE_MAX_AGE_S}; Path=/; HttpOnly; SameSite=Strict`;
+    return `${this.cookie}=${this.cookieValue()}; Max-Age=${PAIR_COOKIE_MAX_AGE_S}; Path=/; HttpOnly; SameSite=Strict`;
   }
 
   /** Chave nova: todo navegador pareado (e todo código ainda não usado) deixa de valer. */
