@@ -326,3 +326,76 @@ describe('veredito gravado e não aplicado', () => {
     expect(await b.notes(id, 'aprovada por')).toBe(0);
   });
 });
+
+// t-c083f4: o histórico guarda só as últimas MAX_HISTORY (30) notas; a decisão aplicada fica também em `review.decidedAt`, e `decided` não depende da nota.
+describe('decisão aplicada não depende do histórico limitado', () => {
+  /** O histórico depois de muitas notas por cima da decisão (o loop da mescla): a nota da decisão já cortada e 30 notas de ruído depois da resposta da revisão. O resto do histórico fica (só a decisão some). */
+  const flood = (t: Record<string, any>) => {
+    const base = Date.parse(t.review.doneAt) + 1000;
+    const noise = Array.from({ length: 30 }, (_, i) => ({ at: new Date(base + i * 1000).toISOString(), status: 'review', by: 'auto', note: `mescla automática pedida ${i}` }));
+    t.history = [...t.history.filter((e: { note?: string }) => !/^(aprovada|reprovada) por /.test(e.note ?? '')), ...noise];
+  };
+
+  it('1. aprovada (falta a sua aprovação) com a nota cortada por 30 notas: a varredura não aprova de novo', async () => {
+    const b = await board();
+    b.h.flow = OWNER;
+    const { id } = await crashedAfter(b, 'APROVADO');
+    const boot = b.service(true);
+    await b.tick(boot);
+    const first = await b.get(id);
+    expect(first.review!.decidedAt! >= first.review!.doneAt!).toBe(true);
+    await b.edit(id, flood);
+    expect(await b.notes(id, 'aprovada por')).toBe(0); // a nota se foi: só a marca segura a decisão
+    await b.tick(boot);
+    await b.tick(b.service(true));
+    const t = await b.get(id);
+    expect(await b.notes(id, 'aprovada por')).toBe(0);
+    expect(t.history.some((e) => /^aprovada por/.test(e.note ?? ''))).toBe(false);
+    expect(t.status).toBe('review');
+    expect(b.h.told.filter((m) => /aprovada/.test(m))).toHaveLength(0);
+  });
+
+  it('1. reprovada com o ajuste guardado (Ana ocupada) e a nota cortada: a varredura não reprova de novo (rodada e ajuste uma vez só)', async () => {
+    const b = await board();
+    const { id } = await crashedAfter(b, 'REPROVADO\n🔴 a.ts:1 quebrou' + BLOCK); // sem o bloco de bloqueadores não é reprovação: `recoverReview` pede a revisão de novo e nada fica guardado
+    b.h.busyStaff.add('ana-1');
+    const boot = b.service(true);
+    await b.tick(boot);
+    expect(await b.get(id)).toMatchObject({ status: 'review', held: [expect.anything()], rejections: [expect.anything()] });
+    await b.edit(id, flood);
+    await b.tick(boot);
+    await b.tick(b.service(true));
+    const t = await b.get(id);
+    expect(t.status).toBe('review');
+    expect(t.held).toHaveLength(1);
+    expect(t.rejections).toHaveLength(1);
+    expect(t.reworkRounds).toBe(1);
+  });
+
+  it('2. card antigo (a nota no histórico, sem `decidedAt`) segue decidido', async () => {
+    const b = await board();
+    b.h.flow = OWNER;
+    const { id } = await crashedAfter(b, 'APROVADO');
+    const boot = b.service(true);
+    await b.tick(boot);
+    await b.edit(id, (t) => {
+      delete t.review.decidedAt;
+    });
+    expect((await b.get(id)).review!.decidedAt).toBeUndefined();
+    await b.tick(boot);
+    await b.tick(b.service(true));
+    expect(await b.notes(id, 'aprovada por')).toBe(1);
+    expect((await b.get(id)).status).toBe('review');
+  });
+
+  it('a marca de uma rodada anterior (mais velha que a resposta de agora) não segura o veredito novo', async () => {
+    const b = await board();
+    b.h.flow = OWNER;
+    const { id } = await crashedAfter(b, 'APROVADO');
+    await b.edit(id, (t) => {
+      t.review.decidedAt = new Date(Date.parse(t.review.doneAt) - 60_000).toISOString();
+    });
+    await b.tick(b.service(true));
+    expect(await b.notes(id, 'aprovada por Rui; falta sua aprovação')).toBe(1);
+  });
+});

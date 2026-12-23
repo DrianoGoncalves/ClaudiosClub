@@ -2368,6 +2368,8 @@ export interface TaskHandoff {
   at: string;
   /** Quando o turno dele terminou (a resposta está na conversa). */
   doneAt?: string;
+  /** Quando a decisão do veredito (aprovada/reprovada) foi aplicada ao card. Não depende do histórico, que guarda só as últimas notas; vale se for igual ou posterior a `doneAt`. */
+  decidedAt?: string;
   /**
    * A entrega (`Task.delivery.at`, null = sem entrega gravada) que este pedido de revisão julga: gravada no pedido, não muda depois. A tela diz "entrega atual sem revisão" quando
    * `review?.deliveryAt !== delivery?.at` (nenhuma revisão pedida a esta entrega). Ausente em pedido de antes do campo: vale então `at >= delivery.at` (ver `liveReview`).
