@@ -3,8 +3,10 @@
 export const LOCK_FILE: string;
 /** Quanto um pedido negado no teto guarda a vez para a repetição da mesma conversa. */
 export const REPEAT_MS: number;
-/** Depois disto de espera, o pedido sobe para a classe 0 (a da mescla). */
+/** Depois disto de espera, o pedido sobe para a classe 0 (a da mescla; dentro dela, a mescla de origem vem antes das envelhecidas). */
 export const AGING_MS: number;
+/** Depois disto de espera (4 × `AGING_MS`), o pedido sobe para a classe -1, à frente até da mescla. */
+export const STARVED_MS: number;
 
 /** A prioridade na fila (menor pega antes): mescla 0, prova 1, terminal 2 (padrão). */
 export const RANK: Readonly<{ merge: 0; proof: 1; terminal: 2 }>;
