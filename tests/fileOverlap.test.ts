@@ -249,11 +249,11 @@ describe.each(['claude', 'codex'] as const)('arquivo em comum, motor %s', (engin
     expect(f.to(a.session)).toHaveLength(1);
   });
 
-  it('projeto pausado não abre conversa: o par é gravado e o aviso sai quando ele volta', async () => {
+  it('Parar agora não abre conversa: o par é gravado e o aviso sai quando ele volta', async () => {
     const f = flow(`pausa-${engine}`, engine);
     const a = await f.doing('ana-1', 'Tela A');
     const b = await f.doing('bia-1', 'Tela B');
-    await f.pauses.pause('p');
+    await f.pauses.stop('p');
     await f.edit(a.session, 'ana-1', [f.file('x.ts')]);
     await f.edit(b.session, 'bia-1', [f.file('x.ts')]);
     await f.svc.overlapNoticesSettled();
@@ -262,6 +262,18 @@ describe.each(['claude', 'codex'] as const)('arquivo em comum, motor %s', (engin
     await f.pauses.resume('p');
     f.state.working = true;
     await f.svc.tick();
+    await f.svc.overlapNoticesSettled();
+    expect(f.to(a.session)).toHaveLength(1);
+    expect(f.to(b.session)).toHaveLength(1);
+  });
+
+  it('Pausar: o card em voo recebe o aviso (a pausa só barra o que é novo)', async () => {
+    const f = flow(`pausar-${engine}`, engine);
+    const a = await f.doing('ana-1', 'Tela A');
+    const b = await f.doing('bia-1', 'Tela B');
+    await f.pauses.pause('p');
+    await f.edit(a.session, 'ana-1', [f.file('x.ts')]);
+    await f.edit(b.session, 'bia-1', [f.file('x.ts')]);
     await f.svc.overlapNoticesSettled();
     expect(f.to(a.session)).toHaveLength(1);
     expect(f.to(b.session)).toHaveLength(1);

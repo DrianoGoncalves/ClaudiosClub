@@ -7,17 +7,22 @@ import {
   OWNER_PORT,
   SANDBOX_PREFIX,
   STATE_FILE,
+  TERMINAL_OWNER,
   assertPorts,
   assertSandboxRoot,
   assertSeedDir,
   claudeConfigFor,
   freePort,
   isOurProcess,
+  ownedStates,
+  ownerOf,
   readState,
   sandboxEnv,
   sandboxRoots,
   seedDirOf,
+  type SandboxState,
 } from '../scripts/sandboxCore';
+import { PAIR_COOKIE, PAIR_COOKIE_PROVA, Pairing, pairCookieName } from '../server/pairing';
 
 const made: string[] = [];
 const newRoot = (name = SANDBOX_PREFIX) => {
@@ -54,23 +59,21 @@ describe('pasta da prova', () => {
 });
 
 describe('projeto de exemplo', () => {
-  it('fica numa pasta irmã da prova, fora da temporária (a descoberta do Club ignora a temporária)', () => {
-    const base = path.join(os.homedir(), 'AppData', 'Local', 'projetos-prova-tela');
+  it('fica dentro do home da prova (o caso que a posse aceita: dados da própria instância)', () => {
     const root = path.join(os.tmpdir(), `${SANDBOX_PREFIX}abc123`);
-    const dir = seedDirOf(root, base);
-    expect(dir).toBe(path.join(base, `${SANDBOX_PREFIX}abc123`));
-    expect(assertSeedDir(dir, os.tmpdir(), base)).toBe(dir);
+    const dir = seedDirOf(root);
+    expect(dir).toBe(path.join(root, 'home', 'projeto-exemplo'));
+    expect(assertSeedDir(dir, root)).toBe(dir);
   });
 
-  it('recusa apagar fora da base, a própria base, dentro da temporária e sem o prefixo', () => {
-    const base = path.join(os.homedir(), 'AppData', 'Local', 'projetos-prova-tela');
-    expect(() => assertSeedDir(path.join(base, '..', 'outra'), os.tmpdir(), base)).toThrow(/não está numa pasta de prova/);
-    expect(() => assertSeedDir(base, os.tmpdir(), base)).toThrow(/não está numa pasta de prova/);
-    expect(() => assertSeedDir(path.join(base, `${SANDBOX_PREFIX}x`, '..'), os.tmpdir(), base)).toThrow();
-    expect(() => assertSeedDir(path.join(base, `${SANDBOX_PREFIX}x`, 'aninhada'), os.tmpdir(), base)).toThrow(/não está numa pasta de prova/);
-    expect(() => assertSeedDir(path.join(base, 'sem-prefixo'), os.tmpdir(), base)).toThrow(/não está numa pasta de prova/);
-    const inTmp = path.join(os.tmpdir(), `${SANDBOX_PREFIX}y`);
-    expect(() => assertSeedDir(inTmp, os.tmpdir(), os.tmpdir())).toThrow(/não está numa pasta de prova/);
+  it('recusa apagar fora do home da prova, o próprio home, a pasta da prova e pasta sem o prefixo', () => {
+    const root = path.join(os.tmpdir(), `${SANDBOX_PREFIX}abc123`);
+    const home = path.join(root, 'home');
+    expect(() => assertSeedDir(path.join(root, 'outra'), root)).toThrow(/não está dentro do home/);
+    expect(() => assertSeedDir(home, root)).toThrow(/não está dentro do home/);
+    expect(() => assertSeedDir(root, root)).toThrow(/não está dentro do home/);
+    expect(() => assertSeedDir(path.join(home, 'x'), path.join(os.tmpdir(), 'sem-prefixo'))).toThrow();
+    expect(() => assertSeedDir(path.join(home, 'x'), root)).not.toThrow();
   });
 });
 
@@ -84,6 +87,7 @@ describe('ambiente da prova', () => {
     expect(env.MYCO_CLAUDE_CONFIG).toBe(path.join(root, 'claude.json'));
     expect(env.MYCO_PORT).toBe('45100');
     expect(env.MYCO_VITE_PORT).toBe('45101');
+    expect(env.MYCO_PAIR_COOKIE).toBe(PAIR_COOKIE_PROVA);
   });
 
   it('tira o que veio de uma conversa ou de outro vigia e põe o padrão do pool de I/O', () => {
@@ -98,6 +102,54 @@ describe('ambiente da prova', () => {
     expect(() => assertPorts({ server: 45100, vite: OWNER_PORT })).toThrow(/4848/);
     expect(() => assertPorts({ server: 45100, vite: 45100 })).toThrow(/diferentes/);
     expect(() => sandboxEnv({}, newRoot(), { server: OWNER_PORT, vite: 45101 })).toThrow(/4848/);
+  });
+});
+
+describe('cookie de pareamento da prova', () => {
+  it('a prova usa um nome próprio; o Club do dono continua com myco_pair', () => {
+    expect(pairCookieName({})).toBe(PAIR_COOKIE);
+    expect(pairCookieName({ MYCO_PAIR_COOKIE: PAIR_COOKIE_PROVA })).toBe(PAIR_COOKIE_PROVA);
+    // Valor fora do formato não vira cookie: volta o do dono.
+    expect(pairCookieName({ MYCO_PAIR_COOKIE: 'a; b=1' })).toBe(PAIR_COOKIE);
+  });
+
+  it('o cookie da prova pareia a prova, e o do dono (mesmo host, outra porta) não pareia nem a troca', () => {
+    const key = path.join(newRoot(), 'pairing.key');
+    const prova = new Pairing(key, () => 1, PAIR_COOKIE_PROVA);
+    const dono = new Pairing(key, () => 1);
+    // Positivo: o cookie da própria prova pareia.
+    expect(prova.isPaired(`${PAIR_COOKIE_PROVA}=${prova.cookieValue()}`)).toBe(true);
+    // Negativo: o cookie do dono (mesma chave, mesmo valor) não pareia a prova.
+    expect(prova.isPaired(`${PAIR_COOKIE}=${dono.cookieValue()}`)).toBe(false);
+    // E a prova não grava no nome do dono.
+    expect(prova.setCookieHeader().startsWith(`${PAIR_COOKIE_PROVA}=`)).toBe(true);
+    expect(dono.setCookieHeader().startsWith(`${PAIR_COOKIE}=`)).toBe(true);
+  });
+});
+
+describe('dono das provas (--stop e --link)', () => {
+  const state = (owner: string | undefined, n: number): SandboxState => ({
+    root: `/tmp/${SANDBOX_PREFIX}${n}`,
+    serverPort: 45100 + n,
+    vitePort: 45200 + n,
+    server: 0,
+    vite: 0,
+    startedAt: '2026-12-21T00:00:00.000Z',
+    ...(owner === undefined ? {} : { owner }),
+  });
+
+  it('o dono é a sessão do Club; sem ela, o terminal (não o PPID)', () => {
+    expect(ownerOf({ MYCO_SESSION_ID: ' s1 ' })).toBe('s1');
+    expect(ownerOf({})).toBe(TERMINAL_OWNER);
+  });
+
+  it('--stop sem --all só pega as provas do mesmo dono; --all pega todas', () => {
+    const all = [state('s1', 1), state('s2', 2), state(undefined, 3)];
+    // Positivo: a prova da sessão s1 é encontrada.
+    expect(ownedStates(all, 's1').map((s) => s.serverPort)).toEqual([45101]);
+    // Negativo: a sessão s3 não encontra prova de outra sessão nem a sem dono.
+    expect(ownedStates(all, 's3')).toEqual([]);
+    expect(ownedStates(all, 's3', true)).toHaveLength(3);
   });
 });
 

@@ -11,6 +11,7 @@ import { useChatDetail } from '../chat/chatDetail';
 import { LOCALES, locale, setLocale, t, type Locale } from '../i18n';
 import { OPEN_SETTINGS_EVENT } from './openSettings';
 import { ExtensionControls } from './ExtensionControls';
+import { ChromeTokenField } from './ChromeTokenField';
 import { PairControls } from './PairControls';
 import { useSystemMonitor } from './SystemMonitor';
 import { RolesEditor } from './RolesEditor';
@@ -938,6 +939,17 @@ function buildSettings(
           {t('toolbar.codexBrowserInstall')}
         </a>
       ),
+      advanced: true,
+    });
+    // Token da extensão: o GPT conecta ao Chrome sem o "Permitir" a cada pedido. Campo só de escrita (o valor fica no cofre do servidor).
+    out.push({
+      id: 'codex-browser-token',
+      group: 'general',
+      section: 'ai',
+      title: t('toolbar.chromeTokenTitle'),
+      description: t('toolbar.chromeTokenDesc'),
+      keywords: t('toolbar.chromeTokenKeywords'),
+      control: <ChromeTokenField />,
       advanced: true,
     });
   }

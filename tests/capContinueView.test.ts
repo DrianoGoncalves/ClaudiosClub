@@ -49,6 +49,19 @@ describe('aviso do teto de minutos', () => {
     expect(isMinutesCap(item({ resolvedAt: AT }))).toBe(false);
   });
 
+  it('com `cap` do servidor, o tipo vem do campo e a frase não conta', () => {
+    expect(isMinutesCap(item({ summary: 'texto que mudou', cap: { kind: 'minutes', taskId: 't-aaaaaa' } }))).toBe(true);
+    expect(isMinutesCap(item({ cap: { kind: 'tools' } }))).toBe(false);
+    expect(isMinutesCap(item({ cap: { kind: 'minutes' }, resolvedAt: AT }))).toBe(false);
+    expect(isMinutesCap(item({ cap: { kind: 'minutes' }, id: 'error:sess-1' }))).toBe(false);
+  });
+
+  it('com `cap.taskId`, a tarefa vem pelo id (mesmo com a conversa trocada)', () => {
+    const cap = { kind: 'minutes', taskId: 't-bbbbbb' } as const;
+    expect(capContinueOf(item({ cap }), [task(), task({ id: 't-bbbbbb', sessionId: 'outra' })])?.taskId).toBe('t-bbbbbb');
+    expect(capContinueOf(item({ cap }), [task()])).toBeNull();
+  });
+
   it('acha a tarefa pela conversa e conta o que sobra; fora de Aguardar ou sem a tarefa, nada', () => {
     expect(capContinueOf(item(), [task()])).toEqual({ taskId: 't-aaaaaa', left: TURN_CONTINUE_MAX });
     expect(capContinueOf(item(), [task({ capContinues: 1 })])).toEqual({ taskId: 't-aaaaaa', left: 1 });

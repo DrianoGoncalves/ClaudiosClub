@@ -113,9 +113,22 @@ const ownerApproved = {
   ],
 } as unknown as Task;
 
+/** t-demo09 a t-demo13: cards mesclados no modo CI, um por estado do CI do GitHub (só os dois últimos com link do run). */
+const ciRun = 'https://github.com/exemplo/loja-demo/actions/runs/1';
+const withCi = (id: string, title: string, ci: NonNullable<Task['ci']>): Task =>
+  ({ ...task(id, P1, title, 'done', 'bruno-0003'), ci }) as unknown as Task;
+const ciCards = [
+  withCi('t-demo09', 'Cupom no checkout', { state: 'queued', at: ago(15) }),
+  withCi('t-demo10', 'Frete por CEP', { state: 'running', sha: 'a1b2c3d', url: ciRun, at: ago(8) }),
+  withCi('t-demo11', 'Busca por nome', { state: 'success', sha: 'b2c3d4e', url: ciRun, at: ago(40) }),
+  withCi('t-demo12', 'Lista de desejos', { state: 'failure', sha: 'c3d4e5f', url: ciRun, at: ago(25) }),
+  withCi('t-demo13', 'Avaliações de produto', { state: 'infra', sha: 'd4e5f6a', at: ago(30) }),
+];
+
 export const tasks: Record<string, Task[]> = {
   [P1]: [
     ownerApproved,
+    ...ciCards,
     task('t-demo01', P1, 'Tela de checkout no celular', 'doing', 'ana-0002'),
     task('t-demo02', P1, 'API de pedidos', 'todo', 'bruno-0003'),
     task('t-demo03', P1, 'Revisar carrinho', 'review', 'ana-0002'),

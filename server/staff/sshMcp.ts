@@ -78,7 +78,7 @@ export interface SshMcpOptions {
   projectId?: string | null;
   /** O git que resolve a branch no origin (padrão: o git travado de gitSafe.ts). Os testes trocam. */
   git?: GitRun;
-  /** Pasta do lock no VPS (padrão `$HOME/.myco-staging.lock`). Só os testes trocam. */
+  /** Pasta do lock no VPS (padrão `$HOME/.myco-staging-<projectId>.lock`). Só os testes trocam. */
   stagingLockDir?: string;
 }
 
@@ -707,11 +707,12 @@ export function createSshMcp(opts: SshMcpOptions) {
       const sha = await shaPublicado(a.branch);
       const nonce = randomBytes(8).toString('hex');
       seen.cmd = redigir(`staging_subir ${a.branch} ${sha}`);
-      const script = stagingScript({ cfg, sha, branch: a.branch, who: opts.staffId!, nonce, lockDir: opts.stagingLockDir });
+      const script = stagingScript({ cfg, sha, branch: a.branch, who: opts.staffId!, nonce, projectId: opts.projectId!, lockDir: opts.stagingLockDir });
       const raw = await rodar(sshCfg, servidor, wrapSh(script), undefined, stagingSshMs(cfg));
       seen.exit = raw.code;
       const r = parseStagingOutput(raw.stdout, nonce);
       const dado = (s: string) => redigir(s).slice(0, 80);
+      if (r.noTimeout) throw new SshError('o servidor de staging não tem o comando `timeout` (coreutils): sem ele o deploy não teria prazo e o lock não expiraria. Nada foi executado; peça ao usuário para instalá-lo no servidor.');
       if (r.busy) {
         const desde = r.busy.since === null ? 'hora desconhecida' : new Date(r.busy.since * 1000).toISOString();
         const expira = r.busy.since === null ? '' : `; o lock expira sozinho em ${new Date((r.busy.since + lockTtlSec(cfg)) * 1000).toISOString()}`;
