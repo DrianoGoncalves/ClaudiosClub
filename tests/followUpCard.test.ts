@@ -364,36 +364,57 @@ describe('(5) o critério de pronto sugerido pelo follow-up', () => {
     expect(b.raw()).toBe(before);
   });
 
-  it('a conversão herda o critério sugerido; o acceptance do corpo o substitui; vazio = sem critério: o card nasce em Aguardar, com o motivo, e não começa', async () => {
+  it('a conversão herda o critério sugerido (sem planFirst forçado); o acceptance do corpo o substitui; vazio = sem critério: o card entra na fila com planFirst, sem ir a Aguardar', async () => {
     const b = board('acc-card');
     const a = await withFollowUp(b, { ...FIELDS, acceptance: CRITERIO }, null);
     const inherit = (await b.svc.createFollowUpCard('p', a.t.id, a.f.id, null, true, { start: true }))!;
     expect(inherit.task).toMatchObject({ acceptance: CRITERIO, followUp: { taskId: a.t.id, followUpId: a.f.id } });
+    expect(inherit.task.planFirst).toBeUndefined();
     const sub = await withFollowUp(b, { ...FIELDS, acceptance: CRITERIO }, null);
     const replaced = (await b.svc.createFollowUpCard('p', sub.t.id, sub.f.id, null, true, { acceptance: '1. Outro critério' }))!;
     expect(replaced.task.acceptance).toBe('1. Outro critério');
     const none = await withFollowUp(b, { ...FIELDS, acceptance: CRITERIO }, null);
     const cleared = (await b.svc.createFollowUpCard('p', none.t.id, none.f.id, null, true, { acceptance: '', start: true }))!;
-    expect(cleared.task).toMatchObject({ status: 'waiting', acceptance: null, waitReason: NO_CRITERION_WHY });
+    expect(cleared.task).toMatchObject({ acceptance: null, planFirst: true });
+    expect(cleared.task.status).not.toBe('waiting');
+    expect(cleared.task.waitReason ?? null).toBeNull();
     expect(cleared.task.startError).toBeUndefined();
-    expect((await b.get(cleared.task.id)).sessionId ?? null).toBeNull();
+    expect((await b.get(cleared.task.id)).planFirst).toBe(true);
   });
 
-  it('card de follow-up sem critério não começa (Aguardar, com o motivo); com critério preenchido em Editar, começa (controle)', async () => {
+  it('card de follow-up sem critério nasce com planFirst, sem Aguardar com motivo; começar abre a conversa pedindo o critério no plano', async () => {
     const b = board('acc-gate');
     const { t, f } = await withFollowUp(b, FIELDS, null);
-    const card = (await b.svc.createFollowUpCard('p', t.id, f.id, null, true, {}))!.task;
-    expect(card).toMatchObject({ status: 'waiting', waitReason: NO_CRITERION_WHY });
-    const held = await b.svc.start('p', card.id, false, {});
-    expect(held).toMatchObject({ status: 'waiting', waitReason: NO_CRITERION_WHY });
-    expect(held!.sessionId ?? null).toBeNull();
-    // Controle: o mesmo card, com o critério escrito, começa.
-    b.edit((all) => {
-      all.find((x) => x.id === card.id)!.acceptance = CRITERIO;
-    });
+    const card = (await b.svc.createFollowUpCard('p', t.id, f.id, null, true, { start: false }))!.task;
+    expect(card).toMatchObject({ status: 'waiting', planFirst: true });
+    expect(card.waitReason ?? null).toBeNull();
+    const sent: string[] = [];
+    b.deps.send = async (_p, _s, text) => {
+      sent.push(text);
+      return 's-gate';
+    };
     const started = await b.svc.start('p', card.id, false, {});
     expect(started!.status).not.toBe('waiting');
+    expect(started!.sessionId).toBe('s-gate');
+    expect(sent[0]).toContain('Critério de pronto proposto:');
+  });
+
+  it('card antigo, gravado em Aguardar com NO_CRITERION_WHY (sem planFirst), movido a A fazer: segue o fluxo novo, sem voltar a Aguardar', async () => {
+    const b = board('acc-legacy');
+    const { t, f } = await withFollowUp(b, FIELDS, null);
+    const card = (await b.svc.createFollowUpCard('p', t.id, f.id, null, true, { start: false }))!.task;
+    b.edit((all) => {
+      const x = all.find((y) => y.id === card.id)!;
+      delete x.planFirst;
+      x.waitReason = NO_CRITERION_WHY;
+    });
+    const moved = await b.svc.update('p', card.id, { status: 'todo' }, true);
+    expect(moved!.status).not.toBe('waiting');
+    expect(moved!.waitReason ?? null).toBeNull();
+    const started = await b.svc.start('p', card.id, true, {});
+    expect(started!.status).not.toBe('waiting');
     expect(started!.waitReason ?? null).toBeNull();
+    expect((await b.get(card.id)).planFirst).toBe(true);
   });
 });
 
