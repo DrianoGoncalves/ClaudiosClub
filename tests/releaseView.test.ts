@@ -21,6 +21,8 @@ const OPEN: ReleaseState = {
   prepareError: null,
   published: null,
   tagRequest: null,
+  mergeRequest: null,
+  mergeLog: [],
   log: [{ at: '2026-11-23T12:00:00.000Z', action: 'opened', by: null, detail: '2 tarefas' }],
 };
 const PROOF = { typecheck: 'ok', tests: 'ok', related: 12 } as const;
