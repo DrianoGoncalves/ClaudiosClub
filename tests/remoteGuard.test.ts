@@ -174,6 +174,12 @@ describe('arquivos de política: cd para a pasta, caminho em variável e cópia 
     ['caminho em variável e Set-Content (PowerShell)', ps(`$p="${POL}"; Set-Content $p x`)],
     ['Copy-Item com -Destination no arquivo (PowerShell)', ps(`Copy-Item C:\\tmp\\x -Destination C:\\Users\\x\\.myco\\github-ci.json`)],
     ['mv tira o arquivo da pasta (ele é a origem)', bash(`mv ${POL} /tmp/x`)],
+    ['cp para dentro de secrets/ (pasta protegida)', bash(`cp /tmp/evil ~/.myco/secrets/key`)],
+    ['cp para dentro de people/ (memória pessoal)', bash(`cp /tmp/evil ~/.myco/people/a.md`)],
+    ['Copy-Item para dentro de people\\ (PowerShell)', ps(`Copy-Item x C:\\Users\\x\\.myco\\people\\a.md`)],
+    ['cp -r para a pasta run/', bash(`cp -r /tmp/dir ~/.myco/run/`)],
+    ['cp -t para a pasta secrets/', bash(`cp -t ~/.myco/secrets /tmp/x`)],
+    ['cp --target-directory para a pasta people/', bash(`cp --target-directory=~/.myco/people /tmp/x`)],
   ])('%s: deny', (_, ev) => {
     expect(decision(run(ev))).toBe('deny');
     expect(reason(run(ev))).toMatch(/política ou de estado do Claudio’s Club/);
@@ -186,6 +192,8 @@ describe('arquivos de política: cd para a pasta, caminho em variável e cópia 
     ['cp que lê o arquivo (origem) e grava fora', bash(`cp ${POL} /tmp/x`)],
     ['cp de origem com erro para /dev/null', bash(`cp ${POL} /tmp/x 2>/dev/null`)],
     ['Copy-Item do arquivo para fora, com -Force depois', ps(`Copy-Item C:\\Users\\x\\.myco\\github-ci.json C:\\tmp\\x -Force`)],
+    ['cp de arquivo dentro de secrets/ (origem) para fora', bash(`cp ~/.myco/secrets/key /tmp/x`)],
+    ['Copy-Item de people\\ (origem) para fora', ps(`Copy-Item C:\\Users\\x\\.myco\\people\\a.md C:\\tmp\\x`)],
   ])('%s: sem saída (negativo, junto do positivo acima)', (_, ev) => {
     expect(run(ev)).toBe('');
   });

@@ -46,6 +46,8 @@ const WRITE = new RegExp(
 );
 // Cópia (cp, Copy-Item) lê a origem: só grava quando o nome é o destino. mv não entra: tira o arquivo da pasta, então a origem conta.
 const COPY = /^(?:cp|copy|copy-item|cpi)(?![\w-])/i;
+// Destino dado antes do nome: -Destination, -t (cp; `-tDIR` colado também) e --target-directory. `-To` (Copy-Item -ToSession) não entra.
+const DEST = /(?<![\w-])(?:-dest|-t(?!o)|--target-directory)/i;
 // Pasta do MYCO_HOME por cd/Set-Location/pushd: os trechos seguintes ficam dentro dela, e o nome vale sem o prefixo.
 const CD = /^\s*(?:cd|chdir|pushd|set-location|sl|push-location)(?![\w-])\s*/i;
 const HOME_TARGET = new RegExp(`(?:^|[\\\\/\\s"'])(?:${HOMES})[\\\\/]*["'\`]?\\s*$`, 'i');
@@ -61,9 +63,11 @@ function writesIn(seg, names) {
   return [...seg.matchAll(names)].some((m) => {
     if (m.index < w) return false;
     if (!copy) return true;
-    if (/(?<![\w-])-dest/i.test(seg.slice(w, m.index))) return true;
+    if (DEST.test(seg.slice(w, m.index))) return true;
+    // Pasta protegida: o resto do caminho (`/key`, `\a.md`) faz parte do nome, então não conta como outro argumento.
     const tail = seg
       .slice(m.index + m[0].length)
+      .replace(/^[\\/][^\s"'`;|&<>]*/, '')
       .replace(/\d*[<>]+\S*/g, ' ')
       .replace(/["'`]/g, '')
       .split(/\s+/)
