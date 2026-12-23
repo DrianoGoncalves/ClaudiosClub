@@ -93,8 +93,10 @@ describe('cartão do quadro com CI', () => {
     const closedBefore = (out.slice(0, a).match(/<\/button>/g) ?? []).length;
     expect(openBefore).toBe(closedBefore);
     // preso: entre o fim do botão do cartão e o selo não fecha nenhum bloco (o selo é do mesmo bloco do cartão, não do vão entre cartões)
-    const cardEnd = out.indexOf('</button>', out.indexOf('<button class="task-card')) + '</button>'.length;
-    expect(cardEnd).toBeLessThan(a);
+    const cardStart = out.indexOf('<button class="task-card');
+    expect(cardStart).toBeGreaterThan(-1);
+    const cardEnd = out.indexOf('</button>', cardStart) + '</button>'.length;
+    expect(cardEnd).toBeLessThanOrEqual(a);
     expect(out.slice(cardEnd, a)).not.toContain('</div>');
   });
 
