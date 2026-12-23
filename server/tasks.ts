@@ -51,7 +51,7 @@ import { recordFlaky } from './flakyTests';
 import { scopeConfigOf } from './testScope';
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
 import { addOffCopy, hasOtherCopy, inspectOther, offCopyLines } from './offCopy';
-import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
+import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, offEngineFallback, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
 import { UsageStopError } from './usageStop';
 import { AUTO_MERGE_MAX_TRIES, AUTO_MERGE_TIMEOUT_MAX_TRIES, BACKGROUND_WAIT_MS, ESCALATE_AFTER_MS, HELD_MAX_FAILS, OUTCOME_HOLD_MAX_MS, PERMISSION_STUCK_MS, PROOF_MAX_TRIES, PermanentError, REASK_AFTER_MS, REVIEW_WAIT_MS, failedRetry, isTransient, nextRetry, queuedRetry, retryDue } from './retryPolicy';
 import { BLOCKERS_FORMAT, BLOCKERS_MAX, CONTEST_FORMAT, REJECTIONS_MAX, REPLY_MAX, citedIds, contestItems, demotedLine, doubtIsAboutRejection, fitReviewText, keptContestIds, nextBlockerId, ownerItemsOf, parseBlockers, parseContestAnswer, priorBlockers, splitBlockers, type ParsedBlock, type SplitBlockers } from './reviewBlockers';
@@ -1173,10 +1173,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const profile = await this.deps.readProfile(projectId, t.staffId);
     const sec = profile?.fallback;
     if (!profile || !sec || sec.engine !== t.fallback.engine) return null;
-    // Claude como secundário de ficha Codex roda em "aceitar edições" (decisão do dono); o teto da ficha é aplicado em asEngine.
-    const claudeDoCodex = sec.engine === 'claude' && profile.engine === 'codex';
-    const mode = t.status === 'planning' ? 'plan' : claudeDoCodex ? 'acceptEdits' : executeAutonomyOf(profile.autonomy);
-    return { ...overrideOfFallback(sec), autonomy: atMostAutonomy(mode, profile.autonomy) };
+    return secondaryOverride(profile, t.status);
   }
 
   /** A ficha mudou o secundário depois da troca: a conversa volta ao principal, e a tarefa diz isso no histórico (uma vez). */
@@ -2816,6 +2813,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   private async startPlan(projectId: string, task: Task, profile: StaffProfile): Promise<{ switch?: Switch; wait?: string }> {
     // Ficha sem secundário: nada muda em relação ao que já existia (sem pré-checagem; o limite aparece no envio, como sempre).
     if (!profile.fallback) return {};
+    // Codex desligado nas configurações, ficha do Codex com secundário Claude: começa no Claude, sem ler o limite do Codex (que não abre).
+    if (await this.codexOffFor(profile)) return this.offPlan(projectId, task, profile);
     const engine: Engine = profile.engine === 'codex' ? 'codex' : 'claude';
     // Início da fila: leitura do Codex em cache (ver readLimit). Quem decide no meio do turno lê fresco.
     const provider = await this.readLimit(engine, { cache: true });
@@ -2850,6 +2849,46 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         fallback: { ...override, from: engine, at: Date.now(), fromSession: null, reason: 'limit-start' },
         line: `Você está no motor secundário (${ENGINE_LABEL[secondary.engine]}) porque ${ENGINE_LABEL[engine]} ${situacao}${quando}.`,
         note: `${ENGINE_LABEL[engine]} ${situacao}: começou no motor secundário (${ENGINE_LABEL[secondary.engine]})`,
+      },
+    };
+  }
+
+  /**
+   * O Codex está desligado nas configurações e a ficha é do Codex com secundário Claude? Então a tarefa dela roda no Claude (ver `offPlan` e `moveToSecondary`). Sem `deps.codexOn`, ou com erro
+   * ao ler a configuração, não: o Codex vale como ligado, e nada troca às cegas.
+   */
+  private async codexOffFor(profile: StaffProfile): Promise<boolean> {
+    if (profile.engine !== 'codex' || profile.fallback?.engine !== 'claude' || !this.deps.codexOn) return false;
+    return !(await this.deps.codexOn().catch(() => true));
+  }
+
+  /** O motor cuja trava de consumo vale para a vez desta tarefa: o Claude quando o Codex desligado a manda para ele, senão o da troca por limite ou o da ficha. */
+  private async stopEngine(task: Task, profile: StaffProfile): Promise<Engine> {
+    if (!task.fallback && (await this.codexOffFor(profile))) return 'claude';
+    return task.fallback?.engine ?? primaryEngine(profile);
+  }
+
+  /**
+   * `startPlan` com o Codex desligado: a tarefa começa no secundário Claude da ficha, pelo mesmo `Switch` da troca por limite (`Task.fallback`, motivo 'engine-off'). Sem limite para ler, a
+   * decisão é `offEngineFallback`; a pré-checagem do envio (`assertRunnable`) inclui a trava de consumo do Claude: se barrar, a tarefa espera na fila com o motivo, como no limite.
+   */
+  private async offPlan(projectId: string, task: Task, profile: StaffProfile): Promise<{ switch?: Switch; wait?: string }> {
+    const decision = offEngineFallback({ task, profile, codexOn: false });
+    if (!decision.ok) return {};
+    const secondary = profile.fallback!;
+    const override = overrideOfFallback(secondary);
+    try {
+      await this.deps.assertRunnable?.(projectId, profile.id, override);
+    } catch (err) {
+      await this.change(projectId, task.id, (t) => ({ ...t, fallbackBlocked: blockedOf(err, secondary.engine, 'codex', null, t.fallbackBlocked) }));
+      return { wait: `Codex desligado nas configurações; a troca para ${ENGINE_LABEL[secondary.engine]} não abre (${(err as Error).message})` };
+    }
+    return {
+      switch: {
+        override,
+        fallback: { ...override, from: 'codex', at: Date.now(), fromSession: null, reason: 'engine-off' },
+        line: `Você está no motor secundário (${ENGINE_LABEL[secondary.engine]}) porque o Codex está desligado nas configurações.`,
+        note: `Codex desligado nas configurações: começou no motor secundário (${ENGINE_LABEL[secondary.engine]})`,
       },
     };
   }
@@ -2977,8 +3016,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     hit: LimitHit | null,
     snap: ChatSnapshot | null,
     wakeAt: number | null,
-    /** A volta ao principal (sem `hit`): leva também a mensagem que a retomada mandaria à conversa antiga. */
-    back?: { message: string },
+    /** A volta ao principal (sem `hit`): leva também a mensagem que a retomada mandaria à conversa antiga. `off`: não é volta, é a ida ao secundário porque o Codex foi desligado (ver `moveToSecondary`). */
+    back?: { message: string; off?: true },
     /** A conversa antiga se perdeu (ver `replaceLost`): o texto leva também o estado do card, e o git é lido na pasta onde o card escreve. */
     lost?: boolean,
     /** A rodada de ajuste de uma reprovação (ver `freshRound`): o texto leva o pacote do card (`roundCardOf`) e as mensagens da conversa antiga que não são do Club; o git, idem `lost`. */
@@ -2989,7 +3028,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const git = await collectGit(place?.path ?? dir).catch(() => null);
     return buildHandoff({
       task: { id: task.id, title: task.title, description: task.description, goal: task.goal, acceptance: task.acceptance },
-      from: { engine: from, reason: round ? 'round' : lost ? 'lost' : back ? 'back' : 'limit', resetsAt: hit?.resetsAt ?? null },
+      from: { engine: from, reason: round ? 'round' : lost ? 'lost' : back?.off ? 'engine-off' : back ? 'back' : 'limit', resetsAt: hit?.resetsAt ?? null },
       to,
       ...(lost && { card: cardStateOf(task, place) }),
       ...(round && { card: roundCardOf(task, place) }),
@@ -3022,6 +3061,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const primary = primaryEngine(profile);
     if (fb.engine === primary || (profile.autonomy === 'plan' && task.status !== 'planning')) return false;
     if (this.deps.isSessionWorking?.(task.sessionId)) return false;
+    // Principal Codex com o Codex ainda desligado (troca `engine-off`, ou por limite e o Codex desligado depois): não há para onde voltar, e tentar só gerava nota a cada retomada.
+    if (primary === 'codex' && this.deps.codexOn && !(await this.deps.codexOn().catch(() => true))) return false;
     return (await this.readingOf(projectId, profile.id, primary, true).catch(() => 'unknown' as const)) === null;
   }
 
@@ -3056,6 +3097,47 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     }
     const note = `motor principal liberado: voltou ao ${ENGINE_LABEL[primary]} em conversa nova, com o resumo da anterior`;
     return this.adoptWork(projectId, task, old, sessionId, profile, primary, note, { fallback: undefined, fallbackBlocked: undefined });
+  }
+
+  /**
+   * A ida ao secundário porque o Codex foi desligado nas configurações (ficha do Codex com secundário Claude, ver `codexOffFor`): na retomada da conversa de trabalho, abre uma conversa NOVA no Claude com o
+   * resumo da antiga e `text` (o que a retomada mandaria a ela) no fim, e passa a tarefa para ela: `Task.fallback` (motivo 'engine-off', gravado junto com o `sessionId`, então nunca fica troca pela metade),
+   * a conversa em `Task.sessions` e a nota no histórico. É o inverso de `moveToPrimary` e usa a mesma troca de conversa (`adoptWork`). A volta é a de sempre (`primaryReady`), com o Codex religado.
+   * Nunca no meio de um turno (a conversa antiga rodando fica como está: a troca é da próxima retomada). Devolve a conversa nova, ou null se não troca ou não abriu (a tarefa fica como estava, com a nota do motivo, uma vez).
+   * Dentro da vez do funcionário (`locked`). Lança `TaskConflictError` se a tarefa mudou durante a abertura.
+   */
+  private async moveToSecondary(projectId: string, task: Task, profile: StaffProfile, text: string): Promise<{ sessionId: string; task: Task } | null> {
+    const old = task.sessionId;
+    const secondary = profile.fallback;
+    const dir = await this.deps.projectPath(projectId);
+    if (!old || !dir || !secondary || task.autoCreated || isClosed(task) || !offEngineFallback({ task, profile, codexOn: false }).ok) return null;
+    if (this.deps.isSessionWorking?.(old) || !(await this.codexOffFor(profile))) return null;
+    const override = secondaryOverride(profile, task.status)!;
+    try {
+      // A própria conversa (`exceptSession`) não conta como "outra" viva; inclui a trava de consumo do Claude.
+      await this.deps.assertRunnable?.(projectId, profile.id, override, old);
+    } catch (err) {
+      const why = `Codex desligado nas configurações, mas a troca para ${ENGINE_LABEL[secondary.engine]} não abre (${(err as Error).message}); segue na conversa de antes`;
+      await this.change(projectId, task.id, (t) => (t.history.at(-1)?.note === why ? t : noted(t, why))).catch(() => {});
+      return null;
+    }
+    const wakeAt = await (this.deps.cancelContinue?.(old) ?? Promise.resolve(null)).catch(() => null);
+    const snap = await (this.deps.snapshot?.(projectId, old) ?? Promise.resolve(null)).catch(() => null);
+    const handoff = await this.handoffText(projectId, dir, task, profile, 'codex', { engine: secondary.engine, model: secondary.model || 'padrão' }, null, snap, wakeAt ?? null, { message: text, off: true });
+    let sessionId: string;
+    try {
+      sessionId = await this.sendTaskConversation(projectId, task.id, profile.id, handoff, false, override);
+    } catch (err) {
+      // Reiniciando não é falha do Claude: quem chamou tenta a antiga e recebe o mesmo erro. Os outros ficam no histórico (uma vez).
+      if (!(err instanceof ChatClosingError)) {
+        const why = `Codex desligado nas configurações, mas a conversa nova no ${ENGINE_LABEL[secondary.engine]} não abriu (${(err as Error).message}); segue na conversa de antes`;
+        await this.change(projectId, task.id, (t) => (t.history.at(-1)?.note === why ? t : noted(t, why))).catch(() => {});
+      }
+      return null;
+    }
+    const fallback: TaskFallback = { ...overrideOfFallback(secondary), from: 'codex', at: Date.now(), fromSession: old, reason: 'engine-off' };
+    const note = `Codex desligado nas configurações: passou para o motor secundário (${ENGINE_LABEL[secondary.engine]}) em conversa nova, com o resumo da anterior`;
+    return this.adoptWork(projectId, task, old, sessionId, profile, secondary.engine, note, { fallback, fallbackBlocked: undefined });
   }
 
   /**
@@ -3164,7 +3246,16 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         return this.replaceLost(projectId, task, who, text + dropped, lost);
       }
     }
-    if (!task.fallback || opts.images?.length || opts.origin) return null;
+    // Codex desligado, ficha do Codex com secundário Claude: a retomada abre no Claude (ver `moveToSecondary`). Esperar não adianta (o Codex pode ficar desligado), então a imagem vai como na
+    // conversa perdida, descartada com o aviso. Mensagem com carimbo de outro funcionário não vai pela conversa nova: segue à antiga, que dá o erro de sempre.
+    if (!task.fallback) {
+      if (opts.origin || task.autoCreated || isClosed(task)) return null;
+      who ??= await this.deps.readProfile(projectId, task.staffId);
+      if (!who || !(await this.codexOffFor(who))) return null;
+      const dropped = opts.images?.length ? `\n\n(A mensagem tinha ${opts.images.length} imagem(ns) que não dá para levar a uma conversa nova: peça de novo se precisar delas.)` : '';
+      return this.moveToSecondary(projectId, task, who, text + dropped);
+    }
+    if (opts.images?.length || opts.origin) return null;
     who ??= await this.deps.readProfile(projectId, task.staffId);
     if (!who || !(await this.primaryReady(projectId, task, who))) return null;
     return this.moveToPrimary(projectId, task, who, text);
@@ -3207,6 +3298,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const dir = await this.deps.projectPath(projectId);
     const profile = dir ? await this.deps.readProfile(projectId, task.staffId) : null;
     if (!dir || !profile) return null;
+    // Codex desligado (ficha do Codex com secundário Claude) e a tarefa ainda nele: a conversa nova abriria no Codex, que não abre. Quem trocou para o Claude foi `backToPrimary`, antes; se ele não trocou, segue na de sempre.
+    if (!task.fallback && (await this.codexOffFor(profile))) return null;
     const noteOnce = (note: string) => this.change(projectId, task.id, (t) => (t.history.at(-1)?.note === note ? t : noted(t, note))).catch(() => {});
     const hold = this.roundHold(task, profile);
     if (hold) {
@@ -3246,8 +3339,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const task = await this.fresh(projectId, where.taskId);
     // No secundário, ou com a conversa perdida (o motor não acha mais o histórico: abre uma nova com o contexto do card, ver `replaceLost`).
     if (!task?.staffId || task.sessionId !== sessionId) return false;
-    const who = await this.deps.readProfile(projectId, task.staffId);
-    if (!task.fallback && !(await this.lostEngine(task, who))) return false;
+    // Também a conversa ainda no Codex que foi desligado (ver `moveToSecondary`).
+    const who = await this.deps.readProfile(projectId, task.staffId).catch(() => null);
+    if (!task.fallback && !(await this.lostEngine(task, who)) && !(who && (await this.codexOffFor(who)))) return false;
     return this.locked(projectId, task.staffId, `voltar-ao-principal ${task.id}`, async () => {
       const now = await this.fresh(projectId, task.id);
       if (now?.sessionId !== sessionId) return false;
@@ -4255,7 +4349,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const next = queue.find((t) => !heldFirst(t) && !blockers(t, tasks).length && (!t.startRetry || retryDue(t.startRetry, now)));
     if (next && !next.queuedForce) {
       const profile = await this.deps.readProfile(projectId, staffId).catch(() => null);
-      const hit = profile ? await this.deps.stopHit?.(projectId, staffId, next.fallback?.engine ?? primaryEngine(profile)).catch(() => null) : null;
+      const hit = profile ? await this.deps.stopHit?.(projectId, staffId, await this.stopEngine(next, profile)).catch(() => null) : null;
       if (hit) return { ...base, column: 'todo', state: 'usage-limit', taskId: next.id, since: next.queuedAt ?? undefined, detail: new UsageStopError(hit).message };
     }
     // Quem segura a fila é o `saving` (na vez dele); a suíte esperando é o que o dono quer ver; o resto segue em paralelo. É o Club validando e commitando, sem turno dele: a coluna fica vazia.
@@ -4579,7 +4673,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     // (livre, pela própria leitura), e a do secundário não barra a volta.
     const toPrimary = await this.primaryReady(projectId, task, profile);
     const stopOn = async (e: Engine) => (task.queuedForce ? null : await this.deps.stopHit?.(projectId, profile.id, e).catch(() => null));
-    const stop = toPrimary ? null : await stopOn(task.fallback?.engine ?? primary);
+    // Codex desligado (ficha do Codex com secundário Claude): a retomada vai ao Claude (`moveToSecondary`), então a trava que vale é a dele, não a do Codex que não abre (ver `stopEngine`).
+    const stop = toPrimary ? null : await stopOn(await this.stopEngine(task, profile));
     if (stop) throw new UsageStopError(stop);
     // A conversa pode ter morrido no meio de uma ação com efeito fora do projeto (push, deploy, comando no servidor): retomar sozinho poderia repeti-la.
     // Mesma checagem da órfã: o corte já guardado (reinício ou retomada de turno) ou o que o transcript mostra agora. Segura para você (caixa de entrada)
@@ -4603,7 +4698,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const returnBlock = returnedLines(task);
     const resumeLine = [`A tarefa voltou para "A fazer" e chegou a sua vez: retome-a de onde parou (o que já foi feito vale).${guide}`, ...returnBlock].join('\n\n');
     // Conversa perdida (o motor não acha mais o histórico): a vez dele abre uma conversa nova com o contexto do card, em vez de retomar a que não existe (ver `replaceLost`).
-    const back = toPrimary ? await this.moveToPrimary(projectId, task, profile, resumeLine) : lost ? await this.replaceLost(projectId, task, profile, resumeLine, lost) : null;
+    const off = !toPrimary && !lost && !task.fallback && (await this.codexOffFor(profile));
+    const back = toPrimary ? await this.moveToPrimary(projectId, task, profile, resumeLine) : lost ? await this.replaceLost(projectId, task, profile, resumeLine, lost) : off ? await this.moveToSecondary(projectId, task, profile, resumeLine) : null;
     if (back) sessionId = back.sessionId;
     else {
       // Sem volta (ou ela não abriu): a conversa de sempre, com a trava de consumo do motor dela.
@@ -4630,7 +4726,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     return this.change(projectId, task.id, (t) => {
       if (t.status !== 'todo' || t.sessionId !== sessionId) return t;
       const next: TaskStatus = profile.autonomy === 'plan' && !t.plan ? 'planning' : 'doing';
-      const how = back ? (lost ? `retomada na fila, em conversa nova (a anterior se perdeu), com ${profile.name}` : `retomada na fila, em conversa nova no motor principal, com ${profile.name}`) : `retomada na fila, na conversa que ela já tinha, com ${profile.name}`;
+      const how = back ? (lost ? `retomada na fila, em conversa nova (a anterior se perdeu), com ${profile.name}` : off ? `retomada na fila, em conversa nova no motor secundário (o Codex está desligado), com ${profile.name}` : `retomada na fila, em conversa nova no motor principal, com ${profile.name}`) : `retomada na fila, na conversa que ela já tinha, com ${profile.name}`;
       const said = task.capGuide ? `${how}; continuação pedida por você (${task.capContinues ?? 1}/${TURN_CONTINUE_MAX}) depois do teto de minutos, com a mensagem guiada` : how;
       return moved({ ...t, queuedAt: null, queuedForce: false, resourceWait: null, startRetry: undefined, unqueued: undefined, cutAck: undefined, capGuide: undefined, runId }, next, 'auto', task.cutAck ? `${said}; você tinha confirmado a retomada, sem a checagem de ação cortada` : said);
     });
@@ -10948,6 +11044,18 @@ function joinWaitNote(blocker: Task): string {
   if (awaitsMerge(blocker)) return ', pronto: espera ser juntado ao projeto';
   if (blocker.status === 'review' && blocker.codeAt?.where === 'worktree' && !blocker.merged && liveReview(blocker)?.verdict === 'approved') return ', aprovado: espera ser juntado ao projeto';
   return '';
+}
+
+/**
+ * O override da conversa de trabalho no secundário da ficha, com a autonomia da fase ("planejando" é plano; o resto, o que executa depois do plano aprovado) e nunca acima da ficha.
+ * Claude como secundário de ficha Codex roda em "aceitar edições" (decisão do dono); o teto da ficha é aplicado em asEngine. Null: a ficha não tem secundário.
+ */
+function secondaryOverride(profile: StaffProfile, status: TaskStatus): EngineOverride | null {
+  const sec = profile.fallback;
+  if (!sec) return null;
+  const claudeDoCodex = sec.engine === 'claude' && profile.engine === 'codex';
+  const mode = status === 'planning' ? 'plan' : claudeDoCodex ? 'acceptEdits' : executeAutonomyOf(profile.autonomy);
+  return { ...overrideOfFallback(sec), autonomy: atMostAutonomy(mode, profile.autonomy) };
 }
 
 /** A linha do histórico quando o limite de revisões automáticas acaba (ver `autoReview`); `n` é o limite de quando foi escrita. A decisão vai a quem pediu (`Task.capWait`). */

@@ -309,6 +309,8 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
   const flowPolicies = ruleDirOf(path.join(MYCO_HOME, 'flow-policies.json'));
   // Os comandos das rotinas de comando (server/routineCommandStore.ts): só a tela grava. Um agente que mudasse o comando rodaria o que quisesse, sem conversa e sem os hooks (o Bash é barrado pelo remote-guard.mjs).
   const routineCommands = ruleDirOf(path.join(MYCO_HOME, 'routine-commands.json'));
+  // Os MCPs do Club, as rotinas, a pausa de projeto e os cargos: só o Club grava (pela API). Um agente que os editasse mudaria o que é lançado, rodado, pausado ou contratado. O Bash e o PowerShell são barrados pelo remote-guard.mjs.
+  const clubState = ['mcps.json', 'routines.json', 'paused-projects.json', 'roles.json'].map((f) => ruleDirOf(path.join(MYCO_HOME, f)));
   // Os guias do projeto (ADR, Arquitetura, Design system), ligados e caminhos por projeto (server/docGuides.ts): só a tela muda; o funcionário não liga um guia por fora.
   const docGuides = ruleDirOf(GUIDES_FILE);
   const taskBudgets = ruleDirOf(path.join(MYCO_HOME, 'task-budgets'));
@@ -367,6 +369,7 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
     `Write(${flowPolicies}*)`,
     `Edit(${routineCommands}*)`,
     `Write(${routineCommands}*)`,
+    ...clubState.flatMap((f) => [`Edit(${f}*)`, `Write(${f}*)`]),
     `Edit(${docGuides})`,
     `Write(${docGuides})`,
     `Edit(${localExecFile})`,
@@ -1174,7 +1177,7 @@ function releaseSection(p: StaffProfile, ctx: FichaContext): string {
     'Enquanto dura, nada novo começa (fila, rotinas, "continue", despertador, troca de motor), mas o que já estava em andamento termina: o turno, a revisão da entrega e o ajuste de um card que já estava em fazendo, planejando ou em revisão. Por isso os arquivos ainda podem mudar até esses terminarem: confira `git status` antes de copiar.',
     `Ela sai sozinha no fim do prazo, e o usuário é avisado ao ligar e ao sair. Se terminar antes, encerre: POST ${api}/version-pause/end (mesmos cabeçalhos, sem corpo). Você só encerra a que você ligou; para mais tempo, ligue de novo depois que ela sair.`,
     `Publicar a versão: o usuário escolhe as tarefas e o Claudio’s Club prepara o commit da versão sozinho. Veja o estado em GET ${api}/release (\`mode\`, \`release.prepared\`, \`release.published\`). Se o modo do projeto deixa (\`staff-pr\` ou \`staff-all\`; no \`manual\`, o padrão, só o usuário publica) e sua autonomia é auto ou sem travas: POST ${api}/release/publish (mesmos cabeçalhos, sem corpo) faz o push da versão preparada para \`release/<versão>\` e abre o PR para main. Quem roda o git é o servidor: nunca faça você mesmo push de tag nem para main.`,
-    `A mescla do PR é sempre do usuário. Depois dela, POST ${api}/release/tag: no modo \`staff-all\` cria e envia a tag (ela atualiza as instalações); no \`staff-pr\` só registra o pedido, e o usuário aprova. Toda publicação fica registrada e vira aviso para o usuário.`,
+    `Mesclar o PR da versão: POST ${api}/release/merge (mesmos cabeçalhos, sem corpo). No modo \`staff-pr\` pede autorização ao usuário; no \`staff-all\` o servidor mescla e avisa o usuário. Para mesclar, o job test do PR precisa passar e o head precisa ser o commit preparado. Depois da mescla, POST ${api}/release/tag: no \`staff-all\` cria e envia a tag (ela atualiza as instalações); no \`staff-pr\` a tag pede sua própria autorização ao usuário.`,
   ].join('\n');
 }
 

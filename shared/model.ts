@@ -589,13 +589,14 @@ export interface EngineOverride {
 /**
  * Troca de motor de uma tarefa (ver `server/taskFallback.ts`): ela passou a rodar no secundário da ficha, em conversa nova
  * (o transcript não migra). Presente = a tarefa já trocou e não troca de novo, nem depois de reiniciar. `fromSession`: a
- * conversa do motor da ficha, que ficou para trás.
+ * conversa do motor da ficha, que ficou para trás. `engine-off`: o Codex estava desligado nas configurações (ficha do Codex com secundário
+ * Claude), sem limite nenhum; a tarefa volta ao Codex na próxima retomada depois de ele ser religado.
  */
 export interface TaskFallback extends EngineOverride {
   from: Engine;
   at: number;
   fromSession: string | null;
-  reason: 'limit-start' | 'limit-mid';
+  reason: 'limit-start' | 'limit-mid' | 'engine-off';
 }
 
 /**
@@ -3354,6 +3355,11 @@ export interface InboxItem {
   name: string;
   summary: string;
   at: string | null;
+  /**
+   * Aviso de teto do turno (`cap:<sessão>`): o tipo do teto e a tarefa da conversa, para a tela não ler a frase de `summary`.
+   * Ausente em servidor antigo (a tela cai na frase); `taskId` ausente = nenhuma tarefa do quadro tem esta conversa.
+   */
+  cap?: { kind: TurnCapHit['kind']; taskId?: string };
   /**
    * O motivo do erro de turno não entregue (`cap:<sessão>`, só quando o teto veio do motor, `TurnCapHit` `engine`): `auth` = login recusado ou expirado. Quem reconhece o aviso
    * de login usa este campo, não a frase de `summary` (que é texto para o dono e pode mudar).

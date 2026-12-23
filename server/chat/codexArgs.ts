@@ -341,6 +341,8 @@ export interface CodexHeavyGuard {
   ownerPid: number;
   /** O bloqueio do git que descarta trabalho não commitado no checkout principal: o git-guard.mjs (cópia, ao lado do git-guard-lib.mjs) e a pasta do projeto. Ausente = sem ele. */
   git?: { hook: string; projectPath: string };
+  /** O remote-guard.mjs (a cópia): barra ssh e a gravação nos arquivos de política do ~/.myco. Ausente = sem ele. Sai junto com a fila (ver `codexHeavyArgs`). */
+  remote?: { hook: string };
 }
 
 /** A trava do Codex vale tanto quanto o limite dos testes do servidor (10 min) mais uma folga: a chamada do Codex não traz timeout. */
@@ -350,6 +352,8 @@ const CODEX_HEAVY_PRE_TIMEOUT_S = 15 * 60;
 const CODEX_HEAVY_POST_TIMEOUT_S = 30;
 /** O git-guard abre o shell do Codex, o node e até três `git`; na partida fria o hook chega a dezenas de segundos (ver tests/codexHooksE2e.test.ts), e estourar o prazo deixa o comando passar. */
 const CODEX_GIT_PRE_TIMEOUT_S = 60;
+/** O remote-guard só lê o comando e responde: 30 s cobrem a partida fria do node. */
+const CODEX_REMOTE_PRE_TIMEOUT_S = 30;
 
 /** A pasta de dados do Codex como ele a acha: `CODEX_HOME` (vazia vale como ausente; relativa, a partir da pasta onde o `codex` roda) ou `~/.codex`. */
 function codexHomeDir(cwd: string, env: NodeJS.ProcessEnv, home: string): string {
@@ -394,8 +398,11 @@ export function codexHeavyArgs(g: CodexHeavyGuard | null | undefined, o: { accou
   const git = g.git ? slashes(g.git.hook, g.git.projectPath) : null;
   const heavyOk = fits([node!, ...heavy]);
   const gitOk = !!git && fits([node!, ...git]);
+  const remote = g.remote ? slashes(g.remote.hook) : null;
+  const remoteOk = !!remote && fits([node!, ...remote]);
   const run = (stage: 'pre' | 'post') => `${exe} "${heavy[0]}" "${heavy[1]}" ${stage} ${g.ownerPid} ${CODEX_HEAVY_LEASE_S}`;
   const pre = [
+    ...(remoteOk ? [group(`${exe} "${remote![0]}"`, CODEX_REMOTE_PRE_TIMEOUT_S)] : []),
     ...(heavyOk ? [group(run('pre'), CODEX_HEAVY_PRE_TIMEOUT_S)] : []),
     ...(gitOk ? [group(`${exe} "${git![0]}" "${git![1]}"`, CODEX_GIT_PRE_TIMEOUT_S)] : []),
   ];
