@@ -1957,6 +1957,7 @@ export class ChatManager {
           readOnly: codex.readOnly,
           consult: codex.consult,
           chromeMcp: codex.chromeMcp,
+          chromeToken: codex.chromeToken,
           cleanMcp: codex.cleanMcp,
           extraMcps: codex.extraMcps,
           mcpSnapshotFile: codex.mcpSnapshotFile,

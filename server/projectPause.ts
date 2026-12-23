@@ -3,14 +3,19 @@ import { z } from 'zod';
 import type { ProjectPause } from '../shared/model';
 import { writeAtomic } from './atomicWrite';
 
-// Projeto pausado: nada de execução começa sozinho nele (a fila, o ajuste da reprovação, as rotinas, o despertador, o "continue", a retomada do reinício e a troca de motor);
-// o que já roda termina o turno e para ali, e as ações manuais do dono seguem valendo. A revisão automática da entrega já feita NÃO é barrada: o veredito é gravado. O estado é por projeto, em `~/.myco/paused-projects.json` (da máquina, não do
-// repositório: pausar é decisão de quem paga o consumo aqui), e sobrevive a reinício. Um só lugar responde "este projeto está pausado?": todo ponto de partida
-// automática pergunta a este arquivo (`isPaused`), e nenhum guarda cópia.
+// Projeto pausado: nada de execução NOVA começa sozinho nele (a fila, o início de tarefa que não está em voo, as rotinas, o despertador e o "continue" de conversa fora de card em voo). O estado é por projeto,
+// em `~/.myco/paused-projects.json` (da máquina, não do repositório: pausar é decisão de quem paga o consumo aqui), e sobrevive a reinício. Um só lugar responde "este projeto está pausado?": todo ponto de
+// partida automática pergunta a este arquivo (`isPaused`), e nenhum guarda cópia. As ações manuais do dono seguem valendo, e nenhum modo mata processo. A revisão automática da entrega já feita NÃO é barrada: o veredito é gravado.
 //
-// Pausa de versão (`mode: 'version'`): o mesmo mecanismo, com prazo. `isPaused` responde true para os dois modos, então todo ponto de partida que já pergunta continua barrado; quem
-// diferencia o modo é só o ajuste em voo (ver `TaskService.holdsAuto`). Ela sai sozinha em `until`: o vencimento é conferido em toda pergunta (então a liberação é no instante), grava a saída
-// uma vez e guarda o aviso de saída (`ended`, até `ENDED_KEEP_MS`) para a caixa do dono. A pausa comum segue exatamente `{ at }`.
+// Três modos (`ProjectPause.mode`):
+// - Pausar (sem `mode`, o `{ at }` de sempre, inclusive o já gravado): DRENA. O card em voo (planejando, fazendo ou em revisão, ver `inFlight` em tasks.ts) segue sozinho até ser aprovado: continue, retomada do reinício
+//   e das órfãs, troca de motor no limite, ajuste guardado automático, rodadas de revisão e mescla automática do aprovado. Sem prazo.
+// - Parar agora (`mode: 'stop'`): o freio. O que roda termina o turno e para; nada automático começa, nem no card em voo (é a pausa comum de antes). Serve para limite de consumo.
+// - Pausa de versão (`mode: 'version'`): com prazo, para montar uma versão do working tree; o card em voo só segue no ajuste automático (ver `TaskService.holdsAuto`), o resto (continue, órfãs, motor, mescla) fica barrado.
+// `isPaused` responde true para os três, então todo ponto de partida que já pergunta continua barrado; quem diferencia o modo é o card em voo (ver `drainsFlight`, `TaskService.holdsSession` e `holdsAuto`).
+// Pausar por cima de Parar agora afrouxa e Parar agora por cima de Pausar (ou da versão) endurece, sem mudar o horário em que parou; retomar sai de qualquer um.
+// A pausa de versão sai sozinha em `until`: o vencimento é conferido em toda pergunta (então a liberação é no instante), grava a saída
+// uma vez e guarda o aviso de saída (`ended`, até `ENDED_KEEP_MS`) para a caixa do dono.
 
 /** Prazo da pausa de versão quando o dono (tela) não diz; o funcionário (API) sempre diz. */
 export const VERSION_PAUSE_DEFAULT_MINUTES = 30;
@@ -20,8 +25,8 @@ export const VERSION_PAUSE_MAX_MINUTES = 120;
 export const ENDED_KEEP_MS = 24 * 60 * 60_000;
 
 export type PauseBy = NonNullable<ProjectPause['by']>;
-/** Como a pausa de versão acabou: o prazo venceu, quem ligou encerrou, o dono retomou o projeto, ou o dono pausou "comum" por cima (a de versão virou comum). */
-export type PauseEndReason = 'expired' | 'ended' | 'resumed' | 'standard';
+/** Como a pausa de versão acabou: o prazo venceu, quem ligou encerrou, o dono retomou o projeto, ou o dono pausou por cima (`standard`: virou "Pausar"; `stop`: virou "Parar agora"). */
+export type PauseEndReason = 'expired' | 'ended' | 'resumed' | 'standard' | 'stop';
 /** A saída de uma pausa de versão (só dela): quando, por quê, a pausa que acabou e quem a encerrou (funcionário que ligou; ausente = prazo ou o dono). */
 export interface ProjectPauseEnd {
   at: string;
@@ -32,14 +37,21 @@ export interface ProjectPauseEnd {
 
 const By = z.object({ staffId: z.string().min(1).max(40), name: z.string().min(1).max(100) });
 const Entry = z
-  .object({ at: z.string().datetime(), mode: z.literal('version').optional(), until: z.string().datetime().optional(), by: By.optional() })
+  .object({ at: z.string().datetime(), mode: z.enum(['version', 'stop']).optional(), until: z.string().datetime().optional(), by: By.optional() })
   .refine((e) => e.mode !== 'version' || !!e.until, 'pausa de versão sem prazo');
-const Ended = z.object({ at: z.string().datetime(), reason: z.enum(['expired', 'ended', 'resumed', 'standard']), pause: Entry, endedBy: By.optional() });
+const Ended = z.object({ at: z.string().datetime(), reason: z.enum(['expired', 'ended', 'resumed', 'standard', 'stop']), pause: Entry, endedBy: By.optional() });
 
-/** O que o arquivo guarda vira o que a API mostra: a pausa comum é só `{ at }`; o resto é da de versão. */
+/** O que o arquivo guarda vira o que a API mostra: "Pausar" é só `{ at }`, "Parar agora" `{ at, mode: 'stop' }`; o resto é da de versão. */
 function normalize(e: z.infer<typeof Entry>): ProjectPause {
-  return e.mode === 'version' ? { at: e.at, mode: 'version', until: e.until!, ...(e.by && { by: { ...e.by } }) } : { at: e.at };
+  if (e.mode === 'version') return { at: e.at, mode: 'version', until: e.until!, ...(e.by && { by: { ...e.by } }) };
+  return e.mode === 'stop' ? { at: e.at, mode: 'stop' } : { at: e.at };
 }
+
+/**
+ * Esta pausa deixa o card em voo seguir sozinho até aprovar (continue, retomada, troca de motor, aviso, mescla)? Só "Pausar" (sem `mode`). "Parar agora" barra tudo, e a pausa de
+ * versão só deixa o ajuste automático (ver `TaskService.holdsAuto`): a mescla e o resto escrevem no working tree que ela congela.
+ */
+export const drainsFlight = (p: ProjectPause | null | undefined): boolean => !!p && p.mode === undefined;
 
 /** A hora do dia (HH:MM, a da máquina) de um horário ISO, para as mensagens da pausa de versão. */
 export function clockOf(iso: string | undefined): string {
@@ -72,16 +84,26 @@ export class ProjectPauses {
   }
 
   /**
-   * Pausa comum (de novo não muda o horário em que parou). Grava antes de responder: se não gravou, não pausou e o erro sobe. Por cima de uma pausa de versão ela a converte
-   * (a comum é a mais estrita: sem prazo, sem sair sozinha), mantém o horário em que o projeto parou e guarda a saída da de versão (`standard`).
+   * "Pausar" (de novo não muda o horário em que parou; o card em voo segue até aprovar). Grava antes de responder: se não gravou, não pausou e o erro sobe. Por cima de "Parar agora" ela afrouxa; por cima de
+   * uma pausa de versão converte (sem prazo, sem sair sozinha) e guarda a saída da de versão (`standard`). Mantém o horário em que o projeto parou.
    */
-  async pause(projectId: string, now = new Date()): Promise<ProjectPause> {
+  pause(projectId: string, now = new Date()): Promise<ProjectPause> {
+    return this.engage(projectId, undefined, now);
+  }
+
+  /** "Parar agora": o freio (o que roda termina o turno, nada automático começa, nem no card em voo). Por cima de "Pausar" ou da de versão endurece (a de versão guarda a saída `stop`); o mesmo que `pause` no resto. */
+  stop(projectId: string, now = new Date()): Promise<ProjectPause> {
+    return this.engage(projectId, 'stop', now);
+  }
+
+  private async engage(projectId: string, mode: 'stop' | undefined, now: Date): Promise<ProjectPause> {
     const map = await this.load();
     const had = await this.current(projectId, now);
-    if (had && had.mode !== 'version') return copy(had);
-    const entry: ProjectPause = { at: had?.at ?? now.toISOString() };
+    if (had && had.mode === mode) return copy(had);
+    const entry: ProjectPause = { at: had?.at ?? now.toISOString(), ...(mode && { mode }) };
     const prevEnd = this.ended.get(projectId);
-    const end: ProjectPauseEnd | null = had ? { at: now.toISOString(), reason: 'standard', pause: copy(had) } : null;
+    // Só a pausa de versão tem saída (e aviso na caixa); "Pausar" e "Parar agora" se trocam sem aviso.
+    const end: ProjectPauseEnd | null = had?.mode === 'version' ? { at: now.toISOString(), reason: mode ?? 'standard', pause: copy(had) } : null;
     map.set(projectId, entry);
     if (end) this.ended.set(projectId, end);
     try {

@@ -1551,6 +1551,7 @@ export class StaffService {
         gitMcp: codexRun.gitMcp,
         ...(readOnly && { readOnly: true }),
         chromeMcp: codexRun.chromeMcp,
+        chromeToken: codexRun.chromeToken,
         cleanMcp: codexRun.cleanMcp,
         extraMcps: codexRun.extraMcps,
         mcpSnapshotFile: codexRun.mcpSnapshotFile,
