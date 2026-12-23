@@ -359,8 +359,16 @@ describe('decisão aplicada não depende do histórico limitado', () => {
     const { id } = await crashedAfter(b, 'REPROVADO\n🔴 a.ts:1 quebrou');
     b.h.busyStaff.add('ana-1');
     const boot = b.service(true);
-    await b.tick(boot);
-    expect((await b.get(id)).held).toHaveLength(1);
+    // Sob carga a primeira varredura pode chegar antes de o fim do turno que caiu terminar de gravar: repete até o ajuste ficar guardado (a decisão se aplica uma vez só).
+    await vi.waitFor(
+      async () => {
+        await b.tick(boot);
+        const now = await b.get(id);
+        expect({ status: now.status, held: now.held?.length ?? 0 }).toEqual({ status: 'review', held: 1 });
+      },
+      { timeout: 30_000, interval: 200 },
+    );
+    expect((await b.get(id)).rejections).toHaveLength(1);
     await b.edit(id, flood);
     await b.tick(boot);
     await b.tick(b.service(true));
