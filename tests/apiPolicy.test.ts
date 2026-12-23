@@ -181,7 +181,7 @@ describe('rotas POST citadas na ficha × lista de POST de funcionário', () => {
     }
     const routes = new Set(fichas.flatMap(postedPaths));
     // Sanidade: o extrator enxerga as rotas conhecidas (senão o teste passaria vazio se a ficha mudasse de forma).
-    for (const known of ['/tasks', '/tasks/x-1', '/staff', '/staff/x-1/done', '/chat/send', '/chat/x-1/wake', '/consult', '/tasks/x-1/cancel', '/tasks/x-1/cancel-request', '/tasks/x-1/order', '/tasks/x-1/followup', '/tasks/x-1/review-anyway', '/tasks/x-1/plan']) {
+    for (const known of ['/tasks', '/tasks/x-1', '/staff', '/staff/x-1/done', '/chat/send', '/chat/x-1/wake', '/consult', '/tasks/x-1/cancel', '/tasks/x-1/cancel-request', '/tasks/x-1/order', '/tasks/x-1/followup', '/tasks/x-1/review-anyway', '/tasks/x-1/close-no-code', '/tasks/x-1/plan']) {
       expect([...routes], known).toContain(`${API}${known}`);
     }
     const fora = [...routes].filter((u) => !staffMayPost(u.slice(MYCO.length)));

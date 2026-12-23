@@ -2421,6 +2421,13 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     new RegExp(`^/api/projects/${ID}/tasks/${ID}/review-anyway$`),
     ({ params: [id, taskId], fromBrowser, caller }) => tasks.reviewAnyway(id!, taskId!, caller, fromBrowser),
   ],
+  // Card sem código (`Task.noCode`): quem pediu conclui sem código, quando a resposta já resolve o pedido (o usuário pelo Claudio’s Club, o gestor com o token da conversa dele). Corpo: `{ reason }`
+  // (obrigatório, até 500 caracteres: 400 sem ele). O card vai a "pronto" com `Task.resolution`; 403 para o responsável e os outros (e para o gestor com a conclusão reservada ao dono), 409 sem a marca.
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/tasks/${ID}/close-no-code$`),
+    ({ params: [id, taskId], body, fromBrowser, caller }) => tasks.closeNoCode(id!, taskId!, caller, fromBrowser, body),
+  ],
   // Plano primeiro (`Task.planWait`): quem pediu o card aprova ou recusa o plano que o responsável entregou (o usuário pelo Claudio’s Club, o gestor com o token da conversa dele).
   [
     'POST',
@@ -3855,7 +3862,7 @@ async function getInbox(): Promise<InboxItem[]> {
     const w = where(c.sessionId, liveById.get(c.sessionId));
     if (hidden(w)) continue;
     const owner = boards.find((b) => b.p.id === w.projectId)?.tasks.find((t) => t.sessionId === c.sessionId);
-    const item = resolver.cap({ id: `cap:${c.sessionId}`, kind: 'error', ...w, summary: capText(c), at: c.at, ...(c.kind === 'engine' && { why: c.why }) }, owner);
+    const item = resolver.cap({ id: `cap:${c.sessionId}`, kind: 'error', ...w, summary: capText(c), at: c.at, cap: { kind: c.kind, ...(owner && { taskId: owner.id }) }, ...(c.kind === 'engine' && { why: c.why }) }, owner);
     if (item) out.push(item);
   }
   // Também as tarefas que só você destrava (ver ownAlerts): dúvida escalada ('question') e revisão ou ajuste parados ('stuck').
