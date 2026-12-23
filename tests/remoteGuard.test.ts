@@ -180,6 +180,11 @@ describe('arquivos de política: cd para a pasta, caminho em variável e cópia 
     ['cp -r para a pasta run/', bash(`cp -r /tmp/dir ~/.myco/run/`)],
     ['cp -t para a pasta secrets/', bash(`cp -t ~/.myco/secrets /tmp/x`)],
     ['cp --target-directory para a pasta people/', bash(`cp --target-directory=~/.myco/people /tmp/x`)],
+    ['cp para o arquivo de política seguido de comentário', bash(`cp /tmp/x ${POL} # ok`)],
+    ['cp para dentro de secrets/ seguido de comentário', bash(`cp x ~/.myco/secrets/k # c`)],
+    ['cp para pasta protegida com caminho entre aspas e espaço', bash(`cp x "$HOME/.myco/secrets/a b"`)],
+    ['cp para pasta protegida com espaço escapado', bash(`cp x ~/.myco/secrets/a\\ b`)],
+    ['Copy-Item para people\\ com nome com espaço entre aspas (PowerShell)', ps(`Copy-Item x "C:\\u\\.myco\\people\\a b.md"`)],
   ])('%s: deny', (_, ev) => {
     expect(decision(run(ev))).toBe('deny');
     expect(reason(run(ev))).toMatch(/política ou de estado do Claudio’s Club/);
@@ -194,6 +199,7 @@ describe('arquivos de política: cd para a pasta, caminho em variável e cópia 
     ['Copy-Item do arquivo para fora, com -Force depois', ps(`Copy-Item C:\\Users\\x\\.myco\\github-ci.json C:\\tmp\\x -Force`)],
     ['cp de arquivo dentro de secrets/ (origem) para fora', bash(`cp ~/.myco/secrets/key /tmp/x`)],
     ['Copy-Item de people\\ (origem) para fora', ps(`Copy-Item C:\\Users\\x\\.myco\\people\\a.md C:\\tmp\\x`)],
+    ['cp de origem em secrets/ para fora, com comentário depois', bash(`cp ~/.myco/secrets/key /tmp/x # ok`)],
   ])('%s: sem saída (negativo, junto do positivo acima)', (_, ev) => {
     expect(run(ev)).toBe('');
   });

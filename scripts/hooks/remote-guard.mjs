@@ -48,6 +48,8 @@ const WRITE = new RegExp(
 const COPY = /^(?:cp|copy|copy-item|cpi)(?![\w-])/i;
 // Destino dado antes do nome: -Destination, -t (cp; `-tDIR` colado também) e --target-directory. `-To` (Copy-Item -ToSession) não entra.
 const DEST = /(?<![\w-])(?:-dest|-t(?!o)|--target-directory)/i;
+// Comentário do shell: `#` no começo ou depois de espaço não é argumento.
+const COMMENT = /(^|\s)#.*$/;
 // Pasta do MYCO_HOME por cd/Set-Location/pushd: os trechos seguintes ficam dentro dela, e o nome vale sem o prefixo.
 const CD = /^\s*(?:cd|chdir|pushd|set-location|sl|push-location)(?![\w-])\s*/i;
 const HOME_TARGET = new RegExp(`(?:^|[\\\\/\\s"'])(?:${HOMES})[\\\\/]*["'\`]?\\s*$`, 'i');
@@ -64,12 +66,14 @@ function writesIn(seg, names) {
     if (m.index < w) return false;
     if (!copy) return true;
     if (DEST.test(seg.slice(w, m.index))) return true;
+    const rest = seg.slice(m.index + m[0].length).replace(COMMENT, '');
+    // Aspas ou `\ ` no resto do caminho: não dá para separar o nome dos outros argumentos sem parser de shell, então nega.
+    // ponytail: cópia com origem protegida entre aspas também nega (falso positivo); melhorar com um parser de shell.
+    if (/["'`]|\\ /.test(rest)) return true;
     // Pasta protegida: o resto do caminho (`/key`, `\a.md`) faz parte do nome, então não conta como outro argumento.
-    const tail = seg
-      .slice(m.index + m[0].length)
+    const tail = rest
       .replace(/^[\\/][^\s"'`;|&<>]*/, '')
       .replace(/\d*[<>]+\S*/g, ' ')
-      .replace(/["'`]/g, '')
       .split(/\s+/)
       .filter((t) => t && !t.startsWith('-'));
     return tail.length === 0;
