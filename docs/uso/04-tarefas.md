@@ -494,6 +494,15 @@ No **detalhe do projeto**, a seção **Usar o CI do GitHub** tem um botão **Lig
 - **A tela** mostra, junto do botão, se o `origin` é do GitHub, se há workflows, o último push, se há mescla esperando o próximo push, o commit em acompanhamento e quantos cards entraram desde o último CI verde.
 - Nenhum token aparece em tela, aviso ou log.
 
+### Provas da entrega: lote de testes menor
+
+Quando um funcionário entrega código, o Club roda a checagem de tipos e os testes ligados aos arquivos alterados (os que o card alterou e os que importam o código dele direto) e anexa o resultado ao pedido de revisão. O corte de tempo de cada rodada é o padrão do Club (10 minutos) ou o `timeoutSec` do projeto em `.myco/proofs.json`.
+
+- **Arquivo central**: se os testes diretos passam de 15 (o caso de um card que mexe em `server/tasks.ts`), a prova já começa por um **lote reduzido** com os 15 mais ligados ao card (os que ele alterou, depois os de mesmo nome do arquivo, depois os demais em ordem). O comando é o mesmo da mescla, só com menos testes. A prova diz "REDUZIDA ao tema do card: os testes diretos do card eram N (teto 15) e rodaram 15" e que a suíte inteira fica no CI do PR.
+- **Rodada cortada por tempo não se repete com o mesmo lote**: a tentativa seguinte roda a **metade** dos testes que foram cortados (15, 8, 4, 2, 1), e a prova diz que a rodada anterior foi cortada e que este lote é menor. A fila cheia e o corte do tsc não mexem no lote. Cortada num lote que não encolhe (um teste só, `vitest related`, comando de testes próprio do projeto), a prova sai **indisponível**, sem segurar o card nem se repetir.
+- **O que vale**: a prova reduzida vale como passada só para os testes que rodou; o restante roda no CI do PR e na junção, e o revisor confere à mão o que os arquivos fazem e esses testes não exercitam. Ser reduzida não reprova a entrega.
+- **Não muda**: a fila de uma suíte por vez, o orçamento total das provas e o CI. No projeto em que você declarou que a suíte inteira roda no CI do PR, vale a redução ao tema de **Cada card na sua cópia**.
+
 ### Estado da fila de cada funcionário
 
 No topo das colunas **Fazendo** e **Revisão**, o quadro mostra uma bolinha por funcionário ocupado, para você ver por que a fila dele não anda sem investigar. Passe o mouse, use o teclado (Tab) ou toque na bolinha para ler a frase; toque fora, `Esc` ou rolar a fecha. Com o filtro por funcionário, só a dele. Atualiza sozinho a cada poucos segundos. Os cartões em **Fazendo** e **Revisão** também mostram o retrato (ou as iniciais) do responsável ao lado do nome; nas outras colunas fica o ícone de pessoa.

@@ -2199,6 +2199,8 @@ export interface TaskProofWait {
   reason: string;
   /** Quantas vezes as provas já voltaram indisponíveis por `timeout` ou `error` (a fila não conta). */
   tries: number;
+  /** Quantos testes a PRÓXIMA rodada leva no máximo: a metade do lote que foi cortado por tempo (a retentativa nunca repete o lote). Ausente = o lote do plano. */
+  lot?: number;
   retry: RetryState;
 }
 
@@ -2486,6 +2488,10 @@ export interface TestReduction {
   cap: number;
   /** Os arquivos alterados tratados como centrais (importados direto por mais testes que o limite): não puxaram importadores. */
   central: string[];
+  /** `direct`: `related` conta os testes DIRETOS do card (entrega de arquivo central sem declaração de CI: o lote encolhe ao teto de testes diretos), não os que o `related` pediria. */
+  basis?: 'direct';
+  /** A rodada anterior foi cortada por tempo: este lote é MENOR que o dela (a retentativa nunca repete o lote cortado). */
+  afterCut?: true;
 }
 
 export interface TestCounts {

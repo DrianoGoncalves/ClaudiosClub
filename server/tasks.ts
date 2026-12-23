@@ -48,7 +48,7 @@ import { assertOwner, ownsProject } from './projectOwner';
 import { metricOf, recordLedger, testsNote as mergeRunNote } from './testLedger';
 import { abortStaleMerge, checkpointHolds, checkpointOutcome, cleanTree, CodeError, codeTouchedSince, commitExists, commitsToMerge, detectTest, dropReviewRef, formatLimit, headOf, headSha, integratedSha, ledgerProbe, locateCode, mergeCode, mergeCollision, mergeTestsNote, readCode, REVIEW_DIFF_MAX, reviewRefHolds, reviewRefShas, runTests, snapshotDelivery, syncedTip, TEST_TIMEOUT_MS, testScope, unresolvedFiles, WORKTREE_CHANGED, type CodePlace, type MainRed, type MergeResult, type SnapshotResult } from './taskCode';
 import { recordFlaky } from './flakyTests';
-import { scopeConfigOf } from './testScope';
+import { scopeConfigOf, themeOf } from './testScope';
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
 import { addOffCopy, hasOtherCopy, inspectOther, offCopyLines } from './offCopy';
 import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, offEngineFallback, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
@@ -8014,6 +8014,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const hold = made ? proofHold(made.proofs) : null;
     const tries = (prior?.tries ?? 0) + (hold && hold.kind !== 'queue' ? 1 : 0);
     const exhausted = !!hold && tries >= PROOF_MAX_TRIES;
+    // Rodada de testes cortada por tempo não se repete com o mesmo lote: a próxima leva a metade dos testes que foram cortados. Fila e erro de sistema não cortaram lote nenhum: o da espera fica.
+    const lot = hold?.cut ? Math.ceil(hold.cut / 2) : prior?.lot;
     const now = new Date();
     let live = false;
     const written = await this.change(projectId, delivered.id, (t) => {
@@ -8023,7 +8025,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (!hold || exhausted) return proven.proofWait ? { ...proven, proofWait: undefined } : proven;
       // Espera na fila não é falha: volta sem atraso (a repetição entra na fila de novo, com a vez de quando chegou) e não conta tentativa.
       const retry = hold.kind === 'queue' ? queuedRetry(prior?.retry, hold.reason, now) : failedRetry(prior?.retry, new Error(hold.reason), now);
-      const proofWait: TaskProofWait = { since: prior?.since ?? now.toISOString(), deliveryAt: at, kind: hold.kind, reason: hold.reason, tries, retry };
+      const proofWait: TaskProofWait = { since: prior?.since ?? now.toISOString(), deliveryAt: at, kind: hold.kind, reason: hold.reason, tries, ...(lot && { lot }), retry };
       return prior ? { ...proven, proofWait } : noted({ ...proven, proofWait }, `aguardando provas: ${hold.reason}`);
     });
     if (!live || !written) return null;
@@ -10049,7 +10051,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const stillWanted = async () => !this.deps.closing?.() && (await onThisDelivery());
       // A repetição (com `prior`) mantém a vez de quando a prova chegou e espera a vez sem teto (em segundo plano); a primeira, numa chamada que não pode ficar presa, tem teto.
       const { proofs, testRun } = await generateProofs(
-        { projectDir: dir, cwd, changed: own, baseSha: await proofBaseSha(dir, place, task.codeAt?.base), onWait, ci: await this.deps.githubCi?.(projectId), scope, arrivedAt: prior ? Date.parse(prior.since) : undefined, waitMaxMs: prior ? undefined : PROOF_INLINE_WAIT_MS, info, owner: proofOwner(projectId, task.id), stillWanted },
+        { projectDir: dir, cwd, changed: own, baseSha: await proofBaseSha(dir, place, task.codeAt?.base), onWait, ci: await this.deps.githubCi?.(projectId), scope, lot: prior?.lot, arrivedAt: prior ? Date.parse(prior.since) : undefined, waitMaxMs: prior ? undefined : PROOF_INLINE_WAIT_MS, info, owner: proofOwner(projectId, task.id), stillWanted },
         { run },
       );
       // A árvore testada (só com a worktree limpa, a do commit da entrega) antes e depois: mudou no meio, a rodada não vale para a mescla reaproveitar (ver testLedger.ts).
@@ -11973,7 +11975,7 @@ function testsLine(t: TestRun | null | undefined, hasList = true): string {
  * As provas que seguram a entrega (ver `Task.proofWait`): alguma `unavailable` de causa passageira (`DeliveryProof.transient`), com o motivo de cada uma. `kind`: `timeout` e `error` contam tentativa; só a fila, não.
  * Null: todas rodaram, ou a que falta é estrutural (sem comando para rodar, lista grande demais), que não segura nada.
  */
-function proofHold(p: DeliveryProofs): { kind: 'queue' | 'timeout' | 'error'; reason: string } | null {
+function proofHold(p: DeliveryProofs): { kind: 'queue' | 'timeout' | 'error'; reason: string; cut?: number } | null {
   const held = [
     { title: 'tsc', proof: p.typecheck },
     { title: 'testes relacionados', proof: p.tests },
@@ -11981,7 +11983,9 @@ function proofHold(p: DeliveryProofs): { kind: 'queue' | 'timeout' | 'error'; re
   if (!held.length) return null;
   const kinds = held.map((x) => x.proof.transient!);
   const kind = kinds.includes('timeout') ? 'timeout' : kinds.includes('error') ? 'error' : 'queue';
-  return { kind, reason: oneLine(held.map((x) => `${x.title}: ${x.proof.reason ?? 'sem motivo'}`).join('; '), 400) };
+  // `cut`: quantos testes tinha o lote dos testes que estourou o tempo (a repetição leva a metade, ver `settleProofs`). Só o `vitest run` de uma lista tem lote que encolhe (`themeOf`); o que não encolhe nem fica retido (ver `generateProofs`).
+  const cut = p.tests.status === 'unavailable' && p.tests.transient === 'timeout' ? themeOf(p.tests.command)?.length : undefined;
+  return { kind, reason: oneLine(held.map((x) => `${x.title}: ${x.proof.reason ?? 'sem motivo'}`).join('; '), 400), ...(cut && { cut }) };
 }
 
 /** As falhas das provas que contam contra a entrega: NOVAS (não já falhavam na base) e que tocam os arquivos da tarefa (`failureWeight`). */

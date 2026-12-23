@@ -158,5 +158,21 @@ const centralText = (central: readonly string[]) => (central.length > CENTRAL_SH
 /** A frase da prova e do histórico da mescla: que foi reduzida, quantos o `related` pedia, quantos rodaram, quais arquivos foram tratados como centrais e que a suíte fica no CI. */
 export function reductionText(r: TestReduction, clean: (text: string, max?: number) => string = (t) => t): string {
   const central = r.central.length ? ` Tratados como centrais (não puxaram importadores): ${clean(centralText(r.central), 300)}.` : '';
-  return `REDUZIDA ao tema do card: o related pedia ~${r.related} arquivos de teste (teto ${r.cap}) e rodaram ${r.ran}; a suíte inteira fica no CI do PR.${central} Reduzida não é falha.`;
+  const what = r.basis === 'direct' ? `os testes diretos do card eram ${r.related} (teto ${r.cap})` : `o related pedia ~${r.related} arquivos de teste (teto ${r.cap})`;
+  const cut = r.afterCut ? ' A rodada anterior foi cortada por tempo e este lote é menor que o dela.' : '';
+  return `REDUZIDA ao tema do card: ${what} e rodaram ${r.ran}; a suíte inteira fica no CI do PR.${central}${cut} Reduzida não é falha.`;
+}
+
+// O lote do tema: os testes diretos de um card de arquivo central passam do que cabe na vaga de validação (no `server/tasks.ts`, ~30 s por arquivo de teste: 40 arquivos levaram 21 min). Acima do teto
+// de testes diretos (`DIRECT_TESTS_MAX`), a entrega roda os mais ligados ao card; rodada cortada por tempo roda a metade, e assim por diante (`rankTests`, server/taskCode.ts), nunca o mesmo lote.
+
+/** O comando que roda só estes testes: o mesmo que `scopedTests` (server/taskCode.ts) e `decideScope` montam, para o lote encolhido seguir o comando canônico. */
+export const themeCommand = (tests: readonly string[]): string => `npx vitest run ${tests.join(' ')} --passWithNoTests --maxWorkers=2`;
+const THEME_COMMAND = /^npx vitest run (\S+(?: \S+)*) --passWithNoTests --maxWorkers=2$/;
+
+/** Os testes de um comando `themeCommand`; null = outro comando (`related`, suíte inteira, o do projeto): não há lista para encolher. */
+export function themeOf(command: string | null | undefined): string[] | null {
+  const m = command ? THEME_COMMAND.exec(command) : null;
+  const tests = m ? m[1]!.split(' ') : null;
+  return tests && tests.every((t) => SAFE_TEST_ARG.test(t) && TEST_FILE.test(t)) ? tests : null;
 }

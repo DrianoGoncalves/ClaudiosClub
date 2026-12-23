@@ -670,7 +670,7 @@ export async function testScope(
   dir: string,
   files: readonly string[] | null | undefined,
   opts: { ci?: boolean; scope?: ScopeConfig | null; capLocal?: boolean } = {},
-): Promise<{ command: string | null; reduced?: TestReduction; partial?: string; tsc?: string | null } | { ci: string; reduced?: TestReduction }> {
+): Promise<{ command: string | null; reduced?: TestReduction; partial?: string; tsc?: string | null; ranked?: string[] } | { ci: string; reduced?: TestReduction }> {
   if (opts.scope && files?.length && process.env.MYCO_FULL_TESTS !== '1') {
     const d = await decideScope(dir, files, opts.scope);
     if (d.kind === 'theme') return { command: d.command, reduced: d.reduced };
@@ -688,7 +688,8 @@ export async function testScope(
     const partial = `${r.ranked.length} testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: rodei ${tsc ? 'o tsc e ' : ''}os ${run.length} mais ligados aos arquivos mudados; os outros ${r.ranked.length - run.length} ficam para o CI do PR`;
     return { command: `npx vitest run ${run.join(' ')} --passWithNoTests --maxWorkers=2`, partial, tsc };
   }
-  return { command: r.command };
+  // `ranked`: os testes diretos por proximidade do card, quando passam do teto (a entrega começa pelo lote reduzido, ver `testsPlan` em server/deliveryProofs.ts).
+  return { command: r.command, ...(r.ranked && { ranked: r.ranked }) };
 }
 
 const TYPECHECK_SCRIPTS = ['typecheck', 'type-check', 'tsc', 'check:types', 'types'];
@@ -763,14 +764,19 @@ async function scopedTests(dir: string, files: readonly string[] | null | undefi
     ? `npx vitest run ${tests.join(' ')} --passWithNoTests --maxWorkers=2`
     : `npx vitest related ${seed.join(' ')} --run --passWithNoTests --maxWorkers=2`;
   if (tests.length > DIRECT_TESTS_MAX) {
-    // `ranked`: os testes por proximidade (o da própria lista, depois o de nome parecido com o arquivo mudado, depois o resto), para a mescla local rodar os primeiros do teto (ver `testScope`).
-    const stems = rel.filter((f) => CODE_FILE.test(f)).map((f) => path.posix.basename(f).replace(CODE_FILE, ''));
-    const rank = (t: string) => (rel.includes(t) ? 0 : stems.some((s) => path.posix.basename(t).startsWith(s)) ? 1 : 2);
-    const ranked = [...tests].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
-    return { command: command.length > RELATED_MAX_CHARS ? full : command, big: `${tests.length} testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: ficam para o CI do GitHub`, ranked };
+    // `ranked`: os testes por proximidade, para a mescla local (ver `testScope`) e a entrega (lote reduzido e retentativa, ver `testsPlan` em server/deliveryProofs.ts) rodarem os primeiros.
+    return { command: command.length > RELATED_MAX_CHARS ? full : command, big: `${tests.length} testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: ficam para o CI do GitHub`, ranked: rankTests(tests, rel) };
   }
   if (command.length > RELATED_MAX_CHARS) return suite('lista longa demais para a linha de comando');
   return tests.length ? { command, direct: true } : { command, related: true };
+}
+
+/** Os testes por proximidade dos arquivos `rel`: o da própria lista, depois o de nome parecido com o arquivo mudado, depois o resto (alfabético). */
+export function rankTests(tests: readonly string[], rel: readonly string[]): string[] {
+  const own = rel.map((f) => f.replaceAll('\\', '/'));
+  const stems = own.filter((f) => CODE_FILE.test(f)).map((f) => path.posix.basename(f).replace(CODE_FILE, ''));
+  const rank = (t: string) => (own.includes(t) ? 0 : stems.some((s) => path.posix.basename(t).startsWith(s)) ? 1 : 2);
+  return [...new Set(tests)].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 }
 
 /**

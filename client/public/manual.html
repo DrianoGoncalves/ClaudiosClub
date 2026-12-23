@@ -2491,6 +2491,14 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li><b>A tela</b> mostra, junto do botão, se o <code>origin</code> é do GitHub, se há workflows, o último push, se há mescla esperando o próximo push, o commit em acompanhamento e quantos cards entraram desde o último CI verde.</li>
       <li>Nenhum token aparece em tela, aviso ou log.</li>
     </ul>
+    <h4 id="provas-lote">Provas da entrega: lote de testes menor</h4>
+    <p>Quando um funcionário entrega código, o Club roda a checagem de tipos e os testes ligados aos arquivos alterados (os que o card alterou e os que importam o código dele direto) e anexa o resultado ao pedido de revisão. O corte de tempo de cada rodada é o padrão do Club (10 minutos) ou o <code>timeoutSec</code> do projeto em <code>.myco/proofs.json</code>.</p>
+    <ul>
+      <li><b>Arquivo central</b>: se os testes diretos passam de 15 (o caso de um card que mexe em <code>server/tasks.ts</code>), a prova já começa por um <b>lote reduzido</b> com os 15 mais ligados ao card (os que ele alterou, depois os de mesmo nome do arquivo, depois os demais em ordem). O comando é o mesmo da mescla, só com menos testes. A prova diz “REDUZIDA ao tema do card: os testes diretos do card eram N (teto 15) e rodaram 15” e que a suíte inteira fica no CI do PR.</li>
+      <li><b>Rodada cortada por tempo não se repete com o mesmo lote</b>: a tentativa seguinte roda a <b>metade</b> dos testes que foram cortados (15, 8, 4, 2, 1), e a prova diz que a rodada anterior foi cortada e que este lote é menor. A fila cheia e o corte do tsc não mexem no lote. Cortada num lote que não encolhe (um teste só, <code>vitest related</code>, comando de testes próprio do projeto), a prova sai <b>indisponível</b>, sem segurar o card nem se repetir.</li>
+      <li><b>O que vale</b>: a prova reduzida vale como passada só para os testes que rodou; o restante roda no CI do PR e na junção, e o revisor confere à mão o que os arquivos fazem e esses testes não exercitam. Ser reduzida não reprova a entrega.</li>
+      <li><b>Não muda</b>: a fila de uma suíte por vez, o orçamento total das provas e o CI. No projeto em que você declarou que a suíte inteira roda no CI do PR, vale a redução ao tema de <i>Cada card na sua cópia</i>.</li>
+    </ul>
     <h4 id="estado-fila">Estado da fila de cada funcionário</h4>
     <p>No topo das colunas <b>Fazendo</b> e <b>Revisão</b>, o quadro mostra uma bolinha por funcionário ocupado, para você ver por que a fila dele não anda sem investigar. Passe o mouse, use o teclado (Tab) ou toque na bolinha para ler a frase; toque fora, <code>Esc</code> ou rolar a fecha. Com o filtro por funcionário, só a dele. Atualiza sozinho a cada poucos segundos. Os cartões em <b>Fazendo</b> e <b>Revisão</b> também mostram o retrato (ou as iniciais) do responsável ao lado do nome; nas outras colunas fica o ícone de pessoa.</p>
     <ul>
