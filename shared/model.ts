@@ -534,6 +534,11 @@ export interface AuthStatus {
   checkedAt: string;
   /** A consulta falhou e não há estado bom anterior: não é deslogado, o selo fica neutro (sem "Entrar"). */
   unknown?: boolean;
+  /**
+   * Desde quando uma conversa teve o login recusado (`loggedIn` vem false mesmo com a credencial salva). Some quando um turno do Claude conclui, ou depois do login
+   * pelo botão, quando a credencial do CLI é regravada. Só o selo e `/api/auth` veem isso; o retomar usa o status cru.
+   */
+  expiredSince?: string;
 }
 
 /** Anexo do projeto: arquivo guardado em `<projeto>/.myco/attachments/` (sem subpastas). */
@@ -1161,10 +1166,16 @@ export interface Task {
   /**
    * Card = código: o fim de turno do card (em "fazendo") não achou nenhuma edição (`changedFiles` vazio e nada alterado no projeto desde que ele começou) e ele não delegou
    * subtarefa: não vai para revisão como entrega normal. Fica em "fazendo", marcado "sem código", e não ocupa o funcionário (a fila dele anda). Quem pediu a tarefa decide:
-   * cancelar com motivo (`POST .../tasks/:id/cancel`, que aqui vale também para o gestor que pediu) ou devolver ao responsável (uma mensagem na conversa de trabalho, `sessionId`,
-   * que desfaz a marca: o próximo fim de turno confere de novo). Mover o card de coluna também a desfaz. Só o servidor grava.
+   * concluir sem código (`POST .../tasks/:id/close-no-code`, a resposta já resolve o pedido: vai a "pronto" com `resolution`), cancelar com motivo (`POST .../tasks/:id/cancel`, que aqui vale também
+   * para o gestor que pediu) ou devolver ao responsável (uma mensagem na conversa de trabalho, `sessionId`, que desfaz a marca: o próximo fim de turno confere de novo). Mover o card
+   * de coluna também a desfaz. Só o servidor grava.
    */
   noCode?: TaskNoCode;
+  /**
+   * Como o card fechou como "pronto" sem código (`POST .../tasks/:id/close-no-code`): `kind` 'noCode', o motivo de quem decidiu (até 500 caracteres, texto dele, puro), quem decidiu
+   * (`by`: 'user' ou o id do gestor que pediu) e quando (`at`, ISO). Sai ao tirar o card de "pronto". Só o servidor grava; nenhuma edição (tela ou API) aceita este campo.
+   */
+  resolution?: TaskResolution;
   /**
    * O card pede o plano primeiro (planejar antes de editar). `true`: o fim de turno em que o responsável entrega só o plano (nenhuma edição) não é entrega: o card vai para
    * "planejando" com o plano pendente de quem pediu (`planWait`), sem revisão, sem rodada e sem reprovação. `false`: nunca espera plano, mesmo que a descrição peça. Ausente: o
@@ -1344,6 +1355,13 @@ export interface Task {
    * fechada, nem quem trabalha numa worktree (a cópia dela é outra). No máximo `FILE_OVERLAPS_MAX`. Só o servidor grava.
    */
   fileOverlaps?: FileOverlap[];
+  /**
+   * O que a conversa de trabalho escreveu FORA da cópia do card (onde `codeAt` aponta) enquanto o card esteve aberto, vista pelas ferramentas de edição: `main` são arquivos da pasta
+   * principal do projeto (relativos a ela; fora `.myco/`), `other` as edições em OUTRA worktree do projeto (`path`, `files` relativos a ela; `branch`, `head` e `ahead` lidos do git na entrega:
+   * `ahead` = o HEAD dela tem commit que o branch do card não tem). `told` = o aviso ao executor já saiu. A revisão cita o que há aqui, e `other` trava a mescla automática (o código estaria
+   * em outro branch que o `codeAt`). Só o servidor grava.
+   */
+  offCopy?: { main?: string[]; other?: Array<{ path: string; files: string[]; branch?: string | null; head?: string | null; ahead?: boolean }>; told?: string };
   /** O aviso de `fileOverlaps` que ainda não chegou falhou ao enviar: tentativas e a próxima hora (o tick refaz). Some quando chega. Só o servidor grava. */
   overlapRetry?: RetryState;
   /**
@@ -1447,6 +1465,17 @@ export interface TaskBackgroundWait {
   label: string;
   /** Quando o prazo venceu e o card deixou de esperar (ISO). Enquanto o mesmo segundo plano seguir pendente, não espera de novo. */
   expiredAt?: string;
+}
+
+/** A resolução de um card concluído sem código (`Task.resolution`). */
+export interface TaskResolution {
+  kind: 'noCode';
+  /** Por que a resposta já resolvia o pedido (até 500 caracteres): é de quem decidiu, e a tela o mostra como texto puro. */
+  reason: string;
+  /** Quem decidiu: 'user' (pelo Claudio’s Club) ou o id do gestor que pediu o card. */
+  by: string;
+  /** Quando foi concluído (ISO). */
+  at: string;
 }
 
 export interface TaskNoCode {
@@ -3317,6 +3346,11 @@ export interface InboxItem {
   summary: string;
   at: string | null;
   /**
+   * O motivo do erro de turno não entregue (`cap:<sessão>`, só quando o teto veio do motor, `TurnCapHit` `engine`): `auth` = login recusado ou expirado. Quem reconhece o aviso
+   * de login usa este campo, não a frase de `summary` (que é texto para o dono e pode mudar).
+   */
+  why?: 'auth' | 'error';
+  /**
    * Para onde a conversa rola ao clicar no aviso: o id do `ChatItem` que causou o aviso (o cartão de
    * permissão ou de plano; o balão da resposta onde a pergunta foi achada). Sem ele a conversa abre no fim.
    */
@@ -3367,7 +3401,7 @@ export interface InboxItem {
     since: string;
     /**
      * Card = código: o card terminou o turno sem editar código (`Task.noCode`) e quem pediu é o usuário (ou o aviso ao gestor se perdeu): `humanAction` é 'decide'. As saídas
-     * são a rota `cancel` da tarefa (com o motivo) e uma mensagem na conversa de trabalho dela (`Task.sessionId`, devolver ao responsável). `summary`: o que o responsável disse
+     * são a rota `close-no-code` (concluir sem código, com o motivo), a rota `cancel` da tarefa (com o motivo) e uma mensagem na conversa de trabalho dela (`Task.sessionId`, devolver ao responsável). `summary`: o que o responsável disse
      * ao terminar (até 1500 caracteres, texto dele, puro).
      */
     noCode?: true;

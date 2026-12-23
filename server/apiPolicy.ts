@@ -37,6 +37,8 @@ const STAFF_POSTS: RegExp[] = [
   new RegExp(`^/api/projects/${ID}/tasks/${ID}/followup/${ID}/card$`),
   // Mandar revisar mesmo assim o card marcado "sem código" (quem pediu a tarefa, com o token; a rota confere que é ele e que o card espera a decisão; o resto leva 403).
   new RegExp(`^/api/projects/${ID}/tasks/${ID}/review-anyway$`),
+  // Concluir sem código o card marcado "sem código" (quem pediu a tarefa, com o token, e com um motivo; a rota confere que é ele, a política de fluxo e que o card espera a decisão; o resto leva 403).
+  new RegExp(`^/api/projects/${ID}/tasks/${ID}/close-no-code$`),
   // Decidir o plano do card que ele pediu (`planWait`: aprovar ou recusar; quem pediu o card, com o token; `decidePlan` confere que é ele e que o card espera o plano; o responsável, o revisor e o resto levam 403).
   new RegExp(`^/api/projects/${ID}/tasks/${ID}/plan$`),
   // Decidir o limite de revisões automáticas do card que ele pediu (`capWait`: aceitar com trade-off, reabrir com instrução ou cancelar; quem pediu o card, com o token; `decideCap` confere que é ele e que o card espera
