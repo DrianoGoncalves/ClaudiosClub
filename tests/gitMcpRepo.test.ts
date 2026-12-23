@@ -504,7 +504,8 @@ describe('git_push: origin no GitHub, branch que não é main/master, nunca forc
       expect(s.pushes(), url).toEqual([]);
       expect(s.ghCalls, url).toEqual([]);
     }
-  });
+    // Nove repositórios no mesmo teste (55 s medidos, com o prazo geral de 60 s): prazo próprio, para não estourar sob carga.
+  }, 180_000);
 
   describe('origin com mais de uma pushurl (o push vai para todas)', () => {
     const twoPush = async (...urls: string[]) => {
