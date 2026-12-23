@@ -26,7 +26,7 @@ describe('git-guard: push e send-pack são do MCP (qualquer forma, nas duas ferr
   it.each(PUSH)('%s: deny, nas duas ferramentas', (command) => {
     for (const tool of TOOLS) {
       expect(decision(command, tool), `${tool}: ${command}`).toBe('deny');
-      expect(reason(command, tool)).toMatch(/^\[MyCo\] Barrado: "git push/);
+      expect(reason(command, tool)).toMatch(/^\[MyCo\] Barrado: "git (push|send-pack)/);
       expect(reason(command, tool)).toContain('push e PR só pelo MCP myco-git (git_push / git_pr_criar)');
     }
   });
