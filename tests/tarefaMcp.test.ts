@@ -103,7 +103,7 @@ async function serve(b: Board) {
       if (req.method !== 'POST' || req.headers['x-myco'] !== '1') return send(400, { error: 'tarefas só pelo Claudio’s Club' });
       const who = resolveCaller(false, req.headers['x-myco-token'], b.tokens);
       if (!who.ok) return send(who.status, { error: who.error });
-      const m = /^\/api\/projects\/([A-Za-z0-9-]+)\/tasks\/([A-Za-z0-9-]+)\/(cancel|cancel-request|cancel-request\/refuse|review-limit|impasse|reviewer-forward|move)$/.exec(req.url ?? '');
+      const m = /^\/api\/projects\/([A-Za-z0-9-]+)\/tasks\/([A-Za-z0-9-]+)\/(cancel|cancel-request|cancel-request\/refuse|review-limit|impasse|reviewer-forward|move|close-no-code)$/.exec(req.url ?? '');
       if (!m) return send(404, { error: 'não encontrado' });
       const [, p, id, route] = m as unknown as [string, string, string, string];
       let out: Task | null;
@@ -111,6 +111,7 @@ async function serve(b: Board) {
       else if (route === 'reviewer-forward') out = await b.svc.forwardReviewer(p, id, who.caller, false, body);
       else if (route === 'impasse') out = await b.svc.decideImpasse(p, id, who.caller, false, body);
       else if (route === 'move') out = await b.svc.moveFrom(p, id, who.caller, body);
+      else if (route === 'close-no-code') out = await b.svc.closeNoCode(p, id, who.caller, false, body);
       else if (route === 'cancel') out = await b.svc.cancelFrom(p, id, who.caller, cancelRequest(body, false).reason);
       else if (route === 'cancel-request') out = await b.svc.requestCancel(p, id, who.caller, reasonRequest(body, 'do pedido de cancelamento'));
       else out = await b.svc.refuseCancel(p, id, who.caller, reasonRequest(body, 'da recusa'));
@@ -565,6 +566,50 @@ describe('a entrada: só uma rota, só loopback, nada fora do formato', () => {
   });
 });
 
+describe('tarefa_concluir_sem_codigo: a rota `close-no-code`, com o token da conversa de quem pediu', () => {
+  /** A tarefa de Ana começada e marcada "sem código" (a marca é gravada à mão: o fim de turno que a põe precisa de repositório). */
+  const marked = async (b: Board) => {
+    const t = await b.started('Responder a dúvida');
+    const rows = JSON.parse(readFileSync(path.join(b.dir, '.myco', 'tasks.json'), 'utf8')) as Array<Record<string, unknown>>;
+    rows.find((r) => r.id === t.id)!.noCode = { since: new Date().toISOString(), to: 'manager', summary: 'A resposta está aqui.' };
+    await fs.writeFile(path.join(b.dir, '.myco', 'tasks.json'), JSON.stringify(rows));
+    return t;
+  };
+
+  it('quem pediu conclui: o card vai a pronto com a resolução, e o corpo leva só o motivo', async () => {
+    const b = board('concluir-sem-codigo');
+    const srv = await serve(b);
+    const t = await marked(b);
+    const r = await mcpOf(srv.api, b.tokenOf('gio-1', { session: 'c-gio-1' }))('tarefa_concluir_sem_codigo', { tarefa: t.id, motivo: 'a resposta já era a entrega' });
+    expect(r).toMatchObject({ isError: false, text: `concluída sem código: ${t.id} (status done)` });
+    expect(await b.get(t.id)).toMatchObject({ status: 'done', resolution: { kind: 'noCode', reason: 'a resposta já era a entrega', by: 'gio-1' } });
+    expect((await b.get(t.id)).noCode).toBeUndefined();
+    const call = srv.calls.at(-1)!;
+    expect(call.url).toBe(`/api/projects/p/tasks/${t.id}/close-no-code`);
+    expect(call.headers['x-myco-token']).toBe(b.tokenOf('gio-1', { session: 'c-gio-1' }));
+    expect(call.body).toEqual({ reason: 'a resposta já era a entrega' });
+    await srv.close();
+  });
+
+  it('o responsável leva 403, a tarefa sem a marca 409 e o motivo vazio ou de mais de 500 caracteres, erro de ferramenta sem chamar a rota', async () => {
+    const b = board('concluir-sem-codigo-erros');
+    const srv = await serve(b);
+    const t = await marked(b);
+    const plain = await b.started('Sem marca');
+    const gio = mcpOf(srv.api, b.tokenOf('gio-1', { session: 'c-gio-1' }));
+    expect((await mcpOf(srv.api, b.workerToken(t))('tarefa_concluir_sem_codigo', { tarefa: t.id, motivo: 'eu mesma resolvo' })).text).toMatch(/^403: /);
+    expect((await gio('tarefa_concluir_sem_codigo', { tarefa: plain.id, motivo: 'x' })).text).toMatch(/^409: a tarefa não está esperando esta decisão/);
+    const before = srv.calls.length;
+    for (const motivo of ['', '   ', 'x'.repeat(501), undefined]) {
+      const r = await gio('tarefa_concluir_sem_codigo', { tarefa: t.id, ...(motivo !== undefined && { motivo }) });
+      expect(r.isError, String(motivo?.length)).toBe(true);
+    }
+    expect(srv.calls.length).toBe(before);
+    expect((await b.get(t.id)).status).toBe('doing');
+    await srv.close();
+  });
+});
+
 describe('tarefa_encaminhar_revisor: a ação vira o corpo da rota `reviewer-forward`, com o token da conversa', () => {
   const run = async (args: Record<string, unknown>) => {
     const calls: Array<{ url: string; body: unknown; token: unknown }> = [];
@@ -596,13 +641,13 @@ describe('tarefa_encaminhar_revisor: a ação vira o corpo da rota `reviewer-for
 describe('JSON-RPC: initialize, tools/list e tools/call', () => {
   const server = createTarefaMcp({ api: 'http://127.0.0.1:4848', projectId: 'p', token: () => undefined });
 
-  it('initialize, ping e a lista com as 7 ferramentas (e só elas): as de cancelamento com tarefa e motivo, as do limite e do impasse com tarefa, decisão e texto, a do revisor sem resposta com tarefa e ação, a de mover com tarefa e coluna', async () => {
+  it('initialize, ping e a lista com as 8 ferramentas (e só elas): as de cancelamento com tarefa e motivo, as do limite e do impasse com tarefa, decisão e texto, a do revisor sem resposta com tarefa e ação, a de mover com tarefa e coluna', async () => {
     const init = (await server.handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })) as { result: { serverInfo: { name: string }; protocolVersion: string } };
     expect(init.result.serverInfo.name).toBe(TAREFA_MCP_NAME);
     expect(init.result.protocolVersion).toBe('2025-06-18');
     expect(await server.handle({ jsonrpc: '2.0', id: 2, method: 'ping' })).toEqual({ jsonrpc: '2.0', id: 2, result: {} });
     const list = (await server.handle({ jsonrpc: '2.0', id: 3, method: 'tools/list' })) as { result: { tools: Array<{ name: string; inputSchema: { required: string[]; properties: Record<string, { enum?: string[] }> } }> } };
-    expect(list.result.tools.map((t) => t.name)).toEqual(['tarefa_cancelar', 'tarefa_pedir_cancelamento', 'tarefa_recusar_cancelamento', 'tarefa_decidir_limite', 'tarefa_decidir_impasse', 'tarefa_encaminhar_revisor', 'tarefa_mover']);
+    expect(list.result.tools.map((t) => t.name)).toEqual(['tarefa_cancelar', 'tarefa_pedir_cancelamento', 'tarefa_recusar_cancelamento', 'tarefa_decidir_limite', 'tarefa_decidir_impasse', 'tarefa_encaminhar_revisor', 'tarefa_mover', 'tarefa_concluir_sem_codigo']);
     const required: Record<string, string[]> = { tarefa_decidir_limite: ['tarefa', 'decisao', 'texto'], tarefa_decidir_impasse: ['tarefa', 'decisao', 'texto'], tarefa_encaminhar_revisor: ['tarefa', 'acao'], tarefa_mover: ['tarefa', 'para'] };
     for (const t of list.result.tools) expect(t.inputSchema.required).toEqual(required[t.name] ?? ['tarefa', 'motivo']);
     expect(list.result.tools[6]!.inputSchema.properties.para!.enum).toEqual(['aguardar', 'a-fazer']);

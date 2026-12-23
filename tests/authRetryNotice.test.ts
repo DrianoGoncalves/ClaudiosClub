@@ -42,6 +42,12 @@ describe('"Tentar novamente" no aviso de erro de autenticação', () => {
     expect(isAuthErrorNotice(item({ kind: 'secret' }))).toBe(false);
   });
 
+  it('o campo `why` vale antes da frase: `auth` ganha o botão mesmo com outro texto; `error` não ganha mesmo com a frase de login', () => {
+    expect(isAuthErrorNotice(item({ why: 'auth', summary: 'Sessão do motor recusada, entre de novo' }))).toBe(true);
+    expect(isAuthErrorNotice(item({ why: 'error', summary: AUTH }))).toBe(false);
+    expect(isAuthErrorNotice(item({ why: 'auth', id: 'error:s1' }))).toBe(false);
+  });
+
   it('o balão traz os dois botões, Tentar novamente ao lado de Ignorar', () => {
     const html = renderToStaticMarkup(createElement(SecretNotice, { item: item(), onIgnore: async () => {}, onRetry: async () => true }));
     expect(html).toContain('>Tentar novamente<');
