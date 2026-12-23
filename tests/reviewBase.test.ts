@@ -473,7 +473,7 @@ describe.each(['claude', 'codex'] as const)('trava de id novo na 3ª revisão, r
     expect(b.toWork(work).at(-1)!.text).not.toContain('R5');
     expect(t.followUps).toHaveLength(1);
     expect(t.followUps![0]!.text).toContain('R5 | b.ts:2 | outro problema');
-    expect(t.history.some((e) => /rebaixados a 🟡: R5 \(outro problema\): id novo na 3ª revisão/.test(e.note ?? ''))).toBe(true);
+    expect(t.history.some((e) => /rebaixados a 🟡: R5 \(outro problema\): id novo na 3a revisão/.test(e.note ?? ''))).toBe(true);
   });
 
   it('item do critério e segurança com id novo seguem reprovando, sem follow-up', async () => {
