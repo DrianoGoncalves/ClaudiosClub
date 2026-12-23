@@ -33,7 +33,7 @@ const heavyClosed = () =>
     history: Array.from({ length: 25 }, (_, i) => ({ at: `2026-12-01T10:${String(i).padStart(2, '0')}:00.000Z`, status: 'doing' as const, by: 'auto' as const, note: big(300) })),
     tests: { command: 'vitest', ok: false, output: big(6000), ms: 10, at: '2026-12-02T09:00:00.000Z' },
     delivery: { at: '2026-12-02T09:30:00.000Z', summary: big(2500), notes: { 'a.ts': 'por quê' } },
-    followUps: [{ id: 'f-aaaaaa', by: 's-2', at: '2026-12-02T09:40:00.000Z', text: big(4000) }],
+    followUps: [{ id: 'f-aaaaaa', by: 's-2', at: '2026-12-02T09:40:00.000Z', text: big(4000), status: 'open', to: 'manager' }],
   });
 
 describe('liteTask (a lista leve)', () => {
@@ -85,7 +85,7 @@ describe('liteTask (a lista leve)', () => {
 
 describe('pickTasks e parseIds (o que a conversa, a caixa e o detalhe pedem)', () => {
   const list = [
-    task('t-1', { sessionId: 'sess-a', followUps: [{ id: 'f-bbbbbb', by: 's', at: 'a', text: big(4000) }] }),
+    task('t-1', { sessionId: 'sess-a', followUps: [{ id: 'f-bbbbbb', by: 's', at: 'a', text: big(4000), status: 'open', to: 'manager' }] }),
     task('t-2', { sessions: [{ id: 'sess-a', role: 'review', staffId: null, engine: 'claude', at: 'a' }] }),
     task('t-3'),
     task('t-4', { status: 'doing' }),
