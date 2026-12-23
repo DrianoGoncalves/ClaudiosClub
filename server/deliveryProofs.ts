@@ -8,9 +8,9 @@ import { ADD_TIMEOUT_MS, withBase } from './baseCheckout';
 import { HEAVY_RANK, HeavyAbortedError, type HeavyRunOpts, type HeavyWaitFn } from './heavyQueue';
 import { fileKey, putBaseline, readBaseline, suiteKey, tscKey, type BaselineEntry, type BaselineStore } from './proofBaseline';
 import { runGit, type GitRun } from './staff/worktree';
-import { detectTest, formatLimit, testScope, typecheckCommand } from './taskCode';
+import { DIRECT_TESTS_MAX, detectTest, formatLimit, rankTests, testScope, typecheckCommand } from './taskCode';
 import { IDS_MAX, ISOLATED_MAX, importGraph, isolateFailures, testFileOf } from './testFailures';
-import { decideScope, reductionText, SAFE_TEST_ARG, TEST_CONFIG_FILE, type ScopeConfig } from './testScope';
+import { decideScope, reductionText, SAFE_TEST_ARG, TEST_CONFIG_FILE, themeCommand, themeOf, type ScopeConfig } from './testScope';
 
 // As provas que o Claudio’s Club gera na entrega de um card que editou código: a checagem de tipos e os testes RELACIONADOS aos arquivos alterados (nunca a suíte inteira: ela roda na junção), no mesmo checkout da
 // entrega, com comando, código de saída, contagem e a lista de falhas. Cada falha é comparada com a BASE (o commit de onde a tarefa saiu, sem as mudanças dela): "nova" ou "já falhava na base". Só falha nova conta contra a
@@ -125,7 +125,28 @@ export async function typecheckPlan(cwd: string, changed: string[], cfg: ProofCo
 }
 
 /** `ci`: o projeto está no modo CI (server/ciMode.ts; ver `testScope`). `declared`: a declaração do dono de que a suíte inteira roda no CI (ver `scopeConfigOf`); null/ausente = o `related` de sempre. */
-export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig, ci = false, declared?: ScopeConfig | null): Promise<TestsPlan> {
+export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig, ci = false, declared?: ScopeConfig | null, lot?: number): Promise<TestsPlan> {
+  const base = await plannedTests(cwd, changed, cfg, ci, declared);
+  return lot === undefined ? base : shrunkPlan(base, changed, lot);
+}
+
+/**
+ * A repetição de uma rodada cortada por tempo (`lot`: o teto de testes dela, a metade do lote cortado): o MESMO comando do plano (`themeCommand`, o canônico da entrega e da mescla) com menos testes, os mais ligados
+ * ao card primeiro (`rankTests`). Comando sem lista para encolher (`related`, o do projeto) ou de um teste só: indisponível, sem segurar o card; nunca repete o lote cortado.
+ */
+function shrunkPlan(base: TestsPlan, changed: string[], lot: number): TestsPlan {
+  if (base.plan.kind !== 'run') return base;
+  const tests = themeOf(base.plan.command);
+  if (!tests || tests.length < 2) {
+    return { plan: { kind: 'unavailable', reason: 'a rodada dos testes foi cortada por tempo e não há lote menor para rodar (o comando não tem lista de testes para encolher): o mesmo lote não se repete; a suíte inteira roda no CI do PR e na junção' }, onlyFiles: null };
+  }
+  const run = rankTests(tests, changed).slice(0, Math.max(1, Math.min(lot, tests.length - 1)));
+  const was = base.plan.reduced;
+  const reduced: TestReduction = { related: was?.related ?? tests.length, ran: run.length, cap: was?.cap ?? DIRECT_TESTS_MAX, central: was?.central ?? [], basis: was?.basis ?? 'direct', afterCut: true };
+  return { plan: { kind: 'run', command: themeCommand(run), reduced }, onlyFiles: base.onlyFiles };
+}
+
+async function plannedTests(cwd: string, changed: string[], cfg: ProofConfig, ci: boolean, declared?: ScopeConfig | null): Promise<TestsPlan> {
   const na = (reason: string): TestsPlan => ({ plan: { kind: 'na', reason }, onlyFiles: null });
   if (cfg.tests === false) return na('desligado em `.myco/proofs.json`');
   const custom = typeof cfg.tests === 'string' ? cfg.tests : null;
@@ -168,6 +189,13 @@ export async function testsPlan(cwd: string, changed: string[], cfg: ProofConfig
     const rest = changed.filter((f) => !CODE_FILE.test(f) && SAFE_TEST_ARG.test(f) && !f.startsWith('-') && !f.split('/').includes('..') && !TEST_CONFIG_FILE.test(f));
     const scope = await testScope(cwd, [...files, ...rest], { ci });
     if ('ci' in scope) return { plan: { kind: 'unavailable', reason: scope.ci }, onlyFiles: null };
+    // Arquivo central (mais testes diretos que o teto `DIRECT_TESTS_MAX`, ex.: server/tasks.ts): a prova já começa pelo lote reduzido, os testes mais ligados ao card, em vez de os 30 min de todos os diretos. Mesmo
+    // comando canônico (`themeCommand`), com a redução dita na prova (`reduced`); a suíte inteira fica no CI do PR. `MYCO_FULL_TESTS=1` mantém tudo.
+    if (scope.ranked && scope.ranked.length > DIRECT_TESTS_MAX && process.env.MYCO_FULL_TESTS !== '1') {
+      const run = scope.ranked.slice(0, DIRECT_TESTS_MAX);
+      const reduced: TestReduction = { related: scope.ranked.length, ran: run.length, cap: DIRECT_TESTS_MAX, central: [], basis: 'direct' };
+      return { plan: { kind: 'run', command: themeCommand(run), reduced }, onlyFiles: only };
+    }
     const command = scope.command;
     if (command && (command.startsWith('npx vitest related ') || command.startsWith('npx vitest run ') || process.env.MYCO_FULL_TESTS === '1')) return { plan: { kind: 'run', command }, onlyFiles: only };
     return { plan: { kind: 'unavailable', reason: 'o `vitest related` não coube (o vitest não está nas dependências do projeto ou a lista de arquivos passa do que cabe na linha de comando): a suíte inteira não roda na entrega (só na junção da worktree, quando há)' }, onlyFiles: null };
@@ -230,6 +258,8 @@ export interface ProofInput {
   ci?: boolean;
   /** O projeto declarou que a suíte inteira roda no CI (ver `scopeConfigOf`): acima do teto, os testes se reduzem ao tema do card. Null/ausente = o `related` de sempre. */
   scope?: ScopeConfig | null;
+  /** Quantos testes o lote leva no máximo: a repetição de uma rodada cortada por tempo pede um lote menor que o cortado (ver `Task.proofWait.lot` e `testsPlan`). Ausente = o lote do plano. */
+  lot?: number;
 }
 
 export interface ProofDeps {
@@ -323,12 +353,18 @@ export async function generateProofs(input: ProofInput, deps: ProofDeps): Promis
     return ran;
   };
   try {
-    const [tscPlan, tests] = await Promise.all([typecheckPlan(input.cwd, changed, config, input.ci), testsPlan(input.cwd, changed, config, input.ci, input.scope)]);
+    const [tscPlan, tests] = await Promise.all([typecheckPlan(input.cwd, changed, config, input.ci), testsPlan(input.cwd, changed, config, input.ci, input.scope, input.lot)]);
     const first = async (plan: Plan, kind: 'tests' | 'typecheck', timeoutMs: number, onWait?: HeavyWaitFn): Promise<Outcome> => {
       if (plan.kind !== 'run') return { proof: { status: plan.kind, reason: plan.reason, ...(plan.kind === 'unavailable' && plan.reduced && { reduced: plan.reduced }) }, ids: [], run: null };
       const ran = await execute(input.cwd, plan.command, timeoutMs, plan.command, onWait);
       if (isFault(ran)) return { proof: { status: 'unavailable', command: plan.command, reason: ran.unavailable, transient: ran.transient, ...(plan.reduced && { reduced: plan.reduced }) }, ids: [], run: null };
-      const out = judge(kind, plan.command, ran, budgetMs);
+      let out = judge(kind, plan.command, ran, budgetMs);
+      // Rodada de testes cortada por tempo: a repetição leva um lote menor (ver `testsPlan` e `Task.proofWait.lot`). Lote que não encolhe (um teste só, `related`, comando do projeto) não se repete: o mesmo corte
+      // voltaria a ocupar a vaga sem dizer nada sobre o código. A prova fica indisponível sem segurar o card (como a de limitação do projeto), e a suíte inteira roda no CI do PR e na junção.
+      if (kind === 'tests' && ran.timedOut && out.proof.status === 'unavailable' && out.proof.transient === 'timeout' && (themeOf(plan.command)?.length ?? 0) < 2) {
+        const { transient: _transient, ...rest } = out.proof;
+        out = { ...out, proof: { ...rest, reason: `${out.proof.reason ?? 'tempo esgotado'}; este lote não tem como encolher, então a rodada não se repete (a suíte inteira roda no CI do PR e na junção)` } };
+      }
       if (!plan.reduced) return out;
       // Quantos arquivos o vitest diz que rodou (a linha "Test Files"), quando ele a imprimiu: é o que vale em "rodaram".
       const reduced: TestReduction = { ...plan.reduced, ran: ran.files ?? plan.reduced.ran };
