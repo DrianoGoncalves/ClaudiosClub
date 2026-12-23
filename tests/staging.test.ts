@@ -162,6 +162,8 @@ describe('o funcionário não grava a config do staging', () => {
 // O lock de verdade, num `sh` (no Windows, o do Git for Windows). Pula sem `sh`.
 const withTools = (c: string): NodeJS.ProcessEnv => ({ ...process.env, PATH: `${path.dirname(c)}${path.delimiter}${process.env.PATH ?? ''}` });
 const sh = ['sh', 'C:\\Program Files\\Git\\usr\\bin\\sh.exe'].find((c) => spawnSync(c, ['-c', 'command -v mkdir find sed tr date timeout'], { encoding: 'utf8', env: withTools(c) }).status === 0) ?? null;
+/** Caminho absoluto do `sh` (o `execFile` com PATH trocado não acha `sh` sem caminho: ENOENT). */
+const shAbs = sh && path.isAbsolute(sh) ? sh : (process.env.PATH ?? '').split(path.delimiter).flatMap((d) => [path.join(d, 'sh'), path.join(d, 'sh.exe')]).concat(['/bin/sh']).find((p) => fs.existsSync(p)) ?? sh;
 const posix = (p: string) => p.replace(/\\/g, '/');
 
 describe.skipIf(!sh)('lock no VPS (rodando o comando de verdade)', () => {
@@ -240,7 +242,7 @@ describe.skipIf(!sh)('lock no VPS (rodando o comando de verdade)', () => {
     const vazio = path.join(c.dir, 'bin-vazio');
     fs.mkdirSync(vazio);
     const out = await new Promise<{ code: number; out: string }>((resolve) =>
-      execFile(sh!, ['-c', stagingScript({ cfg: StagingInput.parse({ ...CFG, health: { command: 'echo ok' } }), sha: SHA, branch: 'feat/x', who: 'ana-1', nonce: 'gg11', projectId: 'proj-1', lockDir: c.lockDir })], { timeout: 30_000, env: { ...process.env, PATH: vazio } }, (err, stdout) =>
+      execFile(shAbs!, ['-c', stagingScript({ cfg: StagingInput.parse({ ...CFG, health: { command: 'echo ok' } }), sha: SHA, branch: 'feat/x', who: 'ana-1', nonce: 'gg11', projectId: 'proj-1', lockDir: c.lockDir })], { timeout: 30_000, env: { ...process.env, PATH: vazio } }, (err, stdout) =>
         resolve({ code: err ? Number((err as unknown as { code: number | string }).code) : 0, out: stdout }),
       ),
     );
