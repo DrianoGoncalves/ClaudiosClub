@@ -103,12 +103,12 @@ describe('a leitura das tarefas que falha', () => {
 });
 
 describe('card sem código na caixa', () => {
-  it('mostra o que ele disse e as duas saídas: Cancelar e Devolver ao responsável', () => {
+  it('mostra o que ele disse e as três saídas: Concluir sem código, Cancelar e Devolver ao responsável', () => {
     const out = menu([noCodeItem()]);
     expect(out).toContain('Li o código.');
+    expect(out).toContain('Concluir sem código</button>');
     expect(out).toContain('Cancelar</button>');
     expect(out).toContain('Devolver ao responsável</button>');
-    expect(out).not.toContain('Concluir');
     expect(out).not.toContain('Criar card');
   });
 });

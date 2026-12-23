@@ -195,7 +195,7 @@ describe('concluir sem código', () => {
     expect(out).toContain('Concluir sem código');
     expect(out).toContain('“Mapear as telas” vai para Finalizado como concluído sem código');
     expect(out).toContain('<textarea');
-    expect(out).toContain('maxlength="500"');
+    expect(out).toMatch(/<textarea[^>]* maxLength="500"/);
     expect(out).toMatch(/<button[^>]*disabled=""[^>]*>.*Concluir sem código<\/button>/);
     expect(out).not.toContain('is-danger');
   });
