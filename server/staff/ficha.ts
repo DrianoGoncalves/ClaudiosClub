@@ -1347,6 +1347,19 @@ export interface ClaudeArgsOptions {
 /** O que a conversa de revisão não usa: o revisor só aprova ou reprova, e não edita o projeto (a memória dele vai pelo MCP `myco-memoria`). */
 export const REVIEW_DENIED = ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'];
 
+/**
+ * Comandos de terminal que escrevem em arquivo, negados na revisão (Bash e PowerShell). Medido no claude 2.1.310, Windows, `acceptEdits` + `--add-dir <worktree>` + REVIEW_DENIED: o
+ * `Set-Content` na pasta do `--add-dir` rodou sem pedir (o `acceptEdits` aprova sozinho os comandos de arquivo dentro das pastas da conversa), e o `--add-dir` põe a worktree da entrega
+ * entre elas. Redirecionamento e `node -e` já caíam no pedido de permissão. ponytail: lista de comandos, não sandbox (em `auto`/`bypassPermissions` o que não está aqui roda); trocar por hook de terminal se o revisor passar a escrever por outro caminho.
+ */
+const REVIEW_TERMINAL_WRITES = [
+  'touch', 'mkdir', 'rm', 'rmdir', 'mv', 'cp', 'sed -i', 'sed --in-place', 'tee', 'ln', 'chmod', 'install', 'truncate', 'dd', 'patch',
+  'Set-Content', 'Add-Content', 'Out-File', 'Clear-Content', 'New-Item', 'Copy-Item', 'Move-Item', 'Remove-Item', 'Rename-Item', 'Tee-Object',
+  'sc', 'ac', 'ni', 'cpi', 'mi', 'ri', 'rni', 'copy', 'move', 'del', 'erase', 'rd', 'md', 'ren',
+  'git checkout', 'git switch', 'git reset', 'git restore', 'git clean', 'git stash', 'git apply', 'git add', 'git commit', 'git merge', 'git rebase', 'git cherry-pick', 'git am',
+];
+export const REVIEW_TERMINAL_DENIED = REVIEW_TERMINAL_WRITES.flatMap((c) => [`Bash(${c}:*)`, `PowerShell(${c}:*)`]);
+
 // ---- a conversa de consulta de outro projeto (server/consult/): só leitura da pasta do projeto, no Claude ----
 //
 // Bem mais estreita que a de revisão. Provado com o claude 2.1.310 (stream-json com `--permission-prompt-tool stdio`):
@@ -1500,7 +1513,7 @@ export function buildClaudeArgs(p: StaffProfile, o: ClaudeArgsOptions): string[]
   // Os MCPs marcados como Desligado (acesso da ficha) também saem daqui; os de leitura e de pedir antes são o hook de escrita (mcp-write.json).
   // Revisão: nada de editar arquivo (o revisor só lê e responde APROVADO ou REPROVADO). Vale a cada abertura, também ao reabrir a conversa.
   // O revisor também não cancela: o `myco-tarefa` nem entra na revisão (ver tarefaLaunchOf), e a regra cobre um servidor de mesmo nome que viesse de outra config.
-  const review = o.readOnly ? [...REVIEW_DENIED, ...(o.gitMcp ? GIT_WRITE_TOOLS.map((t) => `mcp__${GIT_MCP_NAME}__${t}`) : []), `mcp__${TAREFA_MCP_NAME}`] : [];
+  const review = o.readOnly ? [...REVIEW_DENIED, ...REVIEW_TERMINAL_DENIED, ...(o.gitMcp ? GIT_WRITE_TOOLS.map((t) => `mcp__${GIT_MCP_NAME}__${t}`) : []), `mcp__${TAREFA_MCP_NAME}`] : [];
   args.push('--disallowedTools', [...secretDenyRules(p, o.keyFiles, o.ftpServers, o.manualEditable === true, o.localExec ?? []), ...web, ...clean, ...mcpOffDenyRules(p.mcpAccess), ...review].join(','));
   if (o.mcpConfigPath) args.push('--mcp-config', o.mcpConfigPath, ...(o.strictMcp === false ? [] : ['--strict-mcp-config']));
   return args;
