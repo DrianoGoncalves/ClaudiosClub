@@ -6,7 +6,7 @@ import { secretFileOf } from '../chat/secretAlerts';
 import { SecretVerdictRow } from '../chat/SecretVerdictRow';
 import { formatAgo } from '../format';
 import { t } from '../i18n';
-import { RecommendationBadge } from '../tasks/FollowUpFields';
+import { RecommendationBadge, SuggestedAcceptance } from '../tasks/FollowUpFields';
 import { followUpHasMore } from '../tasks/followUp';
 import { fullText, hasFields, taskFinished } from '../tasks/followUpNotice';
 import { giveBackBody, giveBackHeldNote } from '../tasks/noCode';
@@ -140,13 +140,16 @@ export function InboxMenu({
   // O follow-up pede a tarefa de origem (Finalizado?, o responsável dela, o texto inteiro) e o atalho "Delegar revisão" o estado da revisão (status, quem revisou):
   // lê o quadro dos projetos que têm um desses itens, só com o menu aberto.
   // O "Continuar" do aviso do teto de minutos pede a tarefa da conversa (quantas continuações sobram).
-  const fuProjects = inbox.items.filter((i) => (i.kind === 'followUp' && i.followUp) || stuckOf(i)?.humanAction === 'review' || isMinutesCap(i)).map((i) => i.projectId);
-  const fuTasks = useProjectTasks(fuProjects, open && fuProjects.length > 0, initialTasks);
-
-  /** Lê o quadro do projeto (para achar quem espera a tarefa) e abre o diálogo de cancelar a tarefa `taskId` do item. */
+  const fuWants = inbox.items.flatMap((i) => {
+    const taskId = i.kind === 'followUp' && i.followUp ? i.followUp.taskId : stuckOf(i)?.humanAction === 'review' ? stuckOf(i)!.taskId : null;
+    if (taskId) return [{ projectId: i.projectId, taskId }];
+    return isMinutesCap(i) ? [{ projectId: i.projectId, session: i.sessionId }] : [];
+  });
+  const fuTasks = useProjectTasks(fuWants, open, initialTasks);
+  /** Lê a lista leve do quadro (para achar quem espera a tarefa; só as abertas importam e vêm inteiras) e abre o diálogo de cancelar a tarefa `taskId` do item. */
   const askCancel = (item: InboxItem, taskId: string) =>
     run(item, async () => {
-      const tasks = (await api.tasks(item.projectId)) ?? [];
+      const tasks = (await api.tasks(item.projectId, { lite: true })) ?? [];
       const task = tasks.find((x) => x.id === taskId);
       // Sumiu ou já fechou entre a leitura da caixa e o clique: `run` relê a caixa e o item se vai.
       if (task && !isClosed(task)) setClosing({ item, task, tasks });
@@ -156,7 +159,7 @@ export function InboxMenu({
   const giveBack = (item: InboxItem, taskId: string) =>
     run(item, async () => {
       setHeldNote(null);
-      const task = ((await api.tasks(item.projectId)) ?? []).find((x) => x.id === taskId);
+      const task = ((await api.tasks(item.projectId, { ids: [taskId] })) ?? []).find((x) => x.id === taskId);
       const body = giveBackBody(task);
       if (!body) throw new Error(t('tasks.noCodeNoSession'));
       const held = giveBackHeldNote(await withUsageConfirm((force) => api.chatSend(item.projectId, { ...body, force })));
@@ -431,11 +434,14 @@ export function InboxMenu({
                         {taskFinished(fuTask) && <span className={`task-badge small fu-done ${cardTone('resolved')}`}>{t('tasks.statusDone')}</span>}
                       </div>
                       {hasFields(fu) ? (
-                        fu.impact && (
-                          <p className="small inbox-fu-impact">
-                            <b>{t('tasks.fuImpact')}</b> {fu.impact}
-                          </p>
-                        )
+                        <>
+                          {fu.impact && (
+                            <p className="small inbox-fu-impact">
+                              <b>{t('tasks.fuImpact')}</b> {fu.impact}
+                            </p>
+                          )}
+                          <SuggestedAcceptance acceptance={fu.acceptance} className="fu-accept inbox-fu-accept" />
+                        </>
                       ) : (
                         /* Follow-up antigo, sem os campos do revisor: o achado inteiro (até 600 caracteres) só quando a linha do item não o mostra por completo. */
                         followUpHasMore(fu.text) && (
@@ -449,7 +455,7 @@ export function InboxMenu({
                         compact
                         projectId={item.projectId}
                         taskId={fu.taskId}
-                        followUp={{ id: fu.followUpId, title: fu.title, text: fullText(fuTask, fu.followUpId, fu.text), staffId: fu.staffId }}
+                        followUp={{ id: fu.followUpId, title: fu.title, text: fullText(fuTask, fu.followUpId, fu.text), staffId: fu.staffId, acceptance: fu.acceptance }}
                         task={fuTask}
                         loading={!fuTasks.byProject.has(item.projectId)}
                         team={staff.filter((s) => s.projectId === item.projectId)}

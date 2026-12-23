@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -15,7 +14,7 @@ import { CodexModels } from './codexModels';
 import { ClaudeAdapter } from './adapters/claude';
 import { defaultLocations } from './adapters/claude/paths';
 import type { ProjectLite, ToolAdapter } from './adapters/types';
-import { getAuthStatus, openLoginTerminal } from './auth';
+import { getRawAuthStatus, openLoginTerminal, withAuthExpired } from './auth';
 import { serveStartFiles } from './startPage';
 import {
   addExtraProject,
@@ -178,7 +177,9 @@ import { lastRetentionRun, nextRetentionDelay, retentionPreview, runRetentionSwe
 import { PersonMemoryConflict, editPersonMemory, parsePersonalEdit, readPersonMemory, readPersonMemoryVersion, savePersonMemory } from './staff/personalMemory';
 import { memoryReviewAccessError, memoryReviewOf } from './staff/memoryReview';
 import { writeOwnerFile } from './ownerEdits';
-import { START_DEADLINE_MS, TaskBusyError, TaskConflictError, TaskError, TaskForbiddenError, TaskService, cancelRequest, commitAlerts, deleteRequest, followUpAlerts, notStartedTasks, ownAlerts, readTasks, reasonRequest, stuckDependencies, stuckState } from './tasks';
+import { sendBytes } from './httpCache';
+import { liteTask, parseIds, pickTasks } from './taskView';
+import { SAFE_ID, START_DEADLINE_MS, TaskBusyError, TaskConflictError, TaskError, TaskForbiddenError, TaskService, cancelRequest, commitAlerts, deleteRequest, followUpAlerts, notStartedTasks, ownAlerts, readTasks, reasonRequest, stuckDependencies, stuckState } from './tasks';
 import { retainedSessionIds } from './retention';
 import { listRoles, removeRole, restoreBuiltins, RoleError, saveRole, setDefaultRole } from './roles';
 import { ROOT } from './root';
@@ -850,8 +851,9 @@ const tasks = new TaskService({
   engineStop: (sessionId) => chats.engineStopOf(sessionId),
   holdEngine: (sessionId) => chats.holdEngineStop(sessionId),
   // O login do Claude voltou (o critério do selo do cabeçalho, com o cache de 5 min): o card parado por login retoma sozinho, com o anti-laço (ver TaskService.resumeAuthStops).
+  // Cru, sem o sinal de sessão expirada: o login que volta é o do CLI (o turno retomado é quem limpa o sinal).
   claudeAuthOk: async () => {
-    const s = await getAuthStatus();
+    const s = await getRawAuthStatus();
     return s.loggedIn && s.subscription;
   },
   releaseAuthStop: (sessionId) => chats.releaseAuthStop(sessionId),
@@ -899,7 +901,7 @@ const tasks = new TaskService({
   afterMerge: (projectId, m) => void ciPusher.afterMerge(projectId, m),
   budgets: new TaskBudgets(path.join(MYCO_HOME, 'task-budgets')),
 });
-// Versão com escopo (ver server/release.ts): o git e o gh sem hooks do projeto e com ambiente controlado, como o MCP de git; push e tag só pelos botões do dono.
+// Versão com escopo (ver server/release.ts): o git e o gh sem hooks do projeto e com ambiente controlado, como o MCP de git.
 const releaseHooks = path.join(MYCO_HOME, 'run', 'release-nohooks');
 const releaseTools: ReleaseDeps['tools'] = (() => {
   const t = createSafeTools({ hooksDir: releaseHooks });
@@ -1304,6 +1306,8 @@ class Raw {
     readonly type: string,
     /** Cabeçalhos a mais (ex.: content-disposition dos anexos). */
     readonly headers: Record<string, string> = {},
+    /** JSON que a tela relê em polling: ETag fraco do corpo, 304 e gzip (ver server/httpCache.ts). */
+    readonly polled = false,
   ) {}
 }
 
@@ -1772,9 +1776,9 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
         const priority = b.priority ?? (await readConfig()).sendWhileBusy;
         return directFallback.switchOnLimit({ projectId: pid!, sessionId: b.sessionId, staffId: b.staffId!, text: b.text, priority, images: b.images, files: b.files, barred });
       }
-      // Conversa que abriu no Codex, com o Codex desligado, e a ficha no Claude: o dono pela tela segue numa conversa nova no Claude
-      // (ver directFallback.ts). Sem troca, o envio segue e a conversa dá o erro dela.
-      if (fromBrowser && b.sessionId && b.staffId) {
+      // Com o Codex desligado: conversa que abriu nele e a ficha no Claude, ou ficha do Codex com secundário Claude (a nova também): o dono pela tela segue numa
+      // conversa nova no Claude (ver directFallback.ts). Sem troca, o envio segue e a conversa dá o erro dela. Só o dono pela tela: a API (gestor, funcionário) nunca troca.
+      if (fromBrowser && b.staffId) {
         const priority = b.priority ?? (await readConfig()).sendWhileBusy;
         const moved = await directFallback.switchOffEngine({ projectId: pid!, sessionId: b.sessionId, staffId: b.staffId, text: b.text, priority, images: b.images, files: b.files, force: b.force });
         if (moved) return moved;
@@ -2093,7 +2097,22 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   // Com `inboxWait`: o card parado esperando um item da caixa (derivado, ver server/inboxWait.ts).
   // E `commitLeft`: o estado do aviso de commit parcial do card (waiting, ready ou failed; derivado, ver server/commitLeft.ts).
   // `withCiState` por último: o estado do CI do GitHub por card vem da memória do CiPusher (nada de GitHub nem de I/O por card) e muda sem o card mudar; a tela relê a lista a cada 5 s.
-  ['GET', new RegExp(`^/api/projects/${ID}/tasks$`), async ({ params: [id] }) => withCiState(await nowOf(id!, await tasks.withReviewStage(id!, await tasks.commitLeftOf(id!, withInboxWait(await tasks.list(id!), id!, chats.attention())))), await ciPusher.cardStates(id!))],
+  // Três formas (ver server/taskView.ts e SPEC, Desempenho, regra 4): sem parâmetro, a lista inteira (gestores, extensão); `?lite=1`, a lista com o texto das fechadas cortado (o quadro);
+  // `?ids=a,b` e/ou `?session=<conversa>`, só essas tarefas, inteiras (conversa, caixa, detalhe do card). Os filtros rodam depois das mesmas derivações, então o campo derivado é o mesmo.
+  [
+    'GET',
+    new RegExp(`^/api/projects/${ID}/tasks$`),
+    async ({ params: [id], url }) => {
+      const ids = parseIds(url.searchParams.get('ids'), SAFE_ID);
+      const session = url.searchParams.get('session');
+      if (!ids || (session && session.length > 100)) throw new BadRequest('ids ou session inválidos');
+      const list = withCiState(await nowOf(id!, await tasks.withReviewStage(id!, await tasks.commitLeftOf(id!, withInboxWait(await tasks.list(id!), id!, chats.attention())))), await ciPusher.cardStates(id!));
+      if (!list) return list;
+      const out = url.searchParams.has('ids') || session ? pickTasks(list, { ids, session }) : url.searchParams.get('lite') === '1' ? list.map(liteTask) : list;
+      // Bytes prontos: o ETag e o 304 (e o gzip) são do corpo serializado, já com o filtro, e não da versão do quadro (a resposta tem estado derivado que ela não enxerga). Ver server/httpCache.ts.
+      return new Raw(Buffer.from(JSON.stringify(out)), 'application/json; charset=utf-8', {}, true);
+    },
+  ],
   // Refazer o commit das sobras de uma tarefa pronta (ver `TaskService.redoLeftovers`): o GET mostra os arquivos, o diff e o `digest`; o POST `{ digest }` faz o commit complementar. Só pela tela
   // (o serviço responde 403 a quem não é a tela; o gate já barra o POST de funcionário e as rotas nem estão na lista de apiPolicy.ts). 404 se o projeto ou a tarefa não existem; 409 com o motivo se não dá.
   // O GET confere o cookie do pareamento (`paired`), como /api/consult/links: o navegador não manda Origin num GET do próprio site, então `fromBrowser` era sempre
@@ -2122,7 +2141,7 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   // A política de fluxo do projeto (ver server/flowPolicy.ts e FLOW_PRESETS em shared/model.ts): `{ mode, plan, completion, commit, source, completionChosen }`. Ler é livre; gravar só pela tela
   // (preset `{ mode }` ou portões `{ plan, completion, commit }`, que gravam 'custom'): o serviço responde 403 a quem não é a tela e o funcionário nem tem este POST na lista de apiPolicy.ts.
   ['GET', new RegExp(`^/api/projects/${ID}/flow-policy$`), ({ params: [id] }) => tasks.flowPolicy(id!)],
-  // Com o portão `publish` de volta a "só você", o pedido de tag pendente de um funcionário é recusado na hora (ver ReleaseService.publishModeChanged).
+  // Com o portão `publish` de volta a "só você", os pedidos pendentes de funcionários são recusados (ver ReleaseService.publishModeChanged).
   ['POST', new RegExp(`^/api/projects/${ID}/flow-policy$`), ({ params: [id], body, fromBrowser }) => tasks.setFlowPolicy(id!, body, fromBrowser).then(async (policy) => {
     if (policy) await releases.publishModeChanged(id!, publishOf(policy));
     return policy;
@@ -2187,6 +2206,9 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   // Publicar e criar a tag: a tela, ou o funcionário com "Pode versionar e fazer deploy" conforme o modo do projeto (o serviço confere o token, a permissão, a autonomia e o modo; as duas
   // rotas estão em STAFF_POSTS, apiPolicy.ts). Quem executa o git é sempre o servidor.
   ['POST', new RegExp(`^/api/projects/${ID}/release/publish$`), ({ params: [id], fromBrowser, caller }) => releases.publish(id!, fromBrowser, caller)],
+  ['POST', new RegExp(`^/api/projects/${ID}/release/merge$`), ({ params: [id], caller }) => releases.merge(id!, caller)],
+  ['POST', new RegExp(`^/api/projects/${ID}/release/merge/approve$`), ({ params: [id], fromBrowser, body }) => releases.decideMerge(id!, fromBrowser, body, 'approve')],
+  ['POST', new RegExp(`^/api/projects/${ID}/release/merge/decline$`), ({ params: [id], fromBrowser, body }) => releases.decideMerge(id!, fromBrowser, body, 'decline')],
   ['POST', new RegExp(`^/api/projects/${ID}/release/tag$`), ({ params: [id], body, fromBrowser, caller }) => releases.tag(id!, fromBrowser, caller, body)],
   // Status do CI do GitHub (ver server/ciStatus.ts): só sob demanda (a tela pede ao abrir a versão, o histórico ou o cartão, e em intervalo longo enquanto roda); o servidor guarda e
   // consulta cada commit no máximo uma vez por minuto enquanto roda. Sempre o repositório do origin do projeto; o token do `gh` nunca sai do servidor.
@@ -2416,6 +2438,13 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     'POST',
     new RegExp(`^/api/projects/${ID}/tasks/${ID}/review-anyway$`),
     ({ params: [id, taskId], fromBrowser, caller }) => tasks.reviewAnyway(id!, taskId!, caller, fromBrowser),
+  ],
+  // Card sem código (`Task.noCode`): quem pediu conclui sem código, quando a resposta já resolve o pedido (o usuário pelo Claudio’s Club, o gestor com o token da conversa dele). Corpo: `{ reason }`
+  // (obrigatório, até 500 caracteres: 400 sem ele). O card vai a "pronto" com `Task.resolution`; 403 para o responsável e os outros (e para o gestor com a conclusão reservada ao dono), 409 sem a marca.
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/tasks/${ID}/close-no-code$`),
+    ({ params: [id, taskId], body, fromBrowser, caller }) => tasks.closeNoCode(id!, taskId!, caller, fromBrowser, body),
   ],
   // Plano primeiro (`Task.planWait`): quem pediu o card aprova ou recusa o plano que o responsável entregou (o usuário pelo Claudio’s Club, o gestor com o token da conversa dele).
   [
@@ -2967,12 +2996,12 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   [
     'POST',
     new RegExp(`^/api/projects/${ID}/files/env/reveal$`),
-    async ({ params: [id], body, fromBrowser }) => revealEnvRoute({ fromBrowser, body, projectDir: await projectPathOf(id!) }, { log: (line) => console.log(line) }),
+    async ({ params: [id], body, fromBrowser }) => revealEnvRoute({ fromBrowser, body, projectDir: await projectPathOf(id!) }, { log: (line) => console.log(line), projeto: id! }),
   ],
   [
     'POST',
     new RegExp(`^/api/projects/${ID}/files/env/write$`),
-    async ({ params: [id], body, fromBrowser }) => writeEnvRoute({ fromBrowser, body, projectDir: await projectPathOf(id!) }, { log: (line) => console.log(line) }),
+    async ({ params: [id], body, fromBrowser }) => writeEnvRoute({ fromBrowser, body, projectDir: await projectPathOf(id!) }, { log: (line) => console.log(line), projeto: id! }),
   ],
   // ---- anexos do projeto (<projeto>/.myco/attachments): listar e baixar; enviar e apagar só pelo Claudio’s Club ----
   [
@@ -3129,10 +3158,10 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     'GET',
     /^\/api\/auth$/,
     async ({ url }) => {
-      const status = await getAuthStatus({ fresh: url.searchParams.has('fresh') });
-      // O selo diz "logado": o card parado por erro de login do Claude retoma já, sem esperar a rodada do tick (fora da resposta; ver TaskService.authRecovered).
-      if (status.loggedIn && status.subscription) void tasks.authRecovered().catch(() => {});
-      return status;
+      const raw = await getRawAuthStatus({ fresh: url.searchParams.has('fresh') });
+      // O login do CLI (cru) diz "logado": o card parado por erro de login do Claude retoma já, sem esperar a rodada do tick (fora da resposta; ver TaskService.authRecovered).
+      if (raw.loggedIn && raw.subscription) void tasks.authRecovered().catch(() => {});
+      return withAuthExpired(raw);
     },
   ],
   [
@@ -3537,14 +3566,7 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse) {
         if (out === null) return send(res, 404, { error: 'não encontrado' });
         if (out instanceof Accepted) return send(res, 202, out.body);
         if (out instanceof Raw) {
-          // no-cache + ETag: o navegador confere a cada vez, mas só baixa de novo se a imagem mudou.
-          const etag = `"${createHash('sha1').update(out.bytes).digest('base64url')}"`;
-          if (req.headers['if-none-match'] === etag) {
-            res.writeHead(304, { etag, 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' });
-            return res.end();
-          }
-          res.writeHead(200, { 'content-type': out.type, 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff', ...out.headers, etag });
-          return res.end(out.bytes);
+          return await sendBytes(req, res, out);
         }
         return send(res, 200, out);
       } catch (err) {
@@ -3851,7 +3873,7 @@ async function getInbox(): Promise<InboxItem[]> {
     const w = where(c.sessionId, liveById.get(c.sessionId));
     if (hidden(w)) continue;
     const owner = boards.find((b) => b.p.id === w.projectId)?.tasks.find((t) => t.sessionId === c.sessionId);
-    const item = resolver.cap({ id: `cap:${c.sessionId}`, kind: 'error', ...w, summary: capText(c), at: c.at }, owner);
+    const item = resolver.cap({ id: `cap:${c.sessionId}`, kind: 'error', ...w, summary: capText(c), at: c.at, cap: { kind: c.kind, ...(owner && { taskId: owner.id }) }, ...(c.kind === 'engine' && { why: c.why }) }, owner);
     if (item) out.push(item);
   }
   // Também as tarefas que só você destrava (ver ownAlerts): dúvida escalada ('question') e revisão ou ajuste parados ('stuck').

@@ -534,6 +534,11 @@ export interface AuthStatus {
   checkedAt: string;
   /** A consulta falhou e não há estado bom anterior: não é deslogado, o selo fica neutro (sem "Entrar"). */
   unknown?: boolean;
+  /**
+   * Desde quando uma conversa teve o login recusado (`loggedIn` vem false mesmo com a credencial salva). Some quando um turno do Claude conclui, ou depois do login
+   * pelo botão, quando a credencial do CLI é regravada. Só o selo e `/api/auth` veem isso; o retomar usa o status cru.
+   */
+  expiredSince?: string;
 }
 
 /** Anexo do projeto: arquivo guardado em `<projeto>/.myco/attachments/` (sem subpastas). */
@@ -584,13 +589,14 @@ export interface EngineOverride {
 /**
  * Troca de motor de uma tarefa (ver `server/taskFallback.ts`): ela passou a rodar no secundário da ficha, em conversa nova
  * (o transcript não migra). Presente = a tarefa já trocou e não troca de novo, nem depois de reiniciar. `fromSession`: a
- * conversa do motor da ficha, que ficou para trás.
+ * conversa do motor da ficha, que ficou para trás. `engine-off`: o Codex estava desligado nas configurações (ficha do Codex com secundário
+ * Claude), sem limite nenhum; a tarefa volta ao Codex na próxima retomada depois de ele ser religado.
  */
 export interface TaskFallback extends EngineOverride {
   from: Engine;
   at: number;
   fromSession: string | null;
-  reason: 'limit-start' | 'limit-mid';
+  reason: 'limit-start' | 'limit-mid' | 'engine-off';
 }
 
 /**
@@ -1070,6 +1076,10 @@ export interface Task {
    */
   followUps?: FollowUp[];
   /**
+   * Card nascido de um follow-up (`createFollowUpCard`): quem o criou e de qual. Sem critério de pronto, o card não começa (fica em Aguardar, com o motivo). Só o servidor grava.
+   */
+  followUp?: { taskId: string; followUpId: string };
+  /**
    * Chave de idempotência do POST que criou a tarefa (ver `TaskService.create`): quem pediu, a chave que mandou e a impressão do conteúdo. O mesmo
    * `by` + `key` com o mesmo `hash` devolve esta tarefa em vez de criar outra; com outro `hash`, 409. Só o servidor grava.
    */
@@ -1104,7 +1114,7 @@ export interface Task {
   reviewerWait?: TaskReviewerWait;
   /** Quantas vezes o encaminhamento de quem pediu (devolver ao revisor, ou pedir a outro) já foi usado nesta tarefa: no teto, a próxima espera vai direto ao usuário (sem ciclo). Ausente = nenhuma. */
   reviewerForwards?: number;
-  /** Reprovações que devolveram a tarefa para ajuste (manuais ou automáticas). Ausente = nenhuma. */
+  /** Reprovações que devolveram a tarefa para ajuste (manuais ou automáticas), uma por reprovação e não por entrega: duas revisões da mesma entrega somam 2. Ausente = nenhuma. */
   reworkRounds?: number;
   /** As últimas reprovações com os 🔴 e a resposta do executor (ver `Rejection`); o pedido de revisão da rodada seguinte as leva. Só o servidor grava. */
   rejections?: Rejection[];
@@ -1161,10 +1171,16 @@ export interface Task {
   /**
    * Card = código: o fim de turno do card (em "fazendo") não achou nenhuma edição (`changedFiles` vazio e nada alterado no projeto desde que ele começou) e ele não delegou
    * subtarefa: não vai para revisão como entrega normal. Fica em "fazendo", marcado "sem código", e não ocupa o funcionário (a fila dele anda). Quem pediu a tarefa decide:
-   * cancelar com motivo (`POST .../tasks/:id/cancel`, que aqui vale também para o gestor que pediu) ou devolver ao responsável (uma mensagem na conversa de trabalho, `sessionId`,
-   * que desfaz a marca: o próximo fim de turno confere de novo). Mover o card de coluna também a desfaz. Só o servidor grava.
+   * concluir sem código (`POST .../tasks/:id/close-no-code`, a resposta já resolve o pedido: vai a "pronto" com `resolution`), cancelar com motivo (`POST .../tasks/:id/cancel`, que aqui vale também
+   * para o gestor que pediu) ou devolver ao responsável (uma mensagem na conversa de trabalho, `sessionId`, que desfaz a marca: o próximo fim de turno confere de novo). Mover o card
+   * de coluna também a desfaz. Só o servidor grava.
    */
   noCode?: TaskNoCode;
+  /**
+   * Como o card fechou como "pronto" sem código (`POST .../tasks/:id/close-no-code`): `kind` 'noCode', o motivo de quem decidiu (até 500 caracteres, texto dele, puro), quem decidiu
+   * (`by`: 'user' ou o id do gestor que pediu) e quando (`at`, ISO). Sai ao tirar o card de "pronto". Só o servidor grava; nenhuma edição (tela ou API) aceita este campo.
+   */
+  resolution?: TaskResolution;
   /**
    * O card pede o plano primeiro (planejar antes de editar). `true`: o fim de turno em que o responsável entrega só o plano (nenhuma edição) não é entrega: o card vai para
    * "planejando" com o plano pendente de quem pediu (`planWait`), sem revisão, sem rodada e sem reprovação. `false`: nunca espera plano, mesmo que a descrição peça. Ausente: o
@@ -1194,6 +1210,11 @@ export interface Task {
    * É o que a fila e o reinício leem: nada se mescla sem ela, e ela só vale para a entrega aprovada (`verdict` + `sha`); entrega nova, mescla feita ou saída de "revisão" a desfazem. Só o servidor grava.
    */
   autoMerge?: TaskAutoMerge;
+  /**
+   * O que a mescla desta entrega espera do dono, em linguagem de usuário, para a tela mostrar uma faixa (ver `TaskMergeNotice` e `shared/mergeNotice.ts`). Só o servidor grava; vale para a entrega
+   * `deliveryAt` e some com a entrega nova, a saída de "revisão" e a retomada da mescla.
+   */
+  mergeNotice?: TaskMergeNotice;
   /**
    * O fim de turno do card (em "fazendo") achou agent ou comando ainda rodando em segundo plano: não é entrega. Sem revisão, sem resumo gravado e sem aviso a quem pediu; o card
    * segue em "fazendo" (e ocupando o funcionário) até o turno que vem depois do término. Vencido o prazo (`BACKGROUND_WAIT_MS`) sem o segundo plano terminar, a entrega segue como
@@ -1344,6 +1365,13 @@ export interface Task {
    * fechada, nem quem trabalha numa worktree (a cópia dela é outra). No máximo `FILE_OVERLAPS_MAX`. Só o servidor grava.
    */
   fileOverlaps?: FileOverlap[];
+  /**
+   * O que a conversa de trabalho escreveu FORA da cópia do card (onde `codeAt` aponta) enquanto o card esteve aberto, vista pelas ferramentas de edição: `main` são arquivos da pasta
+   * principal do projeto (relativos a ela; fora `.myco/`), `other` as edições em OUTRA worktree do projeto (`path`, `files` relativos a ela; `branch`, `head` e `ahead` lidos do git na entrega:
+   * `ahead` = o HEAD dela tem commit que o branch do card não tem). `told` = o aviso ao executor já saiu. A revisão cita o que há aqui, e `other` trava a mescla automática (o código estaria
+   * em outro branch que o `codeAt`). Só o servidor grava.
+   */
+  offCopy?: { main?: string[]; other?: Array<{ path: string; files: string[]; branch?: string | null; head?: string | null; ahead?: boolean }>; told?: string };
   /** O aviso de `fileOverlaps` que ainda não chegou falhou ao enviar: tentativas e a próxima hora (o tick refaz). Some quando chega. Só o servidor grava. */
   overlapRetry?: RetryState;
   /**
@@ -1400,6 +1428,11 @@ export interface Task {
    * quando o item é resolvido, dispensado ou deixa de valer. Ausente = nada o prende (um aviso na caixa que não trava o card não conta). Com mais de um item, vale o de maior prioridade.
    */
   inboxWait?: InboxWait;
+  /**
+   * Só na listagem leve (`GET .../tasks?lite=1`, ver server/taskView.ts): a tarefa fechada veio com o texto pesado cortado (saída de teste, notas do histórico, resumo da entrega, texto longo
+   * dos campos e dos follow-ups). A forma é a mesma, mas é uma prévia: quem edita ou mostra o detalhe pede a tarefa inteira (`?ids=`). Ausente = a tarefa está inteira.
+   */
+  lite?: true;
 }
 
 /**
@@ -1449,6 +1482,17 @@ export interface TaskBackgroundWait {
   expiredAt?: string;
 }
 
+/** A resolução de um card concluído sem código (`Task.resolution`). */
+export interface TaskResolution {
+  kind: 'noCode';
+  /** Por que a resposta já resolvia o pedido (até 500 caracteres): é de quem decidiu, e a tela o mostra como texto puro. */
+  reason: string;
+  /** Quem decidiu: 'user' (pelo Claudio’s Club) ou o id do gestor que pediu o card. */
+  by: string;
+  /** Quando foi concluído (ISO). */
+  at: string;
+}
+
 export interface TaskNoCode {
   /** Quando o turno terminou sem edição (ISO). */
   since: string;
@@ -1479,6 +1523,27 @@ export interface ReviewStages {
   merge: ReviewStageResult;
   approved: boolean;
   mergeWait?: 'open-card' | 'main-dirty' | 'retry' | 'main-red' | 'stopped';
+}
+
+/**
+ * O motivo de a mescla desta entrega ficar com o dono. `no-tests`: projeto sem comando de testes (nem modo CI): a mescla automática nem é tentada, e o dono mescla pelo card. `policy`, `worktree-changed`,
+ * `no-delivery` e `other`: a mescla automática parou (`TaskAutoMerge.stopped`). Aditivo: os motivos de espera e de devolução (principal sujo, card no caminho, conflito, teste vermelho) entram aqui quando a faixa da tela os mostrar.
+ */
+export type MergeNoticeCode = 'no-tests' | 'policy' | 'worktree-changed' | 'no-delivery' | 'other';
+/** O que o dono pode fazer: `merge-by-card` = mesclar pelo botão do card (sem testes, o Club pede a confirmação); `redeliver` = o responsável entrega de novo com o commit. */
+export type MergeNoticeAction = 'merge-by-card' | 'redeliver';
+/** O aviso de mescla do card (`Task.mergeNotice`): `manual` = a mescla nem foi tentada (é do dono por desenho, sem alerta); `stopped` = a mescla automática parou (a caixa também avisa). */
+export interface TaskMergeNotice {
+  state: 'manual' | 'stopped';
+  code: MergeNoticeCode;
+  /** Frase curta para a faixa (da tabela de `shared/mergeNotice.ts`). */
+  title: string;
+  /** O motivo por extenso, texto puro (na parada, o `stopped.detail`). */
+  detail: string;
+  actions: MergeNoticeAction[];
+  since: string;
+  /** A entrega (`Task.delivery.at`) a que o aviso pertence; null = sem entrega gravada. */
+  deliveryAt: string | null;
 }
 
 /** A mescla automática de uma entrega aprovada (`Task.autoMerge`). */
@@ -1759,6 +1824,11 @@ export interface FollowUp {
   impact?: string;
   size?: 'small' | 'medium' | 'large';
   staffId?: string;
+  /**
+   * Critério de pronto sugerido por quem registrou (até 2000 caracteres, com as quebras de linha: itens numerados e checáveis). O card criado a partir dele herda o critério;
+   * quem converte pode trocá-lo. Ausente: o follow-up antigo, ou o de quem não mandou; o card nasce sem critério e não começa (Aguardar, com o motivo).
+   */
+  acceptance?: string;
   /** open: esperando a decisão; resolved: virou card ou foi descartado (ver `resolution`). */
   status: 'open' | 'resolved';
   /**
@@ -1869,7 +1939,7 @@ export interface TaskQuestion {
   id: string;
   source: 'ask' | 'text';
   /** `kind`: pergunta livre (texto ou número, sem `options`); só chega com a política de dúvidas 'ai' (ver `FlowGates.doubts`). `hint`: a descrição ou o intervalo dela. */
-  questions?: Array<{ question: string; options: string[]; multiSelect?: boolean; kind?: 'text' | 'number'; hint?: string }>;
+  questions?: Array<{ question: string; options: string[]; multiSelect?: boolean; kind?: 'text' | 'number'; hint?: string; min?: number; max?: number }>;
   /** Da dúvida escrita: do marcador até o fim, cortado em ~2000 caracteres. */
   text?: string;
   /** open: com o gestor; escalated: com você; answered: resolvida. */
@@ -2155,6 +2225,8 @@ export interface TaskProofWait {
   reason: string;
   /** Quantas vezes as provas já voltaram indisponíveis por `timeout` ou `error` (a fila não conta). */
   tries: number;
+  /** Quantos testes a PRÓXIMA rodada leva no máximo: a metade do lote que foi cortado por tempo (a retentativa nunca repete o lote). Ausente = o lote do plano. */
+  lot?: number;
   retry: RetryState;
 }
 
@@ -2442,6 +2514,10 @@ export interface TestReduction {
   cap: number;
   /** Os arquivos alterados tratados como centrais (importados direto por mais testes que o limite): não puxaram importadores. */
   central: string[];
+  /** `direct`: `related` conta os testes DIRETOS do card (entrega de arquivo central sem declaração de CI: o lote encolhe ao teto de testes diretos), não os que o `related` pediria. */
+  basis?: 'direct';
+  /** A rodada anterior foi cortada por tempo: este lote é MENOR que o dela (a retentativa nunca repete o lote cortado). */
+  afterCut?: true;
 }
 
 export interface TestCounts {
@@ -3317,6 +3393,16 @@ export interface InboxItem {
   summary: string;
   at: string | null;
   /**
+   * Aviso de teto do turno (`cap:<sessão>`): o tipo do teto e a tarefa da conversa, para a tela não ler a frase de `summary`.
+   * Ausente em servidor antigo (a tela cai na frase); `taskId` ausente = nenhuma tarefa do quadro tem esta conversa.
+   */
+  cap?: { kind: TurnCapHit['kind']; taskId?: string };
+  /**
+   * O motivo do erro de turno não entregue (`cap:<sessão>`, só quando o teto veio do motor, `TurnCapHit` `engine`): `auth` = login recusado ou expirado. Quem reconhece o aviso
+   * de login usa este campo, não a frase de `summary` (que é texto para o dono e pode mudar).
+   */
+  why?: 'auth' | 'error';
+  /**
    * Para onde a conversa rola ao clicar no aviso: o id do `ChatItem` que causou o aviso (o cartão de
    * permissão ou de plano; o balão da resposta onde a pergunta foi achada). Sem ele a conversa abre no fim.
    */
@@ -3367,7 +3453,7 @@ export interface InboxItem {
     since: string;
     /**
      * Card = código: o card terminou o turno sem editar código (`Task.noCode`) e quem pediu é o usuário (ou o aviso ao gestor se perdeu): `humanAction` é 'decide'. As saídas
-     * são a rota `cancel` da tarefa (com o motivo) e uma mensagem na conversa de trabalho dela (`Task.sessionId`, devolver ao responsável). `summary`: o que o responsável disse
+     * são a rota `close-no-code` (concluir sem código, com o motivo), a rota `cancel` da tarefa (com o motivo) e uma mensagem na conversa de trabalho dela (`Task.sessionId`, devolver ao responsável). `summary`: o que o responsável disse
      * ao terminar (até 1500 caracteres, texto dele, puro).
      */
     noCode?: true;
@@ -3376,6 +3462,11 @@ export interface InboxItem {
      * `POST .../tasks/<id>/plan` (`{"decision": "approve"}` ou `{"decision": "reject", "reason": "…"}`). `summary`: o começo do plano (texto do funcionário, puro).
      */
     planWait?: true;
+    /**
+     * O revisor não achou o código da entrega (`Task.reviewMiss`, `SEM ENTREGA`; `humanAction` é 'review'): falha do Club, não do responsável. A tela troca a frase de "sem revisão" por esta;
+     * `reason` leva o que o revisor disse.
+     */
+    reviewMiss?: true;
     /**
      * A tarefa em "revisão" espera a SUA aprovação (`Task.ownerGate`; `humanAction` é 'decide'): 'approved' = o revisor IA aprovou e falta você; 'no-reviewer' = a política de fluxo
      * manda a IA concluir e não há revisor configurado. A saída é "Aprovar" no card (ou reprovar/devolver).
@@ -3411,6 +3502,8 @@ export interface InboxItem {
     size?: 'small' | 'medium' | 'large';
     staffId?: string;
     staffName?: string;
+    /** O critério de pronto sugerido pelo follow-up (ver `FollowUp.acceptance`), quando veio. */
+    acceptance?: string;
   };
   /**
    * Ação barrada numa conversa de tarefa (kind 'denied', ver `deniedInboxItem` em server/inboxItems.ts): uma regra de permissão negou uma ferramenta (plano, regra do Club,

@@ -30,6 +30,8 @@ Botões: **Editar**, **Rodar agora** e **Apagar**. **Rodar agora** manda a mensa
 
 No histórico, cada linha tem o estado, o horário, o motivo (texto do servidor), "rodou N min depois do horário" quando atrasou, o selo **Rodar agora** (execução manual) e "N execuções" quando um descarte cobre várias.
 
+Uma rotina de comando não roda duas vezes ao mesmo tempo: se o horário chega com a execução anterior ainda rodando (ou se você clica em **Rodar agora** nesse caso), a ocorrência fica como pulada, com o motivo "a execução anterior ainda roda".
+
 ### Estados
 
 O símbolo e o texto dizem o estado; a cor só reforça. Valem para o histórico e para o calendário.

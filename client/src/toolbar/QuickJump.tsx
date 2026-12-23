@@ -67,7 +67,7 @@ export function QuickJump({
     setQuery('');
     setActive(0);
     let alive = true;
-    void Promise.all(taskProjects.map((id) => api.tasks(id).then((t) => (t ?? []).map((x) => ({ ...x, projectId: id })), () => []))).then(
+    void Promise.all(taskProjects.map((id) => api.tasks(id, { lite: true }).then((t) => (t ?? []).map((x) => ({ ...x, projectId: id })), () => []))).then(
       (all) => alive && setTasks(all.flat()),
     );
     return () => {

@@ -34,7 +34,7 @@ Você pode mandar mensagem no meio do trabalho. O que acontece depende de **Conf
 
 ## Ajustes desta conversa
 
-- A barra logo abaixo da caixa tem **modelo**, **esforço** e **autonomia** só desta conversa. Vale na hora; a ficha não muda.
+- A barra logo abaixo da caixa tem **modelo**, **esforço** e **autonomia** só desta conversa. Vale na hora; a ficha não muda. Exceção: subir a autonomia (para mais permissão) enquanto o funcionário está trabalhando vale só quando esse turno terminar, e o aviso da conversa diz isso. Baixar vale na hora. A mesma regra vale quando você muda a autonomia na ficha.
 - **Chat detalhado** (**Configurações** → **Conversa**): mostra as leituras, buscas e comandos que ele fez. Sem ele, a conversa mostra só as mensagens, os pedidos de permissão e os avisos.
 - Ícone de **MCPs** (só no nível avançado, com a conversa rodando): liga e desliga MCPs só nesta conversa.
 - **Compactar**: resume o início da conversa para liberar contexto. O anel ao lado mostra o quanto do contexto está em uso (o número aparece ao passar o mouse).
