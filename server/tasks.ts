@@ -354,7 +354,12 @@ export const FollowUpBody = z.object({
     .regex(SAFE_ID, 'staffId: id de funcionário inválido')
     .nullish()
     .transform((v) => v ?? undefined),
+  /** O critério de pronto sugerido (mesmo limite do card; com as quebras de linha). Sem ele, o card nasce sem critério e não começa (ver `NO_CRITERION_WHY`). */
+  acceptance: TaskInput.shape.acceptance,
 });
+
+/** O motivo em Aguardar de um card de follow-up sem critério de pronto (o card não começa até alguém preencher). O dono preenche em Editar, no detalhe do card. */
+export const NO_CRITERION_WHY = 'não começou: sem critério de pronto (o follow-up não trouxe um); em Editar, no card, escreva o critério e mova o card para A fazer';
 
 /**
  * O corpo de `POST .../tasks/:id/followup/:fid/card`: `{ title?, description?, staffId?, start? }`, tudo opcional. O que não vier sai do follow-up: o título é o `title` dele (senão a
@@ -365,6 +370,8 @@ export const FollowUpCardBody = z.object({
   title: TaskPatch.shape.title,
   description: TaskPatch.shape.description,
   staffId: z.string({ message: 'staffId: o id de quem vai fazer' }).regex(SAFE_ID, 'staffId: id de funcionário inválido').nullable().optional(),
+  /** O critério de pronto da tarefa nova: ausente = o sugerido pelo follow-up; vazio = sem critério (o card fica em Aguardar). */
+  acceptance: TaskPatch.shape.acceptance,
   /** Como no POST de tarefa, mas o padrão é não começar: o card fica em Aguardar até o usuário mandar (ou o gestor pedir aqui). */
   start: z.boolean().default(false),
 });
@@ -1882,6 +1889,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       ...(input.impact && { impact: input.impact }),
       ...(input.size && { size: input.size }),
       ...(input.staffId && { staffId: input.staffId }),
+      ...(input.acceptance && { acceptance: input.acceptance }),
       status: 'open',
       to: manager ? 'manager' : 'owner',
       // Quem registra o que ele mesmo pediu já sabe: não há aviso a dar. Os outros ficam com a marca do aviso, gravada junto do registro.
@@ -1969,7 +1977,10 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (manager && owner && !owner.reportsTo.includes(manager.id)) throw new TaskForbiddenError('só dá para passar a tarefa a quem reporta a você (mande "staffId" de alguém da sua equipe)');
     const now = new Date().toISOString();
     const origin = `Origem: follow-up \`${current.id}\` da tarefa \`${first.id}\` (“${titleOf(first)}”).`;
-    const initial: TaskStatus = input.start ? 'todo' : 'waiting';
+    // O critério: o do corpo (vazio = nenhum), senão o que o follow-up sugeriu. Sem ele o card nasce em Aguardar e não começa (ver `startJob`).
+    const acceptance = input.acceptance !== undefined ? input.acceptance : (current.acceptance ?? null);
+    const noCriterion = acceptance ? null : NO_CRITERION_WHY;
+    const initial: TaskStatus = input.start && !noCriterion ? 'todo' : 'waiting';
     const card: Task = {
       ...(manager && { requestedBy: manager.id, requestedSession: caller?.sessionId ?? this.deps.requesterSession?.(projectId, manager.id) ?? null }),
       // Decidido pelo gestor que pediu o card de origem e parado por ele (`start: false`): ele o move depois. Decidido pelo dono (tela) não tem `requestedBy` nem marca.
@@ -1978,7 +1989,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       title: input.title ?? current.title ?? gist(current.text, 120),
       description: `${(input.description ?? current.text).slice(0, 8000 - origin.length - 2)}\n\n${origin}`,
       goal: null,
-      acceptance: null,
+      acceptance,
+      ...(noCriterion && { waitReason: noCriterion }),
+      followUp: { taskId: first.id, followUpId: current.id },
       status: initial,
       staffId,
       // Como no POST de tarefa do gestor: quem pede confere a entrega, se não é quem faz. O usuário pela tela não marca revisor.
@@ -2010,7 +2023,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (!ok) return null;
     if (seen.replay) return this.followUpCardReplay(projectId, taskId, seen.replay);
     let startError: string | undefined;
-    if (input.start) {
+    if (input.start && !noCriterion) {
       try {
         await this.start(projectId, card.id, false, { deadlineMs: START_DEADLINE_MS });
       } catch (err) {
@@ -2115,7 +2128,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * um, com o cabeçalho e o corpo, está na ficha (`followUpSection`).
    */
   private followUpHint(projectId: string, taskId: string): string {
-    return `Melhoria posterior que NÃO invalida a aprovação (nada 🔴): além de citá-la nas observações, registre-a para não se perder, sem editar nada, com o follow-up da sua ficha: POST /api/projects/${projectId}/tasks/${taskId}/followup, {"text": "<o achado e o plano>", "idempotencyKey": "<chave única, de 8 a 100 caracteres>", "recommendation": "worth" (vale fazer) | "optional", "title": "<o assunto em uma linha, em linguagem leiga>", "impact": "<o que acontece com o usuário se não fizer>", "size": "small" | "medium" | "large", "staffId": "<quem faria>"}. No máximo 1 follow-up por entrega, com os itens juntos. Quem pediu a tarefa decide se vira tarefa. Falha que invalida a aprovação continua sendo REPROVADO: o que é importante você reprova, e o ajuste volta ao responsável.`;
+    return `Melhoria posterior que NÃO invalida a aprovação (nada 🔴): além de citá-la nas observações, registre-a para não se perder, sem editar nada, com o follow-up da sua ficha: POST /api/projects/${projectId}/tasks/${taskId}/followup, {"text": "<o achado e o plano>", "idempotencyKey": "<chave única, de 8 a 100 caracteres>", "recommendation": "worth" (vale fazer) | "optional", "title": "<o assunto em uma linha, em linguagem leiga>", "impact": "<o que acontece com o usuário se não fizer>", "size": "small" | "medium" | "large", "staffId": "<quem faria>", "acceptance": "<o critério de pronto sugerido: itens numerados e checáveis, proporcionais ao risco; o que depende do dono (login, deploy, produção) marcado como \"Conferência do dono\">"}. Sem acceptance, o card nasce sem critério e não começa. No máximo 1 follow-up por entrega, com os itens juntos. Quem pediu a tarefa decide se vira tarefa. Falha que invalida a aprovação continua sendo REPROVADO: o que é importante você reprova, e o ajuste volta ao responsável.`;
   }
 
   /** O tick: card sem código cujo aviso ao gestor ainda não chegou e já passou da hora marcada (o backoff manda). Um que falha não segura os outros. */
@@ -2545,6 +2558,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (now?.sessionId) return now;
       if (isTaskBudgetReason(now?.waitReason)) return now ?? null;
       if (await this.checkTaskBudget(projectId, taskId)) return (await this.fresh(projectId, taskId)) ?? null;
+      // Card de follow-up sem critério de pronto: não começa (Aguardar, com o motivo), nem entra na fila.
+      if (!(now ?? task).acceptance && (now ?? task).followUp) return this.holdForWorktree(projectId, taskId, NO_CRITERION_WHY);
       // Bloqueada: entra na fila com o motivo, sem erro. Começa sozinha quando as dependências ficarem prontas (ver wakeDependents).
       const open = blockers(now ?? task, fresh);
       // O motivo (quem falta) não fica gravado: a caixa e o quadro o calculam na leitura (ver blockers e stuckDependencies).
@@ -2641,6 +2656,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const task = dir ? (await readTasks(dir)).find((t) => t.id === taskId) : undefined;
     // Com troca combinada (no meio do turno), a conversa antiga ainda é a da tarefa até a nova abrir.
     if (!dir || !task || (task.sessionId && !sw) || task.status === 'cancelled') return null;
+    // Card de follow-up sem critério de pronto: não começa, por nenhum caminho (começar, fila, arrastar). Ver `startJob`.
+    if (!task.acceptance && task.followUp) return this.holdForWorktree(projectId, taskId, NO_CRITERION_WHY);
     // Sem troca combinada: o limite do motor da ficha agora decide (começa, troca para o secundário, ou espera na fila).
     timer?.stage('plano');
     const plan = sw ? {} : await this.startPlan(projectId, task, profile);
@@ -12006,7 +12023,9 @@ const mayFollowUp = (t: Task, staffId: string): boolean => t.reviewerId === staf
  */
 function followUpHash(input: z.output<typeof FollowUpBody>): string {
   const fields = [input.recommendation, input.title, input.impact, input.size, input.staffId];
-  const basis = fields.every((f) => f === undefined) ? input.text : `${input.text}\n\0${JSON.stringify(fields.map((f) => f ?? null))}`;
+  // O critério entra só quando veio: os follow-ups gravados sem ele mantêm a mesma impressão (a chave deles segue repetível).
+  const basis =
+    (fields.every((f) => f === undefined) ? input.text : `${input.text}\n\0${JSON.stringify(fields.map((f) => f ?? null))}`) + (input.acceptance ? `\n\0${input.acceptance}` : '');
   return createHash('sha256').update(basis).digest('hex').slice(0, 32);
 }
 
