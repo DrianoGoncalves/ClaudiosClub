@@ -647,6 +647,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <li><a href="#abrir-config">Abrir as configurações</a></li>
         <li><a href="#itens-config">Itens mais usados</a></li>
         <li><a href="#codex">Codex</a></li>
+        <li><a href="#chrome-token">Chrome do GPT: token da extensão</a></li>
         <li><a href="#claude">Claude</a></li>
         <li><a href="#extensao-chrome">Extensão do Chrome</a></li>
         <li><a href="#atualizar">Atualizar o Club</a></li>
@@ -2376,6 +2377,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li><b>Rodada seguinte:</b> o Club entrega ao revisor os itens anteriores e a resposta do funcionário e <b>pede que ele confira esses primeiro</b> (<code>R1: RESOLVIDO</code> ou <code>NÃO RESOLVIDO</code>). O Club pede também que item não resolvido volte com o <b>mesmo id</b> e que os novos sigam a numeração (se um id já usado e fechado reaparecer, o Club só anota um aviso). A regra de item <b>novo</b> é um <b>pedido ao revisor</b>, não um filtro do Club: ele deve reprovar por item novo só se for bug, regressão, falha de segurança ou critério de aceite descumprido, e tratar preferência nova (estilo, outro jeito de fazer) como follow-up. O Club não recusa nem separa os 🔴 por tipo.</li>
       <li><b>Segunda reprovação seguida: atacar a premissa:</b> a 1ª reprovação do card segue como sempre. A partir da <b>2ª reprovação seguida</b>, o ajuste que volta ao funcionário exige, <b>antes de qualquer novo ajuste</b>, escrever em <b>uma frase a premissa</b> que as tentativas anteriores assumiram e <b>testá-la</b> com uma observação que daria outro resultado se ela fosse falsa (rodar um comando, ler o código, reproduzir o erro). Na resposta, a primeira linha é <code>PREMISSA: &lt;a frase&gt; — observação: &lt;o que fez e o que viu&gt;</code>. O Club <b>não tenta saber se é a "mesma falha"</b> (o 🔴 não traz o item do critério): vale para toda 2ª reprovação seguida e as seguintes. Na nova revisão (a <b>3ª rodada</b> em diante), o revisor recebe o aviso de que a linha veio ou não, e a rubrica manda <b>reprovar com 🔴 a entrega sem a premissa escrita e testada</b>. Vale para Claude e Codex e para todos os projetos. Não muda o limite de revisões, o impasse nem a contagem de rodadas.</li>
       <li><b>Sem a lista:</b> REPROVADO sem o bloco, ou com ele fora do formato, <b>não vale como reprovação</b>: nada vai a quem fez a tarefa e nenhuma rodada é contada. O Club pede a revisão de novo, <b>uma vez por entrega</b>, numa <b>conversa nova</b> do revisor (com o pedido completo, o motivo no topo e o formato exigido); a conversa antiga deixa de valer, e o que ela disser depois é ignorado. Se a nova também vier sem a lista, ou não abrir, o card fica em <b class="ui">Revisão</b>, aparece como <b>parada</b> (<b class="ui">Delegar revisão</b>) e quem pediu a tarefa recebe um aviso. Vale para qualquer revisor que responde por conversa (outra IA ou gestor); a reprovação que <b>você</b> faz na tela é uma mensagem na conversa da tarefa e não passa por essa regra. O revisor que não consegue revisar (sem contexto) deve escrever <b>SEM CONTEXTO</b> na primeira linha, em vez de reprovar: cai em "revisão sem veredito", que também é pedida de novo, uma vez, em conversa nova.</li>
+      <li><b>Revisor que não achou o código:</b> se o revisor não consegue ler a entrega (a referência citada não existe, o caminho não abre, o diff vem vazio), ele escreve <b>SEM ENTREGA</b> na primeira linha em vez de reprovar. É <b>falha do Claudio's Club, não de quem fez a tarefa</b>: não vira reprovação, não conta rodada nem contestação. Na 1ª vez o Club refaz a referência e repete o pedido; na 2ª o card fica em <b class="ui">Revisão</b>, aparece como <b>parada</b> com a frase "sem revisão por falha do Claudio's Club: o revisor não achou o código da entrega", e quem pediu a tarefa escolhe entre <b class="ui">Delegar revisão</b> e conferir o código. A conversa de revisão lê a cópia do card só para <b>ler</b>: ela não edita arquivo, e o terminal dela não tem os comandos que escrevem (apagar, copiar, mover, <code>Set-Content</code>, <code>git checkout</code> e parecidos).</li>
       <li>O card guarda as últimas <b>10</b> reprovações.</li>
     </ul>
 
@@ -2394,6 +2396,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li>Decide o gestor que pediu a tarefa, pela conversa dele, ou <b>você</b>, pela tela (inclusive o que está com o gestor: vale quem decidir primeiro). Vai para você quando foi você quem pediu, quando o gestor saiu do projeto ou quando o aviso a ele não chegou em 30 minutos: aí aparece em <b class="ui">Inbox</b>, com o rótulo <b>follow-up</b>.</li>
       <li><b>Na conversa</b>: quando foi você quem pediu a tarefa e ela tem conversa, o follow-up aparece como <b>balão na conversa de trabalho</b>, depois da última mensagem. Só você o vê; o funcionário nunca o lê. O balão traz o selo <b class="ui">Vale fazer</b> ou <b class="ui">Opcional</b> (o “vale fazer” vem antes), o título em linguagem simples, <b class="ui">Se não fizer:</b>, o tamanho, quem faria e os <b class="ui">Detalhes técnicos</b> (fechado).</li>
       <li><b>Na caixa</b> <b class="ui">Inbox</b>, o item <b>follow-up</b> mostra a recomendação e <b>abre essa conversa</b> ao clicar (sem conversa, abre o card).</li>
+      <li><b>Critério de pronto</b>: o revisor manda junto o critério que sugere (itens numerados e checáveis; o que depende de você, como login ou deploy, vem marcado <b>Conferência do dono</b>). O card criado herda esse critério. Se o follow-up não trouxe um (os antigos), o card nasce em <b class="ui">Aguardar</b>, com o motivo no cartão, e <b>não começa</b> até você escrever o critério em <b class="ui">Editar</b>, no detalhe do card, e mover o card para <b class="ui">A fazer</b>.</li>
       <li><b>No quadro</b>, o cartão não mostra o texto do follow-up, só um selo: <b class="ui">N follow-ups, M vale fazer</b> (amarelo quando algum espera você). Enquanto houver follow-up aberto, o selo <b>Aprovada</b> do cartão não aparece; quando todos forem decididos, ele volta. O detalhe traz o resumo e o botão <b class="ui">Abrir conversa</b>.</li>
       <li>No detalhe da tarefa, o follow-up <b>aberto</b> (que ainda espera decisão) aparece com <b>texto e borda azuis</b>; os já decididos ficam neutros.</li>
       <li>Follow-up <b>antigo</b>, sem título nem recomendação, aparece com o texto, como antes. Antigo ou novo, enquanto está aberto e não espera na conversa, o detalhe oferece as mesmas saídas. Decidido, o que tem título e recomendação continua mostrando o selo, o título e o <b class="ui">Se não fizer:</b>.</li>
@@ -2464,6 +2467,16 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       </li>
       <li><b>Testa aqui, como antes</b>, quando: o botão está desligado; o <code>origin</code> não é do GitHub; não há workflow; o HEAD está destacado; o branch atual é protegido (<code>main</code>, <code>master</code> ou o padrão do GitHub, onde o Club nunca empurra, então o CI não rodaria); ou o Club não sabe o branch padrão do <code>origin</code> (resolva com <code>git remote set-head origin --auto</code> no projeto).</li>
       <li><b>Mescla aqui num projeto com workflows</b>: se a mescla roda na máquina (fora do modo CI) e o card tem mais de 15 testes diretos, ela roda o <code>tsc</code> e os 15 testes mais ligados aos arquivos mudados; a nota do cartão diz quantos ficaram para o CI do PR. Sem workflows, roda tudo.</li>
+      <li><b>O CI no cartão do quadro</b>: o cartão mesclado no modo CI ganha, logo abaixo dele, um selo com a marca do GitHub e um desenho do estado (a cor ajuda, mas o desenho basta). Passe o mouse (ou use o leitor de tela) para ler o texto. Cartão sem CI não muda.
+        <ul>
+          <li><b>Ampulheta</b> (tracejado): mesclado, esperando o push.</li>
+          <li><b>Arco girando</b> (azul): o CI está rodando os testes.</li>
+          <li><b>Visto</b> (verde): o CI passou.</li>
+          <li><b>X</b> (vermelho, borda grossa): o CI falhou num teste.</li>
+          <li><b>Aviso</b> (tracejado): o CI não rodou até o fim e o cartão recebeu a prova feita aqui.</li>
+          <li>Quando o GitHub já mostrou a checagem, o selo é um link que abre o run no GitHub.</li>
+        </ul>
+      </li>
       <li><b>Testes aqui temporários</b>: se o CI não pôde rodar (push recusado ou sem rede por um tempo, nenhuma checagem, checagem que não termina, run cancelado ou com tempo esgotado, cobrança do GitHub Actions), o projeto volta a testar aqui, a caixa avisa o motivo e os cards do lote que ficaram sem CI recebem a prova feita aqui. O push continua (um por janela) e o primeiro resultado de verdade (verde ou falha de teste) devolve o projeto ao modo CI. A cobrança vale para a conta do GitHub: os repositórios privados dela também testam aqui até um deles ter resultado.</li>
       <li><b>Push depois da mescla</b> (só no modo CI): depois que uma tarefa (ou a pasta de trabalho de um funcionário) é mesclada no branch atual do projeto, o Club empurra esse branch com <code>git push origin &lt;branch&gt;</code>, em segundo plano, sem atrasar a fila.
         <ul>
@@ -3139,6 +3152,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <tr><td data-label="Item">Idioma</td><td data-label="Grupo">Geral</td><td data-label="O que faz">Português (Brasil), English ou Español. Vale neste navegador e recarrega a página.</td></tr>
         <tr><td data-label="Item">Usar o Codex (GPT)</td><td data-label="Grupo">Geral (avançado)</td><td data-label="O que faz">Liga o Codex. Ao ligar, o Club instala o Codex CLI se ele faltar. Gasta a cota do seu ChatGPT.</td></tr>
         <tr><td data-label="Item">Modelo do GPT</td><td data-label="Grupo">Geral (avançado)</td><td data-label="O que faz">Modelo do Codex usado nas perguntas ao GPT. <b class="ui">Padrão do Codex</b> deixa o Codex escolher. Só aparece com o Codex ligado.</td></tr>
+        <tr><td data-label="Item">Token da extensão (sem clicar em Permitir)</td><td data-label="Grupo">Geral (avançado)</td><td data-label="O que faz">Logo abaixo de <b class="ui">Permitir que o GPT use meu Chrome</b>. Campo de senha só de escrita para o token da extensão Playwright MCP Bridge; com ele o GPT conecta ao seu Chrome sem o <b class="ui">Permitir</b>. Veja o risco em <a href="#chrome-token">Chrome do GPT: token da extensão</a>.</td></tr>
         <tr><td data-label="Item">Atualizações</td><td data-label="Grupo">Geral</td><td data-label="O que faz">Mostra a versão e tem <b class="ui">Procurar agora</b>. Veja <a href="#atualizar">Atualizar o Club</a>.</td></tr>
         <tr><td data-label="Item">Servidor</td><td data-label="Grupo">Geral</td><td data-label="O que faz"><b class="ui">Reiniciar</b> e <b class="ui">Parar o Clube dos Claudios</b>. Ao parar, as conversas abertas fecham e as rotinas param até o servidor voltar.</td></tr>
         <tr><td data-label="Item">Parar ao fechar a aba</td><td data-label="Grupo">Geral</td><td data-label="O que faz">Desligado por padrão. Ligado, o servidor para sozinho cerca de 30 segundos depois que a última aba do Claudio’s Club fechar (F5 não para), como o botão <b class="ui">Parar</b>.</td></tr>
@@ -3179,12 +3193,35 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     </ol>
   </article>
 
+  <article class="blk" id="chrome-token">
+    <h3>Chrome do GPT: token da extensão</h3>
+    <p>Com <b class="ui">Permitir que o GPT use meu Chrome</b> ligado, a extensão <b>Playwright MCP Bridge</b> pergunta <b class="ui">Permitir</b> (Allow) a cada pedido do GPT, e se você não vê a pergunta na hora, ela se perde. O token da extensão tira essa pergunta.</p>
+    <ol class="steps">
+      <li>
+        <p class="st">No Chrome, clique no <b>ícone da extensão</b> Playwright MCP Bridge, abra a página <b class="ui">Manage clients</b> e copie o valor de <code>PLAYWRIGHT_MCP_EXTENSION_TOKEN</code>.</p>
+      </li>
+      <li>
+        <p class="st">Em <b class="ui">Configurações</b> → <b class="ui">Geral</b> (avançado), no item <b class="ui">Token da extensão (sem clicar em Permitir)</b>, cole o token no campo de senha e clique no ícone <b class="ui">Salvar token</b> (o campo tem a dica ao passar o mouse). O estado muda para <b class="ui">Configurado</b>.</p>
+      </li>
+      <li>
+        <p class="st">Para trocar, cole um token novo e salve. Para tirar, clique no ícone da lixeira (<b class="ui">Apagar token</b>): volta <b class="ui">Não configurado</b>.</p>
+      </li>
+    </ol>
+    <ul class="gests">
+      <li><h4><span class="tag good">Com token</span></h4><p>O GPT se conecta ao seu Chrome logado <b>sem nenhum clique</b>. Vale para as conversas que abrirem depois de salvar.</p></li>
+      <li><h4><span class="tag">Sem token</span></h4><p>Tudo segue como antes: o GPT pede <b class="ui">Permitir</b> a cada pedido.</p></li>
+    </ul>
+    <p>O campo é <b>só de escrita</b>: depois de salvo, o valor fica no cofre do Club e <b>nunca volta para a tela</b> (nem no campo, nem na página). Só o navegador do Club salva ou apaga o token; funcionário não consegue.</p>
+    <div class="note warn"><svg class="i ico"><use href="#i-alert"/></svg><div><p><b>Risco aceito.</b> O token dá <b>controle do Chrome sem o Permitir</b>, e <b>qualquer programa rodando com o mesmo usuário do Windows consegue ler o token</b> do ambiente dos processos do Club durante a conversa. Quem não aceitar isso deixa o campo <b>vazio</b>.</p></div></div>
+  </article>
+
   <article class="blk" id="claude">
     <h3>Claude</h3>
     <p>Na linha <b>Claude</b>, no topo, o status é um elemento só:</p>
     <div class="cards c3">
       <div class="card"><h4><span class="tag good">Claude Conectado</span></h4><p>Texto verde, sem botão: é o estado normal (CLI logado pela assinatura, dito na dica ao passar o mouse).</p></div>
       <div class="card"><h4><span class="mb p">Claude desconectado - Entrar</span></h4><p>Botão vermelho, quando o CLI está <b>deslogado</b>. Sem o <code>claude</code> no computador, o texto diz “CLI não encontrado”.</p></div>
+      <div class="card"><h4><span class="mb p">Claude sessão expirada - Entrar</span></h4><p>Botão vermelho, quando uma conversa do Claude recusou o login (o OAuth expirou), mesmo com o CLI ainda mostrando a credencial salva. Sai do verde na hora, e volta quando você entra de novo pelo botão (o Club vê a credencial nova) ou quando uma conversa do Claude conclui um turno.</p></div>
       <div class="card"><h4><span class="mb p">Claude via API - Entrar pela assinatura</span></h4><p>Botão com borda âmbar, quando o CLI está logado pela <b>API</b>, e não pela assinatura.</p></div>
     </div>
   </article>

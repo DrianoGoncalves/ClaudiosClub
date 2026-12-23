@@ -15,7 +15,7 @@ import { CodexModels } from './codexModels';
 import { ClaudeAdapter } from './adapters/claude';
 import { defaultLocations } from './adapters/claude/paths';
 import type { ProjectLite, ToolAdapter } from './adapters/types';
-import { getAuthStatus, openLoginTerminal } from './auth';
+import { getRawAuthStatus, openLoginTerminal, withAuthExpired } from './auth';
 import { serveStartFiles } from './startPage';
 import {
   addExtraProject,
@@ -850,8 +850,9 @@ const tasks = new TaskService({
   engineStop: (sessionId) => chats.engineStopOf(sessionId),
   holdEngine: (sessionId) => chats.holdEngineStop(sessionId),
   // O login do Claude voltou (o critério do selo do cabeçalho, com o cache de 5 min): o card parado por login retoma sozinho, com o anti-laço (ver TaskService.resumeAuthStops).
+  // Cru, sem o sinal de sessão expirada: o login que volta é o do CLI (o turno retomado é quem limpa o sinal).
   claudeAuthOk: async () => {
-    const s = await getAuthStatus();
+    const s = await getRawAuthStatus();
     return s.loggedIn && s.subscription;
   },
   releaseAuthStop: (sessionId) => chats.releaseAuthStop(sessionId),
@@ -2417,6 +2418,13 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     new RegExp(`^/api/projects/${ID}/tasks/${ID}/review-anyway$`),
     ({ params: [id, taskId], fromBrowser, caller }) => tasks.reviewAnyway(id!, taskId!, caller, fromBrowser),
   ],
+  // Card sem código (`Task.noCode`): quem pediu conclui sem código, quando a resposta já resolve o pedido (o usuário pelo Claudio’s Club, o gestor com o token da conversa dele). Corpo: `{ reason }`
+  // (obrigatório, até 500 caracteres: 400 sem ele). O card vai a "pronto" com `Task.resolution`; 403 para o responsável e os outros (e para o gestor com a conclusão reservada ao dono), 409 sem a marca.
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/tasks/${ID}/close-no-code$`),
+    ({ params: [id, taskId], body, fromBrowser, caller }) => tasks.closeNoCode(id!, taskId!, caller, fromBrowser, body),
+  ],
   // Plano primeiro (`Task.planWait`): quem pediu o card aprova ou recusa o plano que o responsável entregou (o usuário pelo Claudio’s Club, o gestor com o token da conversa dele).
   [
     'POST',
@@ -3129,10 +3137,10 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     'GET',
     /^\/api\/auth$/,
     async ({ url }) => {
-      const status = await getAuthStatus({ fresh: url.searchParams.has('fresh') });
-      // O selo diz "logado": o card parado por erro de login do Claude retoma já, sem esperar a rodada do tick (fora da resposta; ver TaskService.authRecovered).
-      if (status.loggedIn && status.subscription) void tasks.authRecovered().catch(() => {});
-      return status;
+      const raw = await getRawAuthStatus({ fresh: url.searchParams.has('fresh') });
+      // O login do CLI (cru) diz "logado": o card parado por erro de login do Claude retoma já, sem esperar a rodada do tick (fora da resposta; ver TaskService.authRecovered).
+      if (raw.loggedIn && raw.subscription) void tasks.authRecovered().catch(() => {});
+      return withAuthExpired(raw);
     },
   ],
   [
@@ -3851,7 +3859,7 @@ async function getInbox(): Promise<InboxItem[]> {
     const w = where(c.sessionId, liveById.get(c.sessionId));
     if (hidden(w)) continue;
     const owner = boards.find((b) => b.p.id === w.projectId)?.tasks.find((t) => t.sessionId === c.sessionId);
-    const item = resolver.cap({ id: `cap:${c.sessionId}`, kind: 'error', ...w, summary: capText(c), at: c.at }, owner);
+    const item = resolver.cap({ id: `cap:${c.sessionId}`, kind: 'error', ...w, summary: capText(c), at: c.at, ...(c.kind === 'engine' && { why: c.why }) }, owner);
     if (item) out.push(item);
   }
   // Também as tarefas que só você destrava (ver ownAlerts): dúvida escalada ('question') e revisão ou ajuste parados ('stuck').

@@ -2,6 +2,7 @@ import { promises as fs, realpathSync, type Dirent } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isInside, pathKey, worktreeParent } from '../claude/paths';
+import { HOME_IN_TEMP } from '../../mycoHome';
 import { codexHome } from './rollout';
 
 // Pastas que o Codex (OpenAI Codex CLI/app) conhece, para o "Importar" listar também as dele. Só leitura, de duas fontes:
@@ -16,7 +17,7 @@ export interface CodexProject {
 }
 
 export interface CodexProjectsOptions {
-  /** Inclui pastas dentro da temporária do sistema (pastas de teste). Padrão: fora. */
+  /** Inclui pastas dentro da temporária do sistema (pastas de teste). Padrão: fora, salvo se a casa de dados (MYCO_HOME) estiver na temporária (prova de tela). */
   includeTemp?: boolean;
 }
 
@@ -68,7 +69,7 @@ async function usableDir(p: string, home: string, opts: CodexProjectsOptions): P
   }
   const st = await fs.stat(real).catch(() => null);
   if (!st?.isDirectory()) return null;
-  if (isInside(real, home) || (!opts.includeTemp && isInside(real, os.tmpdir())) || worktreeParent(real)) return null;
+  if (isInside(real, home) || (!(opts.includeTemp ?? HOME_IN_TEMP) && isInside(real, os.tmpdir())) || worktreeParent(real)) return null;
   if (await isGitWorktree(real)) return null;
   return real;
 }
