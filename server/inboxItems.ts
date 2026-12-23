@@ -277,7 +277,9 @@ export function versionPauseItems(n: VersionPauseNotices, projectName: (projectI
           ? `a pausa de versão foi encerrada por ${end.endedBy?.name ?? 'quem a ligou'} às ${at}: o projeto voltou ao normal`
           : end.reason === 'resumed'
             ? `você retomou o projeto às ${at}: a pausa de versão saiu e tudo voltou ao normal`
-            : `você pausou o projeto às ${at}: a pausa de versão virou pausa comum e o projeto segue pausado, sem prazo`;
+            : end.reason === 'stop'
+              ? `você usou “Parar agora” às ${at}: a pausa de versão saiu e o projeto segue parado, sem prazo, sem retomar nada sozinho`
+              : `você pausou o projeto às ${at}: a pausa de versão virou pausa comum e o projeto segue pausado, sem prazo`;
     out.push({ id: `routine:vpause:${projectId}:end:${Date.parse(end.at)}`, kind: 'routine', ...place(projectId), summary: text, at: end.at });
   }
   return out;

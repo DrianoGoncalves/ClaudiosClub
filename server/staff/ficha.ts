@@ -7,7 +7,7 @@ import { GUIDE_PATH } from '../projectGuide';
 import { GUIDES_FILE, type GuideRef } from '../docGuides';
 import { LOCAL_EXEC_FILE, localExecPromptLines } from '../localExecPolicy';
 import { STAGING_FILE } from '../stagingPolicy';
-import { PROPORTIONAL_CRITERIA_LINE, REQUIRED_PROOFS_LINE, REVIEW_RUBRIC } from '../deliveryRules';
+import { NO_OWN_WORKTREE, PROPORTIONAL_CRITERIA_LINE, REQUIRED_PROOFS_LINE, REVIEW_RUBRIC } from '../deliveryRules';
 import { MYCO_HOME } from '../config';
 import { ROOT } from '../root';
 import { MEMORY_DETAIL_MAX_BYTES, MEMORY_INDEX_MAX_BYTES, MEMORY_INDEX_MAX_LINES, memoryLimitText, memorySizeText } from '../../scripts/hooks/memory-cap.mjs';
@@ -161,7 +161,7 @@ export interface TeamMember {
  * acontecem nas conversas. Mesma frase nos dois motores (o `api` já é o do motor). O servidor ainda trava o card que termina sem editar nada (ver `TaskService.holdNoCode`).
  */
 const CARD_IS_CODE_TEAM = (api: string): string =>
-  `Card = código: o quadro de tarefas só tem trabalho que edita código, e não deve virar lista de pendências. O plano de um código é a fase "planejando" do próprio card (a pessoa planeja, você aprova e ela segue no mesmo card), nunca um card separado de plano. Pergunta, análise, auditoria e parecer para alguém da equipe vão por mensagem direta, não por card: POST ${api}/chat/send com os mesmos cabeçalhos e {"sessionId": "<a conversa dela, ou null para abrir uma nova>", "staffId": "<o id dela>", "text": "<a pergunta>"}. Card que a pessoa termina sem editar nenhum arquivo de código não vai para revisão: fica marcado "sem código" e chega a você como aviso, para cancelar com o motivo, devolver a ela ou, se ela pode ter editado por um caminho que o Claudio’s Club não vê (script, shell), mandar revisar mesmo assim: POST ${api}/tasks/<id da tarefa>/review-anyway com os mesmos cabeçalhos e corpo {}.`;
+  `Card = código: o quadro de tarefas só tem trabalho que edita código, e não deve virar lista de pendências. O plano de um código é a fase "planejando" do próprio card (a pessoa planeja, você aprova e ela segue no mesmo card), nunca um card separado de plano. Pergunta, análise, auditoria e parecer para alguém da equipe vão por mensagem direta, não por card: POST ${api}/chat/send com os mesmos cabeçalhos e {"sessionId": "<a conversa dela, ou null para abrir uma nova>", "staffId": "<o id dela>", "text": "<a pergunta>"}. Card que a pessoa termina sem editar nenhum arquivo de código não vai para revisão: fica marcado "sem código" e chega a você como aviso, para concluir sem código quando a resposta dela já resolve o pedido (a resposta era a entrega, o pedido já estava atendido, a premissa era falsa; o card vai a Finalizado como concluído, não como falha, e libera quem depende dele: POST ${api}/tasks/<id da tarefa>/close-no-code com os mesmos cabeçalhos e {"reason": "<por que a resposta já resolve, em uma frase>"}), cancelar com o motivo, devolver a ela ou, se ela pode ter editado por um caminho que o Claudio’s Club não vê (script, shell), mandar revisar mesmo assim: POST ${api}/tasks/<id da tarefa>/review-anyway com os mesmos cabeçalhos e corpo {}.`;
 
 /**
  * Como o gestor tira da fila uma tarefa que ele pediu: cancelar na hora (a pessoa ainda não começou) ou pedir o cancelamento (já começou). No Claude com o MCP `myco-tarefa` na
@@ -882,7 +882,7 @@ function worktreeSection(ctx: FichaContext): string {
   return [
     '## Worktree própria',
     `Você trabalha numa cópia git só sua: \`${ctx.worktree.path}\`, no branch \`${ctx.worktree.branch}\`. Assim, outros funcionários podem escrever no projeto ao mesmo tempo sem conflito.`,
-    'Edite só dentro dela, não troque de branch e não mexa na pasta principal do projeto. Faça commits pequenos no seu branch quando uma parte ficar pronta; juntar no branch principal (merge) é decisão do usuário.',
+    `Edite só dentro dela, não troque de branch e não mexa na pasta principal do projeto: a edição nela é barrada (o arquivo \`<principal>/x\` é o \`${ctx.worktree.path}/x\`; ler a principal pode). ${NO_OWN_WORKTREE} Faça commits pequenos no seu branch quando uma parte ficar pronta; juntar no branch principal (merge) é decisão do usuário.`,
   ].join('\n');
 }
 

@@ -327,6 +327,7 @@ Card é para trabalho de código. Se o funcionário **termina o turno sem editar
 - **Na caixa** (rótulo **parada**): a frase diz que o card terminou sem editar código, **ver o que ele disse** abre o resumo, e os botões são **Cancelar** (pede o motivo) e **Devolver ao responsável**.
 - **Devolver ao responsável** manda uma mensagem na conversa de trabalho dele: o card sai de "sem código" e ele volta a trabalhar. Se a conversa não existe mais, o aviso diz para cancelar o card. Se a mensagem ficou guardada (o funcionário está ocupado em outra tarefa e a recebe quando terminar), a tela avisa em texto comum, sem ser erro: não mande de novo.
 - No diálogo de **Cancelar**, o card sem código diz que o turno já terminou (não há o que interromper), em vez do aviso de tarefa em andamento.
+- **Concluir sem código** (quando a resposta já resolve o pedido: a resposta era a entrega, o pedido já estava atendido, a premissa era falsa): leva o card a **Finalizado** como concluído, não como falha, com o motivo (até 500 caracteres) guardado como resolução, e libera quem espera por ele. Sem revisão, mescla nem commit. O gestor que pediu o card usa a rota `POST .../tasks/<id>/close-no-code` (corpo `{"reason": "..."}`) ou a ferramenta `tarefa_concluir_sem_codigo` do MCP `myco-tarefa`, e o aviso ao gestor traz essa saída como a primeira opção. Em projeto que reserva o "pronto" a você, o gestor recebe 403 e só você conclui. A tela dessa saída chega em outra versão; por enquanto é pela rota e pela ferramenta.
 - Mover o card de coluna também desfaz a marca.
 
 ### Contestando a revisão
@@ -474,6 +475,13 @@ No **detalhe do projeto**, a seção **Usar o CI do GitHub** tem um botão **Lig
 - **Testa aqui, como antes**, quando: o botão está desligado; o `origin` não é do GitHub; não há workflow; o HEAD está destacado; o branch atual é protegido (`main`, `master` ou o padrão do GitHub, onde o Club nunca empurra, então o CI não rodaria); ou o Club não sabe o branch padrão do `origin` (resolva com `git remote set-head origin --auto` no projeto).
 - **Mescla aqui num projeto com workflows**: se a mescla roda na máquina (fora do modo CI) e o card tem mais de 15 testes diretos, ela roda o `tsc` e os 15 testes mais ligados aos arquivos mudados; a nota do cartão diz quantos ficaram para o CI do PR. Sem workflows, roda tudo.
 - **Testes aqui temporários**: se o CI não pôde rodar (push recusado ou sem rede por um tempo, nenhuma checagem, checagem que não termina, run cancelado ou com tempo esgotado, cobrança do GitHub Actions), o projeto volta a testar aqui, a caixa avisa o motivo e os cards do lote que ficaram sem CI recebem a prova feita aqui. O push continua (um por janela) e o primeiro resultado de verdade (verde ou falha de teste) devolve o projeto ao modo CI. A cobrança vale para a conta do GitHub: os repositórios privados dela também testam aqui até um deles ter resultado.
+- **O CI no cartão do quadro**: o cartão mesclado no modo CI ganha, logo abaixo dele, um selo com a marca do GitHub e um desenho do estado (a cor ajuda, mas o desenho basta). Passe o mouse (ou use o leitor de tela) para ler o texto. Cartão sem CI não muda.
+  - **Ampulheta** (tracejado): mesclado, esperando o push.
+  - **Arco girando** (azul): o CI está rodando os testes.
+  - **Visto** (verde): o CI passou.
+  - **X** (vermelho, borda grossa): o CI falhou num teste.
+  - **Aviso** (tracejado): o CI não rodou até o fim e o cartão recebeu a prova feita aqui.
+  - Quando o GitHub já mostrou a checagem, o selo é um link que abre o run no GitHub.
 - **Push depois da mescla** (só no modo CI): depois que uma tarefa (ou a pasta de trabalho de um funcionário) é mesclada no branch atual do projeto, o Club empurra esse branch com `git push origin <branch>`, em segundo plano, sem atrasar a fila.
   - **Nunca com force. Nunca em `main`, `master` nem no branch padrão do GitHub** (nesse caso o aviso diz para publicar por PR).
   - **Agrupado**: no máximo um push a cada 10 minutos por projeto; as mesclas desse intervalo saem juntas no push seguinte. Falha de rede: tenta três vezes com espera crescente e, se não der, tenta de novo na próxima janela.
