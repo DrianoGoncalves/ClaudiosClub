@@ -133,6 +133,19 @@ describe("'ai': toda dúvida vai ao gestor que pediu", () => {
     expect((await b.get(id)).question).toMatchObject({ source: 'text', status: 'open' });
   });
 
+  it('resposta de número fora da faixa ou que não é número: 400 com a faixa, nada vai à conversa e a dúvida segue aberta', async () => {
+    const b = await club('ai-faixa', { gate: 'ai' });
+    const { id, work } = await b.begin();
+    await b.ask(work, FREE);
+    const [d] = b.doubts();
+    const q = (await b.get(id)).question!;
+    for (const bad of ['500', '9', 'muitas', '', '20 linhas', '1e2']) {
+      await expect(b.svc.answerQuestion('p', id, { staffId: 'gio-1', sessionId: d!.session }, { questionId: q.id, answers: { 'Qual o nome da tabela?': 'x', 'Quantas linhas por página?': bad } })).rejects.toThrow(/número de 10 a 100/);
+    }
+    expect(b.h.answeredAsks).toEqual([]);
+    expect((await b.get(id)).question).toMatchObject({ status: 'open' });
+  });
+
   it('sem resposta em 30 min a dúvida escala ao dono (a escalada não mudou)', async () => {
     const b = await club('ai-escala', { gate: 'ai' });
     const { id, work } = await b.begin();
@@ -215,6 +228,50 @@ describe('sem o portão: o comportamento de sempre', () => {
     const { work } = await b.begin(null);
     expect(await b.ask(work, CHOICE)).toBe(false);
     expect(b.doubts()).toEqual([]);
+  });
+});
+
+describe("'owner' e a dúvida sobre um 🔴 da reprovação: vai ao dono, não ao revisor que reprovou", () => {
+  const R1 = 'R1 | a.ts:1 | quebra com lista vazia | rodar tests/a.test.ts e ficar verde | bug';
+  const R2 = 'R2 | b.ts:2 | sem teste | existir tests/b.test.ts verde | bug';
+  const REJECT = ['REPROVADO', '', '🔴 a.ts:1 quebra com lista vazia', '', '🔴 b.ts:2 sem teste', '', '🟡 c.ts:3 nome ruim', '', ['[BLOQUEADORES]', R1, R2, '[/BLOQUEADORES]'].join('\n')].join('\n');
+
+  it('a dúvida que abre com o id de um 🔴 é escalada ao dono: o revisor que reprovou e o gestor não recebem nada e a tarefa segue parada', async () => {
+    const b = await club('owner-vermelho', { gate: 'owner' });
+    const t = (await b.svc.create('p', { title: 'Exportar CSV', description: 'Faça a exportação', staffId: 'ana-1', reviewerId: 'rui-1' }, 'gio-1', 'gio-s'))!;
+    await b.svc.start('p', t.id);
+    const work = (await b.get(t.id)).sessionId!;
+    b.h.texts[work] = 'Fiz a exportação.';
+    await b.svc.onTurnDone(work);
+    const review = (await b.get(t.id)).review!.sessionId!;
+    b.h.texts[review] = REJECT;
+    await b.svc.onTurnDone(review);
+    expect((await b.get(t.id)).rejections).toHaveLength(1);
+    expect((await b.get(t.id)).status).toBe('doing');
+
+    b.h.texts[work] = 'DÚVIDA: R2 — o pedido manda não mexer em b.ts, mas o 🔴 pede teste lá. Qual vale?';
+    await b.svc.onTurnDone(work);
+    const t2 = await b.get(t.id);
+    expect(t2.question).toMatchObject({ to: 'reviewer', reviewerId: 'rui-1', status: 'escalated' });
+    expect(b.h.sent.filter((s) => s.text.startsWith('[Dúvida'))).toEqual([]);
+    expect(t2.status).toBe('doing');
+  });
+});
+
+describe('a frase que a Ana lê sobre para onde vai a dúvida segue a política', () => {
+  it("'owner': a frase diz que a dúvida vai ao dono, não ao gestor", async () => {
+    const b = await club('linha-owner', { gate: 'owner' });
+    await b.begin();
+    const text = b.h.sent.find((s) => s.staffId === 'ana-1')!.text;
+    expect(text).toContain('vai direto para o dono');
+    expect(text).not.toContain('vai para Gio');
+  });
+
+  it("'ai' sem gestor com revisor do quadro: a frase diz que a dúvida vai ao revisor do quadro", async () => {
+    const b = await club('linha-quadro', { gate: 'ai', board: 'rui-1' });
+    await b.begin(null);
+    const text = b.h.sent.find((s) => s.staffId === 'ana-1')!.text;
+    expect(text).toContain('vai para Rui, o revisor do quadro');
   });
 });
 

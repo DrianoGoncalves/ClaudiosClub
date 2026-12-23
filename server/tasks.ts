@@ -2792,11 +2792,20 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     ].join(' ');
   }
 
-  /** As linhas de quem pediu a tarefa: "Pedida por…" e a regra da dúvida (vai para ele, não para o usuário). Vale para qualquer motor. */
+  /**
+   * As linhas de quem pediu a tarefa e a regra da dúvida, a mesma que roteia (ver `doubtTarget`): gestor, revisor do quadro ou dono. Vale para qualquer motor.
+   */
   private async requesterLines(projectId: string, task: Task): Promise<string[]> {
     const manager = task.requestedBy ? await this.deps.readProfile(projectId, task.requestedBy) : null;
-    if (!manager) return [];
-    return [`Pedida por ${manager.name} (${manager.role}), que vai conferir a sua entrega.`, askManagerLine(manager)];
+    const pedida = manager ? [`Pedida por ${manager.name} (${manager.role}), que vai conferir a sua entrega.`] : [];
+    const gate = (await this.flowOf(projectId)).doubts;
+    if (gate === 'owner') return manager ? [...pedida, OWNER_DOUBT_LINE] : [];
+    const target = await this.doubtTarget(projectId, task, gate);
+    if (target?.to === 'board') {
+      const reviewer = target.reviewerId ? await this.deps.readProfile(projectId, target.reviewerId) : null;
+      return reviewer ? [...pedida, boardDoubtLine(reviewer)] : pedida;
+    }
+    return manager ? [...pedida, askManagerLine(manager)] : [];
   }
 
   /**
@@ -5344,6 +5353,10 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (!answers) throw new TaskError('a pergunta é por opções: mande answers');
       const unknownKey = q.questions?.length ? Object.keys(answers).find((k) => !q.questions!.some((x) => x.question === k)) : undefined;
       if (unknownKey !== undefined) throw new TaskError(unknownAnswerKey(unknownKey, q.questions!));
+      for (const [k, v] of Object.entries(answers)) {
+        const bad = numberAnswerError(q.questions?.find((x) => x.question === k), v);
+        if (bad) throw new TaskError(bad);
+      }
       // Sem a pergunta pendente na conversa (ou sem como respondê-la), não há o que responder: 409.
       const gone = () => new TaskConflictError('essa pergunta já foi respondida (não está mais aberta na conversa do funcionário)');
       const askStaff = task.staffId;
@@ -11685,6 +11698,27 @@ function deliveredAt(t: Task): string | null {
 /** A dúvida desta tarefa vai para quem pediu, nunca para o usuário (ver onAsk e doubtHeld). */
 function askManagerLine(manager: StaffProfile): string {
   return `Dúvida ou decisão desta tarefa vai para ${manager.name}, não para o usuário: use a pergunta com opções (a plataforma leva a ele) ou escreva uma linha começando com \`DÚVIDA:\` e encerre o turno. Antes, siga no que não depende da resposta.`;
+}
+
+/** Com a política de dúvidas 'owner', a dúvida vai direto ao dono, sem gestor (ver `askManager`). */
+const OWNER_DOUBT_LINE = 'Dúvida ou decisão desta tarefa vai direto para o dono (o usuário), não para o gestor: use a pergunta com opções (a plataforma leva a ele) ou escreva uma linha começando com `DÚVIDA:` e encerre o turno. Antes, siga no que não depende da resposta.';
+
+/** Com a política 'ai' e sem gestor, a dúvida vai ao revisor do quadro (ver `doubtTarget`). */
+function boardDoubtLine(reviewer: StaffProfile): string {
+  return `Dúvida ou decisão desta tarefa vai para ${reviewer.name}, o revisor do quadro, não para o usuário: use a pergunta com opções (a plataforma leva a ele) ou escreva uma linha começando com \`DÚVIDA:\` e encerre o turno. Antes, siga no que não depende da resposta.`;
+}
+
+/**
+ * A resposta de uma pergunta de número da dúvida: um número escrito (sem vírgula nem notação científica) dentro de min..max, quando a pergunta tem faixa.
+ * Null = vale; senão, o motivo do 400. Pergunta que não é de número passa.
+ */
+function numberAnswerError(x: NonNullable<TaskQuestion['questions']>[number] | undefined, value: string | string[]): string | null {
+  if (x?.kind !== 'number') return null;
+  const faixa = x.min !== undefined && x.max !== undefined ? ` de ${x.min} a ${x.max}` : '';
+  const n = typeof value === 'string' && /^-?\d+(\.\d+)?$/.test(value.trim()) ? Number(value) : NaN;
+  const fora = (x.min !== undefined && n < x.min) || (x.max !== undefined && n > x.max);
+  if (!Number.isFinite(n) || fora) return `a resposta a "${x.question.length > 80 ? `${x.question.slice(0, 80)}…` : x.question}" tem de ser um número${faixa}`;
+  return null;
 }
 
 /** Fecha a dúvida, se é esta e ainda não foi fechada: quem respondeu e um resumo curto. Null: nada a fechar. */
