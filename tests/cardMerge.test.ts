@@ -42,7 +42,7 @@ const until = async (fn: () => Promise<unknown>, ms = 240_000) => {
 const LINES = Array.from({ length: 10 }, (_, i) => `l${i + 1}`);
 const body = (edits: Record<number, string> = {}) => `${LINES.map((l, i) => edits[i + 1] ?? l).join('\n')}\n`;
 
-async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean; ci?: boolean; markCi?: boolean } = {}) {
+async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean; ci?: boolean; markCi?: boolean; citing?: number } = {}) {
   const dir = path.join(root, name);
   await fs.mkdir(path.join(dir, '.myco'), { recursive: true });
   const test = "node -e \"process.exit(require('fs').readFileSync('ok.txt','utf8').trim()==='sim'?0:1)\"";
@@ -52,9 +52,18 @@ async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean; ci?
     // Projeto com vitest: o `vitest` do projeto (versionado, para a worktree do card tê-lo) passa sem fazer nada; o teste lê o comando que a junção rodou em `Task.tests`.
     await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'vitest run' }, devDependencies: { vitest: '^5.1.0' } }));
     await fs.mkdir(path.join(dir, 'node_modules', '.bin'), { recursive: true });
-    await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'vitest'), '#!/usr/bin/env node\n');
+    // `mode`: no Linux o binário falso precisa do bit de execução (o git o guarda no commit), senão o `npx` não o roda.
+    await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'vitest'), '#!/usr/bin/env node\n', { mode: 0o755 });
     await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'vitest.cmd'), '@node "%~dp0vitest" %*\r\n');
     await fs.writeFile(path.join(dir, 'src.ts'), 'export const x = 1;\n');
+  }
+  if (opts.citing) {
+    // `citing` testes diretos de `src.ts` e um tsc falso (versionado como o vitest): vermelho se existe `tsc-fail.txt` na pasta.
+    await fs.mkdir(path.join(dir, 'tests'), { recursive: true });
+    for (let i = 0; i < opts.citing; i++) await fs.writeFile(path.join(dir, 'tests', `t${String(i).padStart(2, '0')}.test.ts`), "import '../src';\n");
+    await fs.writeFile(path.join(dir, 'tsconfig.json'), '{}\n');
+    await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'tsc'), "#!/usr/bin/env node\nprocess.exit(require('fs').existsSync('tsc-fail.txt') ? 1 : 0);\n", { mode: 0o755 });
+    await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'tsc.cmd'), '@node "%~dp0tsc" %*\r\n');
   }
   if (opts.ci) {
     await fs.mkdir(path.join(dir, '.github', 'workflows'), { recursive: true });
@@ -463,6 +472,36 @@ describe('testes escopados na junção do card', () => {
     expect((await p.get(ra.id)).tests ?? null).toEqual(before);
     expect(done!.history.some((h) => h.note === `mesclado em main (${done!.merged!.sha}); testes: ${CI_MERGE_REASON}`)).toBe(true);
     expect(await fs.readFile(path.join(p.dir, 'src.ts'), 'utf8')).toBe('export const x = 2;\n');
+  });
+
+  // t-f616e9: modo local (sem a marca) com workflows e acima do teto de testes diretos (o card mexe no núcleo, citado por muitos testes): nunca a suíte inteira.
+  it('modo local acima do teto: tsc e os 15 testes diretos mais ligados, nunca `npm test`, e a nota diz que o resto fica para o CI do PR', async () => {
+    const p = await proj('acima-do-teto', { vitest: true, ci: true, citing: 20 });
+    const a = await p.start('ana-1', 'A');
+    const ra = await p.deliver(a, { 'src.ts': 'export const x = 2;\n' });
+
+    const done = await p.approveByOwner(ra.id);
+    expect(done?.status).toBe('done');
+    const tests = (await p.get(ra.id)).tests!;
+    expect(tests).toMatchObject({ ok: true });
+    expect(tests.command).toMatch(/^npx vitest run tests\/t00\.test\.ts /);
+    expect(tests.command.match(/tests\/\S+\.test\.ts/g)).toHaveLength(15);
+    expect(tests.command).not.toContain('npm test');
+    expect(done!.history.some((h) => h.note?.startsWith(`mesclado em main (${done!.merged!.sha}); testes: 20 testes diretos, acima do teto de 15: rodei o tsc e os 15 mais ligados aos arquivos mudados; os outros 5 ficam para o CI do PR`))).toBe(true);
+    expect(await fs.readFile(path.join(p.dir, 'src.ts'), 'utf8')).toBe('export const x = 2;\n');
+  });
+
+  it('modo local acima do teto: o tsc vermelho barra a mescla (nada entra no principal) e volta ao responsável', async () => {
+    const p = await proj('acima-do-teto-tsc', { vitest: true, ci: true, citing: 20 });
+    const a = await p.start('ana-1', 'A');
+    const ra = await p.deliver(a, { 'src.ts': 'export const x = 2;\n', 'tsc-fail.txt': 'x\n' });
+    const head = git(p.dir, 'rev-parse', 'HEAD');
+
+    const out = await p.approveByOwner(ra.id);
+    expect(out?.status).toBe('doing');
+    expect(git(p.dir, 'rev-parse', 'HEAD')).toBe(head);
+    expect(p.adjusts.at(-1)!.text).toContain('testes ficaram vermelhos');
+    expect(mainClean(p.dir)).toBe('');
   });
 });
 

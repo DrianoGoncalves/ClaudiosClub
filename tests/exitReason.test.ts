@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,11 +9,17 @@ import {
   journalOomEvidence,
   markCleanStop,
   markSessionClean,
+  mergeConflictCheck,
+  mergeConflictMessage,
+  mergeConflictReport,
+  mergeHeadPath,
   readLastExit,
+  readMergeConflict,
   readSession,
   saveLastExit,
   writeSession,
   type DiagnoseContext,
+  type GitAsk,
   type SessionMarker,
 } from '../server/exitReason';
 import { writeLogSnapshot } from '../scripts/lib';
@@ -331,6 +338,172 @@ describe('parada limpa: o aviso "Por que parou" de uma saída anterior some (que
     expect((await get()).exit?.message).toContain('não foi limpa');
     markCleanStop(path.join(dir, 'run', 'daemon.session.json'), exitFile);
     expect((await get()).exit).toBeNull();
+  });
+});
+
+// Em 03/12/2026 um `git merge` com conflito na pasta do Club deixou o servidor caindo na subida e o vigia religando a cada 60 s em silêncio.
+describe('mescla do git com conflito (readMergeConflict, mergeConflictCheck)', () => {
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const dirs: string[] = [];
+  afterEach(async () => {
+    await removeTemp(...dirs.splice(0));
+  });
+
+  /** Repo com `a.txt` e `b.txt` divergindo em duas branches; `git merge other` fica pela metade com os dois em conflito. */
+  async function repoWithConflict(): Promise<string> {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'myco-merge-'));
+    dirs.push(dir);
+    git(dir, 'init', '-q', '-b', 'main');
+    await fs.writeFile(path.join(dir, 'a.txt'), 'base\n');
+    await fs.writeFile(path.join(dir, 'b.txt'), 'base\n');
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-q', '-m', 'base');
+    git(dir, 'checkout', '-q', '-b', 'other');
+    await fs.writeFile(path.join(dir, 'a.txt'), 'other\n');
+    await fs.writeFile(path.join(dir, 'b.txt'), 'other\n');
+    git(dir, 'commit', '-qam', 'other');
+    git(dir, 'checkout', '-q', 'main');
+    await fs.writeFile(path.join(dir, 'a.txt'), 'main\n');
+    await fs.writeFile(path.join(dir, 'b.txt'), 'main\n');
+    git(dir, 'commit', '-qam', 'main');
+    expect(() => git(dir, 'merge', 'other')).toThrow();
+    return dir;
+  }
+
+  it('mescla com conflito: lista os arquivos sem resolver (uma vez cada, apesar dos 3 estágios)', async () => {
+    const dir = await repoWithConflict();
+    expect((await readMergeConflict(dir))?.sort()).toEqual(['a.txt', 'b.txt']);
+    const head = await mergeHeadPath(dir);
+    expect(head && (await fs.stat(head)).isFile()).toBe(true);
+    expect((await readMergeConflict(dir, head!))?.sort()).toEqual(['a.txt', 'b.txt']);
+  });
+
+  it('sem mescla: lista vazia (não é "git sem resposta")', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'myco-merge-'));
+    dirs.push(dir);
+    git(dir, 'init', '-q', '-b', 'main');
+    await fs.writeFile(path.join(dir, 'a.txt'), 'x\n');
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-q', '-m', 'x');
+    expect(await readMergeConflict(dir)).toEqual([]);
+  });
+
+  it('resolvida (git add) ou desfeita (merge --abort): some da lista', async () => {
+    const dir = await repoWithConflict();
+    await fs.writeFile(path.join(dir, 'a.txt'), 'resolvido\n');
+    git(dir, 'add', 'a.txt');
+    expect(await readMergeConflict(dir)).toEqual(['b.txt']); // resolveu um, falta outro
+    await fs.writeFile(path.join(dir, 'b.txt'), 'resolvido\n');
+    git(dir, 'add', 'b.txt');
+    expect(await readMergeConflict(dir)).toEqual([]); // todos resolvidos (falta só o commit)
+
+    const other = await repoWithConflict();
+    git(other, 'merge', '--abort');
+    expect(await readMergeConflict(other)).toEqual([]);
+  });
+
+  it('numa worktree o MERGE_HEAD fica na pasta de controle dela', async () => {
+    const dir = await repoWithConflict();
+    git(dir, 'merge', '--abort');
+    const wt = `${dir}-wt`;
+    dirs.push(wt);
+    git(dir, 'worktree', 'add', '-q', '-b', 'wt', wt, 'main');
+    expect(() => git(wt, 'merge', 'other')).toThrow();
+    expect((await readMergeConflict(wt))?.sort()).toEqual(['a.txt', 'b.txt']);
+    expect(await readMergeConflict(dir)).toEqual([]); // a pasta principal não tem mescla
+  });
+
+  it('git ausente, com erro ou lento: null, sem lançar (o vigia não trava nem cai)', async () => {
+    const missing: GitAsk = async () => {
+      throw Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT' });
+    };
+    expect(await mergeHeadPath('x', missing)).toBeNull();
+    expect(await readMergeConflict('x', undefined, missing)).toBeNull();
+
+    // Pasta que não é repositório: o git responde com erro.
+    const plain = await fs.mkdtemp(path.join(os.tmpdir(), 'myco-merge-'));
+    dirs.push(plain);
+    expect(await readMergeConflict(plain)).toBeNull();
+
+    // MERGE_HEAD existe mas o ls-files falha: sem resposta, não "sem conflito".
+    const dir = await repoWithConflict();
+    const head = (await mergeHeadPath(dir))!;
+    const broken: GitAsk = async () => {
+      throw new Error('fatal: index file corrupt');
+    };
+    expect(await readMergeConflict(dir, head, broken)).toBeNull();
+  });
+
+  it('git lento de verdade: o processo é morto no prazo e a resposta é null', async () => {
+    // O prazo é o do próprio execFile (`ask` padrão). No Windows, 1 ms mata o git de verdade antes de responder; no Linux ele volta antes de 1 ms e o prazo não o alcança (3 de 4 rodadas do CI
+    // devolviam `[]`): lá, um `git` que não responde no começo do PATH, e o prazo de 200 ms o mata.
+    const dir = await repoWithConflict();
+    const pathBefore = process.env.PATH;
+    let timeoutMs = 1;
+    if (process.platform !== 'win32') {
+      const shim = await fs.mkdtemp(path.join(os.tmpdir(), 'myco-slowgit-'));
+      dirs.push(shim);
+      await fs.writeFile(path.join(shim, 'git'), '#!/bin/sh\nexec sleep 30\n', { mode: 0o755 });
+      process.env.PATH = `${shim}${path.delimiter}${pathBefore ?? ''}`;
+      timeoutMs = 200;
+    }
+    try {
+      const t0 = Date.now();
+      expect(await readMergeConflict(dir, undefined, undefined, timeoutMs)).toBeNull();
+      expect(Date.now() - t0).toBeLessThan(5_000);
+    } finally {
+      process.env.PATH = pathBefore;
+    }
+  });
+
+  it('mergeConflictCheck: frase com a mescla; null sem ela; sem resposta do git, vale a última', async () => {
+    const dir = await repoWithConflict();
+    const check = mergeConflictCheck(dir);
+    const first = await check();
+    expect(first).toBe(mergeConflictMessage((await readMergeConflict(dir))!));
+    expect(first).toMatch(/2 arquivos/);
+    git(dir, 'merge', '--abort');
+    expect(await check()).toBeNull();
+
+    // Git sem resposta na 1ª pergunta (o servidor caiu por outro motivo): não segura o vigia.
+    expect(await mergeConflictCheck('x', async () => Promise.reject(new Error('sem git')))()).toBeNull();
+
+    // Já esperando: o git passa a falhar → continua valendo o motivo anterior, em vez de subir no meio da mescla.
+    const dir2 = await repoWithConflict();
+    let down = false;
+    const real: GitAsk = (root, args) => (down ? Promise.reject(new Error('timeout')) : Promise.resolve(git(root, ...args)));
+    const check2 = mergeConflictCheck(dir2, real);
+    const msg = await check2();
+    expect(msg).toMatch(/2 arquivos/);
+    down = true;
+    expect(await check2()).toBe(msg);
+    down = false;
+    git(dir2, 'merge', '--abort');
+    expect(await check2()).toBeNull();
+  });
+
+  it('mergeConflictMessage: até 5 nomes e o resto contado; singular para 1 arquivo', () => {
+    expect(mergeConflictMessage(['a'])).toMatch(/^mescla com conflito em andamento \(1 arquivo: a\)/);
+    const m = mergeConflictMessage(['a', 'b', 'c', 'd', 'e', 'f', 'g']);
+    expect(m).toContain('7 arquivos: a, b, c, d, e e mais 2');
+    expect(m).not.toContain('f,');
+    expect(m).toContain('git merge --abort');
+  });
+
+  it('o aviso vai para a página de início e não expira em 24 h (vale até o vigia apagar)', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'myco-merge-'));
+    dirs.push(dir);
+    const file = path.join(dir, 'last-exit.json');
+    saveLastExit(file, mergeConflictReport('mescla com conflito em andamento (1 arquivo: a)', new Date(T('09:00'))));
+    const shown = readLastExit(file, T('09:00') + EXIT_REPORT_TTL_MS * 3);
+    expect(shown).toMatchObject({ cause: 'merge-conflict', banner: true, message: 'mescla com conflito em andamento (1 arquivo: a)' });
+    // Quem apaga é o vigia (na parada, ou ao subir): o arquivo some e a página não mostra nada.
+    saveLastExit(file, null);
+    expect(readLastExit(file, T('09:00'))).toBeNull();
+    // As outras causas continuam expirando.
+    saveLastExit(file, { ...mergeConflictReport('x', new Date(T('09:00'))), cause: 'unknown' });
+    expect(readLastExit(file, T('09:00') + EXIT_REPORT_TTL_MS + 1_000)).toBeNull();
   });
 });
 

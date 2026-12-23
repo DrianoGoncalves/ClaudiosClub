@@ -39,7 +39,7 @@ import { CodexProcess } from './codexProcess';
 import type { CodeEdit } from './codeEdits';
 import { locateSecretFile } from './secretOrigin';
 import { denialWeight, type DeniedInfo } from './denied';
-import { ChatProcess, type ChatProcessOptions, type Remember } from './process';
+import { ChatProcess, missingCwdMessage, type ChatProcessOptions, type Remember } from './process';
 import { cleanAnswers } from './questions';
 import { finalQuestion } from './question';
 import { CEILING_AT, contextNotice, kTokens, NOTICE_AT, rereadUsd, switchDecision, usd, type TurnInfo } from './contextPolicy';
@@ -50,6 +50,7 @@ import { confirmProcess, startedBeforeBoot, type ProcLister } from '../procIdent
 import { BUSY_RETRY_MS, CONTINUE_TEXT, SendDeferred, type AutoContinue, type AutoContinueEvent, type CancelBy, type Pending, type RetryInfo } from './autoContinue';
 import { causeKnown, causeLabel, causeLogLine } from './exitCause';
 import { attemptsAllowed, backoffMs, classifyTurnError, errorLine, isAuthFailure, isAuthText, retryField, retryNotice, TurnRetryLedger, type Transient, type TurnEnd, type TurnError } from './turnRetry';
+import { clearAuthExpired, markAuthExpired } from '../auth';
 import { limitNotice, MAX_LIMIT_HITS, resumePlan, type LimitHit, type ResumePlan } from './usageLimit';
 import { codexLimitHit } from '../codexUsage';
 import { WAKE_MAX_STREAK, WakeStreakError, wakeNotice, type WakeInput } from './wake';
@@ -161,6 +162,10 @@ export interface ChatManagerOptions {
   tokens?: SessionTokens;
   /** A pasta do projeto (a raiz que o `files/read` abre), para o aviso de segredo achar o arquivo que um comando leu (ver `locateSecretFile`). Sem ele, o aviso fica sem arquivo nesse caso. */
   projectDirOf?: (projectId: string) => Promise<string | null>;
+  /** Nome de exibição do projeto: vai ao ambiente da conversa (MYCO_PROJECT) para a fila de validação da máquina mostrar quem a ocupa. */
+  projectNameOf?: (projectId: string) => Promise<string | null>;
+  /** A conversa fechou: solta a vez dela na fila da máquina e encerra a validação pesada da árvore dela (ver `dropConversation`). */
+  heavyRelease?: (sessionId: string) => Promise<unknown>;
   /** Processos abertos, gravados em disco para achar os órfãos depois de um reinício. */
   registry?: ChatRegistry;
   /** Testes trocam (pid vivo? / encerrar processo / nome e hora de criação do processo que tem o pid). */
@@ -197,6 +202,8 @@ export interface ChatManagerOptions {
    * ou de dúvida (não gera alerta). Sem ele, nenhuma conversa gera.
    */
   denialTask?: (sessionId: string) => Promise<{ taskId: string; title: string } | null>;
+  /** A conversa executa um card com provas automáticas (MYCO_CARD_PROOFS, ver heavy-guard.mjs): decidido a cada abertura. Sem ele, nenhuma conversa leva a variável. */
+  cardProofs?: (sessionId: string) => Promise<boolean>;
   /**
    * A conversa de tarefa (a mesma de `denialTask`) roda sem a fila de validação pesada porque a conta do Codex tem `hooks.json` (ver `noteGuardOff`): grava a nota na tarefa, uma vez por
    * conversa, e devolve a tarefa para o item da caixa; null = não é conversa de tarefa (fica só o aviso do chat). Sem ele, nenhuma conversa gera.
@@ -314,6 +321,9 @@ function argOf(args: string[], flag: string): string | null {
   return i >= 0 && i + 1 < args.length ? args[i + 1]! : null;
 }
 
+/** Ordem dos esforços do Claude: a folga de cota só sobe a conversa, nunca a rebaixa. */
+const EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max'];
+
 /** "sáb., 14:00": quando a folga de cota acaba (o reset da cota de 7 dias), no fuso desta máquina. */
 function boostEnd(iso: string): string {
   return new Date(iso).toLocaleString('pt-BR', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
@@ -356,6 +366,8 @@ type DeliverRest = [
   consult?: ConsultStamp,
   place?: Worktree,
   beforeFirstMessage?: (sessionId: string) => Promise<void>,
+  /** Card com provas (ver `ChatProcessOptions.cardProofs`): quem abre a conversa de trabalho do card já sabe, e o vínculo sessão → tarefa só existe depois do `start`. */
+  cardProofs?: boolean,
 ];
 
 /** Conversas abertas pelo Claudio’s Club, uma por sessão (= funcionário). */
@@ -705,8 +717,9 @@ export class ChatManager {
     consult?: ConsultStamp,
     place?: Worktree,
     beforeFirstMessage?: (sessionId: string) => Promise<void>,
+    cardProofs?: boolean,
   ): Promise<string> {
-    return this.deliver(projectId, sessionId, staffId, text, priority, images, files, delegated, false, origin, engineOverride, undefined, reviewOnly, consult, place, beforeFirstMessage);
+    return this.deliver(projectId, sessionId, staffId, text, priority, images, files, delegated, false, origin, engineOverride, undefined, reviewOnly, consult, place, beforeFirstMessage, cardProofs);
   }
 
   /**
@@ -869,6 +882,7 @@ export class ChatManager {
     consult?: ConsultStamp,
     place?: Worktree,
     beforeFirstMessage?: (sessionId: string) => Promise<void>,
+    cardProofs?: boolean,
   ): Promise<string> {
     this.assertOpen();
     // Antes de qualquer mudança de estado (a retomada abaixo, o que `ensure` abre): a conversa aberta de outro projeto não é desta chamada.
@@ -882,7 +896,7 @@ export class ChatManager {
       this.retryLedger.clear(sessionId);
     }
     if (guard && !guard()) throw new ChatError('a retomada foi cancelada');
-    let chat = await this.ensure(projectId, sessionId, staffId, undefined, engineOverride, reviewOnly, consult, place);
+    let chat = await this.ensure(projectId, sessionId, staffId, undefined, engineOverride, reviewOnly, consult, place, cardProofs);
     // Vai receber uma mensagem agora: não é mais "parada" para os fechamentos por prazo e por memória (o que vem abaixo ainda espera antes de escrever).
     chat.lastActivity = Date.now();
     // Qualquer mensagem sua (ou de outro funcionário) na conversa vale mais que o "continue" agendado.
@@ -920,7 +934,7 @@ export class ChatManager {
     // O processo que `ensure` entregou saiu, está fechando ou foi trocado durante as esperas acima (prazo, memória, reabertura): escrever nele perderia a mensagem.
     // `ensure` devolve o do mapa (ou abre um); nada espera depois dele, então vale para o `send`.
     if (this.chats.get(chat.sessionId) !== chat || !chat.running || chat.isClosing) {
-      chat = await this.ensure(projectId, chat.sessionId, staffId, undefined, engineOverride, reviewOnly, consult, place);
+      chat = await this.ensure(projectId, chat.sessionId, staffId, undefined, engineOverride, reviewOnly, consult, place, cardProofs);
       chat.lastActivity = Date.now();
       if (guard && !guard()) throw new ChatError('a retomada foi cancelada');
     }
@@ -938,7 +952,7 @@ export class ChatManager {
    * do nível (xhigh ou max) sem trocar o modelo; troca de nível troca o esforço; acabou, volta ao esforço
    * com que abriu. Devolve o aviso para o funcionário (os agents também mudam de esforço), só na troca.
    * Se você trocou o modelo ou o esforço à mão nesta conversa (ou a conversa abriu com uma escolha
-   * gravada), vale a sua escolha.
+   * gravada), vale a sua escolha. Nível abaixo ou igual ao esforço de abertura (ex.: max pela ficha) não mexe nem avisa.
    */
   private async applyBoost(chat: ChatProcess): Promise<string | null> {
     // A folga de cota é do Claude: numa conversa do Codex nunca mexe no esforço.
@@ -954,6 +968,9 @@ export class ChatManager {
       // Sem esforço na linha de comando, o padrão do Claude Code (alto).
       return `${BOOST_NOTICE} acabou: esta conversa voltou ao esforço de antes. Chame os agents sem effort (vale o de cada um).`;
     }
+    // Sem esforço na linha de comando, o padrão do Claude Code (alto), como na volta acima.
+    const opened = EFFORT_ORDER.indexOf(this.launched.get(chat)?.effort ?? 'high');
+    if (EFFORT_ORDER.indexOf(boost.level) <= opened) return null;
     if (boost.level === state) return null;
     this.boosts.set(chat, boost.level);
     const end = boostEnd(boost.until);
@@ -1743,6 +1760,8 @@ export class ChatManager {
     try {
       await Promise.race([chat.stopAndWait(), late]);
     } finally {
+      // A conversa fechou: a vez da fila da máquina que ela deixou (e a validação pesada que a árvore dela roda) é solta (ver `dropConversation`).
+      void Promise.resolve(this.opts.heavyRelease?.(chat.sessionId)).catch(() => {});
       clearTimeout(timer);
     }
   }
@@ -1778,24 +1797,24 @@ export class ChatManager {
   /** Aberturas em voo, por sessão: duas chamadas ao mesmo tempo para a mesma conversa fechada (sua mensagem e um despertador) dividem o mesmo processo. */
   private readonly opening = new Map<string, Promise<ChatProcess>>();
 
-  private ensure(projectId: string, sessionId: string | null, staffId: string | null, forkFrom?: string, engineOverride?: EngineOverride, reviewOnly = false, consult?: ConsultStamp, place?: Worktree): Promise<ChatProcess> {
+  private ensure(projectId: string, sessionId: string | null, staffId: string | null, forkFrom?: string, engineOverride?: EngineOverride, reviewOnly = false, consult?: ConsultStamp, place?: Worktree, cardProofs?: boolean): Promise<ChatProcess> {
     // A conversa aberta de outro projeto não é desta chamada: conferido antes de dividir uma abertura em voo.
     try {
       this.assertSameProject(projectId, sessionId);
     } catch (err) {
       return Promise.reject(err);
     }
-    if (!sessionId) return this.ensureNow(projectId, sessionId, staffId, forkFrom, engineOverride, reviewOnly, consult, place);
+    if (!sessionId) return this.ensureNow(projectId, sessionId, staffId, forkFrom, engineOverride, reviewOnly, consult, place, cardProofs);
     const inFlight = this.opening.get(sessionId);
     if (inFlight) return inFlight;
-    const run = this.ensureNow(projectId, sessionId, staffId, forkFrom, engineOverride, reviewOnly, consult, place).finally(() => {
+    const run = this.ensureNow(projectId, sessionId, staffId, forkFrom, engineOverride, reviewOnly, consult, place, cardProofs).finally(() => {
       if (this.opening.get(sessionId) === run) this.opening.delete(sessionId);
     });
     this.opening.set(sessionId, run);
     return run;
   }
 
-  private async ensureNow(projectId: string, sessionId: string | null, staffId: string | null, forkFrom?: string, engineOverride?: EngineOverride, reviewOnly = false, consult?: ConsultStamp, place?: Worktree): Promise<ChatProcess> {
+  private async ensureNow(projectId: string, sessionId: string | null, staffId: string | null, forkFrom?: string, engineOverride?: EngineOverride, reviewOnly = false, consult?: ConsultStamp, place?: Worktree, cardProofs?: boolean): Promise<ChatProcess> {
     this.assertSameProject(projectId, sessionId);
     const existing = sessionId ? this.chats.get(sessionId) : undefined;
     // Fechando (pela memória ou pelo prazo): o processo ainda não saiu, mas nada pode ser escrito nele. Espera sair e reabre.
@@ -1828,6 +1847,9 @@ export class ChatManager {
     const override = sessionId ? this.overrides.get(sessionId) : engineOverride;
     const spawn = await this.opts.resolve(projectId, sessionId, staffId, forkFrom, override, reviewOnly, consult, place);
     if (!spawn) throw new ChatError('funcionário ou projeto não encontrado');
+    // Pasta da conversa sumida: não abre processo e não tenta de novo (o erro de abrir sairia como "spawn claude ENOENT").
+    const gone = missingCwdMessage(spawn.cwd);
+    if (gone) throw new ChatError(gone);
     // O resto (sua mensagem, tarefa, retomadas), num processo do Claude a mais (o Codex abre um por mensagem e parado não segura memória): com a RAM abaixo do
     // mínimo, fecha até 2 conversas paradas do Claude e abre do mesmo jeito.
     if (this.opts.memory && spawn.engine !== 'codex' && !(reviewOnly && !sessionId)) {
@@ -1851,9 +1873,11 @@ export class ChatManager {
     const permissions = !codex && !spawn.consult ? await this.opts.projectPermissions?.(projectId) : undefined;
     const mode = argOf(spawn.args, '--permission-mode');
     const args = permissions && staffId && !spawn.readOnly && mode !== 'plan' ? withProjectAllows(spawn.args, permissions.allow) : spawn.args;
+    const projectName = (await this.opts.projectNameOf?.(projectId).catch(() => null)) ?? null;
     const base: Omit<ChatProcessOptions, 'args'> = {
       sessionId: spawn.sessionId,
       projectId,
+      projectName,
       staffId,
       cwd: spawn.cwd,
       model,
@@ -1898,6 +1922,8 @@ export class ChatManager {
       // Quem ela é para a API: o mesmo token em toda execução da conversa (o Codex abre uma por mensagem), regerado se o servidor reiniciou.
       // Consulta de outro projeto não recebe token: sem ele a conversa não alcança nenhuma rota (chat/send, tarefa, contratação, nova consulta). Um salto só.
       mycoToken: spawn.consult ? undefined : this.opts.tokens?.issue({ staffId, projectId, sessionId: spawn.sessionId, engine: codex ? 'codex' : 'claude', ...(reviewOnly && { reviewOnly: true }) }),
+      // Quem abriu a conversa do card já decidiu (`cardProofs` de `send`); senão (conversa existente, ex.: retomada) vale o vínculo da tarefa.
+      cardProofs: !spawn.consult && (!!cardProofs || !!(await this.opts.cardProofs?.(spawn.sessionId))),
       ...(spawn.consult && { denyPermissions: 'Conversa de consulta de outro projeto: só leitura da pasta do projeto, e nenhum pedido de permissão é aprovado.' }),
       onExit: (pid, error) => {
         this.log(`${spawn.sessionId} saiu (pid ${pid})${error ? `: ${error.slice(0, 200)}` : ''}`);
@@ -1932,6 +1958,7 @@ export class ChatManager {
           readOnly: codex.readOnly,
           consult: codex.consult,
           chromeMcp: codex.chromeMcp,
+          chromeToken: codex.chromeToken,
           cleanMcp: codex.cleanMcp,
           extraMcps: codex.extraMcps,
           mcpSnapshotFile: codex.mcpSnapshotFile,
@@ -2208,6 +2235,8 @@ export class ChatManager {
   private turnEnded(sessionId: string, projectId: string, staffId: string | null, engine: 'claude' | 'codex', end: TurnEnd): void {
     const retries = this.opts.retries;
     if (end.kind === 'ok') {
+      // Turno do Claude que conclui prova que o login voltou: sai o "sessão expirada" do selo (ver `clearAuthExpired`).
+      if (engine === 'claude') clearAuthExpired();
       this.engineStops.delete(sessionId);
       // O turno terminou normal: a parada "no meio de…" guardada antes dele era presumida e não se confirmou (a conversa estava viva). O fim de turno da tarefa (que vem logo depois) não a lê mais.
       if (presumedStop(this.inbox.turnCapOf(sessionId))) this.inbox.setTurnCap(sessionId, null);
@@ -2219,6 +2248,8 @@ export class ChatManager {
     }
     // Uma linha por queda do processo, qualquer que seja a decisão que vem depois (retomar, segurar ou nada): é a única que traz a causa inteira.
     if (end.kind === 'lost') this.log(causeLogLine(sessionId, engine, end.error.exit));
+    // Login recusado ou expirado no Claude: o selo mostra "sessão expirada" já na próxima consulta, com ou sem ficha (ver `markAuthExpired`).
+    if (engine === 'claude' && isAuthFailure(end.error)) markAuthExpired();
     // Só conversa de funcionário: a sem ficha é sua, e é você quem decide continuar.
     if (!staffId) return;
     // Login recusado ou expirado (o sinal estruturado do motor, ver `isAuthFailure`): tentar de novo não adianta e não gasta o orçamento da retomada (`retryLedger.take` nem é chamado).

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Engine, StaffProfile } from '../shared/model';
-import { BRIEF_RULES, DELIVERY_FORMAT, PREMISE_LINE, PROPORTIONAL_CRITERIA_LINE, REQUIRED_PROOFS_LINE, REVIEW_RUBRIC, SCOPE_LINE } from '../server/deliveryRules';
+import { BRIEF_RULES, DELIVERY_FORMAT, hasPremiseLine, PREMISE_LINE, PREMISE_TAG, premiseDemand, PROOFS_RUN_LINE, PROPORTIONAL_CRITERIA_LINE, REQUIRED_PROOFS_LINE, REVIEW_RUBRIC, SCOPE_LINE, SUBAGENT_BASE_RULES } from '../server/deliveryRules';
 import { BUILTIN_ROLES } from '../shared/roles';
 import { renderFicha, type FichaContext } from '../server/staff/ficha';
 import { TaskService } from '../server/tasks';
@@ -55,7 +55,16 @@ describe('os textos fixos', () => {
     expect(PREMISE_LINE).toContain('Se a premissa do pedido não bate com o código');
     expect(PREMISE_LINE).toContain('o comportamento descrito já é outro no HEAD, o arquivo citado não existe');
     expect(PREMISE_LINE).toContain('mande a DÚVIDA antes de implementar');
-    expect(BRIEF_RULES).toEqual([SCOPE_LINE, PREMISE_LINE, DELIVERY_FORMAT]);
+    expect(BRIEF_RULES).toEqual([SCOPE_LINE, PREMISE_LINE, PROOFS_RUN_LINE, DELIVERY_FORMAT]);
+  });
+
+  it('o brief do executor (os dois motores recebem o mesmo texto): em card com provas, só os testes que criou ou alterou; tsc e relacionados são das provas do Club; negativa da fila não segura a entrega', () => {
+    expect(BRIEF_RULES).toContain(PROOFS_RUN_LINE);
+    expect(PROOFS_RUN_LINE).toContain('Em card com provas automáticas');
+    expect(PROOFS_RUN_LINE).toContain('dentro do turno você roda só os testes que criou ou alterou (inclusive a checagem de mutação)');
+    expect(PROOFS_RUN_LINE).toContain('o tsc e os testes relacionados ficam para as provas do Claudio’s Club');
+    expect(PROOFS_RUN_LINE).toContain('Se a fila de validação negar o seu teste (vaga ocupada), não espere nem repita: entregue');
+    expect(PROOFS_RUN_LINE).toContain('o teste novo que você criou entra nessa lista');
   });
 
   it('a rubrica: o que reprova, o que não reprova e a dúvida sobre a premissa', () => {
@@ -63,6 +72,38 @@ describe('os textos fixos', () => {
     expect(REVIEW_RUBRIC).toContain('- Não reprova (no máximo 🟡 ou 🟢): prova que o critério não pede (se valer a pena, vira follow-up)');
     expect(REVIEW_RUBRIC).toContain('só escopo fora do assunto reprova');
     expect(REVIEW_RUBRIC).toContain('Na dúvida sobre a premissa do pedido (o código já é outro, o arquivo citado não existe), pergunte em vez de reprovar.');
+  });
+
+  it('a premissa na 2ª reprovação seguida: a exigência só existe da 2ª em diante, e a rubrica reprova a 3ª rodada sem a premissa escrita e testada', () => {
+    expect(premiseDemand(0)).toBe('');
+    expect(premiseDemand(1)).toBe('');
+    for (const round of [2, 3, 7]) {
+      const text = premiseDemand(round);
+      expect(text).toContain(`Esta é a reprovação ${round} seguida deste card`);
+      expect(text).toContain('escreva em uma frase a premissa que as tentativas anteriores assumiram');
+      expect(text).toContain('teste-a com uma observação que daria outro resultado se a premissa fosse falsa');
+      expect(text).toContain('`PREMISSA: <a frase> — observação:');
+    }
+    expect(REVIEW_RUBRIC).toContain('Entrega que responde à 2ª reprovação seguida do card (3ª rodada em diante)');
+    expect(REVIEW_RUBRIC).toContain('Sem a premissa escrita e testada é 🔴');
+    expect(REVIEW_RUBRIC).toContain('a 1ª e a 2ª rodada não são cobradas');
+    expect(REVIEW_RUBRIC).toContain(PREMISE_TAG);
+  });
+
+  it('hasPremiseLine acha a linha PREMISSA: no começo de uma linha (markdown em volta vale), e não o texto solto', () => {
+    expect(hasPremiseLine('PREMISSA: x — observação: y\nR1: feito')).toBe(true);
+    expect(hasPremiseLine('R1: feito\n**PREMISSA:** x')).toBe(true);
+    expect(hasPremiseLine('> premissa: x')).toBe(true);
+    expect(hasPremiseLine('R1: feito — a premissa: era outra')).toBe(false);
+    expect(hasPremiseLine('')).toBe(false);
+  });
+
+  it('a rubrica: 🔴 só com prova (comando + saída, ou item do critério citado); sem execução nem item do critério é no máximo 🟡', () => {
+    expect(REVIEW_RUBRIC).toContain('- 🔴 só com prova: o comando que você executou e a saída que mostra a falha, ou o item do critério de pronto (ou o trecho do guia) que não foi cumprido, citando o trecho.');
+    expect(REVIEW_RUBRIC).toContain('Achado sem execução e sem item do critério, só de leitura ou suposição, é no máximo 🟡.');
+    // Vem antes do que não reprova e depois do que reprova: a rubrica lê de cima para baixo.
+    expect(REVIEW_RUBRIC.indexOf('- Reprova (🔴)')).toBeLessThan(REVIEW_RUBRIC.indexOf('- 🔴 só com prova'));
+    expect(REVIEW_RUBRIC.indexOf('- 🔴 só com prova')).toBeLessThan(REVIEW_RUBRIC.indexOf('- Não reprova'));
   });
 
   it('a rubrica (t-7e8c79): print só é velho por edição da PRÓPRIA tarefa, e prova impossível de produzir vira pergunta, não reprovação', () => {
@@ -89,6 +130,21 @@ describe('os textos fixos', () => {
     expect(REVIEW_RUBRIC).not.toContain('não consome rodada'); // a prova indisponível já não é desculpa para aprovar pelo diff
     // Os dois textos entram na ficha do gestor, e a do Codex não pode ter estas palavras (tests/codexEngine.test.ts: "no Codex a ficha não manda usar Agent…").
     for (const text of [REVIEW_RUBRIC, REQUIRED_PROOFS_LINE]) expect(text).not.toMatch(/pesquisador|executor|revisor/i);
+  });
+});
+
+// As regras-base de todo subagent do Club (t-846b60): o texto é guardado linha a linha, porque o agent não tem a ficha e cada linha é uma regra.
+describe('as regras-base dos subagents', () => {
+  it('são 5 regras numeradas, com cabeçalho, em no máximo 10 linhas', () => {
+    const lines = SUBAGENT_BASE_RULES.split('\n');
+    expect(lines).toHaveLength(6);
+    expect(lines[0]).toBe('Regras-base (valem para todo agent do Claudio’s Club):');
+    expect(lines[1]).toBe('1. O critério de pronto de quem te chamou é o critério inteiro: não crie checagem própria além dele.');
+    expect(lines[2]).toBe('2. Problema que já existia antes da sua tarefa: uma linha no relato, sem bloquear a entrega.');
+    expect(lines[3]).toBe('3. Prove no artefato real: comando rodado com a saída lida, arquivo aberto. "Compila" ou o seu próprio relato não é prova.');
+    expect(lines[4]).toBe('4. Não pergunte ao usuário: se falta decisão, pare e devolva uma linha começando com DÚVIDA: para quem te chamou.');
+    expect(lines[5]).toBe('5. Marque o que afirma: medido (você viu), inferido (deduziu do código) ou chute (não verificou).');
+    expect(lines.length).toBeLessThanOrEqual(10);
   });
 });
 

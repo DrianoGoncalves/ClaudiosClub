@@ -47,7 +47,8 @@ async function proj(name: string) {
   await fs.mkdir(path.join(dir, '.myco'), { recursive: true });
   await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'vitest run' }, devDependencies: { vitest: '^5.1.0' } }));
   await fs.mkdir(path.join(dir, 'node_modules', '.bin'), { recursive: true });
-  await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'vitest'), '#!/usr/bin/env node\n');
+  // `mode`: no Linux o binário falso precisa do bit de execução (o git o guarda no commit), senão o `npx` não o roda.
+  await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'vitest'), '#!/usr/bin/env node\n', { mode: 0o755 });
   await fs.writeFile(path.join(dir, 'node_modules', '.bin', 'vitest.cmd'), '@node "%~dp0vitest" %*\r\n');
   await fs.writeFile(path.join(dir, 'src.ts'), 'export const x = 1;\n');
   await fs.writeFile(path.join(dir, 'other.txt'), 'um\n');

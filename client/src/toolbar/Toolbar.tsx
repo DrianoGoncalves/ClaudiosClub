@@ -269,6 +269,15 @@ export function AuthBadge({ boost }: { boost: QuotaBoost | null }) {
     );
   }
 
+  // A consulta falhou sem estado bom antes: não é deslogado, então neutro (cinza, sem "Entrar").
+  if (auth.unknown) {
+    return (
+      <span className="auth-warn">
+        <ConnStatus tone="wait" text={name} label={name} />
+      </span>
+    );
+  }
+
   const login = async () => {
     setError(null);
     try {
@@ -284,7 +293,9 @@ export function AuthBadge({ boost }: { boost: QuotaBoost | null }) {
     ? t('toolbar.reasonNoCli')
     : auth.loggedIn
       ? t('toolbar.reasonApi', { method: String(auth.authMethod) })
-      : t('toolbar.reasonLoggedOut');
+      : auth.expiredSince
+        ? t('toolbar.reasonExpired')
+        : t('toolbar.reasonLoggedOut');
 
   // Vermelho = deslogado (ou sem CLI); âmbar = logado pela API (cobra por token); cinza = aguardando o login no navegador.
   let status: ReactNode;
@@ -296,7 +307,9 @@ export function AuthBadge({ boost }: { boost: QuotaBoost | null }) {
       ? t('toolbar.connWaiting', { name })
       : auth.loggedIn
         ? t('toolbar.connApi', { name })
-        : t('toolbar.connOff', { name });
+        : auth.expiredSince
+          ? t('toolbar.connExpired', { name })
+          : t('toolbar.connOff', { name });
     status = (
       <ConnStatus
         tone={waiting ? 'wait' : auth.loggedIn ? 'api' : 'off'}

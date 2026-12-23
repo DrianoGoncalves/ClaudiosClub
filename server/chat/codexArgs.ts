@@ -459,8 +459,9 @@ export const CHROME_MCP_TOOLS = [
  * Os `-c mcp_servers.myco-chrome.*` da conversa: o Chrome do usuário (abas e logins) pelo Playwright MCP em modo extensão. Mesma regra de
  * aprovação do SSH (`approve`, ver `codexSshMcpArgs`): sem ela o Codex recusa a chamada. Por isso a barreira é a allowlist
  * (`CHROME_MCP_TOOLS`, o Codex não expõe as outras), a ficha (pedir o ok antes de enviar, publicar, comprar, apagar ou enviar formulário)
- * e a extensão, que pede a aprovação do usuário ao conectar (sem token). Só entra com "Permitir que o GPT use meu Chrome" ligada, ficha
- * com Navegador e sem o MCP de SSH (ver launch.ts).
+ * e a extensão, que pede a aprovação do usuário ao conectar. Com o token da extensão salvo (cofre, ver staff/chromeToken.ts), o MCP recebe a
+ * variável pelo nome (`env_vars`, o valor vem do ambiente do Codex): o token não entra nos args. Sem o token, é o "Permitir" de sempre.
+ * Só entra com "Permitir que o GPT use meu Chrome" ligada, ficha com Navegador e sem o MCP de SSH (ver launch.ts).
  */
 export function codexChromeMcpArgs(s: CodexMcpServer | null | undefined): string[] {
   if (!s) return [];
@@ -468,6 +469,20 @@ export function codexChromeMcpArgs(s: CodexMcpServer | null | undefined): string
   const only = s.enabledTools;
   const enabled = only ? CHROME_MCP_TOOLS.filter((t) => only.includes(t)) : CHROME_MCP_TOOLS;
   return codexMcpArgs(CODEX_CHROME_MCP_NAME, s, enabled);
+}
+
+/** Variável de ambiente do token da extensão do Chrome (a que o Playwright MCP lê para pular o "Permitir"). */
+export const CHROME_TOKEN_ENV = 'PLAYWRIGHT_MCP_EXTENSION_TOKEN';
+
+/**
+ * Quando o MCP do Chrome recebe o token (`env_vars`), o shell da conversa não pode recebê-lo: `shell_environment_policy.exclude` o tira do
+ * ambiente do shell. Vale só nesta execução: substitui um `exclude` que o `config.toml` do usuário tenha (aceito, t-91bfc7). Os hooks do Codex
+ * herdam o ambiente do processo e não passam por esta política: nenhum hook do Club registra o ambiente; o único que repassa é o git-guard, e
+ * ele tira a variável do ambiente do git (ver `gitEnv` em scripts/hooks/git-guard-lib.mjs).
+ */
+export function codexShellEnvArgs(s: CodexMcpServer | null | undefined): string[] {
+  if (!s?.envVars?.includes(CHROME_TOKEN_ENV)) return [];
+  return ['-c', `shell_environment_policy.exclude=[${tomlString(CHROME_TOKEN_ENV)}]`];
 }
 
 /** Nome do navegador limpo (Playwright MCP com perfil em memória, sem logins) na configuração do Codex e no mcp.json do Claude. */
@@ -606,6 +621,8 @@ export interface CodexSpawn {
   onThread?: (threadId: string) => void;
   /** "Permitir acesso à internet", lida a cada execução (ver `CodexProcess`). Ausente = desligada. */
   internetAccess?: () => Promise<boolean>;
+  /** Token da extensão do Chrome (do cofre), ou null: vai ao ambiente do Codex, só quando o MCP do Chrome leva a variável. Nunca aos args. */
+  chromeToken?: string | null;
   /** MCP de SSH da ficha (conexões SSH), ou null: sem ele. Ver `codexSshMcpArgs`. */
   sshMcp?: CodexMcpServer | null;
   /** MCP da memória da própria ficha (em `plan` e na revisão), ou null: sem ele. Ver `codexMemoriaMcpArgs`. */
@@ -686,6 +703,8 @@ export interface CodexRunOptions {
   env?: NodeJS.ProcessEnv;
   /** A conta tem `hooks.json` e a fila ficou de fora desta execução (sem a flag de confiança e sem o hook): quem chama avisa. Ver `accountHooksFile`. */
   onHeavyGuardOff?: (hooksFile: string) => void;
+  /** Imagens anexadas à mensagem (arquivos já gravados): cada uma em `--image=`. Caminho com vírgula não vai (o Codex parte o valor na vírgula). */
+  images?: string[];
 }
 
 /**
@@ -753,7 +772,7 @@ export function buildCodexArgs(o: CodexRunOptions): string[] {
     args.push(...codexSshMcpArgs(o.sshMcp));
     args.push(...codexMemoriaMcpArgs(o.memoriaMcp));
     args.push(...codexGitMcpArgs(o.gitMcp));
-    args.push(...codexChromeMcpArgs(o.chromeMcp));
+    args.push(...codexChromeMcpArgs(o.chromeMcp), ...codexShellEnvArgs(o.chromeMcp));
     args.push(...codexCleanBrowserMcpArgs(o.cleanMcp));
     args.push(...codexExtraMcpArgs(o.extraMcps));
     args.push(...codexAgentArgs(o.agents));
@@ -763,6 +782,8 @@ export function buildCodexArgs(o: CodexRunOptions): string[] {
     args.push(...codexHeavyArgs(o.heavyGuard, { accountHooks, platform: o.platform }));
   }
   if (o.instructions && instructionsInArgv(o.instructions, o.platform)) args.push('-c', `developer_instructions=${tomlString(o.instructions)}`);
+  // Com `=`, o valor acaba ali: o `-` (e o thread_id) não viram imagem.
+  for (const img of o.images ?? []) if (!img.includes(',')) args.push(`--image=${img}`);
   if (resume) args.push(o.threadId!);
   args.push('-');
   return args;

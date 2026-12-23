@@ -2,11 +2,13 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import type { DeliveryProof, DeliveryProofs, ProofBaseline, ProofFailure, TestReduction, TestRun } from '../shared/model';
+import { linkDeps, unlinkAll } from './cardWorktree';
+import type { HolderInfo } from '../scripts/hooks/heavy-lock.mjs';
 import { ADD_TIMEOUT_MS, withBase } from './baseCheckout';
 import { HEAVY_RANK, HeavyAbortedError, type HeavyRunOpts, type HeavyWaitFn } from './heavyQueue';
 import { fileKey, putBaseline, readBaseline, suiteKey, tscKey, type BaselineEntry, type BaselineStore } from './proofBaseline';
 import { runGit, type GitRun } from './staff/worktree';
-import { detectTest, formatLimit, testScope } from './taskCode';
+import { detectTest, formatLimit, testScope, typecheckCommand } from './taskCode';
 import { IDS_MAX, ISOLATED_MAX, importGraph, isolateFailures, testFileOf } from './testFailures';
 import { decideScope, reductionText, SAFE_TEST_ARG, TEST_CONFIG_FILE, type ScopeConfig } from './testScope';
 
@@ -82,7 +84,6 @@ export interface TestsPlan {
 
 const TS_FILE = /\.(?:ts|tsx|mts|cts)$/i;
 const CODE_FILE = /\.[cm]?[jt]sx?$/;
-const TYPECHECK_SCRIPTS = ['typecheck', 'type-check', 'tsc', 'check:types', 'types'];
 
 const isFile = (p: string) => fs.stat(p).then((s) => s.isFile(), () => false);
 
@@ -118,11 +119,8 @@ export async function typecheckPlan(cwd: string, changed: string[], cfg: ProofCo
   // Modo CI do projeto (server/ciMode.ts, que já conferiu o workflow no checkout principal: `cwd` pode ser a worktree de um card nascido antes dele): o tsc do projeto inteiro (o mais pesado
   // da entrega) não roda na máquina; roda uma vez por lote no CI do GitHub, depois da mescla. Um comando próprio em `.myco/proofs.json` (acima) continua valendo: é escolha do projeto.
   if (ci) return { kind: 'na', reason: 'o tsc do projeto inteiro fica para o CI do GitHub (uma vez por lote, depois da mescla)' };
-  const scripts = await scriptsOf(cwd);
-  const name = TYPECHECK_SCRIPTS.find((n) => typeof scripts[n] === 'string' && (scripts[n] as string).trim());
-  if (name) return { kind: 'run', command: `npm run ${name}` };
-  const tsc = ['tsc', 'tsc.cmd'].map((n) => path.join(cwd, 'node_modules', '.bin', n));
-  if ((await isFile(path.join(cwd, 'tsconfig.json'))) && (await Promise.all(tsc.map(isFile))).some(Boolean)) return { kind: 'run', command: 'npx tsc --noEmit' };
+  const command = await typecheckCommand(cwd);
+  if (command) return { kind: 'run', command };
   return { kind: 'na', reason: 'o projeto não tem script de tipos (typecheck, type-check, tsc) nem tsconfig com o tsc instalado' };
 }
 
@@ -222,6 +220,12 @@ export interface ProofInput {
   arrivedAt?: number;
   /** O teto da espera desta chamada (ver `PROOF_INLINE_WAIT_MS`); sem ele, a espera não tem teto (a repetição em segundo plano). */
   waitMaxMs?: number;
+  /** Quem pede a prova (projeto, funcionário, card, título, tipo `prova`), para a fila mostrar. */
+  info?: HolderInfo;
+  /** Quem pede a prova na fila (`prova:<projeto>:<card>`): a reserva de uma prova retida pelo teto passa a ela (ver `reserve`). */
+  owner?: string;
+  /** Quem espera a vez pergunta se a prova ainda vale (a entrega segue e o servidor não fecha; ver `withHeavyLock`): `false` = a prova não roda. */
+  stillWanted?: () => Promise<boolean>;
   /** O projeto está no modo CI (ver server/ciMode.ts)? Então o tsc do projeto inteiro e os testes além do tema ficam para o CI do GitHub (ver `typecheckPlan` e `testScope`). */
   ci?: boolean;
   /** O projeto declarou que a suíte inteira roda no CI (ver `scopeConfigOf`): acima do teto, os testes se reduzem ao tema do card. Null/ausente = o `related` de sempre. */
@@ -315,8 +319,7 @@ export async function generateProofs(input: ProofInput, deps: ProofDeps): Promis
   const left = () => Math.max(0, budgetMs - spent.ms);
   const execute = async (cwd: string, command: string, timeoutMs: number, queueAs = command, onWait?: HeavyWaitFn): Promise<TestRun | Fault> => {
     if (left() <= 0) return { unavailable: `o orçamento das provas (${formatLimit(budgetMs)}) acabou antes de rodar`, transient: 'timeout' };
-    const ran = await exec(deps.run, cwd, command, timeoutMs, queueAs, onWait, { rank: HEAVY_RANK.proof, arrivedAt: input.arrivedAt, waitMaxMs: input.waitMaxMs, runBudgetMs: left() });
-    if (!isFault(ran)) spent.ms += ran.ms;
+    const ran = await exec(deps.run, cwd, command, timeoutMs, queueAs, onWait, { rank: HEAVY_RANK.proof, arrivedAt: input.arrivedAt, waitMaxMs: input.waitMaxMs, runBudgetMs: left(), info: input.info, owner: input.owner, stillWanted: input.stillWanted });
     return ran;
   };
   try {
