@@ -164,6 +164,33 @@ describe('arquivos de política e estado do ~/.myco: o terminal não grava (posi
   });
 });
 
+describe('arquivos de política: cd para a pasta, caminho em variável e cópia (positivo primeiro)', () => {
+  const POL = '~/.myco/flow-policies.json';
+  it.each([
+    ['cd para ~/.myco e gravação pelo nome (Bash)', bash(`cd ~/.myco; echo x > flow-policies.json`)],
+    ['cd entre aspas com && e gravação pelo nome (Bash)', bash(`cd "$HOME/.myco" && echo x > github-ci.json`)],
+    ['Set-Location e Set-Content pelo nome (PowerShell)', ps(`Set-Location C:\\Users\\x\\.myco; Set-Content roles.json '{}'`)],
+    ['caminho em variável e gravação com a variável (Bash)', bash(`p="${POL}"; echo x > $p`)],
+    ['caminho em variável e Set-Content (PowerShell)', ps(`$p="${POL}"; Set-Content $p x`)],
+    ['Copy-Item com -Destination no arquivo (PowerShell)', ps(`Copy-Item C:\\tmp\\x -Destination C:\\Users\\x\\.myco\\github-ci.json`)],
+    ['mv tira o arquivo da pasta (ele é a origem)', bash(`mv ${POL} /tmp/x`)],
+  ])('%s: deny', (_, ev) => {
+    expect(decision(run(ev))).toBe('deny');
+    expect(reason(run(ev))).toMatch(/política ou de estado do Claudio’s Club/);
+  });
+
+  it.each([
+    ['cd para outra pasta e gravação pelo nome (sem .myco, nome de arquivo do projeto)', bash(`cd /tmp; echo x > flow-policies.json`)],
+    ['cd para a pasta e só leitura pelo nome', bash(`cd ~/.myco; cat flow-policies.json`)],
+    ['caminho em variável só para leitura', ps(`$p="${POL}"; Get-Content $p`)],
+    ['cp que lê o arquivo (origem) e grava fora', bash(`cp ${POL} /tmp/x`)],
+    ['cp de origem com erro para /dev/null', bash(`cp ${POL} /tmp/x 2>/dev/null`)],
+    ['Copy-Item do arquivo para fora, com -Force depois', ps(`Copy-Item C:\\Users\\x\\.myco\\github-ci.json C:\\tmp\\x -Force`)],
+  ])('%s: sem saída (negativo, junto do positivo acima)', (_, ev) => {
+    expect(run(ev)).toBe('');
+  });
+});
+
 describe('a ficha nega o Edit e o Write dos arquivos de estado do Club', () => {
   it.each(['mcps.json', 'routines.json', 'paused-projects.json', 'roles.json', 'flow-policies.json', 'github-ci.json'])('%s: Edit e Write negados', (f) => {
     const rules = secretDenyRules({ servers: [] } as never);
