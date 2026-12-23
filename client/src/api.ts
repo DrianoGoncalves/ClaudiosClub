@@ -711,6 +711,10 @@ export const api = {
   auth: (fresh = false) => get<AuthStatus>(fresh ? '/api/auth?fresh=1' : '/api/auth'),
   login: () => post<{ ok: boolean; command: string; error: string | null }>('/api/auth/login'),
   config: () => get<AppConfig>('/api/config'),
+  /** Token da extensão do Chrome do GPT: o servidor só diz se está configurado; o valor nunca volta. */
+  chromeToken: () => get<{ configured: boolean }>('/api/config/chrome-token'),
+  saveChromeToken: (token: string) => post<{ configured: true; vaultWarning?: string }>('/api/config/chrome-token', { token }),
+  removeChromeToken: () => post<{ configured: false }>('/api/config/chrome-token/delete'),
   /** Prévia da exclusão da retenção: o que seria apagado agora (só lê). Só a API; a tela não é desta etapa. */
   retentionPreview: () => get<RetentionPreview>('/api/retention/preview'),
   /** Liga a exclusão. Só o navegador liga (agentes recebem erro). Exige dias para apagar > 0. */

@@ -6,7 +6,7 @@ import { secretFileOf } from '../chat/secretAlerts';
 import { SecretVerdictRow } from '../chat/SecretVerdictRow';
 import { formatAgo } from '../format';
 import { t } from '../i18n';
-import { RecommendationBadge } from '../tasks/FollowUpFields';
+import { RecommendationBadge, SuggestedAcceptance } from '../tasks/FollowUpFields';
 import { followUpHasMore } from '../tasks/followUp';
 import { fullText, hasFields, taskFinished } from '../tasks/followUpNotice';
 import { giveBackBody, giveBackHeldNote } from '../tasks/noCode';
@@ -434,11 +434,14 @@ export function InboxMenu({
                         {taskFinished(fuTask) && <span className={`task-badge small fu-done ${cardTone('resolved')}`}>{t('tasks.statusDone')}</span>}
                       </div>
                       {hasFields(fu) ? (
-                        fu.impact && (
-                          <p className="small inbox-fu-impact">
-                            <b>{t('tasks.fuImpact')}</b> {fu.impact}
-                          </p>
-                        )
+                        <>
+                          {fu.impact && (
+                            <p className="small inbox-fu-impact">
+                              <b>{t('tasks.fuImpact')}</b> {fu.impact}
+                            </p>
+                          )}
+                          <SuggestedAcceptance acceptance={fu.acceptance} className="fu-accept inbox-fu-accept" />
+                        </>
                       ) : (
                         /* Follow-up antigo, sem os campos do revisor: o achado inteiro (até 600 caracteres) só quando a linha do item não o mostra por completo. */
                         followUpHasMore(fu.text) && (
@@ -452,7 +455,7 @@ export function InboxMenu({
                         compact
                         projectId={item.projectId}
                         taskId={fu.taskId}
-                        followUp={{ id: fu.followUpId, title: fu.title, text: fullText(fuTask, fu.followUpId, fu.text), staffId: fu.staffId }}
+                        followUp={{ id: fu.followUpId, title: fu.title, text: fullText(fuTask, fu.followUpId, fu.text), staffId: fu.staffId, acceptance: fu.acceptance }}
                         task={fuTask}
                         loading={!fuTasks.byProject.has(item.projectId)}
                         team={staff.filter((s) => s.projectId === item.projectId)}

@@ -3,6 +3,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { isInside } from '../server/adapters/claude/paths';
+import { PAIR_COOKIE_PROVA } from '../server/pairing';
 
 // Núcleo da prova de tela (scripts/sandbox.ts): regras puras, sem processo nem rede, para o teste conferir o isolamento.
 
@@ -13,6 +14,8 @@ export const STATE_FILE = 'estado.json';
 export const LINK_FILE = 'link-de-pareamento.txt';
 /** Onde a busca de porta livre começa (fora da 4848, do Vite do dono em 5173 e da faixa dos cards). */
 export const SEARCH_FROM = 45100;
+/** Dono de uma prova aberta num terminal sem sessão do Club (`npm run sandbox` à mão). */
+export const TERMINAL_OWNER = 'terminal';
 
 export interface SandboxState {
   root: string;
@@ -21,28 +24,40 @@ export interface SandboxState {
   /** PID do servidor e do Vite (árvore inteira é encerrada pelo `stopProcess`). */
   server: number;
   vite: number;
-  /** Projeto de exemplo (`--seed`), fora da temporária: a descoberta do Club ignora pastas dentro dela. */
+  /** Projeto de exemplo (`--seed`), dentro do `home` da prova (ver `seedDirOf`). */
   project?: string;
+  /** Quem abriu a prova (`ownerOf`): `--stop` e `--link` sem `--all` agem só nas provas deste dono. */
+  owner?: string;
   startedAt: string;
 }
 
-/** Pasta do projeto de exemplo: irmã das pastas de prova, fora da temporária (ver `SandboxState.project`). */
-export function seedDirOf(root: string, base = seedBase()): string {
-  return path.join(base, path.basename(path.resolve(root)));
+/**
+ * Quem está rodando o script: a sessão do Club (MYCO_SESSION_ID) ou o terminal. Não usa o PPID: o `npm run` abre um
+ * shell novo a cada chamada, então o PID do pai nunca bate entre o começo e o `--stop`.
+ */
+export function ownerOf(env: NodeJS.ProcessEnv = process.env): string {
+  return env.MYCO_SESSION_ID?.trim() || TERMINAL_OWNER;
 }
 
-function seedBase(): string {
-  return path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), '.cache'), 'projetos-prova-tela');
+/** As provas que este dono pode mexer: as dele, ou todas com `all` (`--stop --all`). */
+export function ownedStates(states: SandboxState[], owner: string, all = false): SandboxState[] {
+  return all ? states : states.filter((s) => s.owner === owner);
 }
 
 /**
- * O projeto de exemplo só é apagado se for uma pasta de prova, filha direta da base (a própria base não entra: ela
- * guarda as de todas as provas), e fora da temporária.
+ * Pasta do projeto de exemplo: dentro do MYCO_HOME da prova (`home/projeto-exemplo`). A posse do projeto (server/projectOwner.ts)
+ * deixa a instância registrar o que está dentro do próprio MYCO_HOME; fora dele, a prova só lê. A limpeza apaga tudo junto.
  */
-export function assertSeedDir(dir: string, tmp = os.tmpdir(), base = seedBase()): string {
+export function seedDirOf(root: string): string {
+  return path.join(path.resolve(root), 'home', 'projeto-exemplo');
+}
+
+/** O projeto de exemplo só é apagado se estiver dentro do `home` de uma pasta de prova (nunca o `home` nem a pasta da prova). */
+export function assertSeedDir(dir: string, root: string): string {
+  const r = assertSandboxRoot(root);
   const d = path.resolve(dir);
-  if (!path.basename(d).startsWith(SANDBOX_PREFIX) || path.dirname(d) !== path.resolve(base) || isInside(d, tmp)) {
-    throw new Error(`o projeto de exemplo não está numa pasta de prova: ${d}`);
+  if (d === path.join(r, 'home') || !isInside(d, path.join(r, 'home'))) {
+    throw new Error(`o projeto de exemplo não está dentro do home da prova ${r}: ${d}`);
   }
   return d;
 }
@@ -88,6 +103,8 @@ export function sandboxEnv(base: NodeJS.ProcessEnv, root: string, ports: { serve
     MYCO_HOME: path.join(root, 'home'),
     MYCO_CLAUDE_HOME: path.join(root, 'claude'),
     MYCO_CLAUDE_CONFIG: path.join(root, 'claude.json'),
+    // Cookie próprio da prova: o `myco_pair` vale por host, e o navegador do dono usa o mesmo host (claudio.localhost).
+    MYCO_PAIR_COOKIE: PAIR_COOKIE_PROVA,
     MYCO_PORT: String(ports.server),
     MYCO_VITE_PORT: String(ports.vite),
     UV_THREADPOOL_SIZE: base.UV_THREADPOOL_SIZE || '16',

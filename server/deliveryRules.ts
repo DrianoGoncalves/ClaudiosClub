@@ -10,6 +10,10 @@ export const SCOPE_LINE =
 export const PREMISE_LINE =
   'Se a premissa do pedido não bate com o código (o comportamento descrito já é outro no HEAD, o arquivo citado não existe etc.), mande a DÚVIDA antes de implementar, em vez de adaptar o pedido por conta própria.';
 
+/** Quem trabalha numa cópia git do card não cria outra: o executor e o revisor precisam olhar a mesma cópia (ver scripts/hooks/main-guard-lib.mjs). */
+export const NO_OWN_WORKTREE =
+  'Não crie worktree própria (`git worktree add`): se a base da cópia está velha ou falta algo nela, conte ao gestor como dúvida e siga no que não depende disso.';
+
 /** O fim da tarefa: a última mensagem é a entrega, neste formato e nesta ordem (igual no texto de início, na retomada e no handoff). */
 export const DELIVERY_FORMAT = [
   'Quando terminar, a sua última mensagem é a entrega, curta e neste formato fixo, nesta ordem (o Claudio’s Club já anexa o critério de aceite e roda o tsc e os testes relacionados aos arquivos que você alterou, com comando, código de saída, contagem e a comparação com a base: não os copie nem os redigite):',

@@ -34,6 +34,7 @@ import { PauseNote, pauseText } from './TaskPause';
 import { PausedBanner, PauseButton, useProjectPause } from './ProjectPauseBar';
 import { ReleaseBanner, ReleaseDialog, useRelease } from './ReleaseDialog';
 import { Portrait, portraitUrl } from '../board/nodes';
+import { CardCi } from './CardCi';
 import { CiBadge } from './CiBadge';
 import { isVersionPause } from './pauseState';
 import { QueueDots, useQueues } from './QueueStrip';
@@ -548,6 +549,8 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
         <CommitBadge task={task} />
       </button>
       </SubtaskStack>
+      {/* O CI do GitHub do cartão mesclado: fora do botão (o ícone é link para o run). Sem `ci`, nada. */}
+      <CardCi ci={task.ci} />
       {/* Atalho do pedido de permissão: fora do botão do cartão (botão não cabe dentro de botão). */}
       <PermissionGo onOpen={openPermission(task)} />
       {/* Motivo de Aguardar: fica fora do botão (o cartão é um botão, e campo não cabe dentro). Salva ao sair do campo. */}
