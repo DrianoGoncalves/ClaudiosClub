@@ -67,6 +67,13 @@ describe('follow-up na caixa', () => {
     expect(out).not.toContain('fu-done');
   });
 
+  it('o critério de pronto sugerido aparece no item da caixa; sem critério, não há bloco', () => {
+    const out = menu([followUpItem({ acceptance: '1. Aviso mostra o critério.\n2. Campo editável.' })], [task({ status: 'doing' })]);
+    expect(out).toContain('Critério de pronto sugerido:');
+    expect(out).toContain('1. Aviso mostra o critério.\n2. Campo editável.');
+    expect(menu([followUpItem()], [task({ status: 'doing' })])).not.toContain('fu-accept');
+  });
+
   it('as saídas só ligam com a tarefa lida: sem a leitura (ainda não chegou ou falhou) ficam desligadas e a caixa diz por quê', () => {
     const out = menu([followUpItem()]);
     expect(out).toContain('Lendo a tarefa de origem');

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { FollowUp, FollowUpCardResult, Task } from '../../../shared/model';
 import { ApiError, api } from '../api';
 import { formatAgo } from '../format';
+import { WarnIcon } from '../icons';
 import { locale, t } from '../i18n';
 import { cardTone } from '../inbox/alertTone';
 import { FollowUpFieldsView } from './FollowUpFields';
@@ -149,7 +150,7 @@ interface DecideProps {
   projectId: string;
   taskId: string;
   /** O follow-up a decidir; `text` é o achado inteiro (o da caixa vem cortado: quem chama passa o da tarefa quando já a leu). */
-  followUp: Pick<FollowUp, 'id' | 'title' | 'text' | 'staffId'>;
+  followUp: Pick<FollowUp, 'id' | 'title' | 'text' | 'staffId' | 'acceptance'>;
   /** A tarefa de origem, se já lida: com ela Finalizada as saídas são "Revisar" e "Concluir", e o responsável do card sai dela. */
   task?: Pick<Task, 'status' | 'staffId'> | null;
   /** A equipe do projeto: quem pode receber o card. */
@@ -178,7 +179,7 @@ interface DecideProps {
 export function FollowUpDecide({ projectId, taskId, followUp, task = null, team = [], onDone, onGone, onDecided, onOpenCard, compact = false, loading = false, startMode }: DecideProps) {
   const finished = taskFinished(task);
   const [mode, setMode] = useState<'card' | 'discard' | null>(startMode ?? null);
-  const [edits, setEdits] = useState<Partial<{ staffId: string; title: string; description: string }>>({});
+  const [edits, setEdits] = useState<Partial<{ staffId: string; title: string; description: string; acceptance: string }>>({});
   const [reason, setReason] = useState<DiscardReason | null>(null);
   const [other, setOther] = useState('');
   const [busy, setBusy] = useState(false);
@@ -298,6 +299,19 @@ export function FollowUpDecide({ projectId, taskId, followUp, task = null, team 
             {t('tasks.fuCardDescField')}
             <textarea rows={6} value={draft.description} maxLength={7500} disabled={busy} onChange={(e) => setEdits({ ...edits, description: e.target.value })} />
           </label>
+          <label className="task-doubt-field">
+            {t('tasks.fuCardAcceptField')}
+            <textarea rows={5} value={draft.acceptance} maxLength={2000} disabled={busy} aria-describedby={`fu-accept-hint-${followUp.id}`} onChange={(e) => setEdits({ ...edits, acceptance: e.target.value })} />
+          </label>
+          {draft.acceptance.trim() ? (
+            <p id={`fu-accept-hint-${followUp.id}`} className="muted small">
+              {t('tasks.fuAcceptHint')}
+            </p>
+          ) : (
+            <p id={`fu-accept-hint-${followUp.id}`} className="small fu-no-criterion" role="status">
+              <WarnIcon size={14} /> <span>{t('tasks.fuNoCriterion')}</span>
+            </p>
+          )}
           <p className="muted small">{t('tasks.fuCreateHint')}</p>
           <p className="actions">
             <button type="button" className="btn-secondary" disabled={busy} onClick={() => pick('card')}>
@@ -388,6 +402,7 @@ function FollowUpItem({ task, followUp: f, tasks, team, nameOf, now, projectId, 
           impact={f.impact}
           size={f.size}
           who={whoWouldDo(f, team)}
+          acceptance={f.acceptance}
           by={t('tasks.fuMetaBy', { name: followUpAuthor(f, nameOf), ago: formatAgo(now - Date.parse(f.at)) })}
           text={f.text}
         />
