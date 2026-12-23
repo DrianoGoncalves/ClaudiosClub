@@ -453,3 +453,70 @@ describe('conversa que abriu no Codex, com o Codex desligado: a ficha no Claude 
     expect(sends).toHaveLength(1);
   });
 });
+
+describe('Codex desligado: ficha do Codex com secundário Claude (conversa direta, t-0e6763)', () => {
+  const codexOff = { registered: 'codex' as const, codexOff: 'o Codex está desligado nas configurações' };
+  const fichaCodex = (over: Partial<StaffProfile> = {}) => profile({ engine: 'codex', model: 'gpt-6-sol', fallback: { engine: 'claude', model: 'opus' }, ...over });
+  const input = (over: Partial<{ sessionId: string | null; text: string }> = {}) => ({ projectId: 'p1', staffId: 'ana', sessionId: 'velha', text: 'agora faz o relatório', images: [], files: [], ...over });
+
+  it('conversa que abriu no Codex: segue numa conversa nova no secundário Claude (override dele), com o handoff; a resposta traz o motivo e o continue da antiga sai', async () => {
+    const { dx, sends, cancels, usageChecks } = harness({ ...codexOff, profile: fichaCodex(), history: [userItem('pedido antigo'), assistantItem('parei na migração')] });
+    const r = await dx.switchOffEngine(input());
+    expect(r).toEqual({ sessionId: 'nova-1', fallback: { movedFrom: 'velha', engine: 'claude', model: 'opus', reason: 'engine-off' } });
+    expect(sends).toHaveLength(1);
+    expect(sends[0]!.sessionId).toBeNull();
+    expect(sends[0]!.override).toEqual({ engine: 'claude', model: 'opus' });
+    expect(sends[0]!.text).toContain('a ficha troca para o secundário (Claude)');
+    expect(sends[0]!.text).toContain('pedido antigo');
+    expect(sends[0]!.text.endsWith('## Pedido atual do dono\n\nagora faz o relatório')).toBe(true);
+    expect(cancels).toEqual(['velha']);
+    expect(usageChecks).toEqual(['p1:ana']); // a trava que vale é a do Claude
+  });
+
+  it('conversa nova (sem conversa antiga): abre no Claude com a mensagem como está, sem handoff nem "continue" a cancelar', async () => {
+    const { dx, sends, cancels } = harness({ codexOff: 'o Codex está desligado nas configurações', profile: fichaCodex() });
+    const r = await dx.switchOffEngine(input({ sessionId: null }));
+    expect(r).toEqual({ sessionId: 'nova-1', fallback: { movedFrom: null, engine: 'claude', model: 'opus', reason: 'engine-off' } });
+    expect(sends).toEqual([{ sessionId: null, text: 'agora faz o relatório', override: { engine: 'claude', model: 'opus' } }]);
+    expect(cancels).toHaveLength(0);
+  });
+
+  it('o 2º envio seguido, ainda na conversa antiga, vai para a nova: uma troca só', async () => {
+    const { dx, sends } = harness({ ...codexOff, profile: fichaCodex() });
+    await dx.switchOffEngine(input({ text: 'um' }));
+    const r2 = await dx.switchOffEngine(input({ text: 'dois' }));
+    expect(r2).toMatchObject({ sessionId: 'nova-1' });
+    expect(sends.filter((s) => s.sessionId === null)).toHaveLength(1);
+  });
+
+  it('ficha do Codex SEM secundário Claude (sem secundário, ou secundário de outro motor), ou Codex que abre: não troca e não envia (a conversa dá o erro de sempre)', async () => {
+    const casos = [
+      harness({ ...codexOff, profile: fichaCodex({ fallback: undefined }) }),
+      harness({ ...codexOff, profile: fichaCodex({ fallback: { engine: 'codex', model: 'gpt-5.5' } }) }),
+      harness({ ...codexOff, codexOff: null, profile: fichaCodex() }),
+    ];
+    for (const { dx, sends } of casos) {
+      expect(await dx.switchOffEngine(input())).toBeNull();
+      expect(await dx.switchOffEngine(input({ sessionId: null }))).toBeNull();
+      expect(sends).toHaveLength(0);
+    }
+    // Conversa de tarefa (fica com a tarefa) e conversa que já roda no Claude: não trocam.
+    for (const { dx, sends } of [harness({ ...codexOff, task: true, profile: fichaCodex() }), harness({ registered: 'claude', codexOff: 'x', profile: fichaCodex() })]) {
+      expect(await dx.switchOffEngine(input())).toBeNull();
+      expect(sends).toHaveLength(0);
+    }
+  });
+
+  it('ficha no Claude, conversa nova: nada a trocar (abre no Claude como sempre)', async () => {
+    const { dx, sends } = harness({ codexOff: 'x', profile: profile({ engine: 'claude' }) });
+    expect(await dx.switchOffEngine(input({ sessionId: null }))).toBeNull();
+    expect(sends).toHaveLength(0);
+  });
+
+  it('a trava do Claude barra a conversa nova: propaga o erro e não envia nada', async () => {
+    const barred = barredFive();
+    const { dx, sends } = harness({ ...codexOff, profile: fichaCodex(), claudeBarred: barred });
+    await expect(dx.switchOffEngine(input())).rejects.toBe(barred);
+    expect(sends).toHaveLength(0);
+  });
+});

@@ -273,7 +273,7 @@ describe('perguntar_gpt: a ferramenta', () => {
     const f = fake(() => ({ answer: 'ok' }), { code: 0, stdout: LIMITED, stderr: '' });
     const r = await ask(server(f.run), { pergunta: 'x', esforco: 'max' });
     expect(f.execs()[0]!.args).toContain('model_reasoning_effort="high"');
-    expect(r.text).toContain('Aviso: o modelo gpt-6-sol não aceita o esforço max; usei high nesta pergunta');
+    expect(r.text).toContain('Aviso: o modelo gpt-6-sol não aceita o esforço max pedido; usei high nesta pergunta');
     const last = (await fs.readFile(path.join(mycoHome, 'logs', 'gpt-consultas.jsonl'), 'utf8')).trim().split('\n').at(-1)!;
     expect(JSON.parse(last)).toMatchObject({ model: 'gpt-6-sol', effort: 'high', ok: true });
   });
@@ -307,6 +307,50 @@ describe('perguntar_gpt: a ferramenta', () => {
     expect(f.execs()[1]!.args).not.toContain('-m');
     expect(r.text).toContain('Resposta do GPT (gpt-6-astra):');
     expect(r.text).toContain('usei o padrão do Codex nesta pergunta');
+  });
+
+  it('catálogo: com modelo escolhido, o `debug models` roda na primeira pergunta e vale 10 min, não a cada pergunta', async () => {
+    await updateConfig({ codexModel: 'gpt-6-sol' }, configFile);
+    const f = fake(() => ({ answer: 'ok' }));
+    const s = server(f.run);
+    const debugs = () => f.calls.filter((c) => c.args[0] === 'debug').length;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      await ask(s);
+      expect(debugs()).toBe(1);
+      await ask(s, { pergunta: 'segunda' });
+      expect(debugs()).toBe(1);
+      now.mockReturnValue(1_000_000 + 10 * 60_000 + 1);
+      await ask(s, { pergunta: 'terceira' });
+      expect(debugs()).toBe(2);
+    } finally {
+      now.mockRestore();
+    }
+    expect(f.execs()).toHaveLength(3);
+  });
+
+  it('plano B: a recusa do modelo tira o catálogo guardado; o parecido sai do catálogo refeito, e a pergunta seguinte não o refaz', async () => {
+    await updateConfig({ codexModel: 'gpt-6.1-sol' }, configFile);
+    const f = fake((_a, n) => (n === 0 ? { code: 1, stderr: GONE } : { answer: 'ok' }));
+    const s = server(f.run);
+    const r = await ask(s);
+    expect(r.text).toContain('usei gpt-6-sol nesta pergunta');
+    expect(f.calls.filter((c) => c.args[0] === 'debug')).toHaveLength(2);
+    await ask(s, { pergunta: 'segunda' });
+    expect(f.calls.filter((c) => c.args[0] === 'debug')).toHaveLength(2);
+  });
+
+  it('aviso de esforço: se o pedido veio do funcionário, manda pedir outro; se veio das Configurações, manda ajustar lá', async () => {
+    await updateConfig({ codexModel: 'gpt-6-sol' }, configFile);
+    const f = fake(() => ({ answer: 'ok' }), { code: 0, stdout: LIMITED, stderr: '' });
+    const s = server(f.run);
+    const pedido = await ask(s, { pergunta: 'x', esforco: 'max' });
+    expect(pedido.text).toContain('não aceita o esforço max pedido; usei high');
+    expect(pedido.text).not.toContain('Ajuste o esforço nas configurações');
+    await updateConfig({ codexEffort: 'xhigh' }, configFile);
+    const cfg = await ask(s, { pergunta: 'y' });
+    expect(cfg.text).toContain('não aceita o esforço xhigh; usei high');
+    expect(cfg.text).toContain('Ajuste o esforço nas configurações (Usar o Codex)');
   });
 
   it('o plano B é uma vez só: se a segunda também falha, devolve o erro', async () => {

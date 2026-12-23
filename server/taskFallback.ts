@@ -66,6 +66,19 @@ export function shouldFallback(input: {
   return { ok: true, reason: `${engine} no limite; troca para ${secondary.engine}` };
 }
 
+/**
+ * O mesmo para o outro motivo: o Codex está desligado nas configurações (sem limite, então não passa por `shouldFallback`, que pede um `LimitHit`).
+ * Só vale para ficha do Codex com secundário Claude, e a tarefa ainda não trocou. Sem secundário Claude não há troca (nada de Claude padrão implícito).
+ */
+export function offEngineFallback(input: { task: Pick<Task, 'fallback'> | null; profile: Pick<StaffProfile, 'engine' | 'fallback'>; codexOn: boolean }): FallbackDecision {
+  const { task, profile, codexOn } = input;
+  if (codexOn) return wait('o Codex está ligado');
+  if (profile.engine !== 'codex') return wait('a ficha não roda no Codex');
+  if (profile.fallback?.engine !== 'claude') return wait('a ficha não tem o Claude como motor secundário');
+  if (task?.fallback) return wait('a tarefa já trocou de motor: não troca de novo');
+  return { ok: true, reason: 'Codex desligado nas configurações; troca para claude' };
+}
+
 export const ENGINE_LABEL: Record<Engine, string> = { claude: 'Claude', codex: 'Codex' };
 
 /** O modo do Claude Code de volta para a autonomia da ficha (o inverso de `CLI_MODE` no manager). Modo desconhecido = undefined. */

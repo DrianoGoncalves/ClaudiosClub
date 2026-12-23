@@ -5,7 +5,8 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ToolAdapter } from '../server/adapters/types';
 import { cardWorktreeFor, ensureCardWorktree } from '../server/cardWorktree';
-import { REVIEW_DENIED } from '../server/staff/ficha';
+import { buildCodexArgs } from '../server/chat/codexArgs';
+import { REVIEW_DENIED, REVIEW_TERMINAL_DENIED } from '../server/staff/ficha';
 import { StaffService, type StaffServiceOptions } from '../server/staff/service';
 import { readProfile } from '../server/staff/store';
 import type { AccountUsage, Project } from '../shared/model';
@@ -128,6 +129,38 @@ describe('revisão de card: a worktree da entrega entra só para ler', () => {
       expect(after(spawn.args, '--add-dir')).not.toContain(outside);
       expect((await readProfile(projectPath, p.id))!.sessions.find((s) => s.id === spawn.sessionId)?.readDirs).toBeUndefined();
     }
+  });
+
+  it('Claude: o terminal da revisão não tem os comandos que escrevem (o `acceptEdits` os aprovaria dentro do `--add-dir`); a conversa de trabalho segue com eles', async () => {
+    const svc = service();
+    const p = (await svc.hire('proj-id', { ...base, name: 'Rui' }, true))!.profile;
+    const card = await ensureCardWorktree(projectPath, 't-spawn-term');
+    const review = (await svc.chatSpawn('proj-id', null, p.id, undefined, undefined, true, undefined, { path: card.path, branch: card.branch }))!;
+    const denied = after(review.args, '--disallowedTools')[0]!.split(',');
+    for (const rule of ['PowerShell(Set-Content:*)', 'PowerShell(New-Item:*)', 'Bash(touch:*)', 'Bash(rm:*)', 'Bash(git checkout:*)']) expect(denied).toContain(rule);
+    for (const rule of REVIEW_TERMINAL_DENIED) expect(denied).toContain(rule);
+    // Leitura continua livre: git diff/show/log e afins não estão na lista.
+    expect(denied.filter((r) => /^(Bash|PowerShell)\((git (diff|show|log|status)|Get-Content|cat|ls)/.test(r))).toEqual([]);
+    const work = (await svc.chatSpawn('proj-id', null, p.id))!;
+    expect(after(work.args, '--disallowedTools')[0]!.split(',')).not.toContain('PowerShell(Set-Content:*)');
+  });
+
+  it('Codex: a revisão não precisa de raiz de leitura extra: o perfil é `:read-only` (lê o disco, escreve em nada), sem negar a worktree, e a pasta fica gravada na sessão', async () => {
+    const name = 'Cleo';
+    const svc = service();
+    const p = (await svc.hire('proj-id', { ...base, name, engine: 'codex' }, true))!.profile;
+    const card = await ensureCardWorktree(projectPath, `t-spawn-${name.toLowerCase()}`);
+    const spawn = (await svc.chatSpawn('proj-id', null, p.id, undefined, undefined, true, undefined, { path: card.path, branch: card.branch }))!;
+    expect(spawn.engine).toBe('codex');
+    expect(spawn.cwd).toBe(projectPath);
+    expect(spawn.codex).toMatchObject({ readOnly: true, writableRoots: [] });
+
+    const args = buildCodexArgs({ cwd: spawn.cwd, sandbox: 'read-only', network: 'off', secrets: spawn.codex!.secrets, writableRoots: spawn.codex!.writableRoots, readOnlyPaths: spawn.codex!.readOnlyPaths });
+    expect(args).toContain('permissions.mycodeny.extends=":read-only"');
+    const filesystem = args.find((a) => a.startsWith('permissions.mycodeny.filesystem='))!;
+    expect(filesystem).not.toContain('worktrees'); // nenhuma negação (nem escrita) cobre a pasta da entrega
+    expect(filesystem).not.toContain('"write"');
+    expect((await readProfile(projectPath, p.id))!.sessions.find((s) => s.id === spawn.sessionId)).toMatchObject({ readOnly: true, readDirs: [card.path] });
   });
 
   it('conversa de trabalho (não é revisão) não ganha `readDirs`', async () => {

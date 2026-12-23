@@ -25,6 +25,7 @@ export const ALLOCATION_FIELDS = [
   'servers',
   'sshWrite',
   'browser',
+  'browserSites',
   'engine',
   'fallback',
 ] as const satisfies readonly (keyof StaffProfile)[];

@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { CATCH_UP_MAX_HOURS, type ConsultStamp, type McpAccess, type Recurrence, type Routine, type StaffProfile } from '../../shared/model';
+import { MAX_BROWSER_SITES, normalizeBrowserSites } from '../../shared/browserSites';
 import { cronError } from '../../shared/cron';
 import { normalizeRecurrence, recurrenceError } from '../../shared/recurrence';
 import { PERSONALITIES } from '../../shared/personality';
@@ -50,6 +51,19 @@ export function readConsultStamp(raw: unknown): ConsultStamp | undefined {
 const line = (max: number) => z.string().trim().max(max);
 const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const list = (max: number) => z.array(line(500)).max(max).default([]);
+/**
+ * Sites do navegador limpo no Codex (`browserSites`, ver shared/browserSites.ts): cada entrada é um domínio exato ou `*.domínio`; sai normalizada e sem
+ * repetidos. Pedido com entrada inválida é recusado; o que vem do arquivo da ficha, não (ver `ProfileSchema`: vira "sem sites", e o selo acusa).
+ */
+const BrowserSitesSchema = z
+  .array(z.string().max(300))
+  .max(MAX_BROWSER_SITES, `no máximo ${MAX_BROWSER_SITES} sites no navegador`)
+  .transform((sites, ctx) => {
+    const r = normalizeBrowserSites(sites);
+    if (r.ok) return r.sites;
+    ctx.addIssue({ code: 'custom', message: `sites do navegador: ${r.error}` });
+    return z.NEVER;
+  });
 // Política legada por ferramenta (`mcpPolicy`, ver shared/model.ts): só a tela antiga manda. A entrada aceita (e converte em mcpAccess,
 // ver mcpAccessOfInput); o que é lido do arquivo antigo passa por readMcpAccess, sem recusar.
 // As chaves são checadas na entrada crua (antes do record): no zod 4 a chave que falha dentro do record sai como "Invalid key in record".
@@ -137,6 +151,8 @@ const StaffInputObject = z.object({
   // Conexões SSH de `servers` com escrita liberada (ver `sshWriteError`).
   sshWrite: z.array(z.string().regex(/^[\w.-]{1,60}$/, 'servidor inválido')).max(30).default([]),
   browser: z.boolean().default(true),
+  // Ausente (no PATCH: fica o que a ficha tinha) ou vazio = sem navegador limpo no Codex. Só vale no Codex: o serviço descarta nos outros motores.
+  browserSites: BrowserSitesSchema.optional(),
   portraitDataUrl: z.string().max(3_000_000, 'retrato grande demais (máx. 2 MB)').nullable().optional(),
   launch: z.boolean().optional(),
   /** Sessão aberta fora do Claudio’s Club que passa a ser deste funcionário (ganha ficha, nome e retrato). */
@@ -255,6 +271,9 @@ const ProfileSchema = StaffInputObject.omit({ portraitDataUrl: true, launch: tru
   personId: z.string().regex(/^[A-Za-z0-9-]{1,60}$/).optional().catch(undefined),
   // Valor inválido no arquivo: volta ao padrão (claude) em vez de derrubar a ficha.
   engine: z.enum(['claude', 'codex']).optional().catch(undefined),
+  // Lista inválida no arquivo (editada à mão, ou pelo próprio Codex): vira "sem sites" em vez de derrubar a ficha; o selo, que guarda a lista
+  // certa, acusa a diferença e a conversa não abre (ver seal.ts).
+  browserSites: BrowserSitesSchema.optional().catch(undefined),
   routines: RoutinesSchema.optional().catch(undefined),
   hiredBy: z.string().nullable().optional().catch(undefined),
   temporary: z.boolean().optional().catch(undefined),

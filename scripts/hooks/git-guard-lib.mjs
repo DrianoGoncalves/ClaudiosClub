@@ -184,7 +184,8 @@ function norm(p) {
 /** O ambiente do git do hook: o que o git lê de variável não pode vir do nosso (o `-C`, `--git-dir` e `--work-tree` vão explícitos). */
 function gitEnv() {
   const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
-  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY']) delete env[k];
+  // O token da extensão do Chrome não vai ao git (que pode rodar comandos de configuração).
+  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'PLAYWRIGHT_MCP_EXTENSION_TOKEN']) delete env[k];
   return env;
 }
 
