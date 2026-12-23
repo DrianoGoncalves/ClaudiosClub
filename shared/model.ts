@@ -1344,6 +1344,13 @@ export interface Task {
    * fechada, nem quem trabalha numa worktree (a cópia dela é outra). No máximo `FILE_OVERLAPS_MAX`. Só o servidor grava.
    */
   fileOverlaps?: FileOverlap[];
+  /**
+   * O que a conversa de trabalho escreveu FORA da cópia do card (onde `codeAt` aponta) enquanto o card esteve aberto, vista pelas ferramentas de edição: `main` são arquivos da pasta
+   * principal do projeto (relativos a ela; fora `.myco/`), `other` as edições em OUTRA worktree do projeto (`path`, `files` relativos a ela; `branch`, `head` e `ahead` lidos do git na entrega:
+   * `ahead` = o HEAD dela tem commit que o branch do card não tem). `told` = o aviso ao executor já saiu. A revisão cita o que há aqui, e `other` trava a mescla automática (o código estaria
+   * em outro branch que o `codeAt`). Só o servidor grava.
+   */
+  offCopy?: { main?: string[]; other?: Array<{ path: string; files: string[]; branch?: string | null; head?: string | null; ahead?: boolean }>; told?: string };
   /** O aviso de `fileOverlaps` que ainda não chegou falhou ao enviar: tentativas e a próxima hora (o tick refaz). Some quando chega. Só o servidor grava. */
   overlapRetry?: RetryState;
   /**
