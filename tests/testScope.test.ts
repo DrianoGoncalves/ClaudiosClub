@@ -210,17 +210,19 @@ describe('a prova da entrega', () => {
       const run = vi.fn<RunFn>(async () => ok());
       const { proofs } = await generateProofs({ projectDir: dir, cwd: dir, changed: CDE62F, baseSha: null, ...(scope !== undefined && { scope }) }, { run });
       expect(run.mock.calls[0]![1]).toMatch(/^npx vitest run tests\//); // sem a declaração vale o que o principal já fazia: os testes diretos (itest run), sem teto
-      expect(proofs.tests.reduced).toBeUndefined();
+      // Até o teto de testes diretos (t-0c685a): arquivo central começa pelo lote reduzido (`basis: direct`), não pelo tema declarado (sem `central`).
+      expect(proofs.tests.reduced).toMatchObject({ basis: 'direct', ran: 15, cap: 15, central: [] });
     }
   });
 
-  it('com a declaração mas dentro do teto: o `related` de sempre, sem "reduzida"', async () => {
+  it('com a declaração mas dentro do teto do `related`: não é o tema declarado, só o lote de arquivo central (testes diretos acima de 15)', async () => {
     const dir = await club('prova-dentro', { hubs: 30, apiTests: 5 });
     const run = vi.fn<RunFn>(async () => ok());
     const { proofs } = await generateProofs(input(dir, DEFAULTS), { run });
     expect(run.mock.calls[0]![1]).toMatch(/^npx vitest run tests\//);
-    expect(proofs.tests.reduced).toBeUndefined();
-    expect(proofsBlock(proofs, (t) => t)).not.toContain('REDUZIDA');
+    expect(proofs.tests.reduced).toMatchObject({ basis: 'direct', ran: 15, cap: 15, central: [] });
+    expect(proofsBlock(proofs, (t) => t)).toContain('os testes diretos do card eram');
+    expect(proofsBlock(proofs, (t) => t)).not.toContain('o related pedia');
   });
 
   it('tema vazio: a prova sai "indisponível" com o motivo e os centrais, sem comando e nunca verde; o card não fica preso (causa estrutural)', async () => {

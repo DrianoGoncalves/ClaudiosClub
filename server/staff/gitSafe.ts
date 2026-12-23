@@ -189,6 +189,32 @@ export function validBranchName(name: string): boolean {
 export const isProtectedBranch = (name: string, defaultBranch: string | null): boolean =>
   [...PROTECTED_BRANCHES, ...(defaultBranch ? [defaultBranch] : [])].some((p) => p.toLowerCase() === name.toLowerCase());
 
+/**
+ * O que `heads` muda em `.github/` desde o que o remoto já tem: o `origin/<b>` do primeiro `b` de `bases` que existe (diff de três pontos: só o que é dos `heads`; com mais de um head, a união).
+ * Heads que não existem são ignorados. Null: sem referência no remoto ou sem head para comparar (fail closed: quem chama recusa). Só olha `.github/` (workflows, actions compostas): código
+ * fora dele que o workflow executa roda no CI como em qualquer push (risco aceito, SPEC "Desempenho" 9).
+ */
+export async function githubDirChanges(git: GitRun, dir: string, heads: string[], bases: Array<string | null>): Promise<string[] | null> {
+  const resolve = async (ref: string): Promise<string> => {
+    const sha = (await git(dir, ['rev-parse', '--verify', '-q', `${ref}^{commit}`]).catch(() => '')).trim();
+    return /^[0-9a-f]{40}$/.test(sha) ? sha : '';
+  };
+  let base = '';
+  for (const b of bases) {
+    if (b && validBranchName(b) && (base = await resolve(`refs/remotes/origin/${b}`))) break;
+  }
+  if (!base) return null;
+  const files = new Set<string>();
+  let compared = false;
+  for (const head of heads) {
+    if (!(await resolve(head))) continue;
+    compared = true;
+    const out = await git(dir, ['diff', '--name-only', `${base}...${head}`, '--', '.github']);
+    for (const l of out.split(/\r?\n/)) if (l.trim()) files.add(l.trim());
+  }
+  return compared ? [...files] : null;
+}
+
 /** Falha de rede que vale tentar de novo (DNS, conexão, timeout, 5xx); rejeição do servidor, autenticação e o resto não. */
 export const isTransientGitError = (err: unknown): boolean =>
   /could not resolve host|no such host|connection (timed out|reset|refused)|timed out|i\/o timeout|handshake timeout|rpc failed|early eof|unexpected disconnect|remote end hung up|http 5\d\d|returned error: 5\d\d|temporary failure|network is unreachable/i.test(

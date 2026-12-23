@@ -96,7 +96,7 @@ export function forManager(q: AskedQuestion): NonNullable<TaskQuestion['question
   if (q.kind === 'choice') return { question: q.question, options: q.options.map((o) => o.label), ...(q.multiSelect && { multiSelect: true }) };
   const range = q.kind === 'number' ? `número de ${q.min} a ${q.max}${q.unit ? ` ${q.unit}` : ''}` : undefined;
   const hint = [q.description, range].filter(Boolean).join(' — ');
-  return { question: q.question, options: [], kind: q.kind, ...(hint && { hint }) };
+  return { question: q.question, options: [], kind: q.kind, ...(q.kind === 'number' && { min: q.min, max: q.max }), ...(hint && { hint }) };
 }
 
 /**

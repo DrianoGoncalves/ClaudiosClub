@@ -40,7 +40,12 @@ async function repo(origin: string | null = ORIGIN) {
   for (const f of ['a.ts', 'b.ts', 'c.ts']) await write(dir, f, `export const v = 1; // ${f}\n`);
   git(dir, 'add', '--', '.');
   git(dir, 'commit', '-q', '-m', 'base');
-  if (origin) git(dir, 'remote', 'add', 'origin', origin);
+  if (origin) {
+    git(dir, 'remote', 'add', 'origin', origin);
+    // Como num clone: o que o origin já tem é a main (referência da trava de .github/).
+    git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+  }
   return dir;
 }
 
@@ -499,7 +504,8 @@ describe('git_push: origin no GitHub, branch que não é main/master, nunca forc
       expect(s.pushes(), url).toEqual([]);
       expect(s.ghCalls, url).toEqual([]);
     }
-  });
+    // Nove repositórios no mesmo teste (55 s medidos, com o prazo geral de 60 s): prazo próprio, para não estourar sob carga.
+  }, 180_000);
 
   describe('origin com mais de uma pushurl (o push vai para todas)', () => {
     const twoPush = async (...urls: string[]) => {
@@ -531,6 +537,7 @@ describe('git_push: origin no GitHub, branch que não é main/master, nunca forc
 
     it('todas no GitHub: vale, e a PR vai para o repositório da primeira', async () => {
       const dir = await twoPush(ORIGIN, 'https://github.com/acme/espelho.git');
+      git(dir, 'branch', 'myco/ana'); // a PR é de um branch que existe (a trava de .github/ compara com ele)
       const s = await server(dir);
       const pr = await s.call('git_pr_criar', { titulo: 't', branch: 'myco/ana' });
       expect(pr.error, pr.text).toBe(false);
@@ -587,6 +594,7 @@ describe('git_push: origin no GitHub, branch que não é main/master, nunca forc
 describe('git_pr_criar: argumentos fixos e a PR fica aberta', () => {
   it('chama o gh só com o repositório do origin, `--chave=valor` e o corpo por stdin; sem merge', async () => {
     const dir = await repo();
+    git(dir, 'branch', 'myco/ana');
     const s = await server(dir);
     const r = await s.call('git_pr_criar', { titulo: '--web  Título\ncom quebra', corpo: 'Descrição\n\n- item', branch: 'myco/ana', draft: true });
     expect(r.error, r.text).toBe(false);
@@ -600,6 +608,7 @@ describe('git_pr_criar: argumentos fixos e a PR fica aberta', () => {
     const dir = await repo();
     git(dir, 'update-ref', 'refs/remotes/origin/develop', 'HEAD');
     git(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/develop');
+    git(dir, 'branch', 'myco/ana');
     const s = await server(dir);
     await s.call('git_pr_criar', { titulo: 't', branch: 'myco/ana' });
     expect(s.ghCalls[0]!.args).toContain('--base=develop');
@@ -611,6 +620,7 @@ describe('git_pr_criar: argumentos fixos e a PR fica aberta', () => {
 
   it('o gh recusa: o motivo vem sem detalhe interno', async () => {
     const dir = await repo();
+    git(dir, 'branch', 'x');
     const runDir = path.join(root, `run${++seq}`);
     await writeGitPolicy(runDir, CODEX_AUTO);
     await fs.mkdir(path.join(runDir, 'nohooks'), { recursive: true });
@@ -619,6 +629,123 @@ describe('git_pr_criar: argumentos fixos e a PR fica aberta', () => {
     const r = await mcp.callTool('git_pr_criar', { titulo: 't', branch: 'x' });
     expect(r.isError).toBe(true);
     expect(r.content[0]!.text).toContain('already exists');
+  });
+});
+
+// Um workflow roda no GitHub com as permissões do repositório (cria tag, release…): o que muda `.github/` não sai por aqui.
+describe('git_push e git_pr_criar: trava de .github/', () => {
+  const WORKFLOW = '.github/workflows/x.yml';
+  const REFUSAL = '; o que está em .github/ roda no GitHub com as permissões do repositório: confira e empurre à mão';
+
+  /** Um commit no branch `myco/ana` com os arquivos dados (pastas criadas). */
+  async function commitOn(dir: string, files: Record<string, string>) {
+    if (!git(dir, 'branch', '--show-current').includes('myco/ana')) git(dir, 'checkout', '-q', '-b', 'myco/ana');
+    for (const [rel, text] of Object.entries(files)) {
+      await fs.mkdir(path.dirname(path.join(dir, rel)), { recursive: true });
+      await write(dir, rel, text);
+    }
+    git(dir, 'add', '--', '.');
+    git(dir, 'commit', '-q', '-m', 'x');
+  }
+  /** Sem nenhuma referência do origin (nem a main nem o `origin/HEAD`): não há com o que comparar. */
+  const forgetRemote = (dir: string) => {
+    git(dir, 'symbolic-ref', '--delete', 'refs/remotes/origin/HEAD');
+    git(dir, 'update-ref', '-d', 'refs/remotes/origin/main');
+  };
+
+  it('push: diff em .github/ é recusado e nada vai ao remoto', async () => {
+    const dir = await repo();
+    const remote = await bare();
+    await commitOn(dir, { [WORKFLOW]: 'on: push\n', 'a.ts': 'export const v = 3;\n' });
+    const s = await server(dir, CODEX_AUTO, remote);
+    const r = await s.call('git_push', { branch: 'myco/ana' });
+    expect(r.error).toBe(true);
+    expect(r.text).toContain(WORKFLOW);
+    expect(r.text).toContain(REFUSAL);
+    expect(s.pushes()).toEqual([]);
+    expect(git(remote, 'for-each-ref').trim()).toBe('');
+  });
+
+  it('push: sem referência no remoto para comparar é recusado (fail closed), mesmo sem mudar .github/', async () => {
+    const dir = await repo();
+    const remote = await bare();
+    await commitOn(dir, { 'a.ts': 'export const v = 3;\n' });
+    forgetRemote(dir);
+    const s = await server(dir, CODEX_AUTO, remote);
+    const r = await s.call('git_push', { branch: 'myco/ana' });
+    expect(r.error).toBe(true);
+    expect(r.text).toContain('não achei no remoto');
+    expect(s.pushes()).toEqual([]);
+  });
+
+  it('push: diff só fora de .github/ passa', async () => {
+    const dir = await repo();
+    const remote = await bare();
+    await commitOn(dir, { 'src/novo.ts': 'export const v = 3;\n' });
+    const s = await server(dir, CODEX_AUTO, remote);
+    const r = await s.call('git_push', { branch: 'myco/ana' });
+    expect(r.error, r.text).toBe(false);
+    expect(git(remote, 'rev-parse', 'refs/heads/myco/ana').trim()).toBe(git(dir, 'rev-parse', 'HEAD').trim());
+  });
+
+  it('push: o que o origin/<branch> já tem não conta, só o que é novo', async () => {
+    const dir = await repo();
+    const remote = await bare();
+    await commitOn(dir, { [WORKFLOW]: 'on: push\n' });
+    git(dir, 'update-ref', 'refs/remotes/origin/myco/ana', 'HEAD'); // o dono conferiu e empurrou à mão
+    await commitOn(dir, { 'b.ts': 'export const v = 4;\n' });
+    const s = await server(dir, CODEX_AUTO, remote);
+    expect((await s.call('git_push', { branch: 'myco/ana' })).error).toBe(false);
+    // O controle: um workflow novo em cima do mesmo origin/<branch> volta a ser recusado.
+    await commitOn(dir, { '.github/workflows/y.yml': 'on: push\n' });
+    const again = await s.call('git_push', { branch: 'myco/ana' });
+    expect(again.error).toBe(true);
+    expect(again.text).toContain('y.yml');
+    expect(again.text).not.toContain('x.yml');
+  });
+
+  it('PR: diff em .github/ em relação à base é recusado e o gh não roda', async () => {
+    const dir = await repo();
+    await commitOn(dir, { [WORKFLOW]: 'on: push\n' });
+    const s = await server(dir);
+    const r = await s.call('git_pr_criar', { titulo: 't', branch: 'myco/ana' });
+    expect(r.error).toBe(true);
+    expect(r.text).toContain(WORKFLOW);
+    expect(r.text).toContain(REFUSAL);
+    expect(s.ghCalls).toEqual([]);
+  });
+
+  it('PR: o head do remoto com .github/ também é recusado, mesmo com o local limpo', async () => {
+    const dir = await repo();
+    await commitOn(dir, { [WORKFLOW]: 'on: push\n' });
+    git(dir, 'update-ref', 'refs/remotes/origin/myco/ana', 'HEAD');
+    git(dir, 'checkout', '-q', 'main');
+    git(dir, 'update-ref', 'refs/heads/myco/ana', 'main'); // local = main; o que está empurrado é outra coisa
+    const s = await server(dir);
+    const r = await s.call('git_pr_criar', { titulo: 't', branch: 'myco/ana' });
+    expect(r.error).toBe(true);
+    expect(r.text).toContain(WORKFLOW);
+    expect(s.ghCalls).toEqual([]);
+  });
+
+  it('PR: sem referência da base no remoto é recusado (fail closed)', async () => {
+    const dir = await repo();
+    await commitOn(dir, { 'a.ts': 'export const v = 3;\n' });
+    forgetRemote(dir);
+    const s = await server(dir);
+    const r = await s.call('git_pr_criar', { titulo: 't', branch: 'myco/ana' });
+    expect(r.error).toBe(true);
+    expect(r.text).toContain('não achei no remoto');
+    expect(s.ghCalls).toEqual([]);
+  });
+
+  it('PR: diff só fora de .github/ passa', async () => {
+    const dir = await repo();
+    await commitOn(dir, { 'src/novo.ts': 'export const v = 3;\n' });
+    const s = await server(dir);
+    const r = await s.call('git_pr_criar', { titulo: 't', branch: 'myco/ana' });
+    expect(r.error, r.text).toBe(false);
+    expect(s.ghCalls.length).toBe(1);
   });
 });
 
