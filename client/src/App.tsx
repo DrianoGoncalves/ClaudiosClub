@@ -304,7 +304,7 @@ export function App() {
     if (item.kind === 'followUp' && item.followUp && item.sessionId && !opts?.taskId) {
       const taskId = item.followUp.taskId;
       void api
-        .tasks(item.projectId)
+        .tasks(item.projectId, { ids: [taskId] })
         .then((tasks) => withTaskStaff(item, tasks?.find((x) => x.id === taskId)))
         .catch(() => null)
         .then((target) => (target ? openConversation(target) : openCard(taskId)));

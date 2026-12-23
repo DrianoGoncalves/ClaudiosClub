@@ -565,6 +565,25 @@ describe('CodexProcess', () => {
     expect(chat.running).toBe(true); // a conversa segue aberta: a próxima mensagem abre outra execução
   });
 
+  it('o processo sai com erro e o stderr traz segredo: o aviso da conversa e o erro do turno levam o texto mascarado', async () => {
+    const f = fakeCodex();
+    const ends: unknown[] = [];
+    const chat = new CodexProcess({ ...profile, spawnImpl: f.spawnImpl, onTurnEnd: (e: unknown) => ends.push(e) } as never);
+    chat.start();
+    chat.send('oi');
+    f.last().stderr('request failed\nAuthorization: Bearer abc.def-ghi_123456\nOPENAI_API_KEY=sk-proj-Zk3pQ9vL2mXr8TnB5yWc7HdJ4aFe6UgS');
+    await tick();
+    f.last().close(1);
+    await tick();
+    const shown = (chat.snapshot().items.at(-1) as { text: string }).text;
+    expect(shown).toContain('request failed');
+    expect(shown).toContain('[segredo]');
+    expect(shown).not.toMatch(/abc\.def-ghi|sk-proj/);
+    const sent = JSON.stringify(ends);
+    expect(sent).toContain('[segredo]');
+    expect(sent).not.toMatch(/abc\.def-ghi|sk-proj/);
+  });
+
   it('interromper mata a execução: "Turno interrompido", sem erro, e a conversa fica livre', async () => {
     const f = fakeCodex();
     const killed: unknown[] = [];
