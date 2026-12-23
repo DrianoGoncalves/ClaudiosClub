@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { AGING_MS, RANK, RESERVE_MS, acquire, currentHolder, release, reserve, waitingOrder } from '../scripts/hooks/heavy-lock.mjs';
+import { AGING_MS, RANK, RESERVE_MS, STARVED_MS, acquire, currentHolder, release, reserve, waitingOrder } from '../scripts/hooks/heavy-lock.mjs';
 import { HeavyAbortedError, cachedCheck, withHeavyLock } from '../server/heavyQueue';
 
 // A fila de validação pesada com prioridade (mescla > prova > terminal) e o tempo: o orçamento de execução começa quando a vez chega, e o teto da espera desiste sem tirar a vaga.
@@ -38,7 +38,7 @@ describe('fila de validação: quem pega a vaga livre', () => {
     expect(order).toEqual(['mescla', 'prova-A', 'prova-B', 'terminal']);
   });
 
-  it('quem espera 2 prazos sobe para a classe da mescla: a chegada decide, e a mescla que chega depois fica atrás', async () => {
+  it('quem espera 2 prazos sobe para a classe da mescla, mas a mescla de origem vem antes das envelhecidas (t-37668a); passou de 4 prazos, a envelhecida passa à frente dela', async () => {
     const dir = await dirOf();
     await acquire({ dir, key: 'segura', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity });
     const order: string[] = [];
@@ -47,15 +47,20 @@ describe('fila de validação: quem pega a vaga livre', () => {
         order.push(key);
         await release(dir, key);
       });
-    // O terminal chegou há mais de `AGING_MS` (envelheceu: vai à classe 0); a mescla chegou agora, na classe 0 também, mas depois.
-    const all = [waiter('terminal', RANK.terminal, Date.now() - AGING_MS - 1_000), waiter('mescla', RANK.merge, Date.now())];
+    // Prova (que voltou, com a chegada de horas atrás) e terminal passaram de `AGING_MS` (classe 0, `since` mais antigo que o da mescla): a mescla nova passa as duas. A prova de 4 prazos passa a mescla.
+    const all = [
+      waiter('terminal', RANK.terminal, Date.now() - AGING_MS - 1_000),
+      waiter('prova-envelhecida', RANK.proof, Date.now() - AGING_MS - 2_000),
+      waiter('mescla', RANK.merge, Date.now()),
+      waiter('prova-faminta', RANK.proof, Date.now() - STARVED_MS - 1_000),
+    ];
     await sleep(100);
     await release(dir, 'segura');
     await Promise.all(all);
-    expect(order).toEqual(['terminal', 'mescla']);
+    expect(order).toEqual(['prova-faminta', 'mescla', 'prova-envelhecida', 'terminal']);
   });
 
-  it('critério 3: com mescla chegando sem parar, o terminal pega a vaga em 2 prazos (relógio e vivo injetados)', async () => {
+  it('critério 3: com mescla chegando sem parar, o terminal pega a vaga em 4 prazos (relógio e vivo injetados)', async () => {
     const dir = await dirOf();
     const T0 = 1_700_000_000_000;
     let t = T0; // relógio simulado: cada passo do laço é um minuto
@@ -77,7 +82,7 @@ describe('fila de validação: quem pega a vaga livre', () => {
       for (let i = 0; i < 5_000 && !(await ok()); i++) await sleep(2);
     };
     await until(() => queued('terminal'));
-    for (let m = 1; m <= 40 && terminalAt < 0; m++) {
+    for (let m = 1; m <= 120 && terminalAt < 0; m++) {
       t = T0 + m * 60_000;
       pending.push(acquire({ ...base, key: `mescla-${m}`, rank: RANK.merge, arrivedAt: t })); // chega mais uma mescla antes de a vaga sair
       await until(() => queued(`mescla-${m}`));
@@ -92,8 +97,8 @@ describe('fila de validação: quem pega a vaga livre', () => {
     }
     ctl.abort();
     await Promise.allSettled(pending);
-    // Envelhece em 2 prazos (26 min): antes disso as mesclas passam; no minuto 26 o terminal fica na classe 0, com a chegada mais antiga.
-    expect(terminalAt).toBe(26);
+    // Envelhece em 4 prazos (104 min, `STARVED_MS`): antes disso as mesclas passam (a de origem vem antes da envelhecida); no minuto 104 o terminal vai à classe -1, à frente de qualquer mescla.
+    expect(terminalAt).toBe(STARVED_MS / 60_000);
   });
 
   it('a trava e a espera gravam quem e o quê quando conhecidos; comando, caminho e token nunca entram', async () => {

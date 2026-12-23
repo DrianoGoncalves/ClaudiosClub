@@ -46,7 +46,7 @@ import { writeAtomic } from './staff/store';
 import { cancelWith, forwardWith, impasseWith, limitWith, tarefaMcpOn, tarefaToolName } from './staff/tarefaText';
 import { assertOwner, ownsProject } from './projectOwner';
 import { metricOf, recordLedger, testsNote as mergeRunNote } from './testLedger';
-import { abortStaleMerge, checkpointHolds, checkpointOutcome, cleanTree, CodeError, codeTouchedSince, commitExists, commitsToMerge, detectTest, dropReviewRef, formatLimit, headOf, headSha, integratedSha, ledgerProbe, locateCode, mergeCode, mergeCollision, mergeTestsNote, readCode, REVIEW_DIFF_MAX, reviewRefHolds, reviewRefShas, runTests, snapshotDelivery, syncedTip, TEST_TIMEOUT_MS, testScope, unresolvedFiles, WORKTREE_CHANGED, type CodePlace, type MainRed, type MergeResult, type SnapshotResult } from './taskCode';
+import { MERGING_STALE_MS, abortStaleMerge, checkpointHolds, checkpointOutcome, cleanTree, CodeError, codeTouchedSince, commitExists, commitsToMerge, detectTest, dropReviewRef, formatLimit, headOf, headSha, integratedSha, ledgerProbe, locateCode, mergeCode, mergeCollision, mergeTestsNote, readCode, REVIEW_DIFF_MAX, reviewRefHolds, reviewRefShas, runTests, snapshotDelivery, syncedTip, TEST_TIMEOUT_MS, testScope, unresolvedFiles, WORKTREE_CHANGED, type CodePlace, type MainRed, type MergeResult, type SnapshotResult } from './taskCode';
 import { recordFlaky } from './flakyTests';
 import { scopeConfigOf, themeOf } from './testScope';
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
@@ -847,6 +847,10 @@ export class TaskService {
   /** As mesclas automáticas em andamento (ver `mergeSoon`) e as que já estão na fila ou rodando (`projeto:tarefa`): duas varreduras juntas não enfileiram a mesma duas vezes. */
   private readonly mergeRuns = new Set<Promise<void>>();
   private readonly mergeQueued = new Set<string>();
+  /** A tentativa de mescla em curso (`projeto:tarefa`): o `AbortController` que o prazo da marca `merging` aciona (ver `sweepStaleMerging`). Só em memória. */
+  private readonly mergeAborts = new Map<string, AbortController>();
+  /** O que a mescla em curso espera na fila de validação da máquina (`projeto:tarefa`): vira `merge-wait-machine` no estado "agora". Só em memória: reiniciar apaga, e a espera some com ele. */
+  private readonly mergeWaits = new Map<string, { since: string; holder?: string; holderSince?: string }>();
   /** O que a reconciliação das aprovações sem mescla (`reconcileMerges`) já conferiu de cada card (`projeto:tarefa` → assinatura do que a decide): o tick só confere de novo o que mudou. Só em memória. */
   private readonly mergeChecked = new Map<string, string>();
   /** O que a conferência do aprovado que já está no principal (inishIntegrated) viu de cada card (projeto:tarefa → HEAD do principal e commit da entrega): sem mudança, nenhum git. Só em memória. */
@@ -6254,7 +6258,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       }
     }
     const dir = await this.deps.projectPath(projectId);
-    return { at, tasks, deliveries, usage, buildMark: (dir && this.deps.serverBuild?.(dir)) || null };
+    const mergeWaits = new Map([...this.mergeWaits].filter(([key]) => key.startsWith(prefix)).map(([key, w]) => [key.slice(prefix.length), w] as const));
+    return { at, tasks, deliveries, usage, mergeWaits, buildMark: (dir && this.deps.serverBuild?.(dir)) || null };
   }
 
   /** A listagem de tarefas com `Task.commitLeft` (o estado do aviso de commit parcial, ver server/commitLeft.ts). Projeto desconhecido ou erro ao calcular: a lista sai como veio. */
@@ -7541,6 +7546,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     // Só "Pausar" (e o projeto rodando) mescla: o card aprovado já está em voo e vai a Finalizado. "Parar agora" e a pausa de versão não mesclam (a mescla escreve no principal); a varredura que retoma pega.
     if (!dir || this.deps.closing?.() || (await this.pauseMode(projectId).catch((): PauseMode => 'frozen')) === 'frozen') return;
     const asked = (await readActiveTasks(dir)).filter((t) => t.status === 'review' && t.autoMerge && !t.autoMerge.stopped);
+    // O prazo da marca `merging` (a tentativa presa na fila da máquina ou nos testes): antes de qualquer fila, a varredura aborta a que passou dele.
+    this.sweepStaleMerging(projectId, asked, now);
     // Antes de qualquer fila: o que já está no principal só se finaliza, sem esperar a vez do projeto atrás de uma mescla de 30 min (ver `finishIntegrated`).
     const finished = await this.finishIntegrated(projectId, dir, asked);
     // A ordem é a de `mergeOrder.ts`: o estado "agora" do card (`Task.now`) calcula a posição na fila por ela, e as duas não podem divergir.
@@ -7562,14 +7569,35 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const key = `${projectId}:${taskId}`;
     if (this.mergeQueued.has(key)) return false;
     this.mergeQueued.add(key);
+    const abort = new AbortController();
+    this.mergeAborts.set(key, abort);
     try {
-      const after = await this.inProjectQueue(dir, () => this.autoMergeOne(projectId, dir, taskId, now));
+      const after = await this.inProjectQueue(dir, () => this.autoMergeOne(projectId, dir, taskId, now, abort.signal));
       // O que sai da vez do projeto (gravar o desfecho, avisar quem pediu, mandar o ajuste à conversa) espera fora dela: não segura o commit nem a mescla seguinte.
       return (await after?.()) === true;
     } catch {
       return false;
     } finally {
       this.mergeQueued.delete(key);
+      this.mergeAborts.delete(key);
+      this.mergeWaits.delete(key);
+    }
+  }
+
+  /**
+   * A marca `merging` sem desfecho além de `MERGING_STALE_MS` (fila da máquina + testes + folga): a tentativa em curso é abortada (`signal` de `mergeCode`: a espera da fila sai e a rodada de testes é encerrada), e o
+   * desfecho é `queue-wait` (`mergeFailed`): `merging` limpo e a mescla volta como nova tentativa, sem reiniciar. Sem tentativa em memória (marca de um processo que caiu) não há o que abortar: a varredura já a
+   * trata como resto de queda (`abortStaleMerge` em `autoMergeOne`). ponytail: um job do projeto preso fora do `signal` (git sem prazo) segura `inProjectQueue` mesmo assim; melhorar se aparecer.
+   */
+  private sweepStaleMerging(projectId: string, asked: Task[], now: Date): void {
+    for (const t of asked) {
+      const since = Date.parse(t.autoMerge?.merging ?? '');
+      if (!Number.isFinite(since) || now.getTime() - since < MERGING_STALE_MS) continue;
+      const abort = this.mergeAborts.get(`${projectId}:${t.id}`);
+      if (abort && !abort.signal.aborted) {
+        console.warn(`[mescla] ${t.id}: marca merging de ${t.autoMerge!.merging} sem desfecho (prazo de ${Math.round(MERGING_STALE_MS / 60_000)} min): tentativa abortada`);
+        abort.abort();
+      }
     }
   }
 
@@ -7577,7 +7605,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * Uma mescla automática, já na vez do projeto: lê o card de novo (o que valia ao enfileirar pode ter mudado) e decide pelo estado gravado. Só o que toca o checkout principal (conferir o que já está
    * nele, desfazer o resto de uma queda, mesclar e testar) roda aqui; o desfecho volta como função para sair da vez (ver `sweepMerges`).
    */
-  private async autoMergeOne(projectId: string, dir: string, taskId: string, now: Date): Promise<(() => Promise<boolean | void>) | void> {
+  private async autoMergeOne(projectId: string, dir: string, taskId: string, now: Date, signal?: AbortSignal): Promise<(() => Promise<boolean | void>) | void> {
     if (this.deps.closing?.()) return;
     const all = await readTasks(dir);
     const task = all.find((t) => t.id === taskId);
@@ -7639,7 +7667,10 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     // Os testes são obrigatórios e a mescla automática nunca os pula (sem `skipTests`): sem testes ou com teste vermelho, não entra.
     const scope = scopeConfigOf(await this.flowOf(projectId));
     const info = await this.queueInfo(projectId, task, 'mescla');
-    const result = await mergeCode(dir, place, task.title, { upTo: sha, ci: await this.deps.githubCi?.(projectId), scope, taskId, info }).then(
+    // A espera pela fila da máquina fica em memória (`mergeWaits`) para o estado "agora" dizer o motivo; o teto dela e o aborto pelo prazo da marca vêm de `mergeCode` (`queue-wait`).
+    const waitKey = `${projectId}:${taskId}`;
+    const onWait: HeavyWaitFn = (w) => void (w ? this.mergeWaits.set(waitKey, { since: w.since, holder: w.holder, ...(w.holderSince && { holderSince: w.holderSince }) }) : this.mergeWaits.delete(waitKey));
+    const result = await mergeCode(dir, place, task.title, { upTo: sha, ci: await this.deps.githubCi?.(projectId), scope, taskId, info, signal, onWait }).then(
       (merged) => ({ merged }),
       (err: unknown) => ({ err }),
     );
@@ -7680,6 +7711,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       }
       return this.retryMerge(projectId, task, am, 'retry', detail, tests, { max: AUTO_MERGE_TIMEOUT_MAX_TRIES, giveUp: (n) => `os testes da mescla passaram do tempo-limite de ${limit} em ${n} tentativas seguidas, então não tento mais` });
     }
+    // A fila da máquina não deu a vez no teto (ou a tentativa passou do prazo da marca): a causa é a máquina, não o card. Volta como nova tentativa (backoff), sem teto de tentativas e com uma nota só (`retryMerge`).
+    if (err instanceof CodeError && err.code === 'queue-wait') return this.retryMerge(projectId, task, am, 'retry', detail, tests, { max: Infinity });
     // Falha de git: passageiro, tenta de novo com backoff até o teto.
     await this.retryMerge(projectId, task, am, 'retry', detail, tests);
   }
