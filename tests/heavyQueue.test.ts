@@ -765,8 +765,9 @@ describe('o lançamento leva o hook e a lib para a pasta da conversa (o agente n
       lockDir: heavyLockDir(),
       ownerPid: process.pid,
       git: { hook: path.join(proj, 'run', 'sess-h', 'hooks', 'git-guard.mjs'), projectPath: proj }, // o bloqueio do git destrutivo (t-0ccbff)
+      remote: { hook: path.join(proj, 'run', 'sess-h', 'hooks', 'remote-guard.mjs') }, // o terminal que não grava nos arquivos de política do ~/.myco (t-00e2ce)
     });
-    for (const f of ['heavy-guard.mjs', 'heavy-lock.mjs', 'git-guard.mjs', 'git-guard-lib.mjs']) {
+    for (const f of ['heavy-guard.mjs', 'heavy-lock.mjs', 'git-guard.mjs', 'git-guard-lib.mjs', 'remote-guard.mjs']) {
       expect(await fs.readFile(path.join(proj, 'run', 'sess-h', 'hooks', f), 'utf8')).toBe(await fs.readFile(fileURLToPath(new URL(`../scripts/hooks/${f}`, import.meta.url)), 'utf8'));
     }
   });

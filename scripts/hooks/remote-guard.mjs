@@ -9,6 +9,11 @@
 // Outra ferramenta (nome conhecido): não responde.
 // Também barra o terminal que mexe no arquivo dos comandos de rotina (`routine-commands.json` em ~/.myco): o Edit e o Write já são negados
 // na ficha (ficha.ts); este pega o Bash e o PowerShell. Substring: não é barreira completa (um interpretador monta o nome e escapa).
+// E o terminal que grava nos arquivos de política e estado do dono em ~/.myco (POLICY_FILES e POLICY_DIRS, os mesmos negados no Edit e no
+// Write da ficha): leitura passa; gravação é um verbo de escrita (ou `>`) antes do nome, no mesmo trecho do comando. Residual: escrita montada
+// por string ou por interpretador escapa.
+
+import path from 'node:path';
 
 const TOOLS = new Set(['Bash', 'PowerShell']);
 const REMOTE = new Set(['ssh', 'scp', 'sftp', 'rsync', 'plink', 'pscp', 'psftp', 'sshpass', 'autossh', 'mosh']);
@@ -21,6 +26,29 @@ const MSG =
   'O Claudio’s Club bloqueia ssh, scp, sftp e rsync no terminal; com conexão na ficha, use as ferramentas mcp__myco-ssh__ssh_*; ' +
   'para procurar texto, use a ferramenta Grep.';
 const ROUTINE_MSG = 'O arquivo dos comandos de rotina (~/.myco/routine-commands.json) é do Claudio’s Club: só a tela mexe nele.';
+const POLICY_FILES = [
+  'flow-policies.json', 'github-ci.json', 'config.json', 'local-exec-policies.json', 'staging.json', 'project-guides.json', 'mcp-tools.json',
+  'mcps.json', 'routines.json', 'paused-projects.json', 'roles.json',
+];
+const POLICY_DIRS = ['people', 'secrets', 'run', 'backups', 'task-budgets', 'consult', 'releases', 'deploys', 'ci-push'];
+const POLICY_MSG = 'O arquivo de política ou de estado do Claudio’s Club (~/.myco) é do Claudio’s Club: quem grava é a tela e a API dele, não o terminal.';
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// `.myco`, ou a pasta do MYCO_HOME quando ele vem do ambiente: o arquivo tem de estar dentro dela.
+const HOMES = ['.myco', process.env.MYCO_HOME ? path.basename(process.env.MYCO_HOME) : ''].filter(Boolean).map(esc).join('|');
+const POLICY = new RegExp(`(?:${HOMES})[\\\\/]+(?:${POLICY_FILES.map(esc).join('|')}|(?:${POLICY_DIRS.map(esc).join('|')})(?![\\w-]))`, 'gi');
+// Verbos de escrita (ou `>`): comando de cópia, mover, apagar, criar, redirecionar, interpretador que grava, e os aliases do PowerShell.
+const WRITE = new RegExp(
+  '>|(?<![\\w-])(?:tee|set-content|sc|add-content|ac|out-file|copy-item|copy|cp|cpi|move-item|move|mv|mi|remove-item|rm|del|erase|ri|' +
+    'rename-item|ren|new-item|ni|mkdir|md|truncate|dd|robocopy|xcopy|curl|wget|-outfile|sed\\s+-i|perl\\s+-i)(?![\\w-])' +
+    '|writefile|appendfile|copyfile|unlink|rmsync|renamesync|writeall|appendall|write_text|write_bytes|shutil\\.|rename\\(',
+  'i',
+);
+/** Gravação num trecho do comando (separado por `;`, `&`, `|` ou quebra de linha): um verbo de escrita antes do nome de um arquivo da lista. */
+const writesPolicy = (cmd) =>
+  cmd.split(/[;&|\r\n]+/).some((seg) => {
+    const w = seg.search(WRITE);
+    return w !== -1 && [...seg.matchAll(POLICY)].some((m) => m.index > w);
+  });
 
 const out = (permissionDecision, reason) => ({
   hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason: `[MyCo] ${reason}` },
@@ -60,6 +88,7 @@ function verdict(raw) {
   const cmd = ev.tool_input?.command;
   if (typeof cmd !== 'string') return out('deny', 'comando sem texto: bloqueado por segurança.');
   if (ROUTINE_FILE.test(cmd)) return out('deny', ROUTINE_MSG);
+  if (writesPolicy(cmd)) return out('deny', POLICY_MSG);
   if (hasRemote(cmd) || /git_ssh|sshcommand|rsync_rsh/.test(cmd.toLowerCase()) || encodedPs(cmd)) return out('deny', MSG);
   return null;
 }

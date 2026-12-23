@@ -67,4 +67,5 @@ export function fallbackHelpKeys(main: Engine): MsgKey[] {
 export const engineName = (e: Engine): MsgKey => (e === 'claude' ? 'staff.engineClaude' : 'staff.engineCodex');
 
 /** Por que a tarefa foi para o secundário (a chave do tooltip). */
-export const fallbackReasonKey = (reason: TaskFallback['reason']): MsgKey => (reason === 'limit-start' ? 'tasks.fallbackLimitStart' : 'tasks.fallbackLimitMid');
+export const fallbackReasonKey = (reason: TaskFallback['reason']): MsgKey =>
+  reason === 'limit-start' ? 'tasks.fallbackLimitStart' : reason === 'engine-off' ? 'tasks.fallbackEngineOff' : 'tasks.fallbackLimitMid';
