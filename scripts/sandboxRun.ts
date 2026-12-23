@@ -4,7 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { encodeProjectDir } from '../server/adapters/claude/paths';
-import { pairCode, pairUrl, readOrCreatePairKey } from '../server/pairing';
+import { PAIR_COOKIE_PROVA, pairCode, pairUrl, readOrCreatePairKey } from '../server/pairing';
 import { ROOT, VITE, commandLine, isAlive, stopProcess } from './lib';
 import {
   LINK_FILE,
@@ -17,6 +17,7 @@ import {
   claudeConfigFor,
   freePort,
   isOurProcess,
+  ownerOf,
   sandboxEnv,
   seedDirOf,
   type SandboxState,
@@ -64,10 +65,10 @@ export function writeLink(root: string, vitePort: number, key: Buffer): string {
   return file;
 }
 
-/** Pareia pelo código da prova (o do roteiro, não o do navegador) e devolve o cookie `myco_pair` para os pedidos seguintes. */
+/** Pareia pelo código da prova (o do roteiro, não o do navegador) e devolve o cookie da prova (`myco_pair_prova`) para os pedidos seguintes. */
 export async function pairCookie(port: number, key: Buffer): Promise<string> {
   const got = await call(port, 'GET', `/api/pair?code=${encodeURIComponent(pairCode(key))}`, { host: `claudio.localhost:${port}` });
-  const cookie = (got.headers['set-cookie'] ?? []).find((c) => c.startsWith('myco_pair='))?.split(';')[0];
+  const cookie = (got.headers['set-cookie'] ?? []).find((c) => c.startsWith(`${PAIR_COOKIE_PROVA}=`))?.split(';')[0];
   if (got.status !== 303 || !cookie) throw new Error(`a prova não aceitou o pareamento do roteiro (${got.status})`);
   return cookie;
 }
@@ -189,6 +190,7 @@ export async function startSandbox(opts: StartOptions = {}): Promise<Sandbox> {
       server: server.pid ?? 0,
       vite: vite.pid ?? 0,
       ...(projectPath ? { project: projectPath } : {}),
+      owner: ownerOf(),
       startedAt: new Date().toISOString(),
     };
     state = s;

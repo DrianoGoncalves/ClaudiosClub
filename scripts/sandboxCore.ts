@@ -3,6 +3,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { isInside } from '../server/adapters/claude/paths';
+import { PAIR_COOKIE_PROVA } from '../server/pairing';
 
 // Núcleo da prova de tela (scripts/sandbox.ts): regras puras, sem processo nem rede, para o teste conferir o isolamento.
 
@@ -13,6 +14,8 @@ export const STATE_FILE = 'estado.json';
 export const LINK_FILE = 'link-de-pareamento.txt';
 /** Onde a busca de porta livre começa (fora da 4848, do Vite do dono em 5173 e da faixa dos cards). */
 export const SEARCH_FROM = 45100;
+/** Dono de uma prova aberta num terminal sem sessão do Club (`npm run sandbox` à mão). */
+export const TERMINAL_OWNER = 'terminal';
 
 export interface SandboxState {
   root: string;
@@ -23,7 +26,22 @@ export interface SandboxState {
   vite: number;
   /** Projeto de exemplo (`--seed`), dentro do `home` da prova (ver `seedDirOf`). */
   project?: string;
+  /** Quem abriu a prova (`ownerOf`): `--stop` e `--link` sem `--all` agem só nas provas deste dono. */
+  owner?: string;
   startedAt: string;
+}
+
+/**
+ * Quem está rodando o script: a sessão do Club (MYCO_SESSION_ID) ou o terminal. Não usa o PPID: o `npm run` abre um
+ * shell novo a cada chamada, então o PID do pai nunca bate entre o começo e o `--stop`.
+ */
+export function ownerOf(env: NodeJS.ProcessEnv = process.env): string {
+  return env.MYCO_SESSION_ID?.trim() || TERMINAL_OWNER;
+}
+
+/** As provas que este dono pode mexer: as dele, ou todas com `all` (`--stop --all`). */
+export function ownedStates(states: SandboxState[], owner: string, all = false): SandboxState[] {
+  return all ? states : states.filter((s) => s.owner === owner);
 }
 
 /**
@@ -85,6 +103,8 @@ export function sandboxEnv(base: NodeJS.ProcessEnv, root: string, ports: { serve
     MYCO_HOME: path.join(root, 'home'),
     MYCO_CLAUDE_HOME: path.join(root, 'claude'),
     MYCO_CLAUDE_CONFIG: path.join(root, 'claude.json'),
+    // Cookie próprio da prova: o `myco_pair` vale por host, e o navegador do dono usa o mesmo host (claudio.localhost).
+    MYCO_PAIR_COOKIE: PAIR_COOKIE_PROVA,
     MYCO_PORT: String(ports.server),
     MYCO_VITE_PORT: String(ports.vite),
     UV_THREADPOOL_SIZE: base.UV_THREADPOOL_SIZE || '16',
