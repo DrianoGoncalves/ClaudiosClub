@@ -126,6 +126,7 @@ export function stuckText(item: Kinded & Pick<InboxItem, 'summary'> & { id?: str
   if (s && isFallbackWait(item)) return tr('inbox.stuck.fallback', { task: s.taskTitle });
   if (s?.noCode) return tr('inbox.stuck.noCode', { task: s.taskTitle });
   if (s?.planWait) return tr('inbox.stuck.plan', { task: s.taskTitle });
+  if (s?.reviewMiss) return tr('inbox.stuck.reviewMiss', { task: s.taskTitle });
   const budget = budgetWhat(s?.reason, tr);
   if (s && budget) return tr('inbox.stuck.budget', { task: s.taskTitle, what: budget });
   if (!s?.humanAction) return item.summary;

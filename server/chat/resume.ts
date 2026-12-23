@@ -117,10 +117,10 @@ export interface ResumeDeps {
    */
   redirect?: (entry: ResumeEntry) => Promise<boolean>;
   /**
-   * O projeto da conversa está pausado (ver server/projectPause.ts)? Então ela não é retomada (o pedido do reinício é de uma tentativa só e já foi lido: a conversa de tarefa
-   * volta pela retomada das órfãs quando o projeto for retomado; as outras, quando você mandar mensagem). Erro ao perguntar: não retoma.
+   * A conversa deve esperar o projeto ser retomado (ver server/projectPause.ts)? Então ela não é retomada (o pedido do reinício é de uma tentativa só e já foi lido: a conversa de tarefa
+   * volta pela retomada das órfãs quando o projeto for retomado; as outras, quando você mandar mensagem). Em "Pausar" a de card em voo é retomada (quem responde sabe o modo). Erro ao perguntar: não retoma.
    */
-  paused?: (projectId: string) => Promise<boolean>;
+  paused?: (projectId: string, sessionId: string) => Promise<boolean>;
   /**
    * Esta instância manda no projeto da conversa (ver server/projectOwner.ts)? Quem não manda nele não a retoma, nem a segura nem a devolve ao principal: o reinício é de quem
    * tem a conversa, e retomar uma conversa que está viva em outro servidor a duplicaria. Sem a opção, vale.
@@ -158,8 +158,8 @@ export async function resumeAfterRestart(d: ResumeDeps): Promise<void> {
       log(`${e.sessionId}: não retomada: o reinício cortou "${e.cut}" no meio (vai para você)`);
       continue;
     }
-    // Projeto pausado: nada começa sozinho, nem a devolução ao motor principal (conversa nova) nem a retomada da antiga.
-    if (await d.paused?.(e.projectId).catch(() => true)) {
+    // Projeto pausado: nada começa sozinho, nem a devolução ao motor principal (conversa nova) nem a retomada da antiga; a de card em voo em "Pausar" segue (quem responde decide).
+    if (await d.paused?.(e.projectId, e.sessionId).catch(() => true)) {
       log(`${e.sessionId}: não retomada: o projeto está pausado`);
       continue;
     }

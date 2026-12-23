@@ -220,4 +220,28 @@ describe.each(['claude', 'codex'] as const)('toda reprovação fica no históric
     expect(t.rejections).toBeUndefined();
     expect(toAna(b, work)).toEqual([]);
   });
+
+  it('reprovação em paralelo guardada (executor ocupado): a aprovação da revisão do card não fecha a tarefa nem descarta o ajuste', async () => {
+    const b = await club(`guardada-paralela-${engine}`, engine);
+    const { id, work } = await begin(b);
+    await deliver(b, id, work, 'Fiz a tela.');
+    await b.svc.requestReview('p', id, 'gio-1', true);
+    const gio = (await b.get(id)).review!.sessionId;
+    await b.svc.requestReview('p', id, 'rev-1', true); // o marcado volta a ser a revisão do card; a da Giovana segue viva, em paralelo
+    const rui = (await b.get(id)).review!.sessionId;
+    expect(rui).not.toBe(gio);
+
+    b.h.working.add('outra-conversa-da-ana');
+    await answer(b, gio, 'gio-1', GIO);
+    let t = await b.get(id);
+    expect(t.status).toBe('review');
+    expect(t.held).toHaveLength(1);
+    expect(t.rejections).toEqual([expect.objectContaining({ overlapped: true, reviewer: expect.objectContaining({ name: 'Giovana' }) })]);
+
+    await answer(b, rui, 'rev-1', 'APROVADO\n\n🟢 tudo certo');
+    t = await b.get(id);
+    expect(t.status).toBe('review');
+    expect(t.held).toHaveLength(1);
+    expect(t.history.some((h) => h.note?.startsWith('aprovação de Rui recusada: Giovana também reprovou esta entrega'))).toBe(true);
+  });
 });

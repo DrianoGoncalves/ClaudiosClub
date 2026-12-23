@@ -183,13 +183,30 @@ describe('GET /queues: o estado da fila de cada funcionário', () => {
     expect((await b.ana()).state).not.toBe('usage-limit');
   });
 
-  it('projeto pausado: o estado é o da pausa (desde quando), com o card que ele ainda termina', async () => {
+  it('Parar agora: o estado é o da pausa (desde quando), com o card que ele ainda termina', async () => {
     const b = await club('pausado');
     const first = await b.begin('Primeira');
-    const pause = await b.pauses.pause('p');
+    const pause = await b.pauses.stop('p');
     expect(await b.ana()).toMatchObject({ state: 'paused', since: pause.at, taskId: first.id });
     await b.pauses.resume('p');
     expect((await b.ana()).state).toBe('busy');
+  });
+
+  it('Pausar: quem tem card em voo trabalhando aparece em andamento ("concluindo antes da pausa"); só quem está parado é paused', async () => {
+    const b = await club('pausar-drena');
+    const first = await b.begin('Primeira');
+    await b.pauses.pause('p');
+    expect(await b.ana()).toMatchObject({ state: 'busy', column: 'doing', taskId: first.id, detail: expect.stringMatching(/concluindo antes da pausa/) });
+    // Parar agora, com o mesmo turno rodando, é paused (como antes).
+    await b.pauses.stop('p');
+    expect(await b.ana()).toMatchObject({ state: 'paused', taskId: first.id });
+  });
+
+  it('Pausar: quem só tem card na fila (nada em voo) é paused', async () => {
+    const b = await club('pausar-parado');
+    await b.pauses.pause('p');
+    await b.svc.create('p', { title: 'Na fila', description: 'Faça.', staffId: 'ana-1' }, 'gio-1', 'gio-s');
+    expect(await b.ana()).toMatchObject({ state: 'paused', column: null });
   });
 });
 

@@ -47,11 +47,13 @@ export function sandboxNoticesFor(inbox: readonly InboxItem[] | undefined, engin
 }
 
 /**
- * O aviso é o de erro de autenticação do motor (turno não entregue por login vencido, `capText` em server/chat/turnCap.ts)? O item da caixa não traz o motivo em campo
- * próprio: só `cap:<sessão>` e a frase do servidor, então o reconhecimento é pela frase. Só esse aviso ganha o "Tentar novamente".
+ * O aviso é o de erro de autenticação do motor (turno não entregue por login vencido)? Vale o campo `why` do item (`auth`, ver InboxItem). Item sem o campo (servidor
+ * antigo, ou caixa salva antes dele): cai na frase que o servidor escreve (`capText` em server/chat/turnCap.ts). Só esse aviso ganha o "Tentar novamente".
  */
-export function isAuthErrorNotice(item: Pick<InboxItem, 'id' | 'kind' | 'summary'>): boolean {
-  return item.kind === 'error' && item.id.startsWith('cap:') && /^Erro de autenticação d[oe] \S+ \(/.test(item.summary);
+export function isAuthErrorNotice(item: Pick<InboxItem, 'id' | 'kind' | 'summary' | 'why'>): boolean {
+  if (item.kind !== 'error' || !item.id.startsWith('cap:')) return false;
+  if (item.why !== undefined) return item.why === 'auth';
+  return /^Erro de autenticação d[oe] \S+ \(/.test(item.summary);
 }
 
 /**

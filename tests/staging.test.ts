@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { staffMayPost } from '../server/apiPolicy';
 import type { StaffProfile } from '../shared/model';
 import { renderFicha, secretDenyRules, type FichaContext } from '../server/staff/ficha';
-import { STAGING_BUSY, markerOf, parseStagingOutput, stagingScript, wrapSh } from '../server/staff/stagingScript';
+import { STAGING_BUSY, STAGING_NO_TIMEOUT, lockNameOf, lockTtlSec, markerOf, parseStagingOutput, stagingSshMs, stagingScript, wrapSh } from '../server/staff/stagingScript';
 import { ProjectStaging, STAGING_FILE, StagingInput, readStaging, type StagingConfig } from '../server/stagingPolicy';
 import { removeTempSync } from './support/tmp';
 
@@ -89,7 +89,7 @@ describe('config do staging: arquivo por projeto', () => {
 
 describe('comando do VPS: o que entra no texto', () => {
   const cfg = StagingInput.parse(CFG);
-  const run = (over: Partial<Parameters<typeof stagingScript>[0]> = {}) => stagingScript({ cfg, sha: SHA, branch: 'feat/x', who: 'ana-1', nonce: 'n0nce', ...over });
+  const run = (over: Partial<Parameters<typeof stagingScript>[0]> = {}) => stagingScript({ cfg, sha: SHA, branch: 'feat/x', who: 'ana-1', nonce: 'n0nce', projectId: 'proj-1', ...over });
 
   it('chama só o script fixo com o SHA entre aspas simples', () => {
     const s = run();
@@ -104,6 +104,28 @@ describe('comando do VPS: o que entra no texto', () => {
 
   it('o prazo do lock cobre o deploy e a saúde', () => {
     expect(run()).toContain(`-gt ${600 + 6 * 20 + 120}`);
+  });
+
+  it('saúde por comando: o prazo do lock reserva o pior caso da tentativa (60 s + 5 s do -k + 5 s de pausa)', () => {
+    const porComando = { ...cfg, health: { command: 'echo ok' } };
+    expect(lockTtlSec(porComando)).toBe(600 + 6 * 70 + 120);
+    expect(run({ cfg: porComando })).toContain(`-gt ${600 + 6 * 70 + 120}`);
+    // o ssh local termina antes de o lock poder ser tomado, nos dois tipos de saúde
+    for (const c of [cfg, porComando]) expect(stagingSshMs(c) / 1000).toBeLessThan(lockTtlSec(c));
+  });
+
+  it('o lock padrão é um por projeto, com o id limpo para o shell', () => {
+    expect(run()).toContain('d="$HOME/.myco-staging-proj-1.lock"');
+    expect(run({ projectId: 'C--Users-x-My Co$(id)' })).toContain('d="$HOME/.myco-staging-C--Users-x-My_Co__id_.lock"');
+    expect(run({ projectId: 'a' })).not.toBe(run({ projectId: 'b' }));
+    expect(lockNameOf('x'.repeat(300)).length).toBeLessThan(140);
+  });
+
+  it('sem `timeout` no VPS recusa antes de tomar o lock', () => {
+    const s = run();
+    expect(s.indexOf('command -v timeout')).toBeLessThan(s.indexOf('mkdir'));
+    expect(s).not.toContain('else /bin/sh'); // não há mais ramo que roda sem prazo
+    expect(parseStagingOutput(`${markerOf('n0nce')} notimeout`, 'n0nce').noTimeout).toBe(true);
   });
 
   it('linha de resultado com outro nonce não conta: é saída do script', () => {
@@ -139,7 +161,9 @@ describe('o funcionário não grava a config do staging', () => {
 
 // O lock de verdade, num `sh` (no Windows, o do Git for Windows). Pula sem `sh`.
 const withTools = (c: string): NodeJS.ProcessEnv => ({ ...process.env, PATH: `${path.dirname(c)}${path.delimiter}${process.env.PATH ?? ''}` });
-const sh = ['sh', 'C:\\Program Files\\Git\\usr\\bin\\sh.exe'].find((c) => spawnSync(c, ['-c', 'command -v mkdir find sed tr date'], { encoding: 'utf8', env: withTools(c) }).status === 0) ?? null;
+const sh = ['sh', 'C:\\Program Files\\Git\\usr\\bin\\sh.exe'].find((c) => spawnSync(c, ['-c', 'command -v mkdir find sed tr date timeout'], { encoding: 'utf8', env: withTools(c) }).status === 0) ?? null;
+/** Caminho absoluto do `sh` (o `execFile` com PATH trocado não acha `sh` sem caminho: ENOENT). */
+const shAbs = sh && path.isAbsolute(sh) ? sh : (process.env.PATH ?? '').split(path.delimiter).flatMap((d) => [path.join(d, 'sh'), path.join(d, 'sh.exe')]).concat(['/bin/sh']).find((p) => fs.existsSync(p)) ?? sh;
 const posix = (p: string) => p.replace(/\\/g, '/');
 
 describe.skipIf(!sh)('lock no VPS (rodando o comando de verdade)', () => {
@@ -155,7 +179,7 @@ describe.skipIf(!sh)('lock no VPS (rodando o comando de verdade)', () => {
     const lockDir = posix(path.join(dir, 'lock'));
     const roda = (who: string, nonce: string) =>
       new Promise<{ code: number; out: string }>((resolve) =>
-        execFile(sh!, ['-c', stagingScript({ cfg, sha: SHA, branch: `feat/${who}`, who, nonce, lockDir })], { timeout: 30_000, env: withTools(sh!) }, (err, stdout) =>
+        execFile(sh!, ['-c', stagingScript({ cfg, sha: SHA, branch: `feat/${who}`, who, nonce, projectId: 'proj-1', lockDir })], { timeout: 30_000, env: withTools(sh!) }, (err, stdout) =>
           resolve({ code: err ? Number((err as unknown as { code: number | string }).code) : 0, out: stdout }),
         ),
       );
@@ -198,6 +222,34 @@ describe.skipIf(!sh)('lock no VPS (rodando o comando de verdade)', () => {
     const p = parseStagingOutput((await c.roda('ana-1', 'cc12')).out, 'cc12');
     expect(p).toMatchObject({ stolen: true, deployExit: 0, health: 'ok' });
     expect(fs.existsSync(c.lockDir)).toBe(false);
+  });
+
+  it('lock tomado por outra sessão durante o deploy lento não é apagado pelo trap da primeira', async () => {
+    const c = cenario('sleep 3; echo feito');
+    const a = c.roda('ana-1', 'ff11');
+    for (let i = 0; i < 100 && !fs.existsSync(path.join(c.lockDir, 'info')); i++) await new Promise((r) => setTimeout(r, 50));
+    expect(fs.readFileSync(path.join(c.lockDir, 'info'), 'utf8').split('\n')[4]).toBe('ff11'); // o nonce de quem tem o lock
+    // outra sessão tomou o lock como órfão e gravou o seu info
+    fs.writeFileSync(path.join(c.lockDir, 'info'), `${Math.floor(Date.now() / 1000)}\nbeto-2\nfeat/b\n${'b'.repeat(40)}\nff22\n`);
+    const first = parseStagingOutput((await a).out, 'ff11');
+    expect(first).toMatchObject({ deployExit: 0, health: 'ok' });
+    expect(fs.existsSync(c.lockDir)).toBe(true);
+    expect(fs.readFileSync(path.join(c.lockDir, 'info'), 'utf8')).toContain('beto-2');
+  }, 30_000);
+
+  it('sem `timeout` no VPS: recusa com o código próprio, sem rodar o deploy nem criar o lock', async () => {
+    const c = cenario('touch "$0.rodou"');
+    const vazio = path.join(c.dir, 'bin-vazio');
+    fs.mkdirSync(vazio);
+    const out = await new Promise<{ code: number; out: string }>((resolve) =>
+      execFile(shAbs!, ['-c', stagingScript({ cfg: StagingInput.parse({ ...CFG, health: { command: 'echo ok' } }), sha: SHA, branch: 'feat/x', who: 'ana-1', nonce: 'gg11', projectId: 'proj-1', lockDir: c.lockDir })], { timeout: 30_000, env: { ...process.env, PATH: vazio } }, (err, stdout) =>
+        resolve({ code: err ? Number((err as unknown as { code: number | string }).code) : 0, out: stdout }),
+      ),
+    );
+    expect(out.code).toBe(STAGING_NO_TIMEOUT);
+    expect(parseStagingOutput(out.out, 'gg11').noTimeout).toBe(true);
+    expect(fs.existsSync(c.lockDir)).toBe(false);
+    expect(fs.existsSync(path.join(c.dir, 'deploy.sh.rodou'))).toBe(false);
   });
 
   it('deploy que falha: devolve o exit, não confere a saúde e solta o lock', async () => {

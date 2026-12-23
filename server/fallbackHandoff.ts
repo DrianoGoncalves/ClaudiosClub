@@ -32,9 +32,10 @@ export interface HandoffInput {
   task: { id: string; title: string; description: string; goal?: string | null; acceptance?: string | null };
   /**
    * A conversa antiga: o motor dela e por que sai. 'limit': o motor bateu no limite (`resetsAt` = quando volta). 'back': ela rodava no
-   * secundário e o principal (`to`) já está liberado, então a tarefa volta a ele (sem `resetsAt`).
+   * secundário e o principal (`to`) já está liberado, então a tarefa volta a ele (sem `resetsAt`). 'engine-off': o motor dela (o Codex) foi desligado
+   * nas configurações, e a tarefa passa ao secundário (sem `resetsAt`).
    */
-  from: { engine: Engine; reason: 'limit' | 'back' | 'lost' | 'round'; resetsAt: number | null };
+  from: { engine: Engine; reason: 'limit' | 'back' | 'lost' | 'round' | 'engine-off'; resetsAt: number | null };
   to: { engine: Engine; model: string };
   /**
    * O estado do card que a conversa perdida levava na cabeça (`reason: 'lost'`): plano aprovado, última entrega, último motivo de volta, branch/worktree e commit da entrega. Um bloco por
@@ -180,6 +181,9 @@ function sections(i: HandoffInput, now: number): Block[] {
     from.reason === 'lost'
       ? `A conversa anterior desta tarefa se perdeu: o motor ${ENGINE_NAME[from.engine]} não encontrou mais o histórico dela e não dá para retomá-la. ` +
         `O trabalho segue aqui, em conversa nova, no motor ${ENGINE_NAME[to.engine]} (modelo ${to.model}). Você não tem a memória dela: o que ela sabia está abaixo, no código e na memória da ficha. `
+      : from.reason === 'engine-off'
+      ? `A conversa anterior rodava no motor ${ENGINE_NAME[from.engine]}, que está desligado nas configurações e não abre agora. ` +
+        `O trabalho segue aqui, em conversa nova, no motor ${ENGINE_NAME[to.engine]} (o secundário da ficha, modelo ${to.model}). `
       : from.reason === 'round'
       ? `Esta é a rodada de ajuste desta tarefa depois de uma reprovação. A conversa da entrega anterior foi encerrada para o ajuste começar limpo, sem o contexto acumulado dela nem o viés da abordagem que foi reprovada: ` +
         `o que ela fez está no código (branch, pasta e commit abaixo) e no relatório dela. O trabalho segue aqui, em conversa nova, no motor ${ENGINE_NAME[to.engine]} (modelo ${to.model}). `

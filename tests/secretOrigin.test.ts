@@ -358,11 +358,15 @@ describe.each([
     await tick();
     await tick();
   };
+  // O aviso entra sem arquivo e o `locateSecret` o completa depois (sob carga, passa do tempo de um settle fixo): espera o arquivo.
+  const settleFile = async (m: ChatManager) => {
+    await vi.waitFor(() => expect(m.secretHits()[0]).toHaveProperty('file'), { timeout: 5000 });
+  };
 
   it('o caso real: o comando lê DEPLOY.md e .gitignore, o segredo está em DEPLOY.md (linha 20) → file e line, sem o valor', async () => {
     const { m, run } = await rig(async () => proj);
     await run('Get-Content DEPLOY.md -TotalCount 80; Get-Content .gitignore -TotalCount 40', await outputOf('DEPLOY.md', '.gitignore'));
-    await settle(m);
+    await settleFile(m);
     const [hit] = m.secretHits();
     expect(hit).toMatchObject({ source: 'tool-result', file: 'DEPLOY.md', line: 20, cwd: proj });
     const item = secretInboxItem(hit!, place, proj);
@@ -375,7 +379,7 @@ describe.each([
   it('o segredo está em um arquivo de segredo (.env): o item leva file, line e fileBlocked', async () => {
     const { m, run } = await rig(async () => proj);
     await run('cat .gitignore; cat .env', await outputOf('.gitignore', '.env'));
-    await settle(m);
+    await settleFile(m);
     expect(secretInboxItem(m.secretHits()[0]!, place, proj).secret).toMatchObject({ file: '.env', line: 2, fileBlocked: true });
   });
 
@@ -425,7 +429,7 @@ describe.each([
   it('leitura de um arquivo só: o arquivo dela (no Codex já vinha do comando; no Claude, de Bash e PowerShell, passa a vir do disco)', async () => {
     const { m, run } = await rig(async () => proj);
     await run('cat src/config.ini', await outputOf('src/config.ini'));
-    await settle(m);
+    await settleFile(m);
     expect(secretInboxItem(m.secretHits()[0]!, place, proj).secret).toMatchObject({ file: 'src/config.ini' });
   });
 });
