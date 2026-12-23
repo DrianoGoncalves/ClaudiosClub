@@ -245,6 +245,7 @@ export function followUpInboxItem({ task, followUp: f }: FollowUpAlert, w: Omit<
       ...(f.impact && { impact: f.impact }),
       ...(f.size && { size: f.size }),
       ...(f.staffId && { staffId: f.staffId, staffName }),
+      ...(f.acceptance && { acceptance: f.acceptance }),
     },
   };
 }
