@@ -480,7 +480,7 @@ export class ChatManager {
   private readonly runDir: string;
 
   constructor(private readonly opts: ChatManagerOptions) {
-    this.runDir = opts.runDir ?? path.join(os.homedir(), '.myco', 'run');
+    this.runDir = opts.runDir ?? path.join(process.env.MYCO_HOME ?? path.join(os.homedir(), '.myco'), 'run');
     this.inbox = opts.inbox ?? new InboxState();
     this.retryLedger = opts.retryLedger ?? new TurnRetryLedger();
     opts.autoContinue?.subscribe((e) => this.autoContinueEvent(e));

@@ -1302,6 +1302,16 @@ textarea.q-field { resize: vertical; }
 .task-queue.task-permission { max-width: 100%; border-radius: 10px; padding: 3px 8px; line-height: 1.35; text-align: left; overflow-wrap: anywhere; }
 .task-queue.tone-action { color: var(--ink); background: color-mix(in srgb, var(--tone) 22%, transparent); }
 .task-queue.task-permission.is-stuck { border-width: 2px; padding: 2px 7px; background: color-mix(in srgb, var(--tone-action) 28%, transparent); }
+/* CI do GitHub no cartão: pílula só com ícones (marca + desenho do estado); o texto vai no title/aria-label. Cor só pelo tom; o desenho (areia, arco, visto, X, aviso) diferencia sem ela. */
+.task-ci { display: inline-flex; align-items: center; gap: 4px; justify-self: start; align-self: flex-start; width: fit-content; margin: 2px 0 0; padding: 2px 7px; border: 1px solid var(--tone); border-radius: 999px; background: color-mix(in srgb, var(--tone) 12%, transparent); color: var(--tone-ink); text-decoration: none; }
+.task-ci > svg { flex: none; }
+a.task-ci:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--tone) 24%, transparent); }
+a.task-ci:focus-visible { outline: 2px solid var(--ink-blue); outline-offset: 2px; }
+.task-ci.is-failure { border-width: 2px; padding: 1px 6px; }
+.task-ci.is-queued, .task-ci.is-infra { border-style: dashed; }
+.task-ci-run { animation: overlay-spin 1s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .task-ci-run { animation: none; } }
+.anim-off .task-ci-run { animation: none; }
 .btn-primary.task-perm-go { width: 100%; box-sizing: border-box; margin: 2px 0 0; font-weight: 600; }
 .task-detail .task-perm { display: grid; gap: 6px; border: 1px solid var(--tone-action); border-radius: 10px; padding: 8px 10px; background: color-mix(in srgb, var(--tone-action) 12%, transparent); }
 .task-detail .task-perm.is-stuck { border-width: 2px; padding: 7px 9px; background: color-mix(in srgb, var(--tone-action) 22%, transparent); }
@@ -2527,11 +2537,18 @@ span.inbox-cap { padding-right: 36px; }
 .retention-state { font-size: var(--fs-md); }
 .retention-preview { display: grid; gap: 4px; padding: 8px 10px; border: 1px dashed var(--line); border-radius: 8px; font-size: var(--fs-md); line-height: 1.45; }
 .retention-preview ul { margin: 0; padding-left: 18px; }
+/* Token da extensão do Chrome (config): campo só de escrita + salvar/apagar em ícone, estado e o risco aceito logo abaixo. */
+.chrome-token { display: grid; gap: 6px; width: 100%; }
+.chrome-token-row { display: flex; align-items: center; gap: 8px; }
+.chrome-token-row input { flex: 1 1 auto; min-width: 0; }
+.chrome-token-row .btn-icon { flex: none; width: var(--btn-h); height: var(--btn-h); padding: 0; display: inline-grid; place-items: center; }
+.chrome-token-state { font-weight: 600; }
+.chrome-token-risk { line-height: 1.45; }
 /* Campos do menu (inclusive os do cargo e do workspace): papel do cartão, linha fina e foco azul de caneta.
    O color-scheme deixa setinhas do número e a lista aberta do select no tema certo. */
 .settings-menu { color-scheme: light; }
 :root[data-theme='dark'] .settings-menu { color-scheme: dark; }
-.settings-menu :is(input:not([type]), input[type='text'], input[type='number'], select, textarea):not(.workspace-rename) {
+.settings-menu :is(input:not([type]), input[type='text'], input[type='password'], input[type='number'], select, textarea):not(.workspace-rename) {
   font: inherit; font-size: var(--fs-md); color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px;
 }
 .settings-menu :is(input, select, textarea):not(.workspace-rename):focus-visible { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40%, transparent); border-color: var(--ink-blue); }
