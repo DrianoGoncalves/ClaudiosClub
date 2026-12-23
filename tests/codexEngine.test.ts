@@ -457,7 +457,8 @@ describe('CodexProcess', () => {
     expect(chat.threadId).toBe('01a1babd-2221-7471-bc6f-23be3a417793');
     expect(chat.lastAssistantText()).toBe('Existe apenas o arquivo `nota.txt`.');
     // O thread_id fica gravado para retomar depois que o processo fechar.
-    expect(await readCodexThread(threadFile)).toBe('01a1babd-2221-7471-bc6f-23be3a417793');
+    // A gravação é em segundo plano (sem await no motor): espera o arquivo aparecer, como nos testes de retomada abaixo.
+    await vi.waitFor(async () => expect(await readCodexThread(threadFile)).toBe('01a1babd-2221-7471-bc6f-23be3a417793'));
 
     // Segunda mensagem: resume, sem -C nem -s, e os ids dos itens da execução nova (item_0 de novo) não se misturam com os da primeira.
     chat.send('e agora?');

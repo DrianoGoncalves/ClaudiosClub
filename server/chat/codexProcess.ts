@@ -344,6 +344,8 @@ export class CodexProcess extends ChatProcess {
   // ---- ajustes: valem na próxima execução (cada mensagem abre a sua) ----
 
   override setPermissionMode(mode: string, label: string) {
+    // Sem espera de turno: cada execução lê o modo de novo (sem pedido ao motor, então não há entrega de subagent a proteger).
+    this.opts.onPermissionMode?.(mode);
     this.setState({ permissionMode: mode });
     const bypass = mode === 'bypassPermissions' ? ' No Codex, mesmo assim, a escrita fica na pasta de trabalho e a rede só alcança o Claudio’s Club (127.0.0.2).' : '';
     const later = this.state.busy ? ' Vale a partir da próxima mensagem.' : '';
