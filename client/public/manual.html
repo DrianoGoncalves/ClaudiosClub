@@ -2473,6 +2473,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
           <li><b>X</b> (vermelho, borda grossa): o CI falhou num teste.</li>
           <li><b>Aviso</b> (tracejado): o CI não rodou até o fim e o cartão recebeu a prova feita aqui.</li>
           <li>Quando o GitHub já mostrou a checagem, o selo é um link que abre o run no GitHub.</li>
+          <li><b>O selo é do lote, não do cartão</b>: o CI roda por push, e um run cobre todos os cartões mesclados na mesma janela de 10 minutos. Vermelho em vários cartões do mesmo lote não prova que cada um causou a falha: abra o run e veja qual teste falhou.</li>
         </ul>
       </li>
       <li><b>Testes aqui temporários</b>: se o CI não pôde rodar (push recusado ou sem rede por um tempo, nenhuma checagem, checagem que não termina, run cancelado ou com tempo esgotado, cobrança do GitHub Actions), o projeto volta a testar aqui, a caixa avisa o motivo e os cards do lote que ficaram sem CI recebem a prova feita aqui. O push continua (um por janela) e o primeiro resultado de verdade (verde ou falha de teste) devolve o projeto ao modo CI. A cobrança vale para a conta do GitHub: os repositórios privados dela também testam aqui até um deles ter resultado.</li>
