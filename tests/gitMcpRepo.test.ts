@@ -200,9 +200,11 @@ describe('hooks do git não rodam', () => {
     const s = await server(dir, CODEX_AUTO, remote);
     expect((await s.call('git_commit', { mensagem: 'pela ferramenta', caminhos: ['a.ts'] })).error).toBe(false);
     git(dir, 'checkout', '-q', '-b', 'myco/ana');
-    expect((await s.call('git_push', {})).error).toBe(false);
+    const push = await s.call('git_push', {});
+    expect(push.error, push.text).toBe(false);
     for (const m of markers) expect(existsSync(m), m).toBe(false);
-  });
+    // Quatro hooks, três commits e a conferência de .github/ no remoto (ls-remote): sob carga passa dos 60 s gerais; prazo próprio.
+  }, 180_000);
 });
 
 describe('o repositório da pasta de trabalho é o do projeto', () => {
