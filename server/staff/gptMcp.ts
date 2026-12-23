@@ -34,6 +34,8 @@ export { DEFAULT_EFFORT, EFFORTS, GPT_MCP_NAME, GPT_TOOL_NAME, TOOLS };
 /** O Codex pensa bastante com esforço alto: uma pergunta de decisão leva de 15 s a alguns minutos. */
 export const ASK_TIMEOUT = 10 * 60_000;
 const MODELS_TIMEOUT = 30_000;
+/** Quanto vale o catálogo guardado (`codex debug models`): a pergunta não abre esse processo a cada vez. */
+const CATALOG_TTL = 10 * 60_000;
 const MAX_ANSWER = 20_000;
 const MAX_QUESTION = 20_000;
 const MAX_CONTEXT = 60_000;
@@ -316,10 +318,14 @@ export function createGptMcp(opts: GptMcpOptions) {
   const inflight = new Set<{ id: unknown; ac: AbortController; done: Promise<unknown> }>();
   let closed = false;
 
-  /** O catálogo da conta para o plano B (`codex debug models`); sem ele, null. */
+  /** O catálogo da conta (`codex debug models`), guardado por `CATALOG_TTL`; sem ele, null (e não fica guardado). */
+  let cachedCatalog: { at: number; models: CodexModelInfo[] } | null = null;
   async function catalog(signal: AbortSignal) {
+    if (cachedCatalog && Date.now() - cachedCatalog.at < CATALOG_TTL) return cachedCatalog.models;
     const r = await run(['debug', 'models'], '', { cwd: opts.root, timeoutMs: MODELS_TIMEOUT, signal }).catch(() => null);
-    return r && r.code === 0 ? parseCodexModels(r.stdout) : null;
+    const models = r && r.code === 0 ? parseCodexModels(r.stdout) : null;
+    cachedCatalog = models ? { at: Date.now(), models } : null;
+    return models;
   }
 
   /** O que o log precisa da chamada: o modelo que rodou e o tamanho da resposta (preenchido conforme a chamada anda). */
@@ -347,7 +353,7 @@ export function createGptMcp(opts: GptMcpOptions) {
     check();
     if (env.error) throw new GptError(env.error);
     // O catálogo do modelo (o `codex debug models` do plano B): sem `-m` não há modelo para conferir, então o pedido segue como está.
-    const models = wanted ? await catalog(signal) : null;
+    let models = wanted ? await catalog(signal) : null;
     check();
 
     const dir = await fs.mkdtemp(path.join(opts.tmpRoot ?? os.tmpdir(), 'myco-gpt-'));
@@ -373,6 +379,9 @@ export function createGptMcp(opts: GptMcpOptions) {
       let { r, answer, effort } = await once(model);
       // Plano B: a conta não aceita o modelo escolhido. Uma nova tentativa com o mais parecido do catálogo (ou sem `-m`: o padrão do Codex).
       if (!answer && wanted && !r.timedOut && !r.spawnError && (isModelUnavailable(`${r.stderr}\n${r.stdout}`) || /model_not_found/i.test(r.stderr))) {
+        // A conta recusou o modelo: o catálogo guardado pode estar velho, então sai e é refeito; se a nova conta falhar, vale o último.
+        cachedCatalog = null;
+        models = (await catalog(signal)) ?? models;
         const substitute = pickCodexSubstitute(wanted, models ?? []);
         check();
         model = substitute;
@@ -380,7 +389,11 @@ export function createGptMcp(opts: GptMcpOptions) {
         ({ r, answer, effort } = await once(substitute));
       }
       // O modelo que rodou não aceita o esforço pedido: rebaixado (ver effortFor), com aviso.
-      if (model && effort !== requested) notice += `\n\nAviso: o modelo ${model} não aceita o esforço ${requested}; usei ${effort} nesta pergunta. Ajuste o esforço nas configurações (Usar o Codex).`;
+      // Quem escolheu o esforço diz o que fazer: o pedido do funcionário muda na próxima pergunta; o das Configurações, lá.
+      if (model && effort !== requested)
+        notice += a.esforco
+          ? `\n\nAviso: o modelo ${model} não aceita o esforço ${requested} pedido; usei ${effort} nesta pergunta. Peça outro esforço na próxima pergunta.`
+          : `\n\nAviso: o modelo ${model} não aceita o esforço ${requested}; usei ${effort} nesta pergunta. Ajuste o esforço nas configurações (Usar o Codex).`;
       if (!answer) {
         if (r.spawnError?.code === 'ENOENT' || r.code === 9009 || r.code === 127) throw new GptError('o Codex CLI não está instalado: avise o usuário para ligar o Codex nas Configurações do Claudio’s Club');
         if (r.timedOut) throw new GptError(`o GPT não respondeu em ${Math.round(timeoutMs / 60_000)} minutos: tente uma pergunta menor ou com menos esforço`);

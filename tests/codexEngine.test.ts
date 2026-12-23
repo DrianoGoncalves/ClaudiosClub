@@ -457,7 +457,8 @@ describe('CodexProcess', () => {
     expect(chat.threadId).toBe('01a1babd-2221-7471-bc6f-23be3a417793');
     expect(chat.lastAssistantText()).toBe('Existe apenas o arquivo `nota.txt`.');
     // O thread_id fica gravado para retomar depois que o processo fechar.
-    expect(await readCodexThread(threadFile)).toBe('01a1babd-2221-7471-bc6f-23be3a417793');
+    // A gravação é em segundo plano (sem await no motor): espera o arquivo aparecer, como nos testes de retomada abaixo.
+    await vi.waitFor(async () => expect(await readCodexThread(threadFile)).toBe('01a1babd-2221-7471-bc6f-23be3a417793'));
 
     // Segunda mensagem: resume, sem -C nem -s, e os ids dos itens da execução nova (item_0 de novo) não se misturam com os da primeira.
     chat.send('e agora?');
@@ -563,6 +564,25 @@ describe('CodexProcess', () => {
     await tick();
     expect(chat.snapshot().items.at(-1)).toMatchObject({ kind: 'notice', tone: 'error', text: 'O Codex terminou sem responder.' });
     expect(chat.running).toBe(true); // a conversa segue aberta: a próxima mensagem abre outra execução
+  });
+
+  it('o processo sai com erro e o stderr traz segredo: o aviso da conversa e o erro do turno levam o texto mascarado', async () => {
+    const f = fakeCodex();
+    const ends: unknown[] = [];
+    const chat = new CodexProcess({ ...profile, spawnImpl: f.spawnImpl, onTurnEnd: (e: unknown) => ends.push(e) } as never);
+    chat.start();
+    chat.send('oi');
+    f.last().stderr('request failed\nAuthorization: Bearer abc.def-ghi_123456\nOPENAI_API_KEY=sk-proj-Zk3pQ9vL2mXr8TnB5yWc7HdJ4aFe6UgS');
+    await tick();
+    f.last().close(1);
+    await tick();
+    const shown = (chat.snapshot().items.at(-1) as { text: string }).text;
+    expect(shown).toContain('request failed');
+    expect(shown).toContain('[segredo]');
+    expect(shown).not.toMatch(/abc\.def-ghi|sk-proj/);
+    const sent = JSON.stringify(ends);
+    expect(sent).toContain('[segredo]');
+    expect(sent).not.toMatch(/abc\.def-ghi|sk-proj/);
   });
 
   it('interromper mata a execução: "Turno interrompido", sem erro, e a conversa fica livre', async () => {
