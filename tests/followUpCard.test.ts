@@ -8,7 +8,7 @@ import { sandboxVerdict, staffMayPost } from '../server/apiPolicy';
 import { resolveCaller, SessionTokens } from '../server/callers';
 import { followUpInboxItem } from '../server/inboxItems';
 import { renderFicha, type FichaContext } from '../server/staff/ficha';
-import { TaskConflictError, TaskError, TaskForbiddenError, TaskService, followUpAlerts, type TaskServiceDeps } from '../server/tasks';
+import { NO_CRITERION_WHY, TaskConflictError, TaskError, TaskForbiddenError, TaskService, followUpAlerts, type TaskServiceDeps } from '../server/tasks';
 import { removeTemp } from './support/tmp';
 
 // Card = código (t-dd7e82), partes 2 a 4: o follow-up estruturado (recomendação, título leigo, impacto, tamanho, quem faria), o card do follow-up em um passo
@@ -273,7 +273,8 @@ describe('(3) o card do follow-up em um passo', () => {
 
   it('o gestor que pediu (token): a tarefa sai pedida por ele, com ele de revisor, só para quem reporta a ele; com start entra na fila', async () => {
     const b = board('card-gestor');
-    const { t, f } = await withFollowUp(b, FIELDS, 'gio-1');
+    // Com critério sugerido: sem ele o card não começa (ver a seção (5)).
+    const { t, f } = await withFollowUp(b, { ...FIELDS, acceptance: 'critério do gestor' }, 'gio-1');
     const res = (await b.svc.createFollowUpCard('p', t.id, f.id, b.as('gio-1', 'c-gio-1'), false, { start: true }))!;
     expect(res.task).toMatchObject({ requestedBy: 'gio-1', requestedSession: 'c-gio-1', staffId: 'bia-1', reviewerId: 'gio-1' });
     expect(res.task.status).not.toBe('waiting');
@@ -289,7 +290,7 @@ describe('(3) o card do follow-up em um passo', () => {
 
   it('o começo que falha não desfaz o card: ele fica gravado, com startError (quem recebe não cria outro)', async () => {
     const b = board('card-start');
-    const { t, f } = await withFollowUp(b, FIELDS, 'gio-1');
+    const { t, f } = await withFollowUp(b, { ...FIELDS, acceptance: 'critério do gestor' }, 'gio-1');
     b.hooks.sendFails = true;
     const res = (await b.svc.createFollowUpCard('p', t.id, f.id, b.as('gio-1'), false, { start: true }))!;
     expect(res.task.startError).toContain('conversa não abriu');
@@ -346,6 +347,56 @@ describe('(3) o card do follow-up em um passo', () => {
   });
 });
 
+describe('(5) o critério de pronto sugerido pelo follow-up', () => {
+  const CRITERIO = '1. Exporta todas as linhas do filtro\n2. Conferência do dono: baixar o CSV no staging';
+
+  it('o POST grava o critério (com as quebras de linha); máximo 2000 (400, sem gravar); a mesma chave com outro critério é 409', async () => {
+    const b = board('acc-post');
+    const t = await b.make('Exportar CSV');
+    const k = key();
+    const f = (await b.svc.createFollowUp('p', t.id, b.as('dav-1'), body({ idempotencyKey: k, acceptance: CRITERIO })))!;
+    expect(f.acceptance).toBe(CRITERIO);
+    expect((await b.get(t.id)).followUps![0]).toMatchObject({ acceptance: CRITERIO });
+    expect(await b.svc.createFollowUp('p', t.id, b.as('dav-1'), body({ idempotencyKey: k, acceptance: CRITERIO }))).toMatchObject({ idempotentReplay: true });
+    expect(await b.attempt(b.svc.createFollowUp('p', t.id, b.as('dav-1'), body({ idempotencyKey: k, acceptance: 'outro critério' })))).toBeInstanceOf(TaskConflictError);
+    const before = b.raw();
+    expect(await b.attempt(b.svc.createFollowUp('p', t.id, b.as('dav-1'), body({ acceptance: 'x'.repeat(2001) })))).toBeInstanceOf(TaskError);
+    expect(b.raw()).toBe(before);
+  });
+
+  it('a conversão herda o critério sugerido; o acceptance do corpo o substitui; vazio = sem critério: o card nasce em Aguardar, com o motivo, e não começa', async () => {
+    const b = board('acc-card');
+    const a = await withFollowUp(b, { ...FIELDS, acceptance: CRITERIO }, null);
+    const inherit = (await b.svc.createFollowUpCard('p', a.t.id, a.f.id, null, true, { start: true }))!;
+    expect(inherit.task).toMatchObject({ acceptance: CRITERIO, followUp: { taskId: a.t.id, followUpId: a.f.id } });
+    const sub = await withFollowUp(b, { ...FIELDS, acceptance: CRITERIO }, null);
+    const replaced = (await b.svc.createFollowUpCard('p', sub.t.id, sub.f.id, null, true, { acceptance: '1. Outro critério' }))!;
+    expect(replaced.task.acceptance).toBe('1. Outro critério');
+    const none = await withFollowUp(b, { ...FIELDS, acceptance: CRITERIO }, null);
+    const cleared = (await b.svc.createFollowUpCard('p', none.t.id, none.f.id, null, true, { acceptance: '', start: true }))!;
+    expect(cleared.task).toMatchObject({ status: 'waiting', acceptance: null, waitReason: NO_CRITERION_WHY });
+    expect(cleared.task.startError).toBeUndefined();
+    expect((await b.get(cleared.task.id)).sessionId ?? null).toBeNull();
+  });
+
+  it('card de follow-up sem critério não começa (Aguardar, com o motivo); com critério preenchido em Editar, começa (controle)', async () => {
+    const b = board('acc-gate');
+    const { t, f } = await withFollowUp(b, FIELDS, null);
+    const card = (await b.svc.createFollowUpCard('p', t.id, f.id, null, true, {}))!.task;
+    expect(card).toMatchObject({ status: 'waiting', waitReason: NO_CRITERION_WHY });
+    const held = await b.svc.start('p', card.id, false, {});
+    expect(held).toMatchObject({ status: 'waiting', waitReason: NO_CRITERION_WHY });
+    expect(held!.sessionId ?? null).toBeNull();
+    // Controle: o mesmo card, com o critério escrito, começa.
+    b.edit((all) => {
+      all.find((x) => x.id === card.id)!.acceptance = CRITERIO;
+    });
+    const started = await b.svc.start('p', card.id, false, {});
+    expect(started!.status).not.toBe('waiting');
+    expect(started!.waitReason ?? null).toBeNull();
+  });
+});
+
 describe('as rotas', () => {
   it('a rota do card é liberada aos funcionários (a decisão é do serviço) e à sandbox do Codex; só POST', () => {
     const p = '/api/projects/proj-x/tasks/t-1a2b3c/followup/f-1a2b3c/card';
@@ -399,6 +450,18 @@ describe('a regra "card = código" nas fichas', () => {
     ['claude', 'http://127.0.0.1:4848'],
     ['codex', 'http://127.0.0.2:4848'],
   ] as const;
+
+  it('o "Follow-up de revisão" pede o critério com as regras (checável, proporcional, sem tsc/testes do Club, "Conferência do dono"), nos dois motores', () => {
+    for (const [motor, url] of MOTORS) {
+      const md = renderFicha(profile({ engine: motor }), ctx(url));
+      expect(md, motor).toContain('"acceptance": "<o critério de pronto sugerido, até 2000 caracteres, com as quebras de linha>"');
+      expect(md, motor).toContain('(a) itens numerados e checáveis');
+      expect(md, motor).toContain('(b) proporcional ao risco');
+      expect(md, motor).toContain('(c) sem pedir tsc nem testes que o Claudio’s Club já anexa à entrega');
+      expect(md, motor).toContain('(d) item que depende do dono (login, deploy, produção, conta real) marcado como "Conferência do dono"');
+      expect(md, motor).toContain('Sem acceptance, o card nasce sem critério e não começa até alguém escrever um');
+    }
+  });
 
   it('todo gestor, nos dois motores: só código vira card, o plano é a fase "planejando", pergunta e parecer vão por mensagem direta, com a rota do motor', () => {
     for (const [motor, url] of MOTORS) {
