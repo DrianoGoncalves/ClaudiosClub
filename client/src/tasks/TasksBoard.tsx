@@ -53,6 +53,7 @@ import { PermissionGo, PermissionWaitBadge, PermissionWaitBlock, permissionTarge
 import { FollowUpBadge, FollowUpBlock } from './TaskFollowUps';
 import { followUpsOf } from './followUp';
 import { cardVerdict, chatFollowUpIds, conversationItemFor } from './followUpNotice';
+import { panelTask } from './taskWant';
 import { giveBackBody, giveBackHeldNote, noCodeOf } from './noCode';
 import { NoCodeBadge, NoCodeBlock } from './TaskNoCode';
 import { TaskPlanBlock } from './TaskPlanBlock';
@@ -234,10 +235,32 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   }, []);
   const now = Date.now();
 
+  // A lista é leve: a tarefa fechada vem com o texto cortado (`Task.lite`). Ao abrir uma delas, o painel pede a inteira (`detail`) e só abre quando ela chega (ver `panelTask`).
+  const wantDetail = tasks?.find((x) => x.id === selected)?.lite ? selected : null;
+  const wantRef = useRef<string | null>(null);
+  wantRef.current = wantDetail;
+  const [detail, setDetail] = useState<Task | null>(null);
+  const loadDetail = useCallback(() => {
+    const id = wantRef.current;
+    if (!id) return;
+    api.tasks(projectId, { ids: [id] }).then(
+      (r) => {
+        if (wantRef.current === id) setDetail(r?.find((x) => x.id === id) ?? null);
+      },
+      (e: Error) => setError(e.message),
+    );
+  }, [projectId]);
+  // Trocou a tarefa aberta: o detalhe da anterior não vale (poderia abrir o formulário com texto velho).
+  useEffect(() => {
+    setDetail(null);
+    loadDetail();
+  }, [wantDetail, loadDetail]);
+
   const load = useCallback(() => {
     // A lista igual à anterior chega como o mesmo objeto (leitura estável, ver api.ts): o React não redesenha os cartões.
-    api.tasks(projectId).then((t) => setTasks(t ?? NO_TASKS), (e: Error) => setError(e.message));
-  }, [projectId]);
+    api.tasks(projectId, { lite: true }).then((t) => setTasks(t ?? NO_TASKS), (e: Error) => setError(e.message));
+    loadDetail();
+  }, [projectId, loadDetail]);
 
   // As tarefas andam sozinhas (plano aprovado, turno terminado): relê de tempos em tempos.
   useEffect(() => {
@@ -328,7 +351,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
     const usd = t.sessionId ? costs?.projects[projectId]?.sessions[t.sessionId] : undefined;
     return usd !== undefined && costs?.total.usd ? formatShare(usd, costs.total.usd) : null;
   };
-  const current = tasks?.find((t) => t.id === selected) ?? null;
+  const current = panelTask(tasks, detail, selected);
   /** Plano esperando você nesta tarefa: planejando e com item `plan` na caixa para a conversa dela (o status sozinho não prova). */
   const planSess = planSessions(inboxItems);
   const awaitingPlan = (t: Task) => planPending(t, planSess);

@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -178,7 +177,9 @@ import { lastRetentionRun, nextRetentionDelay, retentionPreview, runRetentionSwe
 import { PersonMemoryConflict, editPersonMemory, parsePersonalEdit, readPersonMemory, readPersonMemoryVersion, savePersonMemory } from './staff/personalMemory';
 import { memoryReviewAccessError, memoryReviewOf } from './staff/memoryReview';
 import { writeOwnerFile } from './ownerEdits';
-import { START_DEADLINE_MS, TaskBusyError, TaskConflictError, TaskError, TaskForbiddenError, TaskService, cancelRequest, commitAlerts, deleteRequest, followUpAlerts, notStartedTasks, ownAlerts, readTasks, reasonRequest, stuckDependencies, stuckState } from './tasks';
+import { sendBytes } from './httpCache';
+import { liteTask, parseIds, pickTasks } from './taskView';
+import { SAFE_ID, START_DEADLINE_MS, TaskBusyError, TaskConflictError, TaskError, TaskForbiddenError, TaskService, cancelRequest, commitAlerts, deleteRequest, followUpAlerts, notStartedTasks, ownAlerts, readTasks, reasonRequest, stuckDependencies, stuckState } from './tasks';
 import { retainedSessionIds } from './retention';
 import { listRoles, removeRole, restoreBuiltins, RoleError, saveRole, setDefaultRole } from './roles';
 import { ROOT } from './root';
@@ -1305,6 +1306,8 @@ class Raw {
     readonly type: string,
     /** Cabeçalhos a mais (ex.: content-disposition dos anexos). */
     readonly headers: Record<string, string> = {},
+    /** JSON que a tela relê em polling: ETag fraco do corpo, 304 e gzip (ver server/httpCache.ts). */
+    readonly polled = false,
   ) {}
 }
 
@@ -2094,7 +2097,22 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
   // Com `inboxWait`: o card parado esperando um item da caixa (derivado, ver server/inboxWait.ts).
   // E `commitLeft`: o estado do aviso de commit parcial do card (waiting, ready ou failed; derivado, ver server/commitLeft.ts).
   // `withCiState` por último: o estado do CI do GitHub por card vem da memória do CiPusher (nada de GitHub nem de I/O por card) e muda sem o card mudar; a tela relê a lista a cada 5 s.
-  ['GET', new RegExp(`^/api/projects/${ID}/tasks$`), async ({ params: [id] }) => withCiState(await nowOf(id!, await tasks.withReviewStage(id!, await tasks.commitLeftOf(id!, withInboxWait(await tasks.list(id!), id!, chats.attention())))), await ciPusher.cardStates(id!))],
+  // Três formas (ver server/taskView.ts e SPEC, Desempenho, regra 4): sem parâmetro, a lista inteira (gestores, extensão); `?lite=1`, a lista com o texto das fechadas cortado (o quadro);
+  // `?ids=a,b` e/ou `?session=<conversa>`, só essas tarefas, inteiras (conversa, caixa, detalhe do card). Os filtros rodam depois das mesmas derivações, então o campo derivado é o mesmo.
+  [
+    'GET',
+    new RegExp(`^/api/projects/${ID}/tasks$`),
+    async ({ params: [id], url }) => {
+      const ids = parseIds(url.searchParams.get('ids'), SAFE_ID);
+      const session = url.searchParams.get('session');
+      if (!ids || (session && session.length > 100)) throw new BadRequest('ids ou session inválidos');
+      const list = withCiState(await nowOf(id!, await tasks.withReviewStage(id!, await tasks.commitLeftOf(id!, withInboxWait(await tasks.list(id!), id!, chats.attention())))), await ciPusher.cardStates(id!));
+      if (!list) return list;
+      const out = url.searchParams.has('ids') || session ? pickTasks(list, { ids, session }) : url.searchParams.get('lite') === '1' ? list.map(liteTask) : list;
+      // Bytes prontos: o ETag e o 304 (e o gzip) são do corpo serializado, já com o filtro, e não da versão do quadro (a resposta tem estado derivado que ela não enxerga). Ver server/httpCache.ts.
+      return new Raw(Buffer.from(JSON.stringify(out)), 'application/json; charset=utf-8', {}, true);
+    },
+  ],
   // Refazer o commit das sobras de uma tarefa pronta (ver `TaskService.redoLeftovers`): o GET mostra os arquivos, o diff e o `digest`; o POST `{ digest }` faz o commit complementar. Só pela tela
   // (o serviço responde 403 a quem não é a tela; o gate já barra o POST de funcionário e as rotas nem estão na lista de apiPolicy.ts). 404 se o projeto ou a tarefa não existem; 409 com o motivo se não dá.
   // O GET confere o cookie do pareamento (`paired`), como /api/consult/links: o navegador não manda Origin num GET do próprio site, então `fromBrowser` era sempre
@@ -3548,14 +3566,7 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse) {
         if (out === null) return send(res, 404, { error: 'não encontrado' });
         if (out instanceof Accepted) return send(res, 202, out.body);
         if (out instanceof Raw) {
-          // no-cache + ETag: o navegador confere a cada vez, mas só baixa de novo se a imagem mudou.
-          const etag = `"${createHash('sha1').update(out.bytes).digest('base64url')}"`;
-          if (req.headers['if-none-match'] === etag) {
-            res.writeHead(304, { etag, 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' });
-            return res.end();
-          }
-          res.writeHead(200, { 'content-type': out.type, 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff', ...out.headers, etag });
-          return res.end(out.bytes);
+          return await sendBytes(req, res, out);
         }
         return send(res, 200, out);
       } catch (err) {
