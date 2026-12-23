@@ -48,13 +48,14 @@ import { assertOwner, ownsProject } from './projectOwner';
 import { metricOf, recordLedger, testsNote as mergeRunNote } from './testLedger';
 import { abortStaleMerge, checkpointHolds, checkpointOutcome, cleanTree, CodeError, codeTouchedSince, commitExists, commitsToMerge, detectTest, dropReviewRef, formatLimit, headOf, headSha, integratedSha, ledgerProbe, locateCode, mergeCode, mergeCollision, mergeTestsNote, readCode, REVIEW_DIFF_MAX, reviewRefHolds, reviewRefShas, runTests, snapshotDelivery, syncedTip, TEST_TIMEOUT_MS, testScope, unresolvedFiles, WORKTREE_CHANGED, type CodePlace, type MainRed, type MergeResult, type SnapshotResult } from './taskCode';
 import { recordFlaky } from './flakyTests';
-import { scopeConfigOf } from './testScope';
+import { scopeConfigOf, themeOf } from './testScope';
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
 import { addOffCopy, hasOtherCopy, inspectOther, offCopyLines } from './offCopy';
-import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
+import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, offEngineFallback, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
 import { UsageStopError } from './usageStop';
 import { AUTO_MERGE_MAX_TRIES, AUTO_MERGE_TIMEOUT_MAX_TRIES, BACKGROUND_WAIT_MS, ESCALATE_AFTER_MS, HELD_MAX_FAILS, OUTCOME_HOLD_MAX_MS, PERMISSION_STUCK_MS, PROOF_MAX_TRIES, PermanentError, REASK_AFTER_MS, REVIEW_WAIT_MS, failedRetry, isTransient, nextRetry, queuedRetry, retryDue } from './retryPolicy';
 import { BLOCKERS_FORMAT, BLOCKERS_MAX, CONTEST_FORMAT, REJECTIONS_MAX, REPLY_MAX, citedIds, contestItems, demotedLine, doubtIsAboutRejection, fitReviewText, keptContestIds, nextBlockerId, ownerItemsOf, parseBlockers, parseContestAnswer, priorBlockers, splitBlockers, type ParsedBlock, type SplitBlockers } from './reviewBlockers';
+import { buildMergeNotice, stopNoticeCode } from '../shared/mergeNotice';
 import type { CommitLeftovers, CommitLeftoversDone, DeliveryPhase, DeliveryProofs, FlowGates, FlowPolicy, HeavyQueueWho, QueueColumn, QueueDelivery, QueueReview, QueueWait, Rejection, ReviewBase, ReviewBlocker, StaffQueue, TaskAutoMerge, TaskCommitLeft, TaskContest, TaskContestItem, TaskImpasse, TaskOwnerGate, TaskPlanAi, TaskPlanApproval, TaskProofWait } from '../shared/model';
 import { FlowPolicyInput, applyFlowInput, legacyPolicy, ownerGateOf, type FlowPolicies } from './flowPolicy';
 import { DEFAULT_TASK_LIMITS, isTaskBudgetReason, taskBudgetReason, type TaskBudgets, type TaskBudgetUsage } from './taskBudgets';
@@ -1173,10 +1174,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const profile = await this.deps.readProfile(projectId, t.staffId);
     const sec = profile?.fallback;
     if (!profile || !sec || sec.engine !== t.fallback.engine) return null;
-    // Claude como secundário de ficha Codex roda em "aceitar edições" (decisão do dono); o teto da ficha é aplicado em asEngine.
-    const claudeDoCodex = sec.engine === 'claude' && profile.engine === 'codex';
-    const mode = t.status === 'planning' ? 'plan' : claudeDoCodex ? 'acceptEdits' : executeAutonomyOf(profile.autonomy);
-    return { ...overrideOfFallback(sec), autonomy: atMostAutonomy(mode, profile.autonomy) };
+    return secondaryOverride(profile, t.status);
   }
 
   /** A ficha mudou o secundário depois da troca: a conversa volta ao principal, e a tarefa diz isso no histórico (uma vez). */
@@ -2816,6 +2814,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   private async startPlan(projectId: string, task: Task, profile: StaffProfile): Promise<{ switch?: Switch; wait?: string }> {
     // Ficha sem secundário: nada muda em relação ao que já existia (sem pré-checagem; o limite aparece no envio, como sempre).
     if (!profile.fallback) return {};
+    // Codex desligado nas configurações, ficha do Codex com secundário Claude: começa no Claude, sem ler o limite do Codex (que não abre).
+    if (await this.codexOffFor(profile)) return this.offPlan(projectId, task, profile);
     const engine: Engine = profile.engine === 'codex' ? 'codex' : 'claude';
     // Início da fila: leitura do Codex em cache (ver readLimit). Quem decide no meio do turno lê fresco.
     const provider = await this.readLimit(engine, { cache: true });
@@ -2850,6 +2850,46 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         fallback: { ...override, from: engine, at: Date.now(), fromSession: null, reason: 'limit-start' },
         line: `Você está no motor secundário (${ENGINE_LABEL[secondary.engine]}) porque ${ENGINE_LABEL[engine]} ${situacao}${quando}.`,
         note: `${ENGINE_LABEL[engine]} ${situacao}: começou no motor secundário (${ENGINE_LABEL[secondary.engine]})`,
+      },
+    };
+  }
+
+  /**
+   * O Codex está desligado nas configurações e a ficha é do Codex com secundário Claude? Então a tarefa dela roda no Claude (ver `offPlan` e `moveToSecondary`). Sem `deps.codexOn`, ou com erro
+   * ao ler a configuração, não: o Codex vale como ligado, e nada troca às cegas.
+   */
+  private async codexOffFor(profile: StaffProfile): Promise<boolean> {
+    if (profile.engine !== 'codex' || profile.fallback?.engine !== 'claude' || !this.deps.codexOn) return false;
+    return !(await this.deps.codexOn().catch(() => true));
+  }
+
+  /** O motor cuja trava de consumo vale para a vez desta tarefa: o Claude quando o Codex desligado a manda para ele, senão o da troca por limite ou o da ficha. */
+  private async stopEngine(task: Task, profile: StaffProfile): Promise<Engine> {
+    if (!task.fallback && (await this.codexOffFor(profile))) return 'claude';
+    return task.fallback?.engine ?? primaryEngine(profile);
+  }
+
+  /**
+   * `startPlan` com o Codex desligado: a tarefa começa no secundário Claude da ficha, pelo mesmo `Switch` da troca por limite (`Task.fallback`, motivo 'engine-off'). Sem limite para ler, a
+   * decisão é `offEngineFallback`; a pré-checagem do envio (`assertRunnable`) inclui a trava de consumo do Claude: se barrar, a tarefa espera na fila com o motivo, como no limite.
+   */
+  private async offPlan(projectId: string, task: Task, profile: StaffProfile): Promise<{ switch?: Switch; wait?: string }> {
+    const decision = offEngineFallback({ task, profile, codexOn: false });
+    if (!decision.ok) return {};
+    const secondary = profile.fallback!;
+    const override = overrideOfFallback(secondary);
+    try {
+      await this.deps.assertRunnable?.(projectId, profile.id, override);
+    } catch (err) {
+      await this.change(projectId, task.id, (t) => ({ ...t, fallbackBlocked: blockedOf(err, secondary.engine, 'codex', null, t.fallbackBlocked) }));
+      return { wait: `Codex desligado nas configurações; a troca para ${ENGINE_LABEL[secondary.engine]} não abre (${(err as Error).message})` };
+    }
+    return {
+      switch: {
+        override,
+        fallback: { ...override, from: 'codex', at: Date.now(), fromSession: null, reason: 'engine-off' },
+        line: `Você está no motor secundário (${ENGINE_LABEL[secondary.engine]}) porque o Codex está desligado nas configurações.`,
+        note: `Codex desligado nas configurações: começou no motor secundário (${ENGINE_LABEL[secondary.engine]})`,
       },
     };
   }
@@ -2977,8 +3017,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     hit: LimitHit | null,
     snap: ChatSnapshot | null,
     wakeAt: number | null,
-    /** A volta ao principal (sem `hit`): leva também a mensagem que a retomada mandaria à conversa antiga. */
-    back?: { message: string },
+    /** A volta ao principal (sem `hit`): leva também a mensagem que a retomada mandaria à conversa antiga. `off`: não é volta, é a ida ao secundário porque o Codex foi desligado (ver `moveToSecondary`). */
+    back?: { message: string; off?: true },
     /** A conversa antiga se perdeu (ver `replaceLost`): o texto leva também o estado do card, e o git é lido na pasta onde o card escreve. */
     lost?: boolean,
     /** A rodada de ajuste de uma reprovação (ver `freshRound`): o texto leva o pacote do card (`roundCardOf`) e as mensagens da conversa antiga que não são do Club; o git, idem `lost`. */
@@ -2989,7 +3029,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const git = await collectGit(place?.path ?? dir).catch(() => null);
     return buildHandoff({
       task: { id: task.id, title: task.title, description: task.description, goal: task.goal, acceptance: task.acceptance },
-      from: { engine: from, reason: round ? 'round' : lost ? 'lost' : back ? 'back' : 'limit', resetsAt: hit?.resetsAt ?? null },
+      from: { engine: from, reason: round ? 'round' : lost ? 'lost' : back?.off ? 'engine-off' : back ? 'back' : 'limit', resetsAt: hit?.resetsAt ?? null },
       to,
       ...(lost && { card: cardStateOf(task, place) }),
       ...(round && { card: roundCardOf(task, place) }),
@@ -3022,6 +3062,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const primary = primaryEngine(profile);
     if (fb.engine === primary || (profile.autonomy === 'plan' && task.status !== 'planning')) return false;
     if (this.deps.isSessionWorking?.(task.sessionId)) return false;
+    // Principal Codex com o Codex ainda desligado (troca `engine-off`, ou por limite e o Codex desligado depois): não há para onde voltar, e tentar só gerava nota a cada retomada.
+    if (primary === 'codex' && this.deps.codexOn && !(await this.deps.codexOn().catch(() => true))) return false;
     return (await this.readingOf(projectId, profile.id, primary, true).catch(() => 'unknown' as const)) === null;
   }
 
@@ -3056,6 +3098,47 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     }
     const note = `motor principal liberado: voltou ao ${ENGINE_LABEL[primary]} em conversa nova, com o resumo da anterior`;
     return this.adoptWork(projectId, task, old, sessionId, profile, primary, note, { fallback: undefined, fallbackBlocked: undefined });
+  }
+
+  /**
+   * A ida ao secundário porque o Codex foi desligado nas configurações (ficha do Codex com secundário Claude, ver `codexOffFor`): na retomada da conversa de trabalho, abre uma conversa NOVA no Claude com o
+   * resumo da antiga e `text` (o que a retomada mandaria a ela) no fim, e passa a tarefa para ela: `Task.fallback` (motivo 'engine-off', gravado junto com o `sessionId`, então nunca fica troca pela metade),
+   * a conversa em `Task.sessions` e a nota no histórico. É o inverso de `moveToPrimary` e usa a mesma troca de conversa (`adoptWork`). A volta é a de sempre (`primaryReady`), com o Codex religado.
+   * Nunca no meio de um turno (a conversa antiga rodando fica como está: a troca é da próxima retomada). Devolve a conversa nova, ou null se não troca ou não abriu (a tarefa fica como estava, com a nota do motivo, uma vez).
+   * Dentro da vez do funcionário (`locked`). Lança `TaskConflictError` se a tarefa mudou durante a abertura.
+   */
+  private async moveToSecondary(projectId: string, task: Task, profile: StaffProfile, text: string): Promise<{ sessionId: string; task: Task } | null> {
+    const old = task.sessionId;
+    const secondary = profile.fallback;
+    const dir = await this.deps.projectPath(projectId);
+    if (!old || !dir || !secondary || task.autoCreated || isClosed(task) || !offEngineFallback({ task, profile, codexOn: false }).ok) return null;
+    if (this.deps.isSessionWorking?.(old) || !(await this.codexOffFor(profile))) return null;
+    const override = secondaryOverride(profile, task.status)!;
+    try {
+      // A própria conversa (`exceptSession`) não conta como "outra" viva; inclui a trava de consumo do Claude.
+      await this.deps.assertRunnable?.(projectId, profile.id, override, old);
+    } catch (err) {
+      const why = `Codex desligado nas configurações, mas a troca para ${ENGINE_LABEL[secondary.engine]} não abre (${(err as Error).message}); segue na conversa de antes`;
+      await this.change(projectId, task.id, (t) => (t.history.at(-1)?.note === why ? t : noted(t, why))).catch(() => {});
+      return null;
+    }
+    const wakeAt = await (this.deps.cancelContinue?.(old) ?? Promise.resolve(null)).catch(() => null);
+    const snap = await (this.deps.snapshot?.(projectId, old) ?? Promise.resolve(null)).catch(() => null);
+    const handoff = await this.handoffText(projectId, dir, task, profile, 'codex', { engine: secondary.engine, model: secondary.model || 'padrão' }, null, snap, wakeAt ?? null, { message: text, off: true });
+    let sessionId: string;
+    try {
+      sessionId = await this.sendTaskConversation(projectId, task.id, profile.id, handoff, false, override);
+    } catch (err) {
+      // Reiniciando não é falha do Claude: quem chamou tenta a antiga e recebe o mesmo erro. Os outros ficam no histórico (uma vez).
+      if (!(err instanceof ChatClosingError)) {
+        const why = `Codex desligado nas configurações, mas a conversa nova no ${ENGINE_LABEL[secondary.engine]} não abriu (${(err as Error).message}); segue na conversa de antes`;
+        await this.change(projectId, task.id, (t) => (t.history.at(-1)?.note === why ? t : noted(t, why))).catch(() => {});
+      }
+      return null;
+    }
+    const fallback: TaskFallback = { ...overrideOfFallback(secondary), from: 'codex', at: Date.now(), fromSession: old, reason: 'engine-off' };
+    const note = `Codex desligado nas configurações: passou para o motor secundário (${ENGINE_LABEL[secondary.engine]}) em conversa nova, com o resumo da anterior`;
+    return this.adoptWork(projectId, task, old, sessionId, profile, secondary.engine, note, { fallback, fallbackBlocked: undefined });
   }
 
   /**
@@ -3164,7 +3247,16 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         return this.replaceLost(projectId, task, who, text + dropped, lost);
       }
     }
-    if (!task.fallback || opts.images?.length || opts.origin) return null;
+    // Codex desligado, ficha do Codex com secundário Claude: a retomada abre no Claude (ver `moveToSecondary`). Esperar não adianta (o Codex pode ficar desligado), então a imagem vai como na
+    // conversa perdida, descartada com o aviso. Mensagem com carimbo de outro funcionário não vai pela conversa nova: segue à antiga, que dá o erro de sempre.
+    if (!task.fallback) {
+      if (opts.origin || task.autoCreated || isClosed(task)) return null;
+      who ??= await this.deps.readProfile(projectId, task.staffId);
+      if (!who || !(await this.codexOffFor(who))) return null;
+      const dropped = opts.images?.length ? `\n\n(A mensagem tinha ${opts.images.length} imagem(ns) que não dá para levar a uma conversa nova: peça de novo se precisar delas.)` : '';
+      return this.moveToSecondary(projectId, task, who, text + dropped);
+    }
+    if (opts.images?.length || opts.origin) return null;
     who ??= await this.deps.readProfile(projectId, task.staffId);
     if (!who || !(await this.primaryReady(projectId, task, who))) return null;
     return this.moveToPrimary(projectId, task, who, text);
@@ -3207,6 +3299,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const dir = await this.deps.projectPath(projectId);
     const profile = dir ? await this.deps.readProfile(projectId, task.staffId) : null;
     if (!dir || !profile) return null;
+    // Codex desligado (ficha do Codex com secundário Claude) e a tarefa ainda nele: a conversa nova abriria no Codex, que não abre. Quem trocou para o Claude foi `backToPrimary`, antes; se ele não trocou, segue na de sempre.
+    if (!task.fallback && (await this.codexOffFor(profile))) return null;
     const noteOnce = (note: string) => this.change(projectId, task.id, (t) => (t.history.at(-1)?.note === note ? t : noted(t, note))).catch(() => {});
     const hold = this.roundHold(task, profile);
     if (hold) {
@@ -3246,8 +3340,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const task = await this.fresh(projectId, where.taskId);
     // No secundário, ou com a conversa perdida (o motor não acha mais o histórico: abre uma nova com o contexto do card, ver `replaceLost`).
     if (!task?.staffId || task.sessionId !== sessionId) return false;
-    const who = await this.deps.readProfile(projectId, task.staffId);
-    if (!task.fallback && !(await this.lostEngine(task, who))) return false;
+    // Também a conversa ainda no Codex que foi desligado (ver `moveToSecondary`).
+    const who = await this.deps.readProfile(projectId, task.staffId).catch(() => null);
+    if (!task.fallback && !(await this.lostEngine(task, who)) && !(who && (await this.codexOffFor(who)))) return false;
     return this.locked(projectId, task.staffId, `voltar-ao-principal ${task.id}`, async () => {
       const now = await this.fresh(projectId, task.id);
       if (now?.sessionId !== sessionId) return false;
@@ -4255,7 +4350,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const next = queue.find((t) => !heldFirst(t) && !blockers(t, tasks).length && (!t.startRetry || retryDue(t.startRetry, now)));
     if (next && !next.queuedForce) {
       const profile = await this.deps.readProfile(projectId, staffId).catch(() => null);
-      const hit = profile ? await this.deps.stopHit?.(projectId, staffId, next.fallback?.engine ?? primaryEngine(profile)).catch(() => null) : null;
+      const hit = profile ? await this.deps.stopHit?.(projectId, staffId, await this.stopEngine(next, profile)).catch(() => null) : null;
       if (hit) return { ...base, column: 'todo', state: 'usage-limit', taskId: next.id, since: next.queuedAt ?? undefined, detail: new UsageStopError(hit).message };
     }
     // Quem segura a fila é o `saving` (na vez dele); a suíte esperando é o que o dono quer ver; o resto segue em paralelo. É o Club validando e commitando, sem turno dele: a coluna fica vazia.
@@ -4579,7 +4674,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     // (livre, pela própria leitura), e a do secundário não barra a volta.
     const toPrimary = await this.primaryReady(projectId, task, profile);
     const stopOn = async (e: Engine) => (task.queuedForce ? null : await this.deps.stopHit?.(projectId, profile.id, e).catch(() => null));
-    const stop = toPrimary ? null : await stopOn(task.fallback?.engine ?? primary);
+    // Codex desligado (ficha do Codex com secundário Claude): a retomada vai ao Claude (`moveToSecondary`), então a trava que vale é a dele, não a do Codex que não abre (ver `stopEngine`).
+    const stop = toPrimary ? null : await stopOn(await this.stopEngine(task, profile));
     if (stop) throw new UsageStopError(stop);
     // A conversa pode ter morrido no meio de uma ação com efeito fora do projeto (push, deploy, comando no servidor): retomar sozinho poderia repeti-la.
     // Mesma checagem da órfã: o corte já guardado (reinício ou retomada de turno) ou o que o transcript mostra agora. Segura para você (caixa de entrada)
@@ -4603,7 +4699,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const returnBlock = returnedLines(task);
     const resumeLine = [`A tarefa voltou para "A fazer" e chegou a sua vez: retome-a de onde parou (o que já foi feito vale).${guide}`, ...returnBlock].join('\n\n');
     // Conversa perdida (o motor não acha mais o histórico): a vez dele abre uma conversa nova com o contexto do card, em vez de retomar a que não existe (ver `replaceLost`).
-    const back = toPrimary ? await this.moveToPrimary(projectId, task, profile, resumeLine) : lost ? await this.replaceLost(projectId, task, profile, resumeLine, lost) : null;
+    const off = !toPrimary && !lost && !task.fallback && (await this.codexOffFor(profile));
+    const back = toPrimary ? await this.moveToPrimary(projectId, task, profile, resumeLine) : lost ? await this.replaceLost(projectId, task, profile, resumeLine, lost) : off ? await this.moveToSecondary(projectId, task, profile, resumeLine) : null;
     if (back) sessionId = back.sessionId;
     else {
       // Sem volta (ou ela não abriu): a conversa de sempre, com a trava de consumo do motor dela.
@@ -4630,7 +4727,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     return this.change(projectId, task.id, (t) => {
       if (t.status !== 'todo' || t.sessionId !== sessionId) return t;
       const next: TaskStatus = profile.autonomy === 'plan' && !t.plan ? 'planning' : 'doing';
-      const how = back ? (lost ? `retomada na fila, em conversa nova (a anterior se perdeu), com ${profile.name}` : `retomada na fila, em conversa nova no motor principal, com ${profile.name}`) : `retomada na fila, na conversa que ela já tinha, com ${profile.name}`;
+      const how = back ? (lost ? `retomada na fila, em conversa nova (a anterior se perdeu), com ${profile.name}` : off ? `retomada na fila, em conversa nova no motor secundário (o Codex está desligado), com ${profile.name}` : `retomada na fila, em conversa nova no motor principal, com ${profile.name}`) : `retomada na fila, na conversa que ela já tinha, com ${profile.name}`;
       const said = task.capGuide ? `${how}; continuação pedida por você (${task.capContinues ?? 1}/${TURN_CONTINUE_MAX}) depois do teto de minutos, com a mensagem guiada` : how;
       return moved({ ...t, queuedAt: null, queuedForce: false, resourceWait: null, startRetry: undefined, unqueued: undefined, cutAck: undefined, capGuide: undefined, runId }, next, 'auto', task.cutAck ? `${said}; você tinha confirmado a retomada, sem a checagem de ação cortada` : said);
     });
@@ -6967,19 +7064,22 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     // Card de worktree sem nenhuma mudança de código não tem o que juntar (ver `cardEmpty`): a aprovação o leva direto a "pronto".
     const toMerge = place?.where === 'worktree' && !task.merged && !(await this.cardEmpty(dir, task, place));
     // Conclusão por IA escolhida pelo dono e o código numa worktree por mesclar: a aprovação pede a mescla automática (ver `mergeSoon`) na mesma gravação da nota, sem esperar o clique.
-    const auto = toMerge && !owner && (await this.autoMergeOn(projectId));
+    const wantsAuto = toMerge && !owner && (await this.autoMergeOn(projectId));
+    // Projeto sem comando de testes nem modo CI: a mescla automática exigiria testes e recusaria na hora (e deixava um alerta aceso até o card sair de revisão). Nem é pedida: o card fica marcado como mescla manual.
+    const manual = wantsAuto && !(await this.testsNow(projectId, dir));
+    const auto = wantsAuto && !manual;
     const accept = (t: Task): Task => (cap ? { ...t, capWait: undefined, capAccepted: cap.accepted } : t);
     if (toMerge || owner) {
       let wrote = false;
       const note = toMerge
-        ? `${word} por ${reviewer}; ${auto ? 'a mescla automática vem a seguir' : `falta mesclar${owner ? ' (e a sua aprovação)' : ''}`}`
+        ? `${word} por ${reviewer}; ${auto ? 'a mescla automática vem a seguir' : manual ? 'mescla manual (projeto sem testes)' : `falta mesclar${owner ? ' (e a sua aprovação)' : ''}`}`
         : `${word} por ${reviewer}; falta sua aprovação`;
       const out = await this.change(projectId, taskId, (t) => {
         if (!current(t)) return t;
         wrote = true;
         const gated = owner ? withOwnerGate(accept(t), 'approved', cap ? `${reviewer} (trade-off)` : reviewer) : accept(t);
         const since = new Date().toISOString();
-        const asked: Task = auto ? { ...gated, autoMerge: { verdict: { sessionId: verdict.sessionId, deliveryAt: verdict.deliveryAt }, sha: deliveredAt(t), by: reviewer, since } } : gated;
+        const asked: Task = auto ? { ...gated, autoMerge: { verdict: { sessionId: verdict.sessionId, deliveryAt: verdict.deliveryAt }, sha: deliveredAt(t), by: reviewer, since } } : manual ? withManualNoTests(gated, since) : gated;
         const noteOf = noted(asked, note);
         return auto ? withoutStaleMergeBounce(noteOf, since, 'devolução da mescla anterior descartada: a mescla automática foi pedida de novo') : noteOf;
       });
@@ -6989,7 +7089,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         return true;
       }
       // Quem decidiu o limite já sabe (a resposta do pedido dele diz): o aviso de "aprovada na sua revisão" é só do revisor que também pediu.
-      if (selfReview(task) && !cap) await this.tellRequester(projectId, task, toMerge ? `${head}aprovada; falta mesclar a worktree.` : `${head}aprovada na sua revisão; falta a aprovação do dono (política de fluxo do projeto).`);
+      if (selfReview(task) && !cap) await this.tellRequester(projectId, task, toMerge ? `${head}aprovada; ${manual ? 'mescla manual (projeto sem testes): mescle pelo card.' : 'falta mesclar a worktree.'}` : `${head}aprovada na sua revisão; falta a aprovação do dono (política de fluxo do projeto).`);
       if (owner && out) this.warnDependents(projectId, taskId, stuckReason(out));
       return true;
     }
@@ -7314,7 +7414,11 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
             // Só aqui, com card parado por falta de testes: sem ele, o tick não olha o projeto. A mescla segue exigindo testes verdes (ou o CI do GitHub, no modo CI), nunca os pula.
             testable ??= this.testsNow(projectId, dir);
             const found = await testable;
-            if (!found) continue;
+            if (!found) {
+              // A parada antiga por falta de testes (caso de card aprovado antes de a mescla manual existir): vira mescla manual, sem alerta. Roda uma vez: depois o card não tem mais `autoMerge`.
+              await this.change(projectId, t.id, (x) => (x.status === 'review' && x.autoMerge?.stopped?.at === at ? noted(withManualNoTests({ ...x, autoMerge: undefined }, new Date().toISOString()), 'mescla automática não tentada: mescla manual (projeto sem testes)') : x));
+              continue;
+            }
             sig = at;
             note = found === 'local' ? 'mescla automática retomada: o projeto passou a ter comando de testes (a mescla segue exigindo testes verdes)' : 'mescla automática retomada: o projeto passou a deixar os testes para o CI do GitHub (modo CI do projeto)';
           } else {
@@ -7336,7 +7440,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
           resumed = { code, sig, at: new Date().toISOString() };
         }
         const out = await this.change(projectId, t.id, (x) =>
-          x.status === 'review' && x.autoMerge?.stopped?.at === at ? noted({ ...x, autoMerge: { ...x.autoMerge, stopped: undefined, retry: undefined, wait: undefined, merging: undefined, ...(resumed ? { resumed } : {}) } }, note) : x,
+          x.status === 'review' && x.autoMerge?.stopped?.at === at ? noted({ ...x, mergeNotice: undefined, autoMerge: { ...x.autoMerge, stopped: undefined, retry: undefined, wait: undefined, merging: undefined, ...(resumed ? { resumed } : {}) } }, note) : x,
         );
         touched ||= !!out?.autoMerge && !out.autoMerge.stopped;
         continue;
@@ -7347,7 +7451,14 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const key = `${projectId}:${t.id}`;
       // Sem o HEAD (git não respondeu) não há assinatura: confere, dentro do teto, e tenta de novo na rodada seguinte.
       const signature = mainHead ? [mainHead, t.delivery?.at ?? '', r.sessionId, on ? 'ai' : owner ? 'owner' : 'other'].join('|') : null;
-      if (onlyChanged && signature && this.mergeChecked.get(key) === signature) continue;
+      // O card em mescla manual por falta de testes é conferido a cada rodada (a assinatura não vê o projeto ganhar testes): uma leitura de `testsNow` por rodada, partilhada entre os cards.
+      const manualCard = manualNoTests(t);
+      if (manualCard) {
+        // Sem testes de novo: nada a fazer, e nenhuma leitura de git nem vaga do teto (o `testsNow` é a única conferência, uma por rodada).
+        testable ??= this.testsNow(projectId, dir);
+        if (!(await testable)) continue;
+      }
+      if (onlyChanged && signature && !manualCard && this.mergeChecked.get(key) === signature) continue;
       if (onlyChanged && ++looked > MERGE_RECONCILE_PER_TICK) break;
       const verdict: Verdict = { sessionId: r.sessionId, deliveryAt: t.delivery?.at ?? null };
       const sha = deliveredAt(t);
@@ -7361,17 +7472,26 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       let conclusive = already !== undefined;
       // (2) Aprovado antes de a conclusão por IA ser ligada: entra na mescla automática. O mesmo que `approve` olha: o código está numa worktree por mesclar (card de análise, sem mudança, não tem o que juntar).
       // Com devolução da mescla guardada, não pede de novo: a devolução espera o responsável; pedir agora a descartaria e entraria em loop (suíte de 25 min a cada volta).
-      if (on && !already && !t.held?.some((m) => m.mergeBounce)) {
+      if ((on || manualCard) && !already && !t.held?.some((m) => m.mergeBounce)) {
         const profile = await this.deps.readProfile(projectId, t.staffId!).catch(() => null);
         const place = await locateTaskCode(dir, t, !!profile?.worktree).catch(() => null);
         if (place?.where === 'worktree' && !(await this.cardEmpty(dir, t, place))) {
-          const by = (await this.deps.readProfile(projectId, r.staffId).catch(() => null))?.name ?? 'o revisor';
-          const out = await this.change(projectId, t.id, (x) => {
-            if (!(approvedIdle(x) && isVerdictOf(x, verdict)) || x.held?.some((m) => m.mergeBounce)) return x;
-            const since = new Date().toISOString();
-            return withoutStaleMergeBounce(noted({ ...x, autoMerge: { verdict, sha: deliveredAt(x), by, since } }, 'mescla automática pedida: aprovada antes de a conclusão por IA ser ligada'), since, 'devolução da mescla anterior descartada: a mescla automática foi pedida de novo');
-          });
-          touched ||= !!out?.autoMerge;
+          // Sem testes (nem modo CI) a mescla automática nem é pedida: o card fica em mescla manual, sem parada nem alerta. O projeto que ganha testes tira o aviso e, com a conclusão por IA ligada, pede a mescla.
+          testable ??= this.testsNow(projectId, dir);
+          const found = await testable;
+          if (!found) {
+            if (on) await this.change(projectId, t.id, (x) => (approvedIdle(x) && isVerdictOf(x, verdict) ? noted(withManualNoTests(x, new Date().toISOString()), 'mescla automática não tentada: mescla manual (projeto sem testes)') : x));
+          } else if (!on) {
+            await this.change(projectId, t.id, (x) => (manualNoTests(x) ? { ...x, mergeNotice: undefined } : x));
+          } else {
+            const by = (await this.deps.readProfile(projectId, r.staffId).catch(() => null))?.name ?? 'o revisor';
+            const out = await this.change(projectId, t.id, (x) => {
+              if (!(approvedIdle(x) && isVerdictOf(x, verdict)) || x.held?.some((m) => m.mergeBounce)) return x;
+              const since = new Date().toISOString();
+              return withoutStaleMergeBounce(noted({ ...x, mergeNotice: undefined, autoMerge: { verdict, sha: deliveredAt(x), by, since } }, 'mescla automática pedida: aprovada antes de a conclusão por IA ser ligada'), since, 'devolução da mescla anterior descartada: a mescla automática foi pedida de novo');
+            });
+            touched ||= !!out?.autoMerge;
+          }
           conclusive = true;
         }
       }
@@ -7475,6 +7595,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     }
     // O pedido do dono ("Aprovar entrega") não depende da política de conclusão: o clique é a aprovação.
     if (!am.byOwner && !(await this.autoMergeOn(projectId))) return () => this.stopMerge(projectId, task, am, POLICY_STOP, null, 'policy');
+    // Sem comando de testes nem modo CI (o card foi armado antes de a aprovação checar isto): não há o que tentar, e a mescla é do dono, sem parada nem alerta. O pedido do dono segue: o `mergeCode` recusa e cai no mesmo desfecho.
+    if (!am.byOwner && !(await this.testsNow(projectId, dir))) return () => this.manualMerge(projectId, taskId, am);
     if (!am.sha) return () => this.stopMerge(projectId, task, am, 'a entrega não tem commit gravado: a mescla automática foi recusada (não leva o branch inteiro)');
     // O executor também escreveu em outra worktree (criou uma por conta, ver `settleOffCopy`): a mescla levaria o branch do `codeAt`, que pode não ser o do trabalho. Só o dono decide (mescla pelo card ou "Aprovar entrega").
     if (!am.byOwner && hasOtherCopy(task)) {
@@ -7542,8 +7664,10 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const out = tests?.output.trim() ? `\n\n${untrustedBlock(tests.output)}\n\n` : ' ';
       return this.bounceMerge(projectId, task, am, 'os testes ficaram vermelhos com a mescla', `a mescla automática falhou: os testes ficaram vermelhos com o seu código sobre o principal de agora. Nada foi mesclado. A saída:${out}Corrija (traga o branch principal para a sua worktree, se preciso), rode os testes e entregue de novo.`, tests);
     }
-    // Recusa que repetir não muda (sem commit de entrega, sem testes no projeto): para na hora, sem tentativas.
-    if (err instanceof CodeError && (err.code === 'no-delivery' || err.code === 'no-tests')) return this.stopMerge(projectId, task, am, err.code === 'no-tests' ? `${detail} (a mescla automática exige testes verdes e nunca os pula)` : detail, tests, err.code === 'no-tests' ? 'no-tests' : err.message === WORKTREE_CHANGED ? 'worktree' : undefined);
+    // Sem testes no projeto: a mescla é do dono, sem parada nem alerta (a regra de nunca pular testes não muda).
+    if (err instanceof CodeError && err.code === 'no-tests') return this.manualMerge(projectId, task.id, am);
+    // Recusa que repetir não muda (sem commit de entrega): para na hora, sem tentativas.
+    if (err instanceof CodeError && err.code === 'no-delivery') return this.stopMerge(projectId, task, am, detail, tests, err.message === WORKTREE_CHANGED ? 'worktree' : undefined);
     // Principal com mudança sem commit num arquivo que a mescla altera (ou uma mescla do dono em andamento): causa que sai sozinha quando o dono commita ou guarda, então espera sem contar tentativa
     // nem parar no teto; a mescla roda quando ficar limpo (o tick, o fim de cada commit automático). Nunca vira parada definitiva.
     if (err instanceof CodeError && err.code === 'main-dirty') return this.waitDirty(projectId, task, am, await this.dirtyDetail(projectId, err, task));
@@ -7660,12 +7784,25 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (stopped) await this.announceMergeStopped(projectId, stopped);
   }
 
+  /**
+   * Projeto sem testes (nem modo CI): a mescla automática não é tentada. A marca `autoMerge` sai e o card fica em "revisão" como mescla manual (`Task.mergeNotice`), sem `stopped`, então sem item na caixa,
+   * sem aviso aos dependentes nem a quem pediu. Quando o projeto ganha testes ou o modo CI, `reconcileMerges` pede a mescla de novo.
+   */
+  private async manualMerge(projectId: string, taskId: string, am: TaskAutoMerge): Promise<void> {
+    await this.change(projectId, taskId, (t) => {
+      if (!stillAsked(t, am)) return t;
+      return noted(withManualNoTests({ ...t, autoMerge: undefined }, new Date().toISOString()),'mescla automática não tentada: mescla manual (projeto sem testes)');
+    });
+  }
+
   /** A mescla automática parou: o card fica em "revisão" com o motivo (a caixa mostra), os dependentes e quem pediu sabem. */
   private async stopMerge(projectId: string, task: Task, am: TaskAutoMerge, detail: string, tests: TestRun | null = null, code?: StopCode): Promise<void> {
     let stopped = null as Task | null;
     await this.change(projectId, task.id, (t) => {
       if (!stillAsked(t, am) || t.autoMerge!.stopped) return t;
-      return (stopped = noted({ ...(tests ? withMergeTests(t, tests) : t), autoMerge: { ...t.autoMerge!, merging: undefined, wait: undefined, stopped: { detail, at: new Date().toISOString(), ...(code ? { code } : {}) } } }, `mescla automática parou: ${detail}`));
+      const at = new Date().toISOString();
+      const notice = buildMergeNotice(stopNoticeCode(code, !t.autoMerge!.sha), detail, at, t.delivery?.at ?? null);
+      return (stopped = noted({ ...(tests ? withMergeTests(t, tests) : t), mergeNotice: notice, autoMerge: { ...t.autoMerge!, merging: undefined, wait: undefined, stopped: { detail, at, ...(code ? { code } : {}) } } }, `mescla automática parou: ${detail}`));
     });
     if (stopped) await this.announceMergeStopped(projectId, stopped);
   }
@@ -7918,6 +8055,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const hold = made ? proofHold(made.proofs) : null;
     const tries = (prior?.tries ?? 0) + (hold && hold.kind !== 'queue' ? 1 : 0);
     const exhausted = !!hold && tries >= PROOF_MAX_TRIES;
+    // Rodada de testes cortada por tempo não se repete com o mesmo lote: a próxima leva a metade dos testes que foram cortados. Fila e erro de sistema não cortaram lote nenhum: o da espera fica.
+    const lot = hold?.cut ? Math.ceil(hold.cut / 2) : prior?.lot;
     const now = new Date();
     let live = false;
     const written = await this.change(projectId, delivered.id, (t) => {
@@ -7927,7 +8066,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (!hold || exhausted) return proven.proofWait ? { ...proven, proofWait: undefined } : proven;
       // Espera na fila não é falha: volta sem atraso (a repetição entra na fila de novo, com a vez de quando chegou) e não conta tentativa.
       const retry = hold.kind === 'queue' ? queuedRetry(prior?.retry, hold.reason, now) : failedRetry(prior?.retry, new Error(hold.reason), now);
-      const proofWait: TaskProofWait = { since: prior?.since ?? now.toISOString(), deliveryAt: at, kind: hold.kind, reason: hold.reason, tries, retry };
+      const proofWait: TaskProofWait = { since: prior?.since ?? now.toISOString(), deliveryAt: at, kind: hold.kind, reason: hold.reason, tries, ...(lot && { lot }), retry };
       return prior ? { ...proven, proofWait } : noted({ ...proven, proofWait }, `aguardando provas: ${hold.reason}`);
     });
     if (!live || !written) return null;
@@ -9093,7 +9232,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const note = `reprovada por você (dono): ${untrustedLine(input.reason, 200)}`;
       const current = (t: Task) => ownerRejectBlock(t, input.deliveryAt) === null && !mine(t);
       // O limite, a espera pelo dono e a aprovação pendente eram desta entrega, e a decisão agora é outra.
-      const settled = (t: Task): Task => ({ ...t, capWait: undefined, ownerGate: undefined, autoMerge: undefined, proofWait: undefined, reviewRetry: undefined });
+      const settled = (t: Task): Task => ({ ...t, capWait: undefined, ownerGate: undefined, autoMerge: undefined, mergeNotice: undefined, proofWait: undefined, reviewRetry: undefined });
       // Com o projeto pausado, ou o responsável em outra tarefa, o ajuste fica guardado (`auto`) e a tarefa segue em revisão até o envio, como a reprovação de um revisor.
       if (await this.hold(target, { text: msg, auto: true })) {
         const kept = await this.change(projectId, taskId, (t) => (current(t) ? withRejection(noted(settled(t), note), rejection) : t));
@@ -9953,7 +10092,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const stillWanted = async () => !this.deps.closing?.() && (await onThisDelivery());
       // A repetição (com `prior`) mantém a vez de quando a prova chegou e espera a vez sem teto (em segundo plano); a primeira, numa chamada que não pode ficar presa, tem teto.
       const { proofs, testRun } = await generateProofs(
-        { projectDir: dir, cwd, changed: own, baseSha: await proofBaseSha(dir, place, task.codeAt?.base), onWait, ci: await this.deps.githubCi?.(projectId), scope, arrivedAt: prior ? Date.parse(prior.since) : undefined, waitMaxMs: prior ? undefined : PROOF_INLINE_WAIT_MS, info, owner: proofOwner(projectId, task.id), stillWanted },
+        { projectDir: dir, cwd, changed: own, baseSha: await proofBaseSha(dir, place, task.codeAt?.base), onWait, ci: await this.deps.githubCi?.(projectId), scope, lot: prior?.lot, arrivedAt: prior ? Date.parse(prior.since) : undefined, waitMaxMs: prior ? undefined : PROOF_INLINE_WAIT_MS, info, owner: proofOwner(projectId, task.id), stillWanted },
         { run },
       );
       // A árvore testada (só com a worktree limpa, a do commit da entrega) antes e depois: mudou no meio, a rodada não vale para a mescla reaproveitar (ver testLedger.ts).
@@ -10950,6 +11089,18 @@ function joinWaitNote(blocker: Task): string {
   return '';
 }
 
+/**
+ * O override da conversa de trabalho no secundário da ficha, com a autonomia da fase ("planejando" é plano; o resto, o que executa depois do plano aprovado) e nunca acima da ficha.
+ * Claude como secundário de ficha Codex roda em "aceitar edições" (decisão do dono); o teto da ficha é aplicado em asEngine. Null: a ficha não tem secundário.
+ */
+function secondaryOverride(profile: StaffProfile, status: TaskStatus): EngineOverride | null {
+  const sec = profile.fallback;
+  if (!sec) return null;
+  const claudeDoCodex = sec.engine === 'claude' && profile.engine === 'codex';
+  const mode = status === 'planning' ? 'plan' : claudeDoCodex ? 'acceptEdits' : executeAutonomyOf(profile.autonomy);
+  return { ...overrideOfFallback(sec), autonomy: atMostAutonomy(mode, profile.autonomy) };
+}
+
 /** A linha do histórico quando o limite de revisões automáticas acaba (ver `autoReview`); `n` é o limite de quando foi escrita. A decisão vai a quem pediu (`Task.capWait`). */
 const capNote = (n: number) => `limite de ${n} revisões automáticas; o que sobrou vai a quem pediu decidir: aceitar com trade-off, reabrir com instrução nova ou cancelar`;
 /** Reconhece a nota do limite de qualquer época (o N muda: 2 no limite antigo, 3 hoje; o fim da frase também mudou); ver `stuckReason`. */
@@ -11813,7 +11964,7 @@ const supersedeReview = (t: Task): Task => {
   // A espera pela aprovação do dono era da entrega que acabou (ver `Task.ownerGate`): a entrega nova é revisada de novo.
   // A aprovação (e a mescla automática que ela pediu, ver `Task.autoMerge`) era da entrega que acabou: entrega nova invalida as duas.
   // O limite de revisões (`Task.capWait`) e a entrega aceita nele (`Task.capAccepted`) também eram da entrega que acabou.
-  const open = t.ownerGate || t.autoMerge || t.capWait || t.capAccepted || t.proofWait ? { ...t, ownerGate: undefined, autoMerge: undefined, capWait: undefined, capAccepted: undefined, proofWait: undefined } : t;
+  const open = t.ownerGate || t.autoMerge || t.mergeNotice || t.capWait || t.capAccepted || t.proofWait ? { ...t, ownerGate: undefined, autoMerge: undefined, mergeNotice: undefined, capWait: undefined, capAccepted: undefined, proofWait: undefined } : t;
   return open.review && !open.review.superseded ? { ...open, review: { ...open.review, superseded: true } } : open;
 };
 
@@ -11865,7 +12016,7 @@ function testsLine(t: TestRun | null | undefined, hasList = true): string {
  * As provas que seguram a entrega (ver `Task.proofWait`): alguma `unavailable` de causa passageira (`DeliveryProof.transient`), com o motivo de cada uma. `kind`: `timeout` e `error` contam tentativa; só a fila, não.
  * Null: todas rodaram, ou a que falta é estrutural (sem comando para rodar, lista grande demais), que não segura nada.
  */
-function proofHold(p: DeliveryProofs): { kind: 'queue' | 'timeout' | 'error'; reason: string } | null {
+function proofHold(p: DeliveryProofs): { kind: 'queue' | 'timeout' | 'error'; reason: string; cut?: number } | null {
   const held = [
     { title: 'tsc', proof: p.typecheck },
     { title: 'testes relacionados', proof: p.tests },
@@ -11873,7 +12024,9 @@ function proofHold(p: DeliveryProofs): { kind: 'queue' | 'timeout' | 'error'; re
   if (!held.length) return null;
   const kinds = held.map((x) => x.proof.transient!);
   const kind = kinds.includes('timeout') ? 'timeout' : kinds.includes('error') ? 'error' : 'queue';
-  return { kind, reason: oneLine(held.map((x) => `${x.title}: ${x.proof.reason ?? 'sem motivo'}`).join('; '), 400) };
+  // `cut`: quantos testes tinha o lote dos testes que estourou o tempo (a repetição leva a metade, ver `settleProofs`). Só o `vitest run` de uma lista tem lote que encolhe (`themeOf`); o que não encolhe nem fica retido (ver `generateProofs`).
+  const cut = p.tests.status === 'unavailable' && p.tests.transient === 'timeout' ? themeOf(p.tests.command)?.length : undefined;
+  return { kind, reason: oneLine(held.map((x) => `${x.title}: ${x.proof.reason ?? 'sem motivo'}`).join('; '), 400), ...(cut && { cut }) };
 }
 
 /** As falhas das provas que contam contra a entrega: NOVAS (não já falhavam na base) e que tocam os arquivos da tarefa (`failureWeight`). */
@@ -12368,6 +12521,14 @@ const MERGE_RECONCILE_PER_TICK = 4;
 /** Aprovado e parado em "revisão": veredito vigente aprovado e aplicado, sem mescla pedida nem feita, sem esperar o dono (`ownerGate`) nem a decisão do limite de revisões (`capWait`). Só o que está gravado: sem git. */
 const approvedIdle = (x: Task): boolean => x.status === 'review' && !x.autoMerge && !x.merged && !x.ownerGate && !x.capWait && !!x.staffId && reviewerApproves(liveReview(x)) && decided(x);
 
+/** O card fica marcado como mescla manual por falta de testes (`Task.mergeNotice`, sem `autoMerge`: nada de parada nem alerta). A mescla pelo botão do card segue pedindo a confirmação "sem testes". */
+const withManualNoTests = (t: Task, since: string): Task => ({
+  ...t,
+  mergeNotice: buildMergeNotice('no-tests', 'o projeto não tem comando de testes (npm test, composer test ou phpunit) nem o modo CI: a mescla automática exige testes verdes e nunca os pula, então a mescla é sua, pelo card', since, t.delivery?.at ?? null),
+});
+/** O aviso de mescla manual por falta de testes ainda vale para esta entrega? */
+const manualNoTests = (t: Task): boolean => t.mergeNotice?.code === 'no-tests' && t.mergeNotice.state === 'manual' && t.mergeNotice.deliveryAt === (t.delivery?.at ?? null);
+
 /** A mescla do card espera o principal ficar verde (`autoMerge.wait.why === 'main-red'`): os testes que falharam já falham sem o card. */
 const mainRedWait = (t: Task) => (t.status === 'review' && t.autoMerge && !t.autoMerge.stopped && t.autoMerge.wait?.why === 'main-red' ? t.autoMerge.wait : undefined);
 
@@ -12450,7 +12611,7 @@ function withMergeTests(t: Task, tests: TestRun): Task {
 
 function noted(t: Task, note: string): Task {
   const at = new Date().toISOString();
-  return { ...t, history: [...t.history, { at, status: t.status, by: 'auto' as const, note: maskSecretQuery(note) }].slice(-MAX_HISTORY), updatedAt: at };
+  return withDecisionMark({ ...t, history: [...t.history, { at, status: t.status, by: 'auto' as const, note: maskSecretQuery(note) }].slice(-MAX_HISTORY), updatedAt: at }, note, at);
 }
 
 /** Acrescenta a conversa à tarefa, sem repetir o id; passando de `MAX_SESSIONS`, sai a mais antiga. */
@@ -12518,12 +12679,20 @@ const pendingProtocol = (t: Task, v: Verdict): boolean => t.status === 'review' 
 /** A nota que `approve` e `reject` deixam no histórico em toda saída (pronto, falta mesclar ou o dono, ajuste enviado ou guardado, sem conversa de trabalho). */
 const DECISION_NOTE = /^(aprovada|reprovada) por /;
 
+/** Grava na revisão do card a hora da decisão, na mesma escrita da nota de decisão (`noted` e `moved` são os dois caminhos de `approve`/`reject`). Outras notas passam como estão. */
+function withDecisionMark(t: Task, note: string | undefined, at: string): Task {
+  return note && t.review && DECISION_NOTE.test(note) ? { ...t, review: { ...t.review, decidedAt: at } } : t;
+}
+
 /**
- * A decisão do veredito de agora já foi aplicada? Há uma nota de decisão desde a resposta da revisão (`doneAt`: a de uma rodada anterior é mais velha). Sai do histórico, e não de um campo
- * novo, para valer também nos cards que já estavam assim; o histórico guarda os últimos MAX_HISTORY registros, e uma decisão com mais que isso de notas por cima volta a valer (uma nota repetida).
+ * A decisão do veredito de agora já foi aplicada? Vale a marca `review.decidedAt` (ver `withDecisionMark`) igual ou posterior à resposta da revisão (`doneAt`: a de uma rodada anterior é mais velha).
+ * O histórico guarda só os últimos MAX_HISTORY registros e descarta a nota da decisão quando há notas demais por cima (o loop da mescla automática): sem a marca, uma decisão antiga voltaria
+ * a valer. O histórico fica só para o card gravado antes da marca existir.
  */
 const decided = (t: Task): boolean => {
   const since = t.review?.doneAt ?? t.review?.at ?? '';
+  const mark = t.review?.decidedAt;
+  if (mark && mark >= since) return true;
   return t.history.some((h) => h.at >= since && DECISION_NOTE.test(h.note ?? ''));
 };
 
@@ -12830,7 +12999,7 @@ function moved(t: Task, status: TaskStatus, by: 'you' | 'auto', note?: string): 
   // `parkedBy` (quem parou o card: o solicitante) também era de lá.
   const leavesWait = t.status === 'waiting' ? { waitReason: null, engineStop: undefined, waitCut: undefined, impasse: undefined, parkedBy: undefined } : {};
   // A espera pelas provas (proofWait) também era da entrega que estava em revisão.
-  const leavesReview = t.status === 'review' && (t.reviewRetry || t.ownerGate || t.autoMerge || t.capWait || t.proofWait) ? { reviewRetry: undefined, ownerGate: undefined, autoMerge: undefined, capWait: undefined, proofWait: undefined } : {};
+  const leavesReview = t.status === 'review' && (t.reviewRetry || t.ownerGate || t.autoMerge || t.mergeNotice || t.capWait || t.proofWait) ? { reviewRetry: undefined, ownerGate: undefined, autoMerge: undefined, mergeNotice: undefined, capWait: undefined, proofWait: undefined } : {};
   // A ciência do corte era para a retomada na fila (em "a fazer"): em outra coluna já não vale.
   // O mesmo vale para a volta de Revisão (`returned`) e para a continuação pelo botão do teto de minutos (`capGuide`): a retomada as leva, e depois dela o card já não está "a fazer".
   const leavesTodo = status !== 'todo' && (t.cutAck || t.returned || t.capGuide) ? { cutAck: undefined, returned: undefined, capGuide: undefined } : {};
@@ -12842,7 +13011,7 @@ function moved(t: Task, status: TaskStatus, by: 'you' | 'auto', note?: string): 
   const leavesPlanning = status !== 'planning' && t.planWait ? { planWait: undefined } : {};
   // Ficou pronta sem decisão sobre o pedido de cancelamento: não há mais o que cancelar.
   const settlesRequest = status === 'done' && t.cancelRequest?.status === 'pending' ? { cancelRequest: { ...t.cancelRequest, status: 'moot' as const, decidedAt: at, waiting: undefined, retry: undefined } } : {};
-  return { ...t, ...waitReason, ...leavesWait, ...leavesReview, ...leavesTodo, ...leavesDoing, ...leavesDone, ...leavesPlanning, ...settlesRequest, status, updatedAt: at, history };
+  return withDecisionMark({ ...t, ...waitReason, ...leavesWait, ...leavesReview, ...leavesTodo, ...leavesDoing, ...leavesDone, ...leavesPlanning, ...settlesRequest, status, updatedAt: at, history }, note, at);
 }
 
 function withPatch(t: Task, p: z.infer<typeof TaskPatch>, by: 'you' | 'auto', note?: string): Task {

@@ -142,6 +142,37 @@ describe('atualizar o Claudio’s Club pela versão publicada no GitHub', () => 
     expect((await readUpdateStatus(app)).latest).toBe('v0.10.0');
   });
 
+  it('tag v* fora do branch padrão do remoto é ignorada, mesmo sendo a mais nova', async () => {
+    release('v0.1.0');
+    // Uma tag criada fora da main (um workflow, um branch qualquer): mais nova pela ordem das versões, mas o commit dela não está na main.
+    git(dev, 'checkout', '-q', '-b', 'forjado');
+    commit(dev, 'evil.txt', 'x\n', 'fora da main');
+    release('v9.9.9');
+    git(dev, 'push', '-q', 'origin', 'forjado');
+    const s = await readUpdateStatus(app);
+    expect(git(app, 'tag', '--list', 'v9.9.9')).toBe('v9.9.9'); // o controle: ela chegou ao clone
+    expect(s.latest).toBe('v0.1.0');
+    expect(s.error).toBeNull();
+    await expect(applyUpdate(app, noInstall)).rejects.toThrow(/mais nova/);
+    expect(fs.existsSync(path.join(app, 'evil.txt'))).toBe(false);
+  });
+
+  it('só há tag fora do branch padrão: nenhuma versão é oferecida', async () => {
+    git(dev, 'checkout', '-q', '-b', 'forjado');
+    commit(dev, 'evil.txt', 'x\n', 'fora da main');
+    release('v9.9.9');
+    expect(await readUpdateStatus(app)).toMatchObject({ latest: null, behind: 0, error: null });
+  });
+
+  it('sem saber o branch padrão do remoto, nada é oferecido e o erro diz por quê', async () => {
+    release('v0.1.0');
+    git(app, 'config', 'remote.origin.followRemoteHEAD', 'never'); // o git 2.48+ recria o origin/HEAD no fetch
+    git(app, 'remote', 'set-head', 'origin', '--delete');
+    const s = await readUpdateStatus(app);
+    expect(s.latest).toBeNull();
+    expect(s.error).toMatch(/branch padrão/);
+  });
+
   it('roda o npm install quando o package-lock muda', async () => {
     commit(dev, 'package-lock.json', '{}\n', 'dependências');
     git(dev, 'push', '-q');

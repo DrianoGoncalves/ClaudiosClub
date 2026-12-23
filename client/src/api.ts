@@ -96,6 +96,7 @@ import type { DepChoice, DepMap } from './tasks/cancelDeps';
 import type { AnswerBody } from './tasks/doubtAnswer';
 import type { FollowUpDecision } from './tasks/followUp';
 import type { CardBody } from './tasks/followUpNotice';
+import { taskQuery, type TaskWant } from './tasks/taskWant';
 import type { McpSaveBody, McpScope, McpServer } from './office/mcpForm';
 
 /**
@@ -153,15 +154,17 @@ async function asWrite<T>(run: () => Promise<T>): Promise<T> {
  * O `fetch` do GET, dividido entre quem pede a mesma URL enquanto a resposta não chegou (e nenhuma escrita começou ou terminou no meio).
  * Cada um lê a própria cópia (`clone`): o corpo de uma Response só se lê uma vez. Chegou a resposta, a URL sai do mapa: o pedido seguinte vai ao servidor.
  */
-async function sharedFetch(url: string): Promise<Response> {
-  let shared = inflight.get(url);
+async function sharedFetch(url: string, etag?: string): Promise<Response> {
+  // Pedido condicional (`If-None-Match`) e comum da mesma URL não se juntam: um pode voltar 304 sem corpo.
+  const key = etag ? `${url}\n${etag}` : url;
+  let shared = inflight.get(key);
   if (!shared || shared.gen !== writeGen) {
-    const mine = { gen: writeGen, res: fetch(url) };
+    const mine = { gen: writeGen, res: etag ? fetch(url, { headers: { 'if-none-match': etag } }) : fetch(url) };
     shared = mine;
-    inflight.set(url, mine);
+    inflight.set(key, mine);
     void mine.res
       .finally(() => {
-        if (inflight.get(url) === mine) inflight.delete(url);
+        if (inflight.get(key) === mine) inflight.delete(key);
       })
       .catch(() => {});
   }
@@ -170,7 +173,7 @@ async function sharedFetch(url: string): Promise<Response> {
 }
 
 /** A última resposta de cada GET lido com `stable` (o polling das telas): o texto, para comparar, e o objeto que saiu dele. */
-const lastStable = new Map<string, { text: string; value: unknown }>();
+const lastStable = new Map<string, { text: string; value: unknown; etag: string | null }>();
 
 /**
  * O corpo da resposta como JSON. Com `stable`, a resposta igual à anterior (mesmo texto) devolve o MESMO objeto de antes: o `setState` do React
@@ -183,7 +186,7 @@ async function readJson<T>(res: Response, url: string, stable: boolean): Promise
   const prev = lastStable.get(url);
   if (prev && prev.text === text) return prev.value as T;
   const value = JSON.parse(text) as T;
-  lastStable.set(url, { text, value });
+  lastStable.set(url, { text, value, etag: res.headers?.get('etag') ?? null });
   return value;
 }
 
@@ -191,7 +194,8 @@ async function get<T>(url: string, stable = false): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     let res: Response;
     try {
-      res = await sharedFetch(url);
+      // Leitura estável com ETag guardado: pergunta se mudou. 304 = nada mudou, o mesmo objeto de antes, sem baixar nem refazer o parse.
+      res = await sharedFetch(url, (stable && lastStable.get(url)?.etag) || undefined);
       noteOnline();
     } catch (err) {
       if (!(err instanceof TypeError)) throw err;
@@ -204,6 +208,8 @@ async function get<T>(url: string, stable = false): Promise<T> {
       const refused = await refusedForPairing(res);
       if (refused) throw refused;
     }
+    const kept = res.status === 304 ? lastStable.get(url) : undefined;
+    if (kept) return kept.value as T;
     if (!res.ok) throw new Error(`${url}: ${res.status}`);
     return readJson<T>(res, url, stable);
   }
@@ -977,7 +983,8 @@ export const api = {
   /** Deploy de uma versão (tag) ou rollback para a anterior. */
   dispatchDeploy: (projectId: string, body: { environment: DeployEnv; tag?: string; rollback?: boolean; confirm: boolean }) => post<DeployRecord>(`/api/projects/${projectId}/deploys`, body),
   // Estáveis (ver `readJson`): o polling do quadro, da fila e das conversas não redesenha nada quando a lista não mudou.
-  tasks: (projectId: string) => get<Task[] | null>(`/api/projects/${projectId}/tasks`, true),
+  // Sem `want`, a lista inteira (8 MB num quadro de 700 tarefas): nenhuma tela usa assim. O quadro e a busca pedem `lite` (fechadas com o texto cortado), quem quer tarefas conhecidas pede `ids` e/ou `session`.
+  tasks: (projectId: string, want?: TaskWant) => get<Task[] | null>(`/api/projects/${projectId}/tasks${taskQuery(want)}`, true),
   /** Revisão automática do quadro do projeto (`.myco/board.json`). Servidor sem a rota = 404. */
   boardReview: (projectId: string) => get<BoardConfig>(`/api/projects/${projectId}/board-review`),
   /** Grava o estado inteiro: o servidor recusa ligada sem responsável (`reviewerId`). */
