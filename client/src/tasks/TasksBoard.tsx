@@ -415,6 +415,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
         tasks={tasks ?? []}
         labels={LABEL}
         onOpen={setSelected}
+        foot={<CardCi ci={task.ci} />}
         onDragOver={(e) => {
           const { after, to } = dropOn(task, e);
           // Sem lugar válido aqui: apaga o traço de antes e deixa o evento subir (a coluna segue valendo para mudar de coluna).
@@ -526,8 +527,6 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
         <CommitBadge task={task} />
       </button>
       </SubtaskStack>
-      {/* O CI do GitHub do cartão mesclado: fora do botão (o ícone é link para o run). Sem `ci`, nada. */}
-      <CardCi ci={task.ci} />
       {/* Atalho do pedido de permissão: fora do botão do cartão (botão não cabe dentro de botão). */}
       <PermissionGo onOpen={openPermission(task)} />
       {/* Motivo de Aguardar: fica fora do botão (o cartão é um botão, e campo não cabe dentro). Salva ao sair do campo. */}

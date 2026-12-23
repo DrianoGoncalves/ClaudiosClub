@@ -83,4 +83,23 @@ describe('cartão do quadro com CI', () => {
     expect(without).not.toContain('task-ci');
     expect(without).toContain('Exportar em CSV');
   });
+
+  it('o link do selo fica fora de qualquer <button> e preso ao cartão (mesmo bloco, logo depois do botão)', () => {
+    const out = board({ ci: ci('success', { url: run }) });
+    const a = out.indexOf('<a class="task-ci');
+    expect(a).toBeGreaterThan(-1);
+    // nenhum <button> aberto na posição do <a>: o último <button ...> antes dele já fechou
+    const openBefore = (out.slice(0, a).match(/<button[\s>]/g) ?? []).length;
+    const closedBefore = (out.slice(0, a).match(/<\/button>/g) ?? []).length;
+    expect(openBefore).toBe(closedBefore);
+    // preso: entre o fim do botão do cartão e o selo não fecha nenhum bloco (o selo é do mesmo bloco do cartão, não do vão entre cartões)
+    const cardEnd = out.indexOf('</button>', out.indexOf('<button class="task-card')) + '</button>'.length;
+    expect(cardEnd).toBeLessThan(a);
+    expect(out.slice(cardEnd, a)).not.toContain('</div>');
+  });
+
+  it('o selo mostra a palavra curta do estado (o title não aparece no toque)', () => {
+    expect(board({ ci: ci('failure') })).toContain('<span class="task-ci-text">falhou</span>');
+    expect(html(ci('success'))).toContain('<span class="task-ci-text">passou</span>');
+  });
 });
