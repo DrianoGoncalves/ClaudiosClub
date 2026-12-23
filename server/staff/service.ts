@@ -25,7 +25,7 @@ import { PERSON_FIELDS } from '../../shared/person';
 import type { VaultOptions } from '../secretVault';
 import { isFtpConnection, listFtpServers, readFtpConnections, removeFtpConnection, saveFtpConnection, testFtpConnection, type FtpConnector } from './ftp';
 import { projectStaging } from '../stagingPolicy';
-import { keyFilesOf,listServers, readConnections, removeConnection, saveConnection, testConnection, writeStaffSshConfig } from './servers';
+import { keyFilesOf, listServers, readConnections, removeConnection, saveConnection, testConnection, writeStaffSshConfig } from './servers';
 
 /** SSH completas e FTP com senha: o que dá para pôr numa ficha. */
 async function allServers(projectPath: string, vault?: VaultOptions): Promise<ServerInfo[]> {

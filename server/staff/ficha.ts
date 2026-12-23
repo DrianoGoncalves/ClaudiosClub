@@ -309,6 +309,8 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
   const flowPolicies = ruleDirOf(path.join(MYCO_HOME, 'flow-policies.json'));
   // Os comandos das rotinas de comando (server/routineCommandStore.ts): só a tela grava. Um agente que mudasse o comando rodaria o que quisesse, sem conversa e sem os hooks (o Bash é barrado pelo remote-guard.mjs).
   const routineCommands = ruleDirOf(path.join(MYCO_HOME, 'routine-commands.json'));
+  // Os MCPs do Club, as rotinas, a pausa de projeto e os cargos: só o Club grava (pela API). Um agente que os editasse mudaria o que é lançado, rodado, pausado ou contratado. O Bash e o PowerShell são barrados pelo remote-guard.mjs.
+  const clubState = ['mcps.json', 'routines.json', 'paused-projects.json', 'roles.json'].map((f) => ruleDirOf(path.join(MYCO_HOME, f)));
   // Os guias do projeto (ADR, Arquitetura, Design system), ligados e caminhos por projeto (server/docGuides.ts): só a tela muda; o funcionário não liga um guia por fora.
   const docGuides = ruleDirOf(GUIDES_FILE);
   const taskBudgets = ruleDirOf(path.join(MYCO_HOME, 'task-budgets'));
@@ -367,6 +369,7 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
     `Write(${flowPolicies}*)`,
     `Edit(${routineCommands}*)`,
     `Write(${routineCommands}*)`,
+    ...clubState.flatMap((f) => [`Edit(${f}*)`, `Write(${f}*)`]),
     `Edit(${docGuides})`,
     `Write(${docGuides})`,
     `Edit(${localExecFile})`,

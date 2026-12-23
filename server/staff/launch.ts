@@ -749,12 +749,13 @@ export async function prepareCodexRun(profile: StaffProfile, ctx: LaunchContext,
   // projeto, que o agente pode editar. Se não deu para copiar, a conversa roda sem a fila, sem o bloqueio e sem a flag de confiança (nunca flag sem o hook).
   const hooksDir = path.join(ctx.runDir, sessionId, 'hooks');
   const heavyGuard = await mkdir(hooksDir, { recursive: true })
-    .then(() => copyGuardHooks(HOOKS_DIR, hooksDir, [...HEAVY_HOOK_FILES, ...GIT_HOOK_FILES], (message) => console.warn(`[staff] ${profile.name}: ${message}`)))
+    .then(() => copyGuardHooks(HOOKS_DIR, hooksDir, [...HEAVY_HOOK_FILES, ...GIT_HOOK_FILES, ...REMOTE_HOOK_FILES], (message) => console.warn(`[staff] ${profile.name}: ${message}`)))
     .then((): CodexHeavyGuard => ({
       hook: path.join(hooksDir, 'heavy-guard.mjs'),
       lockDir: heavyLockDir(),
       ownerPid: process.pid,
       git: { hook: path.join(hooksDir, 'git-guard.mjs'), projectPath: ctx.projectPath },
+      remote: { hook: path.join(hooksDir, 'remote-guard.mjs') },
     }))
     .catch((err) => {
       console.warn(`[staff] ${profile.name}: sem a fila de validação pesada e sem o bloqueio de git destrutivo no Codex (${err instanceof Error ? err.message : String(err)})`);
@@ -808,6 +809,8 @@ export const GUARD_HOOK_FILES = ['club-guard.mjs', 'mcp-write-guard.mjs', 'remot
 const HEAVY_HOOK_FILES = ['heavy-guard.mjs', 'heavy-lock.mjs'] as const;
 /** O hook do git destrutivo e a regra dele (o git-guard importa o git-guard-lib da mesma pasta). Também vão para os dois motores. */
 const GIT_HOOK_FILES = ['git-guard.mjs', 'git-guard-lib.mjs'] as const;
+/** O hook de acesso remoto e de arquivos de política do ~/.myco (remote-guard.mjs, sem import): também vai para os dois motores. */
+const REMOTE_HOOK_FILES = ['remote-guard.mjs'] as const;
 /** Ferramentas de navegador: o Claude in Chrome e os MCPs no padrão `browser_*` (Playwright e afins da biblioteca). */
 export const BROWSER_TOOLS_MATCHER = 'mcp__claude-in-chrome__.*|mcp__.*__browser_.*';
 /** Toda ferramenta de MCP: o hook de escrita decide pela política da ficha (sem política, não responde). */

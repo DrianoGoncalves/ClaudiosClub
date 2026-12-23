@@ -37,7 +37,7 @@ export function FollowUpNotice({
   const f = item.followUp!;
   const finished = taskFinished(task);
   const text = fullText(task, f.followUpId, f.text);
-  const followUp = useMemo(() => ({ id: f.followUpId, title: f.title, text, staffId: f.staffId }), [f.followUpId, f.title, text, f.staffId]);
+  const followUp = useMemo(() => ({ id: f.followUpId, title: f.title, text, staffId: f.staffId, acceptance: f.acceptance }), [f.followUpId, f.title, text, f.staffId, f.acceptance]);
   const author = authorName(f.byName);
   return (
     <div className={`permission followup-notice${finished ? ' is-finished' : ''}`} role="group" aria-label={t('inbox.kindFollowUp')} data-item-id={item.id}>
@@ -52,6 +52,7 @@ export function FollowUpNotice({
         impact={f.impact}
         size={f.size}
         who={whoWouldDo(f, team)}
+        acceptance={f.acceptance}
         by={t('tasks.fuMetaBy', { name: author, ago: formatAgo(now - Date.parse(f.at)) })}
         text={text}
       />
