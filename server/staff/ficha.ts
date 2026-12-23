@@ -7,7 +7,7 @@ import { GUIDE_PATH } from '../projectGuide';
 import { GUIDES_FILE, type GuideRef } from '../docGuides';
 import { LOCAL_EXEC_FILE, localExecPromptLines } from '../localExecPolicy';
 import { STAGING_FILE } from '../stagingPolicy';
-import { PROPORTIONAL_CRITERIA_LINE, REQUIRED_PROOFS_LINE, REVIEW_RUBRIC } from '../deliveryRules';
+import { NO_OWN_WORKTREE, PROPORTIONAL_CRITERIA_LINE, REQUIRED_PROOFS_LINE, REVIEW_RUBRIC } from '../deliveryRules';
 import { MYCO_HOME } from '../config';
 import { ROOT } from '../root';
 import { MEMORY_DETAIL_MAX_BYTES, MEMORY_INDEX_MAX_BYTES, MEMORY_INDEX_MAX_LINES, memoryLimitText, memorySizeText } from '../../scripts/hooks/memory-cap.mjs';
@@ -882,7 +882,7 @@ function worktreeSection(ctx: FichaContext): string {
   return [
     '## Worktree própria',
     `Você trabalha numa cópia git só sua: \`${ctx.worktree.path}\`, no branch \`${ctx.worktree.branch}\`. Assim, outros funcionários podem escrever no projeto ao mesmo tempo sem conflito.`,
-    'Edite só dentro dela, não troque de branch e não mexa na pasta principal do projeto. Faça commits pequenos no seu branch quando uma parte ficar pronta; juntar no branch principal (merge) é decisão do usuário.',
+    `Edite só dentro dela, não troque de branch e não mexa na pasta principal do projeto: a edição nela é barrada (o arquivo \`<principal>/x\` é o \`${ctx.worktree.path}/x\`; ler a principal pode). ${NO_OWN_WORKTREE} Faça commits pequenos no seu branch quando uma parte ficar pronta; juntar no branch principal (merge) é decisão do usuário.`,
   ].join('\n');
 }
 
