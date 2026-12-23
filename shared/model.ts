@@ -1166,10 +1166,16 @@ export interface Task {
   /**
    * Card = código: o fim de turno do card (em "fazendo") não achou nenhuma edição (`changedFiles` vazio e nada alterado no projeto desde que ele começou) e ele não delegou
    * subtarefa: não vai para revisão como entrega normal. Fica em "fazendo", marcado "sem código", e não ocupa o funcionário (a fila dele anda). Quem pediu a tarefa decide:
-   * cancelar com motivo (`POST .../tasks/:id/cancel`, que aqui vale também para o gestor que pediu) ou devolver ao responsável (uma mensagem na conversa de trabalho, `sessionId`,
-   * que desfaz a marca: o próximo fim de turno confere de novo). Mover o card de coluna também a desfaz. Só o servidor grava.
+   * concluir sem código (`POST .../tasks/:id/close-no-code`, a resposta já resolve o pedido: vai a "pronto" com `resolution`), cancelar com motivo (`POST .../tasks/:id/cancel`, que aqui vale também
+   * para o gestor que pediu) ou devolver ao responsável (uma mensagem na conversa de trabalho, `sessionId`, que desfaz a marca: o próximo fim de turno confere de novo). Mover o card
+   * de coluna também a desfaz. Só o servidor grava.
    */
   noCode?: TaskNoCode;
+  /**
+   * Como o card fechou como "pronto" sem código (`POST .../tasks/:id/close-no-code`): `kind` 'noCode', o motivo de quem decidiu (até 500 caracteres, texto dele, puro), quem decidiu
+   * (`by`: 'user' ou o id do gestor que pediu) e quando (`at`, ISO). Sai ao tirar o card de "pronto". Só o servidor grava; nenhuma edição (tela ou API) aceita este campo.
+   */
+  resolution?: TaskResolution;
   /**
    * O card pede o plano primeiro (planejar antes de editar). `true`: o fim de turno em que o responsável entrega só o plano (nenhuma edição) não é entrega: o card vai para
    * "planejando" com o plano pendente de quem pediu (`planWait`), sem revisão, sem rodada e sem reprovação. `false`: nunca espera plano, mesmo que a descrição peça. Ausente: o
@@ -1459,6 +1465,17 @@ export interface TaskBackgroundWait {
   label: string;
   /** Quando o prazo venceu e o card deixou de esperar (ISO). Enquanto o mesmo segundo plano seguir pendente, não espera de novo. */
   expiredAt?: string;
+}
+
+/** A resolução de um card concluído sem código (`Task.resolution`). */
+export interface TaskResolution {
+  kind: 'noCode';
+  /** Por que a resposta já resolvia o pedido (até 500 caracteres): é de quem decidiu, e a tela o mostra como texto puro. */
+  reason: string;
+  /** Quem decidiu: 'user' (pelo Claudio’s Club) ou o id do gestor que pediu o card. */
+  by: string;
+  /** Quando foi concluído (ISO). */
+  at: string;
 }
 
 export interface TaskNoCode {
@@ -3384,7 +3401,7 @@ export interface InboxItem {
     since: string;
     /**
      * Card = código: o card terminou o turno sem editar código (`Task.noCode`) e quem pediu é o usuário (ou o aviso ao gestor se perdeu): `humanAction` é 'decide'. As saídas
-     * são a rota `cancel` da tarefa (com o motivo) e uma mensagem na conversa de trabalho dela (`Task.sessionId`, devolver ao responsável). `summary`: o que o responsável disse
+     * são a rota `close-no-code` (concluir sem código, com o motivo), a rota `cancel` da tarefa (com o motivo) e uma mensagem na conversa de trabalho dela (`Task.sessionId`, devolver ao responsável). `summary`: o que o responsável disse
      * ao terminar (até 1500 caracteres, texto dele, puro).
      */
     noCode?: true;
