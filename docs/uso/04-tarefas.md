@@ -483,6 +483,7 @@ No **detalhe do projeto**, a seção **Usar o CI do GitHub** tem um botão **Lig
   - **X** (vermelho, borda grossa): o CI falhou num teste.
   - **Aviso** (tracejado): o CI não rodou até o fim e o cartão recebeu a prova feita aqui.
   - Quando o GitHub já mostrou a checagem, o selo é um link que abre o run no GitHub.
+  - **O selo é do lote, não do cartão**: o CI roda por push, e um run cobre todos os cartões mesclados na mesma janela de 10 minutos. Vermelho em vários cartões do mesmo lote não prova que cada um causou a falha: abra o run e veja qual teste falhou.
 - **Push depois da mescla** (só no modo CI): depois que uma tarefa (ou a pasta de trabalho de um funcionário) é mesclada no branch atual do projeto, o Club empurra esse branch com `git push origin <branch>`, em segundo plano, sem atrasar a fila.
   - **Nunca com force. Nunca em `main`, `master` nem no branch padrão do GitHub** (nesse caso o aviso diz para publicar por PR).
   - **Agrupado**: no máximo um push a cada 10 minutos por projeto; as mesclas desse intervalo saem juntas no push seguinte. Falha de rede: tenta três vezes com espera crescente e, se não der, tenta de novo na próxima janela.
