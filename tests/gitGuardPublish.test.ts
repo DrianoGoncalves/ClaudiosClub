@@ -21,12 +21,13 @@ describe('git-guard: push e send-pack são do MCP (qualquer forma, nas duas ferr
     'git -C sub push', 'git --no-pager push', 'git -c core.x=1 push', 'git --git-dir=.git push', 'git send-pack origin',
     'git -c alias.p=push p', 'env GIT_TERMINAL_PROMPT=0 git push', 'git status; git push', '& git push', 'cmd /c git push',
     'bash -c "git push origin x"', 'powershell -Command "git push"', 'Start-Process git -ArgumentList push',
+    'git subtree push --prefix x origin main', 'git subtree push --prefix=x . x', 'git -C sub subtree push --prefix x origin y',
   ];
 
   it.each(PUSH)('%s: deny, nas duas ferramentas', (command) => {
     for (const tool of TOOLS) {
       expect(decision(command, tool), `${tool}: ${command}`).toBe('deny');
-      expect(reason(command, tool)).toMatch(/^\[MyCo\] Barrado: "git (push|send-pack)/);
+      expect(reason(command, tool)).toMatch(/^\[MyCo\] Barrado: "git (push|send-pack|subtree push)/);
       expect(reason(command, tool)).toContain('push e PR só pelo MCP myco-git (git_push / git_pr_criar)');
     }
   });
@@ -37,7 +38,7 @@ describe('git-guard: push e send-pack são do MCP (qualquer forma, nas duas ferr
   });
 
   it('o que não empurra passa: git status, log, texto que menciona push', () => {
-    for (const command of ['git status', 'git log --grep=push', 'git log --format=push', 'git commit -m "push"', 'echo "git push"']) {
+    for (const command of ['git status', 'git log --grep=push', 'git log --format=push', 'git commit -m "push"', 'echo "git push"', 'git subtree split --prefix x']) {
       expect(verdict(command), command).toBeNull();
     }
   });

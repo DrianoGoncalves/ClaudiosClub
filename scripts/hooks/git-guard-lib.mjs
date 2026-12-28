@@ -600,7 +600,8 @@ function gitCommand(args, st, depth) {
   const g = parseGit(args);
   if (g.sub === undefined) return null;
   // Publicar e refs remotas (terceira regra): vale em qualquer repositório, antes de onde o git cai (sem `where`, sem git extra).
-  if (g.sub === 'push' || g.sub === 'send-pack') return { label: label(g.sub, g.rest), where: 'publish' };
+  // `git subtree push` roda o `git push` como processo filho (o hook não o vê): barra pelo subcomando `push` na linha.
+  if (g.sub === 'push' || g.sub === 'send-pack' || (g.sub === 'subtree' && g.rest.includes('push'))) return { label: label(g.sub, g.rest), where: 'publish' };
   if (writesRemote(g.sub, g.rest, g.pre)) return { label: label(g.sub, g.rest), where: 'remoteref' };
   if (g.sub === 'worktree') return checkWorktree(g, st, g.rest);
   const classify = CLASSIFY[g.sub];
