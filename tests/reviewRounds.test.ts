@@ -94,7 +94,8 @@ async function deliverHeld(b: Board, work: string, gate: Promise<void>) {
   b.h.gate = gate;
   const held = new Promise<void>((resolve) => (b.h.held = resolve));
   const delivering = b.svc.onTurnDone(work);
-  await held;
+  // Se a entrega acabar sem pedir a revisão, não há o que esperar: segue e os `expect` do teste mostram o estado real, em vez de pendurar até o teto do teste.
+  await Promise.race([held, delivering.then(() => {}, () => {})]);
   return { delivering }; // em caixa: devolver a promessa direto faria o `await` esperar a entrega acabar (o portão ainda está fechado)
 }
 

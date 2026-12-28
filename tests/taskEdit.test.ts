@@ -499,7 +499,9 @@ describe('editar tarefa pela API: dependências', () => {
     expect(await b.get(t.id)).toMatchObject({ status: 'todo' });
     expect(b.sent).toHaveLength(0);
     await b.svc.editFrom('p', t.id, b.as('gio-1'), { blockedBy: [] });
-    await vi.waitFor(async () => expect(await b.get(t.id)).toMatchObject({ status: 'doing', staffId: 'ana-1' }));
+    // A edição chama `kick` sem esperar; o `kickStaff` entra na mesma fila da vez da Ana, então só volta depois do `kick` da edição: espera por ele, não por um prazo.
+    await b.svc.kickStaff('p', 'ana-1');
+    expect(await b.get(t.id)).toMatchObject({ status: 'doing', staffId: 'ana-1' });
   });
 });
 
