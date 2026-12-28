@@ -16,6 +16,7 @@ import { PlanDecisionForm } from '../tasks/PlanDecisionForm';
 import { DoubtAnswer } from '../tasks/TaskDoubt';
 import { FollowUpDecide, FollowUpDoneNote, FollowUpGoneNote } from '../tasks/TaskFollowUps';
 import { TaskCloseDialog } from '../tasks/TaskCloseDialog';
+import type { TaskWantOf } from '../tasks/taskWant';
 import { taskIn, useProjectTasks } from '../tasks/useProjectTasks';
 import { isInsideDialog } from '../lib/dialogStore';
 import { PlayIcon } from '../icons';
@@ -143,7 +144,7 @@ export function InboxMenu({
   // O follow-up pede a tarefa de origem (Finalizado?, o responsável dela, o texto inteiro) e o atalho "Delegar revisão" o estado da revisão (status, quem revisou):
   // lê o quadro dos projetos que têm um desses itens, só com o menu aberto.
   // O "Continuar" do aviso do teto de minutos pede a tarefa da conversa (quantas continuações sobram).
-  const fuWants = inbox.items.flatMap((i) => {
+  const fuWants = inbox.items.flatMap((i): TaskWantOf[] => {
     const taskId = i.kind === 'followUp' && i.followUp ? i.followUp.taskId : stuckOf(i)?.humanAction === 'review' ? stuckOf(i)!.taskId : null;
     if (taskId) return [{ projectId: i.projectId, taskId }];
     return isMinutesCap(i) ? [{ projectId: i.projectId, session: i.sessionId }] : [];
