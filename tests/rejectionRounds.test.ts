@@ -630,7 +630,7 @@ describe.each(['claude', 'codex'] as const)('DÚVIDA sobre um 🔴 vai ao reviso
 
   it('o revisor que também pediu a tarefa recebe a dúvida pelo caminho de sempre (sem `to`)', async () => {
     const b = await club(`duvida-mesmo-${engine}`, engine);
-    const t = (await b.svc.create('p', { title: 'Tela', description: 'Mostrar o card', staffId: 'ana-1', reviewerId: 'gio-1' }, 'gio-1', 'gio-s'))!;
+    const t = (await b.svc.create('p', { acceptance: '1. ok', title: 'Tela', description: 'Mostrar o card', staffId: 'ana-1', reviewerId: 'gio-1' }, 'gio-1', 'gio-s'))!;
     await b.svc.start('p', t.id);
     const work = (await b.get(t.id)).sessionId!;
     b.h.said.set(work, 'Fiz a tela.');

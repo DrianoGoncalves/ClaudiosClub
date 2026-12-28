@@ -408,13 +408,13 @@ describe('(5) o critério de pronto sugerido pelo follow-up', () => {
       delete x.planFirst;
       x.waitReason = NO_CRITERION_WHY;
     });
-    const moved = await b.svc.update('p', card.id, { status: 'todo' }, true);
-    expect(moved!.status).not.toBe('waiting');
-    expect(moved!.waitReason ?? null).toBeNull();
-    const started = await b.svc.start('p', card.id, true, {});
-    expect(started!.status).not.toBe('waiting');
-    expect(started!.waitReason ?? null).toBeNull();
-    expect((await b.get(card.id)).planFirst).toBe(true);
+    // Mover a A fazer já começa o card (ou o põe na fila): sem Aguardar, sem o motivo antigo, e com o plano primeiro forçado.
+    await b.svc.update('p', card.id, { status: 'todo' }, true);
+    const stored = await b.get(card.id);
+    expect(stored.status).not.toBe('waiting');
+    expect(stored.waitReason ?? null).toBeNull();
+    expect(stored.planFirst).toBe(true);
+    expect(stored.sessionId).toBeTruthy();
   });
 });
 

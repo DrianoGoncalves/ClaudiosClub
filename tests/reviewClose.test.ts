@@ -136,7 +136,7 @@ describe.each(['claude', 'codex'] as const)('conversa de revisão, revisor no %s
 
   it('o veredito só anotado (pedido do quadro sem revisor marcado na tarefa) também fecha: ela já respondeu', async () => {
     const b = await board(`anotado-${engine}`, engine);
-    const t = (await b.svc.create('p', { title: 'Tela', description: 'Mostrar o card', staffId: 'ana-1', reviewerId: null }))!;
+    const t = (await b.svc.create('p', { acceptance: '1. ok', title: 'Tela', description: 'Mostrar o card', staffId: 'ana-1', reviewerId: null }))!;
     await b.svc.start('p', t.id);
     await b.svc.onTurnDone((await b.get(t.id)).sessionId!);
     await b.svc.requestReview('p', t.id, 'rev-1');
@@ -169,7 +169,7 @@ describe.each(['claude', 'codex'] as const)('conversa de revisão, revisor no %s
 
   it('trabalhando ao fim do turno, mas com o re-pedido marcado ou uma dúvida aberta que chegou nesse meio-tempo: não fecha', async () => {
     const b = await board(`meio-${engine}`, engine);
-    const other = (await b.svc.create('p', { title: 'Outra', description: 'Algo', staffId: 'ana-1', reviewerId: null }))!;
+    const other = (await b.svc.create('p', { acceptance: '1. ok', title: 'Outra', description: 'Algo', staffId: 'ana-1', reviewerId: null }))!;
     const { review } = await delivered(b);
     b.h.busy.add(review);
     b.h.said.set(review, 'APROVADO');
@@ -217,7 +217,7 @@ describe.each(['claude', 'codex'] as const)('conversa de revisão, revisor no %s
   it('dúvida aberta (de outra tarefa) que chegou por essa conversa: não fecha; resolvida, o próximo fim de turno com veredito fecha', async () => {
     const b = await board(`duvida-${engine}`, engine);
     // A outra tarefa vem antes no quadro: a conversa segue sendo "de revisão" para o serviço (a mais nova do índice vence).
-    const other = (await b.svc.create('p', { title: 'Outra', description: 'Algo', staffId: 'ana-1', reviewerId: null }))!;
+    const other = (await b.svc.create('p', { acceptance: '1. ok', title: 'Outra', description: 'Algo', staffId: 'ana-1', reviewerId: null }))!;
     const { review } = await delivered(b);
     await b.edit(other.id, (t) => (t.question = { id: 'q1', status: 'open', text: 'posso apagar?', askedAt: new Date().toISOString(), managerSession: review }));
     b.h.said.set(review, 'APROVADO');
@@ -230,7 +230,7 @@ describe.each(['claude', 'codex'] as const)('conversa de revisão, revisor no %s
 
   it('gestor que revisa em conversa própria: só a de revisão fecha, nunca a em que ele pediu nem a de trabalho', async () => {
     const b = await board(`gestor-${engine}`, engine);
-    const t = (await b.svc.create('p', { title: 'Tela', description: 'Mostrar o card', staffId: 'ana-1', reviewerId: 'ger-1' }))!;
+    const t = (await b.svc.create('p', { acceptance: '1. ok', title: 'Tela', description: 'Mostrar o card', staffId: 'ana-1', reviewerId: 'ger-1' }))!;
     await b.edit(t.id, (x) => Object.assign(x, { requestedBy: 'ger-1', requestedSession: 'ger-pediu' }));
     const { work, review } = await deliver(b, t.id);
     expect(new Set([work, review, 'ger-pediu']).size).toBe(3);
@@ -406,7 +406,7 @@ async function wired(dirName: string, engine: 'claude' | 'codex') {
   const opened = () => (engine === 'claude' ? procs.length : codex.runs.length);
   /** Tarefa da Ana com o Rui de revisor: começa, entrega e a conversa de revisão abre. */
   const review = async () => {
-    const t = (await svc.create('p', { title: 'Relatório', description: 'Exportar CSV', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Relatório', description: 'Exportar CSV', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
     await svc.start('p', t.id);
     const work = (await get(t.id)).sessionId!;
     await vi.waitFor(() => expect(opened()).toBeGreaterThan(0));

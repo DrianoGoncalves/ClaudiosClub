@@ -108,7 +108,7 @@ describe('commit automático (commit:): aberto → sem marca; resolvido → com 
     await svc.setBoardCommit('p', { autoCommit: true }, true);
     const file = path.join(dir, '.myco', 'tasks.json');
     const task = async (title: string, patch: Record<string, unknown>) => {
-      const t = (await svc.create('p', { title, description: `Pedido de ${title}`, staffId: 'ana-1' }))!;
+      const t = (await svc.create('p', { acceptance: '1. ok', title, description: `Pedido de ${title}`, staffId: 'ana-1' }))!;
       const all = JSON.parse(await fs.readFile(file, 'utf8')) as Array<Record<string, any>>;
       Object.assign(all.find((x) => x.id === t.id)!, patch);
       await fs.writeFile(file, JSON.stringify(all));

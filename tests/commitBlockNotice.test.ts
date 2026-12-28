@@ -70,7 +70,7 @@ async function project(name: string) {
   const file = path.join(dir, '.myco', 'tasks.json');
   /** Cria a tarefa de Ana e grava por cima o que a detecção de edição e o fluxo de revisão gravariam. */
   const task = async (title: string, patch: Partial<Task> = {}) => {
-    const t = (await svc.create('p', { title, description: `Pedido de ${title}`, staffId: 'ana-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, description: `Pedido de ${title}`, staffId: 'ana-1' }))!;
     const all = JSON.parse(await fs.readFile(file, 'utf8')) as Array<Record<string, any>>;
     Object.assign(all.find((x) => x.id === t.id)!, patch);
     await fs.writeFile(file, JSON.stringify(all));
