@@ -5,11 +5,12 @@ import path from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { AGING_MS, RANK, RESERVE_MS, STARVED_MS, acquire, currentHolder, release, reserve, waitingOrder } from '../scripts/hooks/heavy-lock.mjs';
 import { HeavyAbortedError, cachedCheck, withHeavyLock } from '../server/heavyQueue';
+import { removeTemp } from './support/tmp';
 
 // A fila de validação pesada com prioridade (mescla > prova > terminal) e o tempo: o orçamento de execução começa quando a vez chega, e o teto da espera desiste sem tirar a vaga.
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), 'fila-prioridade-'));
-afterAll(() => fs.rm(root, { recursive: true, force: true }));
+afterAll(() => removeTemp(root)); // no Windows, `rm` seco dá ENOTEMPTY/EBUSY com handle aberto: com novas tentativas e sem lançar
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let n = 0;
@@ -110,8 +111,13 @@ describe('fila de validação: quem pega a vaga livre', () => {
     expect(JSON.stringify(holder)).not.toMatch(/segredo|npm test -- x/);
     // Quem espera: o registro leva o mesmo quadro, e o que não é conhecido fica de fora (sem `info` quando nada é).
     const waiting = acquire({ dir, key: 'b', pid: process.pid, leaseMs: 60_000, maxWaitMs: Infinity, pollMs: 20, info: { project: 'Painel', kind: 'terminal' } });
-    await sleep(60);
-    const file = (await fs.readdir(path.join(dir, 'espera')))[0] ?? '';
+    // Espera o registro da espera aparecer (sob carga 60 ms não bastam: `readdir` vazio dava `readFile` do próprio diretório, EISDIR).
+    let file = '';
+    for (let i = 0; i < 500 && !file; i++) {
+      file = (await fs.readdir(path.join(dir, 'espera')).catch(() => [] as string[])).find((n) => n.endsWith('.json')) ?? '';
+      if (!file) await sleep(20);
+    }
+    expect(file).not.toBe('');
     expect(JSON.parse(await fs.readFile(path.join(dir, 'espera', file), 'utf8')).info).toEqual({ project: 'Painel', kind: 'terminal' });
     await release(dir, 'a');
     await waiting;
