@@ -943,13 +943,13 @@ describe('textos de cancelamento: o Claude aponta a ferramenta (com o curl de al
     const claude = renderFicha(gio(), ctx({ tarefa: { mcp: true } }));
     expect(claude).toContain(`${TOOL('tarefa_cancelar')} (\`tarefa\`: o id; \`motivo\`: o porquê)`);
     expect(claude).toContain(`se ela já começou, ${TOOL('tarefa_pedir_cancelamento')}`);
-    expect(claude).toContain('Sem a ferramenta, a API: /cancel ou /cancel-request.');
+    expect(claude).toContain('Sem a ferramenta, a API: POST http://127.0.0.1:4848/api/projects/proj-x/tasks/<id da tarefa>/cancel (ou /cancel-request, se ela já começou).');
     expect(claude).toContain('quem só revisa não cancela');
     // Sem o MCP na conversa (revisão, acesso desligado, sem informação) e no Codex: o texto de sempre.
     for (const md of [renderFicha(gio(), ctx({ tarefa: { mcp: false } })), renderFicha(gio(), ctx()), renderFicha(gio({ engine: 'codex' }), ctx({ mycoUrl: 'http://127.0.0.2:4848', tarefa: { mcp: true } }))]) {
       expect(md).not.toContain('mcp__myco-tarefa');
-      expect(md).toMatch(/POST http:\/\/127\.0\.0\.\d:4848\/api\/projects\/proj-x\/tasks\/<id da tarefa>\/cancel com \{"reason": "<por quê, em uma frase>"\} \(mesmos cabeçalhos\); se ela já começou, \/cancel-request\./);
-      expect(md).toContain('se ela já começou, /cancel-request.');
+      expect(md).toMatch(/POST http:\/\/127\.0\.0\.\d:4848\/api\/projects\/proj-x\/tasks\/<id da tarefa>\/cancel com \{"reason": "<por quê, em uma frase>"\} \(mesmos cabeçalhos\); se ela já começou, POST http:\/\/127\.0\.0\.\d:4848\/api\/projects\/proj-x\/tasks\/<id da tarefa>\/cancel-request com o mesmo corpo\./);
+      expect(md).toContain('cancel-request com o mesmo corpo');
     }
   });
 });

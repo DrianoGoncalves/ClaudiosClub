@@ -831,7 +831,7 @@ describe('as rotas e a ficha', () => {
       expect(md, motor).toContain('outro conteúdo com a mesma chave é 409');
       expect(md, motor).toContain('Se vier startError, a fila retoma sozinha: NÃO crie outra');
       expect(md, motor).toContain(`POST ${url}/api/projects/proj-x/tasks/<id da tarefa>/cancel com {"reason"`);
-      expect(md, motor).toContain('se ela já começou, /cancel-request');
+      expect(md, motor).toContain(`se ela já começou, POST ${url}/api/projects/proj-x/tasks/<id da tarefa>/cancel-request com o mesmo corpo`);
       expect(md, motor).toContain('quem só revisa não cancela');
       expect(md, motor).toContain('Cancelar não desfaz arquivos');
     }

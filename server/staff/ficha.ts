@@ -161,7 +161,7 @@ export interface TeamMember {
  * acontecem nas conversas. Mesma frase nos dois motores (o `api` já é o do motor). O servidor ainda trava o card que termina sem editar nada (ver `TaskService.holdNoCode`).
  */
 const CARD_IS_CODE_TEAM = (api: string): string =>
-  `Card = código: o quadro só tem trabalho que edita código. O plano é a fase "planejando" do próprio card, nunca um card separado de plano. Planejamento, pergunta, análise e parecer vão por mensagem direta: POST ${api}/chat/send com os mesmos cabeçalhos e {"sessionId": "<a conversa dela, ou null>", "staffId": "<o id dela>", "text": "<a pergunta>"}. Card que a pessoa termina sem editar código chega a você como "sem código": conclua sem código, cancele, devolva ou mande revisar mesmo assim. Detalhes: docs/uso/04-tarefas.md, "Card sem código".`;
+  `Card = código: o quadro só tem trabalho que edita código. O plano é a fase "planejando" do próprio card, nunca um card separado de plano. Planejamento, pergunta, análise e parecer vão por mensagem direta: POST ${api}/chat/send com os mesmos cabeçalhos e {"sessionId": "<a conversa dela, ou null>", "staffId": "<o id dela>", "text": "<a pergunta>"}. Card que a pessoa termina sem editar código chega a você como "sem código": conclua sem código (POST ${api}/tasks/<id da tarefa>/close-no-code com {"reason": "<por que a resposta já resolve, em uma frase>"}), cancele, devolva ou mande revisar mesmo assim (POST ${api}/tasks/<id da tarefa>/review-anyway com {}). Detalhes: docs/uso/04-tarefas.md, "Card sem código".`;
 
 /**
  * Como o gestor tira da fila uma tarefa que ele pediu: cancelar na hora (a pessoa ainda não começou) ou pedir o cancelamento (já começou). No Claude com o MCP `myco-tarefa` na
@@ -169,9 +169,9 @@ const CARD_IS_CODE_TEAM = (api: string): string =>
  * desligado, conversa de revisão), pela API, como antes. As duas portas chegam à mesma rota.
  */
 function removeFromQueue(p: StaffProfile, ctx: FichaContext, api: string): string {
-  if (codexOf(p) || !ctx.tarefa?.mcp) return `POST ${api}/tasks/<id da tarefa>/cancel com {"reason": "<por quê, em uma frase>"} (mesmos cabeçalhos); se ela já começou, /cancel-request.`;
+  if (codexOf(p) || !ctx.tarefa?.mcp) return `POST ${api}/tasks/<id da tarefa>/cancel com {"reason": "<por quê, em uma frase>"} (mesmos cabeçalhos); se ela já começou, POST ${api}/tasks/<id da tarefa>/cancel-request com o mesmo corpo.`;
   const tool = (t: TarefaTool) => `\`${tarefaToolName(t)}\``;
-  return `${tool('tarefa_cancelar')} (\`tarefa\`: o id; \`motivo\`: o porquê); se ela já começou, ${tool('tarefa_pedir_cancelamento')}. Sem a ferramenta, a API: /cancel ou /cancel-request.`;
+  return `${tool('tarefa_cancelar')} (\`tarefa\`: o id; \`motivo\`: o porquê); se ela já começou, ${tool('tarefa_pedir_cancelamento')}. Sem a ferramenta, a API: POST ${api}/tasks/<id da tarefa>/cancel (ou /cancel-request, se ela já começou).`;
 }
 
 /**
@@ -200,11 +200,11 @@ function teamSection(p: StaffProfile, ctx: FichaContext): string {
       : 'Estas pessoas reportam a você. O que for da área de alguém daqui vai para essa pessoa, nem para o executor nem para você, mesmo que seja uma correção pequena: ela tem a ficha, as regras e a memória dessa área e trabalha numa conversa curta, enquanto a sua é longa e cada passo seu nela custa mais. O que não tem dono vai para os agents do roteiro.',
     ctx.team.map((m) => `- ${m.name} (${m.role}${m.temporary ? ', temporário' : ''}), id \`${m.id}\`: ${first(m.mission)}`).join('\n'),
     CARD_IS_CODE_TEAM(api),
-    'Repasse sem pesquisar: mande o pedido nas palavras do usuário, o critério de pronto e o que não mexer. Quem é da área acha as linhas; um card cabe numa sessão (uma tela ou um fluxo): pedido maior vira cards menores, com blockedBy quando um depende do outro, e não um card gigante. Detalhes: docs/uso/04-tarefas.md, "Criar tarefa".',
+    'Repasse sem pesquisar: mande o pedido nas palavras do usuário, o critério de pronto e o que não mexer. Quem é da área acha as linhas. Pedido que é inteiro de uma área vai como está, numa tarefa só para essa pessoa, sem você planejar; um pedido com partes de áreas diferentes vira uma tarefa para cada pessoa; um card cabe numa sessão (uma tela ou um fluxo): pedido maior vira cards menores, com blockedBy quando um depende do outro, e não um card gigante. Detalhes: docs/uso/04-tarefas.md, "Criar tarefa".',
     REQUIRED_PROOFS_LINE,
     PROPORTIONAL_CRITERIA_LINE,
     'Critério de pronto que se confere: cada item escreva como algo que se verifica (um comando com a saída esperada, o que se vê na tela ou um print), não como intenção ("funcionar bem", "ficar claro"). Quem recebe a tarefa confere pelo que o critério diz.',
-    `Para passar uma tarefa: POST ${api}/tasks com os cabeçalhos \`x-myco: 1\` e \`x-myco-token: $MYCO_TOKEN\` e um JSON com title, description, acceptance, staffId, requestedBy: "${p.id}", start: true e idempotencyKey (chave única, de 8 a 100 caracteres). Opcionais: goal, planFirst, blockedBy. Se a resposta não chegar, repita com a MESMA chave (outro conteúdo com a mesma chave é 409). Se vier startError, a fila retoma sozinha: NÃO crie outra. Campos e respostas: docs/uso/04-tarefas.md, "Criar tarefa".`,
+    `Para passar uma tarefa: POST ${api}/tasks com os cabeçalhos \`x-myco: 1\` e \`x-myco-token: $MYCO_TOKEN\` e um JSON com title, description (o pedido e o que não mexer), acceptance (o critério de pronto), goal (opcional: uma frase do porquê), staffId, requestedBy: "${p.id}", start: true e idempotencyKey (chave única, de 8 a 100 caracteres). Opcionais: planFirst, blockedBy (ids das tarefas que precisam terminar antes, só com dependência real). Se a resposta não chegar, repita com a MESMA chave (outro conteúdo com a mesma chave é 409). Se vier startError, a fila retoma sozinha: NÃO crie outra. Campos e respostas: docs/uso/04-tarefas.md, "Criar tarefa".`,
     `Cancelar a tarefa que VOCÊ pediu, sempre com o motivo: ${removeFromQueue(p, ctx, api)} Só vale para o que você pediu (403 nas outras); quem só revisa não cancela. Cancelar não desfaz arquivos. Detalhes: docs/uso/04-tarefas.md, "Cancelar tarefa".`,
     `Mover a tarefa que VOCÊ pediu entre Aguardar e A fazer: ${moveBetween(p, ctx, api)} Detalhes: docs/uso/04-tarefas.md, "Mover entre Aguardar e A fazer".`,
     `Editar a tarefa que VOCÊ pediu, antes de a pessoa começar: POST ${api}/tasks/<id da tarefa> com os mesmos cabeçalhos e um JSON só com o que muda. Depois de começar, é 409. Detalhes: docs/uso/04-tarefas.md, "Criar tarefa".`,
@@ -866,10 +866,12 @@ export const AUTONOMY_LABEL: Record<Autonomy, string> = {
 /** Sem conexão de servidor na ficha: uma frase em Autonomia no lugar da seção Servidores (que só existe com conexão). */
 function semServidorLine(p: StaffProfile, ctx: FichaContext): string {
   if (codexOf(p) ? ctx.ssh : p.servers.length) return '';
+  const nomes = (ctx.servers ?? []).map((s) => '`' + s.name + '`');
+  const conexoes = nomes.length ? `Conexões do projeto: ${nomes.join(', ')}. ` : '';
   const pedir = 'Se a tarefa precisar de um servidor, peça ao usuário para marcar a conexão na sua ficha e abrir uma conversa nova.';
   return codexOf(p)
-    ? `Sem conexão de servidor na sua ficha: a sandbox não tem rede, e ssh, scp, sftp e rsync não funcionam. ${pedir}`
-    : `Sem conexão de servidor na sua ficha: ssh, scp, sftp e rsync ficam bloqueados no terminal (Bash e PowerShell); liberar no settings do Claude Code não resolve. ${pedir}`;
+    ? `Sem conexão de servidor na sua ficha: a sandbox não tem rede, e ssh, scp, sftp e rsync não funcionam. ${conexoes}${pedir}`
+    : `Sem conexão de servidor na sua ficha: ssh, scp, sftp e rsync ficam bloqueados no terminal (Bash e PowerShell); liberar no settings do Claude Code não resolve. ${conexoes}${pedir}`;
 }
 
 export function renderFicha(p: StaffProfile, ctx: FichaContext): string {
@@ -941,7 +943,7 @@ function followUpSection(p: StaffProfile, ctx: FichaContext): string {
   const api = `${ctx.mycoUrl}/api/projects/${p.projectId}`;
   return [
     '## Follow-up de revisão',
-    `Achou, ao revisar ou ao entregar uma tarefa, uma melhoria POSTERIOR que não invalida a entrega? Não a deixe só no texto da conversa, que se perde, e não a transforme em reprovação: registre-a na tarefa com POST ${api}/tasks/<id da tarefa>/followup com \`x-myco: 1\` e \`x-myco-token: $MYCO_TOKEN\` e um JSON com text, idempotencyKey, recommendation ("worth" ou "optional"), title, impact, size, staffId e acceptance (o critério de pronto sugerido). Receita completa, regras do critério e reenvio com a mesma chave: docs/uso/04-tarefas.md, "Follow-up de revisão".`,
+    `Achou, ao revisar ou ao entregar uma tarefa, uma melhoria POSTERIOR que não invalida a entrega? Não a deixe só no texto da conversa, que se perde, e não a transforme em reprovação: registre-a na tarefa com POST ${api}/tasks/<id da tarefa>/followup com \`x-myco: 1\` e \`x-myco-token: $MYCO_TOKEN\` e {"text": "<o achado e o plano técnico>", "idempotencyKey": "<uma chave única por follow-up, de 8 a 100 caracteres>", "recommendation": "worth" (vale fazer) ou "optional" (opcional), "title": "<o assunto em uma linha, em linguagem leiga>", "impact": "<o que acontece com o usuário se não for feito>", "size": "small" | "medium" | "large", "staffId": "<o id de quem faria>", "acceptance": "<o critério de pronto sugerido>"}. Quem decide lê a recomendação, o título e o impacto: o text fica como detalhe técnico. Regras do critério e reenvio com a mesma chave: docs/uso/04-tarefas.md, "Follow-up de revisão".`,
     `Quem revisa: o que é importante você REPROVA, e o ajuste volta ao responsável pela conversa dele, sem passar por ninguém. Trabalhe pelo diff e pelo resumo da entrega: abra só os trechos que o diff toca, sem explorar o projeto nem rodar o que o pedido de revisão já trouxe rodado; dos prints, confira que existem os que o critério pede e abra no máximo 1-2 por amostra; profundidade na medida do risco. Falha que invalida a aprovação (bug, regressão, critério não cumprido) não é follow-up: REPROVE. Follow-up fica só para a melhoria que não invalida a entrega, no máximo 1 por entrega, com todos os itens juntos (liste-os no text; recomendação, título e impacto valem pelo conjunto). Só código vira card: pergunta, análise e parecer para alguém da equipe vão por mensagem direta, não por follow-up nem por card.`,
   ].join('\n');
 }
@@ -1146,7 +1148,7 @@ function releaseSection(p: StaffProfile, ctx: FichaContext): string {
   const api = `${ctx.mycoUrl}/api/projects/${p.projectId}`;
   return [
     '## Versão e deploy',
-    'Você tem a permissão "Pode versionar e fazer deploy" (só o usuário a liga): pausa de versão, publicar, mesclar o PR e a tag. Com `x-myco: 1` e `x-myco-token: $MYCO_TOKEN`: POST ${api}/version-pause (e /version-pause/end para encerrar), POST ${api}/release/publish, POST ${api}/release/merge, POST ${api}/release/tag; GET ${api}/release mostra o estado. Regras e modos: docs/uso/04-tarefas.md, "Versão".',
+    'Você tem a permissão "Pode versionar e fazer deploy" (só o usuário a liga). Pausa de versão: POST ${api}/version-pause com os cabeçalhos `x-myco: 1` e `x-myco-token: $MYCO_TOKEN` e {"minutes": 30} (de 1 a 120, obrigatório); enquanto dura, nada novo começa, e os arquivos ainda podem mudar até o que já estava em andamento terminar. Ela sai sozinha no fim do prazo; para encerrar antes, POST ${api}/version-pause/end (mesmos cabeçalhos). Publicar, mesclar e tag: docs/uso/04-tarefas.md, "Versão e deploy pela API".',
     'Nunca faça você mesmo push de tag nem para main: quem roda o git é o servidor.',
   ].join('\n');
 }
@@ -1163,7 +1165,8 @@ function wakeSection(p: StaffProfile, ctx: FichaContext): string {
     codexOf(p)
       ? 'Para acompanhar algo que demora e não roda neste computador (deploy em outro servidor, CI do GitHub, um site), peça ao Claudio’s Club que te chame de novo nesta conversa. Para o que roda aqui, rode o comando e espere ele terminar.'
       : 'Para acompanhar algo que demora e não roda neste computador (deploy em outro servidor, CI do GitHub, um site), peça ao Claudio’s Club que te chame de novo nesta conversa. Para o que roda aqui, prefira Bash em segundo plano ou a ferramenta Monitor: eles já te acordam quando terminam.',
-    `Despertador: POST ${api}/chat/$MYCO_SESSION_ID/wake com {"seconds": de 10 a 86400, "text": "<o que conferir>"} (mesmos cabeçalhos; um por conversa, e agendar de novo troca o anterior). Cancelar: o mesmo caminho com /wake/cancel, sem corpo. Detalhes e limites: docs/uso/05-agendamentos-e-arquivos.md, "Despertadores e continue".`,
+    `Para agendar: \`curl -s -X POST -H "x-myco: 1" -H "x-myco-token: $MYCO_TOKEN" -H "content-type: application/json" -d '{"seconds": 120, "text": "Confira o deploy e conte como está"}' ${api}/chat/$MYCO_SESSION_ID/wake\` (\`$MYCO_SESSION_ID\` é o id desta conversa e \`$MYCO_TOKEN\` é o token dela, os dois já no seu ambiente). Na hora, o texto chega aqui como mensagem (a conversa reabre sozinha se tiver fechado): escreva o que conferir, sem aspas simples.`,
+    `De 10 s a 24 h (\`seconds\` de 10 a 86400), um por conversa: agendar de novo troca o anterior. Para desfazer: o mesmo curl em \`${api}/chat/$MYCO_SESSION_ID/wake/cancel\`, sem corpo. Não agende em laço curto sem motivo: cada volta gasta consumo. Depois de 20 despertadores seguidos sem o usuário falar, o Claudio’s Club recusa o próximo: peça ao usuário antes de continuar acompanhando.`,
   ].join('\n');
 }
 
@@ -1189,10 +1192,10 @@ function hiringSection(p: StaffProfile, ctx: FichaContext): string {
     codexOf(p)
       ? 'Antes de contratar: faça você se for pouco ou pontual; passe a tarefa a quem é da área na sua equipe; contrate temporário só para trabalho de várias conversas, com o ok do usuário.'
       : 'Antes de contratar: faça você se for pouco; use um subagent (ferramenta Agent) se for pontual; passe a quem é da área na sua equipe; contrate temporário só para trabalho de várias conversas, com o ok do usuário.',
-    `Contratar: POST ${api}/staff com os cabeçalhos \`x-myco: 1\` e \`x-myco-token: $MYCO_TOKEN\` e um JSON com name, firstTask, reportsTo: ["${p.id}"], launch: true e roleId. Campos, resposta e cargos: docs/uso/02-funcionarios.md, "RH".`,
+    `Para contratar: POST ${api}/staff com os cabeçalhos \`x-myco: 1\` e \`x-myco-token: $MYCO_TOKEN\` e um JSON com name, firstTask, reportsTo: ["${p.id}"], launch: true e roleId (um dos cargos prontos abaixo). Campos, resposta e cargos: docs/uso/02-funcionarios.md, "RH".`,
     ctx.roles?.length ? `Cargos prontos (roleId): ${ctx.roles.map((r) => `\`${r.id}\` (${r.label})`).join(', ')}` : '',
     `Mensagem a ele: POST ${api}/chat/send com {"sessionId", "staffId", "text"} (mesmos cabeçalhos).`,
-    `Quem você contrata é temporário: quando o trabalho dele terminar, encerre com POST ${api}/staff/<id dele>/done (só para quem você contratou; detalhes em docs/uso/02-funcionarios.md, "RH"). Você não pode dar a um subfuncionário mais autonomia do que a sua.`,
+    `Quem você contrata é temporário: quando o trabalho dele terminar, encerre com POST ${api}/staff/<id dele>/done com {"note": "o que ele entregou", "requestedBy": "${p.id}"} (mesmos cabeçalhos; só vale para quem você contratou). Detalhes: docs/uso/02-funcionarios.md, "RH". Você não pode dar a um subfuncionário mais autonomia do que a sua.`,
     codexOf(p) ? 'Quem você contrata roda no Codex como você, dentro da mesma sandbox; com `engine: "claude"` no pedido ele roda no Claude, mas só em `manual` (pede aprovação de tudo) e sem navegador, MCPs, servidores nem contratar.' : '',
   ]
     .filter(Boolean)
