@@ -625,7 +625,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
             {projectPause.pause !== undefined && (
               <PauseButton paused={projectPause.pause !== null} busy={projectPause.busy} onClick={projectPause.toggle} version={isVersionPause(projectPause.pause)} />
             )}
-            <ActionsMeterBadge />
+            <ActionsMeterBadge projectId={projectId} />
           </div>
           <span className="tasks-head-actions">
             <button className="btn-secondary release-open-btn" onClick={() => setReleaseOpen(true)} title={t('release.openTitle')}>

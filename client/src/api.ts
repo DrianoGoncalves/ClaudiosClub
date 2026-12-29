@@ -1,7 +1,7 @@
 import { showAlert } from './lib/dialogStore';
 import { noteOffline, noteOnline, offlineMessageKey } from './serverStatus';
 import type { StagingView } from './office/remoteRules';
-import type { MeterView } from './actionsMeter/meterRules';
+import type { MeterResponse } from './actionsMeter/meterRules';
 import type {
   AccountUsage,
   AnyConnection,
@@ -717,7 +717,7 @@ export const api = {
   saveChromeToken: (token: string) => post<{ configured: true; vaultWarning?: string }>('/api/config/chrome-token', { token }),
   removeChromeToken: () => post<{ configured: false }>('/api/config/chrome-token/delete'),
   /** Medidor de minutos do GitHub Actions: só o estado guardado pelo servidor (a ida ao GitHub roda por trás, no máximo de 3 em 3 h). */
-  actionsMeter: () => get<MeterView>('/api/actions-meter'),
+  actionsMeter: () => get<MeterResponse>('/api/actions-meter'),
   /** Prévia da exclusão da retenção: o que seria apagado agora (só lê). Só a API; a tela não é desta etapa. */
   retentionPreview: () => get<RetentionPreview>('/api/retention/preview'),
   /** Liga a exclusão. Só o navegador liga (agentes recebem erro). Exige dias para apagar > 0. */

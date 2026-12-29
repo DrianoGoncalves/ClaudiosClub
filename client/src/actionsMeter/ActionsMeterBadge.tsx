@@ -1,7 +1,7 @@
 import { t } from '../i18n';
 import { GaugeIcon, LockIcon, WarnIcon } from '../icons';
 import { useActionsMeter } from './useActionsMeter';
-import { meterBadge, type MeterBadge, type MeterView } from './meterRules';
+import { meterBadge, type MeterBadge, type MeterResponse } from './meterRules';
 
 // Selo dos minutos do GitHub Actions no painel do projeto e no quadro (ver server/actionsMeter.ts). Só o desenho (e o %): o texto inteiro vai no title e no aria-label.
 
@@ -24,9 +24,9 @@ export function meterBadgeText(b: MeterBadge): string {
   }
 }
 
-/** O selo de um estado já lido (a leitura fica no container). Oculto quando não há o que mostrar. */
-export function ActionsMeterBadgeView({ view }: { view: MeterView | null | undefined }) {
-  const b = meterBadge(view);
+/** O selo de um estado já lido (a leitura fica no container). Oculto quando não há o que mostrar e nos projetos que não são de repositório privado. */
+export function ActionsMeterBadgeView({ view, projectId }: { view: MeterResponse | null | undefined; projectId: string }) {
+  const b = meterBadge(view, projectId);
   if (!b) return null;
   const text = meterBadgeText(b);
   const level = b.kind === 'percent' ? b.level : b.kind;
@@ -38,6 +38,6 @@ export function ActionsMeterBadgeView({ view }: { view: MeterView | null | undef
   );
 }
 
-export function ActionsMeterBadge() {
-  return <ActionsMeterBadgeView view={useActionsMeter()} />;
+export function ActionsMeterBadge({ projectId }: { projectId: string }) {
+  return <ActionsMeterBadgeView view={useActionsMeter()} projectId={projectId} />;
 }

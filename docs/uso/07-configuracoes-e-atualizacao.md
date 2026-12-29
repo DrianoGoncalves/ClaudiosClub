@@ -73,7 +73,7 @@ O CI de um repositório **privado** gasta uma cota de minutos por mês na conta 
 2. Ligar pede ao `gh` (o GitHub CLI desta máquina) a permissão **`user`**: é a que deixa ler a cobrança da conta. Se ela já estiver lá, não pede de novo.
 3. Se faltar, o item mostra o passo de autorização: um **código** (`XXXX-XXXX`), o link da página do GitHub para digitar o código e, de reserva, o comando `gh auth refresh -h github.com -s user` com o ícone **Copiar comando**. Confirme no GitHub; a tela atualiza sozinha.
 
-O **selo** aparece no **painel do projeto** (ao lado das etiquetas, como **CLAUDE.md**) e no **cabeçalho do quadro de tarefas**. É só um ícone com o %; a frase completa aparece ao passar o mouse:
+O **selo** aparece no **painel do projeto** (ao lado das etiquetas, como **CLAUDE.md**) e no **cabeçalho do quadro de tarefas**, **só nos projetos de repositório privado**: no projeto de repositório público (que não gasta a cota) e naquele em que o Club não conseguiu saber se o repositório é privado, o selo não aparece, mesmo com a opção ligada. É só um ícone com o %; a frase completa aparece ao passar o mouse:
 
 | O que aparece | Significado |
 | --- | --- |
@@ -85,7 +85,7 @@ O **selo** aparece no **painel do projeto** (ao lado das etiquetas, como **CLAUD
 | Triângulo tracejado cinza | Sem permissão: por exemplo, os repositórios privados são de uma organização, e o medidor só lê a conta pessoal. |
 | Triângulo tracejado vermelho | Erro de leitura (por exemplo, o `gh` desta máquina não está logado). O motivo vem na dica. |
 
-- O número é da **conta**, não de um projeto: é o mesmo em todos os selos. O Club não vai ao GitHub quando você abre a tela; ele lê por trás, no máximo de 3 em 3 horas, e a tela só relê o que ele já guardou.
+- O número é da **conta**, não de um projeto: é o mesmo em todos os selos que aparecem (os dos projetos privados). O Club não vai ao GitHub quando você abre a tela; ele lê por trás, no máximo de 3 em 3 horas, e a tela só relê o que ele já guardou.
 - O Club também manda um aviso do projeto, uma vez por mês e por faixa (75%, 90% e 100%).
 - O token do `gh` fica só no servidor: nunca vai para a tela.
 

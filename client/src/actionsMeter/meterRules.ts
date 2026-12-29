@@ -8,6 +8,9 @@ export type MeterView =
   | { state: 'sem-permissao'; reason: string }
   | { state: 'erro'; reason: string };
 
+/** A resposta inteira da rota: o estado e os projetos de repositório privado (o selo só aparece neles). */
+export type MeterResponse = MeterView & { privateProjectIds: string[] };
+
 /** A partir daqui o selo pede atenção (75%) e vira alerta (90%). */
 export const METER_ATTENTION = 75;
 export const METER_ALERT = 90;
@@ -21,7 +24,7 @@ export function meterLevel(percent: number): MeterLevel {
 }
 
 /**
- * O que o selo mostra. Desligado e "ligado sem % para mostrar" (nenhum repositório privado, plano fora da tabela) ficam ocultos: sem número, o selo não diz nada.
+ * O que o selo mostra. Projeto de repositório público (ou de privacidade desconhecida) fica sem selo, mesmo com a opção ligada. Desligado e "ligado sem % para mostrar" (nenhum repositório privado, plano fora da tabela) ficam ocultos: sem número, o selo não diz nada.
  * `tone` só colore; o estado também aparece pelo desenho e pelo texto do title.
  */
 export type MeterBadge =
@@ -30,8 +33,13 @@ export type MeterBadge =
   | { kind: 'no-permission'; reason: string }
   | { kind: 'error'; reason: string };
 
-export function meterBadge(view: MeterView | null | undefined): MeterBadge | null {
-  if (!view) return null;
+/** O repositório do projeto é privado, segundo o servidor? Público, desconhecido ou resposta sem a lista: não (o selo fica oculto). */
+export function isPrivateProject(view: MeterResponse | null | undefined, projectId: string): boolean {
+  return !!view?.privateProjectIds?.includes(projectId);
+}
+
+export function meterBadge(view: MeterResponse | null | undefined, projectId: string): MeterBadge | null {
+  if (!view || !isPrivateProject(view, projectId)) return null;
   switch (view.state) {
     case 'desligado':
       return null;

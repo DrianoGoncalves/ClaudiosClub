@@ -3521,7 +3521,7 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     },
   ],
   // Medidor do Actions (ver server/actionsMeter.ts): só o estado guardado; a ida ao GitHub roda por trás, com prazo. Código e URL do gh só ao navegador do dono.
-  ['GET', /^\/api\/actions-meter$/, ({ fromBrowser }) => actionsMeter.view(fromBrowser)],
+  ['GET', /^\/api\/actions-meter$/, ({ fromBrowser }) => actionsMeter.response(fromBrowser)],
   // Retenção (etapa 2): a prévia só lê; ligar a exclusão exige o navegador (ver retentionSweep.ts); desligar é sempre permitido.
   ['GET', /^\/api\/retention\/preview$/, () => retentionPreview(retentionDeps)],
   ['POST', /^\/api\/retention\/enable$/, ({ fromBrowser }) => setRetentionDeletion(true, { fromBrowser })],
