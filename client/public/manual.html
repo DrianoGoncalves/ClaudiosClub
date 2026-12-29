@@ -1532,6 +1532,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       </figure>
     </div>
     <div class="note stop"><svg class="i ico"><use href="#i-trash"/></svg><div><p><b class="ui">Excluir</b> apaga ficha, memória, foto e histórico <b>de vez</b>. Se houver tarefas abertas, o sistema avisa e elas ficam sem responsável.</p></div></div>
+    <p><b>Pela API (quem contrata):</b> <code>POST …/staff</code> com <code>name</code>, <code>firstTask</code>, <code>reportsTo</code>, <code>launch: true</code> e <code>roleId</code>. Temporário: <code>…/staff/&lt;id&gt;/done</code> encerra quando o trabalho termina; parado por 3 dias, sai sozinho.</p>
   </article>
 
   <article class="blk" id="mcps">
@@ -1903,6 +1904,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       </figure>
     </div>
     <p>Para ver e cancelar os despertadores do projeto, use <a href="#agendamentos">Agendamentos</a>.</p>
+    <p><b>Pela API (funcionário):</b> <code>POST …/chat/$MYCO_SESSION_ID/wake</code> com <code>{"seconds": de 10 a 86400, "text"}</code>; um por conversa (agendar de novo troca o anterior). Cancelar: <code>…/wake/cancel</code>, sem corpo.</p>
   </article>
 
   <article class="blk" id="retomada">
@@ -2150,6 +2152,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         </div>
       </figure>
     </div>
+    <div class="note"><svg class="i ico"><use href="#i-info"/></svg><div><p><b>Pela API (o gestor):</b> <code>POST /api/projects/&lt;id&gt;/tasks</code> com <code>x-myco: 1</code> e <code>x-myco-token</code>, e um JSON com <code>title</code>, <code>description</code>, <code>acceptance</code>, <code>staffId</code>, <code>requestedBy</code>, <code>start</code> e <code>idempotencyKey</code> (8 a 100 caracteres). Opcionais: <code>goal</code>, <code>planFirst</code> e <code>blockedBy</code> (só dependência real). <code>startError</code> quer dizer que a fila retoma sozinha: não crie outra. Sem resposta, repita com a mesma chave. Editar só antes de começar: <code>POST …/tasks/&lt;id&gt;</code> com o que muda.</p></div></div>
   </article>
 
   <article class="blk" id="fila">
@@ -2192,6 +2195,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li><b>Histórico:</b> cada movimento deixa uma nota no histórico do cartão movido, com quem mexeu e de onde para onde (“fila de Beakman reordenada por você: posição 3 → 1 de 4”). A sugestão do funcionário também aparece lá.</li>
       <li>Ao tirar o cartão da fila, mudar de coluna ou trocar o responsável, ele perde a posição e, ao voltar, entra no fim.</li>
     </ul>
+    <p><b>Pela API:</b> quem pediu o cartão manda <code>POST …/tasks/&lt;id&gt;/order</code> com <code>{"step": "up"}</code> ou <code>{"step": "down"}</code>, só entre os que pediu. Quem faz a tarefa sugere com <code>{"suggest": "up" | "down" | "top", "reason"}</code>: vira aviso, e uma sugestão por tarefa a cada 10 minutos.</p>
   </article>
 
   <article class="blk" id="mover-gestor">
@@ -2214,6 +2218,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li>Cartão parado em <b>Aguardar</b> de antes desta regra e sem outra marca vale a mesma conta: se o gestor o criou e ninguém mais mexeu, ele ainda o move.</li>
       <li>No Claude, o gestor usa a ferramenta <code>tarefa_mover</code> do MCP de tarefa; no Codex, a mesma rota (<code>POST /tasks/{id}/move</code>) pelo terminal. As duas estão na ficha dele, em <b>Sua equipe</b>. Editar a tarefa (título, descrição, critério) continua sem mudar de coluna.</li>
     </ul>
+    <p><b>Pela API:</b> <code>POST …/tasks/&lt;id&gt;/move</code> com <code>{"to": "todo"}</code> ou <code>{"to": "waiting"}</code>; só o cartão que você pediu e que ainda não começou.</p>
   </article>
 
   <article class="blk" id="metricas-projeto">
@@ -2283,6 +2288,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li><b>Quem liga:</b> você, pelo Club, e o funcionário com a permissão <b class="ui">Pode versionar e fazer deploy</b> (pede o prazo, de 1 a 120 minutos). Encerra: você ou quem ligou; outro funcionário recebe recusa (403).</li>
       <li><b>Com pausa comum ligada:</b> a pausa de versão é recusada (409) e a comum segue; o mesmo vale para a pausa de versão de outra pessoa.</li>
     </ul>
+    <p><b>Versão pela API</b> (quem tem a permissão “Pode versionar e fazer deploy”): <code>POST …/version-pause</code> com <code>{"minutes": de 1 a 120}</code> pausa a versão, e <code>…/version-pause/end</code> encerra a sua. <code>…/release/publish</code>, <code>…/release/merge</code> e <code>…/release/tag</code> seguem o modo do projeto (<code>manual</code>, <code>staff-pr</code> ou <code>staff-all</code>): no <code>staff-pr</code> o usuário autoriza a mescla e a tag. Quem roda o git é o servidor.</p>
   </article>
 
   <article class="blk" id="plano">
@@ -2307,6 +2313,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <p>Decidido, o item some da Inbox. Se o gestor que pediu o card (ou a IA) é quem decide, o painel só mostra o plano e quem decide, sem os botões.</p>
     <p><b>Card sem critério de pronto:</b> qualquer card sem <b class="ui">Critério de aceite</b> (criado por você, por um gestor ou vindo de um follow-up; fora os cards automáticos, os de rotina e os que já têm conversa) <b>sempre</b> começa pelo plano, mesmo com <code>"planFirst": false</code>. O funcionário termina o plano com o bloco <b>Critério de pronto proposto:</b> (essa linha sozinha, seguida de itens numerados e checáveis; o que depende de você vem marcado <b>Conferência do dono</b>; até 2000 caracteres). Ao <b>aprovar o plano</b>, esse critério passa a ser o <b class="ui">Critério de aceite</b> do card. Plano sem o bloco (ou sem itens numerados) <b>não é aprovado</b>: a aprovação responde 409 com o motivo e o card continua em <b class="ui">Planejando</b>; recuse pedindo o critério. Quando a IA decide o plano, ela reprova o que vem sem critério.</p>
     <p>Enquanto o plano espera a decisão, o card <b>não prende o funcionário</b>: os outros cards dele começam. Se a decisão chega com ele em outro card, ela fica guardada e o card volta para <b>A fazer</b>; na vez dele, retoma na mesma conversa (aprovado, segue para <b>Fazendo</b>; recusado, volta a <b>Planejando</b> para ajustar o plano).</p>
+    <p><b>Pela API:</b> quem pediu decide com <code>POST …/tasks/&lt;id&gt;/plan</code>: <code>{"decision": "approve"}</code> (segue no mesmo card) ou <code>{"decision": "reject", "reason"}</code> (volta a quem faz, com o motivo). O plano não é entrega: não há revisão antes da aprovação.</p>
   </article>
 
   <article class="blk" id="precisa-de-voce">
@@ -2445,6 +2452,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li><b>Prova inviável, impasse na primeira contestação:</b> se o funcionário responde <code>R1: prova inviável — …</code> (a prova que o revisor pede só o dono consegue dar) e reentrega sem editar, o revisor mantém ou retira o item como de costume. Retirou: a aprovação segue. <b>Manteve</b>: o card vai para <b>Aguardar</b> com o selo <b class="ui">Impasse</b> já na primeira contestação, sem esperar o segundo, e quem pediu o card decide como abaixo.</li>
       <li><b>Quem pediu decide, sem esperar o dono</b>: o funcionário que pediu o card (o gestor) recebe o aviso com os dois lados e decide pela rota <code>POST .../tasks/&lt;id&gt;/impasse</code> (ou pela ferramenta <code>tarefa_decidir_impasse</code> do MCP <code>myco-tarefa</code>, no Claude), com o motivo. <b>O responsável tem razão</b> (<code>accept</code>): o card volta a <b>Revisão</b> marcado como aprovado e segue a aprovação de sempre (testes, mescla automática e a política de conclusão do projeto). <b>O revisor tem razão</b> (<code>return</code>): os itens em disputa vão ao funcionário como ajuste, numa rodada nova (o card volta a <b>Fazendo</b>). Outro funcionário, inclusive o responsável e o revisor, não decide (403), e um card que já saiu do impasse recusa a decisão (409). O histórico do card registra quem decidiu, a decisão e o motivo. Você continua podendo decidir pelo quadro (devolver o card ao funcionário ou dá-lo por pronto).</li>
     </ul>
+    <p><b>Follow-up pela API</b> (quem revisou ou é o responsável): <code>POST …/tasks/&lt;id&gt;/followup</code> com <code>text</code>, <code>idempotencyKey</code>, <code>recommendation</code> (<code>worth</code> ou <code>optional</code>), <code>title</code>, <code>impact</code>, <code>size</code>, <code>staffId</code> e <code>acceptance</code>. Só o que não invalida a entrega; falha que invalida é reprovação. <b>Card sem código</b>: <code>…/close-no-code</code> conclui sem código e libera quem depende dele; <code>…/review-anyway</code> manda revisar mesmo assim.</p>
   </article>
 
   <article class="blk" id="testes-deploy">

@@ -186,7 +186,7 @@ describe('ficha', () => {
     const hiring = renderFicha(profile({ canHire: true, projectId: 'proj-x' }), ctx);
     expect(hiring).toContain('/api/projects/proj-x/staff com');
     expect(hiring).toContain('reportsTo: ["ana-1a2b"]');
-    expect(hiring).toContain('Antes de contratar, nesta ordem');
+    expect(hiring).toContain('Antes de contratar:');
     expect(hiring).toContain('roleId (um dos cargos prontos abaixo)');
     // Sem cargos na ficha (ctx sem roles), a linha não aparece.
     expect(hiring).not.toContain('Cargos prontos (roleId)');
@@ -206,10 +206,10 @@ describe('ficha', () => {
       { id: 'produto', label: 'Produto (PO)' },
     ];
     const hiring = renderFicha(profile({ canHire: true, projectId: 'proj-x' }), { ...ctx, roles });
-    expect(hiring).toContain('Antes de contratar, nesta ordem');
+    expect(hiring).toContain('Antes de contratar:');
     expect(hiring).toContain('Cargos prontos (roleId): `dados` (Dados (DBA)), `produto` (Produto (PO))');
     const noHire = renderFicha(profile(), { ...ctx, roles });
-    expect(noHire).not.toContain('Antes de contratar, nesta ordem');
+    expect(noHire).not.toContain('Antes de contratar:');
     expect(noHire).not.toContain('Cargos prontos (roleId)');
   });
 
@@ -622,7 +622,7 @@ describe('infra: servidores por SSH', () => {
     const md = renderFicha(p, { ...ctx, servers: [{ name: 'prod', source: 'vps', protocol: 'ssh', host: 'vps-a', remoteRoot: '/var/www/app' }] });
     // O ssh_config é o dele (só as conexões da ficha), não um com todas as do projeto.
     // Sem o MCP (o ssh do terminal está bloqueado): nada de `ssh -F` apontando para o ssh_config.
-    for (const part of ['## Servidores', '- `prod`: vps-a', '/var/www/app', 'ssh, scp, sftp e rsync ficam bloqueados', 'não existe mais no projeto', 'Nunca, sem pedir antes']) {
+    for (const part of ['## Servidores', '- `prod`: vps-a', '/var/www/app', 'ssh, scp, sftp e rsync ficam bloqueados', 'não existe mais no projeto']) {
       expect(md).toContain(part);
     }
     expect(md).not.toMatch(/ssh -F|scp -F/);
@@ -631,9 +631,8 @@ describe('infra: servidores por SSH', () => {
     expect(renderFicha({ ...p, skills: ['vps'] }, ctx)).toContain('Skills: vps.');
     // Sem servidor: a ficha explica o bloqueio; só nomes, nunca host nem pasta.
     const none = renderFicha(profile(), ctx);
-    expect(none).toContain('## Servidores');
-    expect(none).toContain('bloqueia ssh, scp, sftp e rsync');
-    expect(none).toContain('ainda não tem conexão cadastrada');
+    expect(none).not.toContain('## Servidores');
+    expect(none).toContain('Sem conexão de servidor na sua ficha: ssh, scp, sftp e rsync ficam bloqueados');
     const withConns = renderFicha(profile(), { ...ctx, servers: [{ name: 'prod', source: 'vps', protocol: 'ssh', host: 'vps-a', remoteRoot: '/var/www/app' }] });
     expect(withConns).toContain('`prod`');
     expect(withConns).not.toContain('vps-a');

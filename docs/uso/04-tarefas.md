@@ -51,6 +51,14 @@ O quadro mostra só **trabalho de código**: um card é uma entrega em arquivos 
    - **Só criar**: cria em **Aguardar**.
    - **Cancelar**: não cria nada.
 
+### Pela API (criar e editar)
+
+`POST /api/projects/<id>/tasks` com `x-myco: 1` e `x-myco-token`, e um JSON com `title`, `description` (o pedido e o que não mexer), `acceptance` (o critério de pronto), `staffId`, `requestedBy` (o seu id), `start: true` e `idempotencyKey` (8 a 100 caracteres: letras, números e `. _ : -`). Opcionais: `goal` (o porquê), `planFirst` (plano antes de editar) e `blockedBy` (ids que precisam terminar antes; só dependência real). Na mesma pessoa a fila já ordena; entre pessoas diferentes só `blockedBy` garante a ordem.
+
+- Sem resposta ou com erro: repita com a mesma chave. A mesma chave com outro conteúdo é 409.
+- `idempotentReplay: true` é a tarefa de antes (nada novo foi criado). `startError` é o começo que falhou depois de gravar: a fila retoma sozinha, **não crie outra**. `warnings` é só aviso de possível duplicata (título parecido, à mesma pessoa, há pouco).
+- Editar (quem pediu, ou o gestor de quem faz): `POST /api/projects/<id>/tasks/<id da tarefa>` com um JSON só com o que muda (`title`, `description`, `acceptance`, `goal`, `blockedBy`, `staffId`, `planFirst`). Vale em Aguardar e A fazer, antes de a conversa da tarefa existir; depois é 409 e o complemento vai para a pessoa na conversa. 503: a vez de quem faz está ocupada e nada foi gravado; repita em instantes.
+
 ## Começar e fila
 
 - Cartão sem conversa: botão **Começar**. Com o funcionário ocupado, o botão vira **Pôr na fila**.
@@ -87,6 +95,10 @@ A fila de cada funcionário anda na ordem em que os cartões entraram, até algu
 - Se a ordem mudou enquanto você olhava (o quadro relê a cada 5 segundos), o Club recusa o que já não vale ("já é o primeiro da fila", "a tarefa saiu da fila") e a mensagem aparece no quadro; nada é movido pela metade.
 - Ao tirar o cartão da fila, mudar de coluna ou trocar o responsável, ele perde a posição e, ao voltar, entra no fim.
 
+### Pela API (ordem da fila)
+
+Quem pediu o cartão sobe ou desce um lugar entre os que pediu: `POST /api/projects/<id>/tasks/<id da tarefa>/order` com `{"step": "up"}` ou `{"step": "down"}`, e os cabeçalhos `x-myco: 1` e `x-myco-token`. Passar na frente de um cartão de outro pedido é só do usuário (403 para o gestor). Quem faz a tarefa não muda a ordem: manda `{"suggest": "up" | "down" | "top", "reason": "<motivo>"}`, que vira aviso a quem pediu. Uma sugestão por tarefa a cada 10 minutos.
+
 ## Mover entre Aguardar e A fazer (o gestor)
 
 O gestor que pediu um cartão pode movê-lo entre **Aguardar** e **A fazer**, sem esperar por você. Antes, o cartão criado parado (sem **começar**) só andava quando você o arrastava, e a fila do funcionário ficava presa. As outras colunas continuam só suas.
@@ -104,6 +116,10 @@ O gestor que pediu um cartão pode movê-lo entre **Aguardar** e **A fazer**, se
 - **Histórico**: cada movimento deixa uma nota com o nome do gestor ("movida de Aguardar para A fazer por Gio (quem pediu a tarefa)"), no mesmo selo "automático" dos avisos do Club.
 - Cartão parado em **Aguardar** há tempo, de antes desta regra e sem outra marca, vale a mesma conta: se foi criado pelo gestor e ninguém mais mexeu, ele ainda o move.
 - Para o gestor, no Claude é a ferramenta `tarefa_mover` do MCP de tarefa, e no Codex a mesma rota (`POST /tasks/{id}/move`) pelo terminal; as duas estão explicadas na ficha dele, em **Sua equipe**. A edição da tarefa (título, descrição, critério) segue sem mudar de coluna.
+
+### Pela API (mover)
+
+`POST /api/projects/<id>/tasks/<id da tarefa>/move` com `{"to": "todo"}` (Aguardar → A fazer) ou `{"to": "waiting"}` (de volta). Só o cartão que você pediu e que ainda não começou; o resto é 403 ou 409, com o motivo. No Claude, a ferramenta `tarefa_mover` faz o mesmo.
 
 ## Pausar o projeto
 
@@ -163,6 +179,18 @@ A pausa com prazo continua existindo para o funcionário com a permissão **Pode
 - **Quem liga**: você, pelo Club, e o funcionário com a permissão **Pode versionar e fazer deploy** (pede o prazo, de 1 a 120 minutos). Quem encerra: você ou quem ligou; outro funcionário recebe recusa (403).
 - **Com pausa comum ligada**: a pausa de versão é recusada (409) e a comum segue; o mesmo vale para a pausa de versão de outra pessoa. A pausa comum não muda.
 
+### Versão e deploy pela API
+
+Só com a permissão "Pode versionar e fazer deploy" (o usuário liga). Com `x-myco: 1` e `x-myco-token`:
+
+- `POST .../version-pause` com `{"minutes": de 1 a 120}`: pausa de versão. Nada novo começa enquanto dura (fila, rotinas, despertador, troca de motor); o que já está em andamento termina. 409 se o projeto já está em pausa comum ou em pausa de outra pessoa. `POST .../version-pause/end` encerra a sua antes do prazo.
+- `GET .../release`: o estado (`mode`, `release.prepared`, `release.published`).
+- `POST .../release/publish`: push da versão preparada para `release/<versão>` e PR para main. Só nos modos `staff-pr` e `staff-all` e com autonomia auto ou sem travas.
+- `POST .../release/merge`: no `staff-pr` pede autorização ao usuário; no `staff-all` mescla e avisa. Precisa do job test do PR verde e de o head ser o commit preparado.
+- `POST .../release/tag`: depois da mescla. No `staff-all` cria e envia a tag; no `staff-pr` pede autorização.
+
+Quem roda o git é o servidor: não faça push de tag nem para main.
+
 ## Plano para aprovar
 
 Se a tarefa pede o plano primeiro (ver **Plano primeiro**, abaixo), ao começar ela vai para **Planejando**. No quadro ela aparece em **Fazendo**, com o selo **Plano para aprovar**. Você decide no cartão de plano do chat:
@@ -181,6 +209,10 @@ Quem cria a tarefa pela API manda `"planFirst": true` (ou `false` para dispensar
 - **Pedida por você, ou se o aviso ao gestor não chegou em 30 minutos:** o plano vira um item de **card parado** na caixa de entrada, com o começo do plano, e um bloco **Plano para decidir** no painel da tarefa, com o plano inteiro. Nos dois lugares há dois botões de ícone (o texto aparece ao passar o mouse): o **visto** aprova, com uma observação opcional (**Observação (opcional)**), e o **X** recusa, abrindo o campo **Motivo da recusa**, obrigatório (o botão de enviar só liga com o motivo escrito). Decidido, o item sai da caixa. Se o plano já foi decidido por outro caminho, a tela avisa e relê. A decisão é a mesma rota. Quando quem decide é o gestor que pediu o card ou a IA, o painel mostra o plano e quem decide, sem os botões.
 - - **Card sem critério de pronto** (qualquer card sem **Critério de aceite**: criado por você, por um gestor ou vindo de um follow-up; fora os cards automáticos e os de rotina, e os que já têm conversa): ao começar, ele **sempre** pede o plano primeiro, mesmo com `"planFirst": false` (a falta de critério vale mais). O funcionário termina o plano com o bloco **Critério de pronto proposto:** (essa linha sozinha, seguida de itens numerados e checáveis, proporcionais ao risco, com o que depende de você marcado **Conferência do dono**; no máximo 2000 caracteres). Ao **aprovar o plano**, esse critério passa a ser o **Critério de aceite** do card, na tela e pela API. Plano sem o bloco (ou sem itens numerados) **não é aprovado**: a aprovação responde 409 com o motivo, o card continua em **Planejando** e você recusa pedindo o critério. Quando a IA decide o plano, ela reprova o que vem sem critério. Card que já tem critério segue como sempre.
 - Uma mensagem na conversa do card também devolve o funcionário ao trabalho, mas só a aprovação grava o plano. Enquanto espera a decisão, o card (do fim do turno ou pelo cartão de plano de cima) **não prende o funcionário**: os outros cards dele começam. Decidido com o funcionário em outro card, a decisão fica guardada e o card volta para **A fazer**; na vez dele, retoma na mesma conversa (aprovado, segue para **Fazendo**; recusado, volta a **Planejando** para ajustar o plano).
+
+### Pela API (plano)
+
+Quem pediu decide com `POST .../tasks/<id da tarefa>/plan`: `{"decision": "approve"}` (ela segue neste card e implementa; `note` opcional) ou `{"decision": "reject", "reason": "<o que ajustar>"}` (volta a ela, que entrega o plano de novo). Só quem pediu e o usuário decidem (403 para os outros; 409 se o card não espera plano). O plano não é entrega: não há revisão nem reprovação antes da aprovação.
 
 ## Selo "Precisa de você" no cartão
 
@@ -324,6 +356,14 @@ Quando a tarefa de origem já está **Finalizado** (a aprovação costuma fechá
 
 As saídas só ligam depois que a tarefa de origem é lida (ela diz se está **Finalizado** e traz o achado inteiro): até lá a tela mostra **Lendo a tarefa de origem**. Se a leitura falha, as saídas continuam desligadas e a tela tenta de novo a cada 20 segundos.
 
+#### Pela API (follow-up)
+
+`POST .../tasks/<id da tarefa>/followup` com `x-myco: 1`, `x-myco-token` e um JSON com `text` (o achado e o plano técnico, até 4000 caracteres), `idempotencyKey` (uma chave única por follow-up, 8 a 100 caracteres), `recommendation` (`worth`, vale fazer, ou `optional`), `title` (uma linha em linguagem leiga), `impact` (o que acontece com o usuário se não for feito, até 400 caracteres), `size` (`small`, `medium` ou `large`), `staffId` (quem faria) e `acceptance` (o critério sugerido, até 2000 caracteres, com quebras de linha).
+
+Regras do critério: (a) itens numerados e checáveis, cada um com a prova que quem faz consegue rodar; (b) proporcional ao risco (ajuste pequeno cabe em uma linha); (c) sem pedir tsc nem testes que o Club já anexa à entrega; (d) item que depende do dono (login, deploy, produção, conta real) marcado como "Conferência do dono". Sem `acceptance`, o card nasce sem critério e começa pelo plano.
+
+Se a resposta não chegar, repita com a mesma chave e o mesmo conteúdo (não duplica; a mesma chave com outro conteúdo é 409). Quem revisou a tarefa ou é o responsável por ela registra (403 nas outras), mesmo sem equipe.
+
 ### Card sem código
 
 Card é para trabalho de código. Se o funcionário **termina o turno sem editar nenhum arquivo** (e sem ter pedido subtarefa), o card **não vai para revisão**: fica em **Fazendo**, com o selo **Sem código**, e deixa de ocupar o funcionário (a fila dele anda).
@@ -337,6 +377,10 @@ Card é para trabalho de código. Se o funcionário **termina o turno sem editar
 - **Concluir sem código pela tela**: no painel do card, o botão com o ícone de **✓** (nome **Concluir sem código** ao passar o mouse), ao lado de **Devolver ao responsável**, abre um diálogo que pede o **motivo** (obrigatório, até 500 caracteres; o servidor confere de novo). O botão é neutro, sem o vermelho de cancelar: concluir não é falha. Na **caixa**, o item **parada** traz o mesmo **Concluir sem código**, com o mesmo diálogo. Ele vale também quando o aviso está com o gestor (você pode decidir por ele). O card vai para **Finalizado**.
 - **Em Finalizado**, o card concluído assim leva o selo cinza **Sem código** (passe o mouse para ler o motivo) e, no painel, o bloco **Concluído sem código** mostra quem decidiu (você ou o gestor), quando e o **motivo**, em texto comum. O cinza é de propósito: concluído não é erro nem espera, ao contrário do amarelo do card que ainda espera você.
 - Mover o card de coluna também desfaz a marca.
+
+#### Pela API (card sem código)
+
+`POST .../tasks/<id da tarefa>/close-no-code` com `{"reason": "<por que a resposta já resolve, em uma frase>"}`: conclui como concluído (não como falha) e libera quem depende dele. `POST .../tasks/<id da tarefa>/review-anyway` com `{}`: manda revisar mesmo assim, se ela pode ter editado por um caminho que o Club não vê (script, shell).
 
 ### Contestando a revisão
 
@@ -641,6 +685,10 @@ Ao criar uma tarefa pela tela com título parecido (as mesmas palavras, ou 80% d
 - **A tarefa nova foi criada mesmo assim.** O aviso não impede nada: com **Criar e começar**, a nova já começou.
 - **Ver** abre a parecida; **Ver a nova** abre a que você acabou de criar. Se foi engano, cancele uma das duas em **Cancelar tarefa**.
 - **Entendi** fecha o aviso. Ele também sai ao clicar em **Nova tarefa** de novo. Tarefa de rotina e card registrado automaticamente não entram na comparação.
+
+### Pela API (cancelar)
+
+Quem pediu manda `POST /api/projects/<id>/tasks/<id da tarefa>/cancel` com `{"reason": "<por quê, em uma frase>"}` se a pessoa ainda não começou: cancela na hora. Se ela já começou (ou parou, mas já teve conversa), o cancelamento direto é 409: use `.../cancel-request` com o mesmo corpo. Ela decide: aceitar cancela; recusar diz o motivo. Recusado, não insista: outro pedido só depois de 10 minutos. Cancelar não desfaz arquivos nem libera quem depende da tarefa.
 
 ## Editar, apagar e id
 

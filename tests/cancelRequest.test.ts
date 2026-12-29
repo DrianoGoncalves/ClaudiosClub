@@ -826,15 +826,12 @@ describe('as rotas e a ficha', () => {
       ['codex', 'http://127.0.0.2:4848'],
     ] as const) {
       const md = renderFicha(profile({ engine: motor }), ctx(url));
-      expect(md, motor).toContain('idempotencyKey (uma chave única por tarefa');
-      expect(md, motor).toContain('REPITA o mesmo pedido com a MESMA chave');
-      expect(md, motor).toContain('a mesma chave com outro conteúdo é 409');
-      expect(md, motor).toContain('"idempotentReplay": true');
-      expect(md, motor).toContain('"startError"');
-      expect(md, motor).toContain('NÃO crie outra');
-      expect(md, motor).toContain('"warnings" é só aviso de possível duplicata');
+      expect(md, motor).toContain('idempotencyKey (chave única, de 8 a 100 caracteres)');
+      expect(md, motor).toContain('repita com a MESMA chave');
+      expect(md, motor).toContain('outro conteúdo com a mesma chave é 409');
+      expect(md, motor).toContain('Se vier startError, a fila retoma sozinha: NÃO crie outra');
       expect(md, motor).toContain(`POST ${url}/api/projects/proj-x/tasks/<id da tarefa>/cancel com {"reason"`);
-      expect(md, motor).toContain(`POST ${url}/api/projects/proj-x/tasks/<id da tarefa>/cancel-request com {"reason"`);
+      expect(md, motor).toContain('se ela já começou, /cancel-request');
       expect(md, motor).toContain('quem só revisa não cancela');
       expect(md, motor).toContain('Cancelar não desfaz arquivos');
     }

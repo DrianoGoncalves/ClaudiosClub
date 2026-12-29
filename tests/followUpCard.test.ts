@@ -472,25 +472,21 @@ describe('a regra "card = código" nas fichas', () => {
     ['codex', 'http://127.0.0.2:4848'],
   ] as const;
 
-  it('o "Follow-up de revisão" pede o critério com as regras (checável, proporcional, sem tsc/testes do Club, "Conferência do dono"), nos dois motores', () => {
+  it('o "Follow-up de revisão" manda o endpoint e os campos (acceptance incluso) e aponta a receita e as regras do critério no manual, nos dois motores', () => {
     for (const [motor, url] of MOTORS) {
       const md = renderFicha(profile({ engine: motor }), ctx(url));
-      expect(md, motor).toContain('"acceptance": "<o critério de pronto sugerido, até 2000 caracteres, com as quebras de linha>"');
-      expect(md, motor).toContain('(a) itens numerados e checáveis');
-      expect(md, motor).toContain('(b) proporcional ao risco');
-      expect(md, motor).toContain('(c) sem pedir tsc nem testes que o Claudio’s Club já anexa à entrega');
-      expect(md, motor).toContain('(d) item que depende do dono (login, deploy, produção, conta real) marcado como "Conferência do dono"');
-      expect(md, motor).toContain('Sem acceptance, o card nasce sem critério e não começa até alguém escrever um');
+      expect(md, motor).toContain('acceptance');
+      expect(md, motor).toContain('docs/uso/04-tarefas.md, "Follow-up de revisão"');
     }
   });
 
   it('todo gestor, nos dois motores: só código vira card, o plano é a fase "planejando", pergunta e parecer vão por mensagem direta, com a rota do motor', () => {
     for (const [motor, url] of MOTORS) {
       const md = renderFicha(profile({ id: 'gio-1', name: 'Gio', engine: motor }), ctx(url, { team }));
-      expect(md, motor).toContain('Card = código: o quadro de tarefas só tem trabalho que edita código');
+      expect(md, motor).toContain('Card = código: o quadro só tem trabalho que edita código');
       expect(md, motor).toContain('a fase "planejando" do próprio card');
       expect(md, motor).toContain('nunca um card separado de plano');
-      expect(md, motor).toContain('Pergunta, análise, auditoria e parecer para alguém da equipe vão por mensagem direta, não por card');
+      expect(md, motor).toContain('Planejamento, pergunta, análise e parecer vão por mensagem direta');
       expect(md, motor).toContain(`POST ${url}/api/projects/proj-x/chat/send`);
       expect(md, motor).toContain('"sem código"');
     }
