@@ -84,13 +84,16 @@ export function SubtaskStack({
   labels,
   onOpen,
   children,
+  foot,
   ...drag
-}: { task: Task; tasks: ParentTask[]; labels: Labels; onOpen: (id: string) => void; children: ReactNode } & StackDrag) {
+}: { task: Task; tasks: ParentTask[]; labels: Labels; onOpen: (id: string) => void; children: ReactNode; foot?: ReactNode } & StackDrag) {
   const tray = awaitsSubtasks(task) || !!parentOf(task, tasks);
   return (
     <div className={tray ? 'task-stack' : 'task-slot'} {...drag}>
       {children}
       <SubtaskRow task={task} tasks={tasks} labels={labels} onOpen={onOpen} />
+      {/* Selo pendurado na borda de baixo do bloco (fora do botão: link não cabe dentro de botão); fica dentro da pilha para o arrasto e o contorno de selecionado valerem para ele. */}
+      {foot}
     </div>
   );
 }

@@ -125,6 +125,10 @@ Salve com **Salvar ficha** (ou **Contratar**, ao criar). **Cancelar** fecha; no 
 
 **Worktree criada pelo terminal só dentro de `.claude/worktrees/`.** O terminal do funcionário (Bash e PowerShell, Claude e Codex) recusa `git worktree add` e `git worktree move` cujo destino fique fora de `<pasta do projeto>/.claude/worktrees/` (por exemplo `git worktree add ..\MyCo-teste`, que deixaria uma cópia solta ao lado do projeto, fora do controle do Club). A recusa aparece no chat com o lugar certo (`git worktree add .claude/worktrees/<nome>`). As cópias que o Club cria sozinho (a do card e a da ficha) já nascem ali.
 
+**Publicar no GitHub só pelo MCP do Club.** O terminal do funcionário (Bash e PowerShell, Claude e Codex) não faz `git push` (nem `send-pack`), nem `gh pr create`, `gh pr merge`, `gh release create`, `gh workflow run` ou `gh api` que escreve (`-X POST`, `PUT`, `PATCH`, `DELETE`, ou com campo `-f`/`-F`). Também não mostra o token (`gh auth token`, `gh auth status -t`). Push e PR saem pelo MCP `myco-git` (`git_push` e `git_pr_criar`), que tem a trava de `.github/`. Leitura passa: `gh run list`, `gh pr view`, `gh pr list`, `gh api` com GET. A recusa aparece no chat com o caminho certo (`push e PR só pelo MCP myco-git`).
+
+**Refs remotas são do Club.** Pelo terminal o funcionário não grava nas refs remotas do git (`git update-ref` e `git symbolic-ref` em `refs/remotes/`, `git branch -r` com apagar ou mover, `git fetch` que grava `refs/remotes/` a partir de outro remoto que não o `origin`), nem na configuração de remoto (`git remote set-url`, `add`, `rename`, `remove`, `set-head`, `git config remote.*` e `url.*`), nem edita `.git/packed-refs` ou `.git/refs/remotes`. A trava do MCP lê essas refs. Para atualizar, use `git fetch origin`.
+
 ### Servidores (SSH e FTP)
 
 Com conexões marcadas na ficha, o funcionário trabalha no servidor (por exemplo, uma VPS) sem ver a chave: quem roda o `ssh` é o Club. O cadastro das conexões fica em **Servidores**, no detalhe do projeto.

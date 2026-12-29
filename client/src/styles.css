@@ -1302,12 +1302,13 @@ textarea.q-field { resize: vertical; }
 .task-queue.task-permission { max-width: 100%; border-radius: 10px; padding: 3px 8px; line-height: 1.35; text-align: left; overflow-wrap: anywhere; }
 .task-queue.tone-action { color: var(--ink); background: color-mix(in srgb, var(--tone) 22%, transparent); }
 .task-queue.task-permission.is-stuck { border-width: 2px; padding: 2px 7px; background: color-mix(in srgb, var(--tone-action) 28%, transparent); }
-/* CI do GitHub no cartão: pílula só com ícones (marca + desenho do estado); o texto vai no title/aria-label. Cor só pelo tom; o desenho (areia, arco, visto, X, aviso) diferencia sem ela. */
-.task-ci { display: inline-flex; align-items: center; gap: 4px; justify-self: start; align-self: flex-start; width: fit-content; margin: 2px 0 0; padding: 2px 7px; border: 1px solid var(--tone); border-radius: 999px; background: color-mix(in srgb, var(--tone) 12%, transparent); color: var(--tone-ink); text-decoration: none; }
+/* CI do GitHub no cartão: aba pendurada na borda de baixo do cartão (sem borda em cima, 1px por cima da borda do cartão: "abre" para ele), com a marca, o desenho do estado e uma palavra curta (o title não aparece no toque; o title/aria-label seguem com a frase inteira). Alvo de toque >= 24px. Cor só pelo tom; o desenho (areia, arco, visto, X, aviso) e a palavra diferenciam sem ela. O fundo é opaco (tom sobre --card) para esconder o 1px da borda do cartão. */
+.task-ci { display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; min-height: 24px; justify-self: start; width: fit-content; max-width: 100%; margin: -1px 0 0 12px; padding: 2px 9px 3px; border: 1px solid var(--tone); border-top-width: 0; border-radius: 0 0 10px 10px; background: color-mix(in srgb, var(--tone) 12%, var(--card)); color: var(--tone-ink); font-size: var(--fs-md); line-height: 1.2; text-decoration: none; }
 .task-ci > svg { flex: none; }
-a.task-ci:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--tone) 24%, transparent); }
+.task-ci-text { white-space: nowrap; }
+a.task-ci:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--tone) 24%, var(--card)); }
 a.task-ci:focus-visible { outline: 2px solid var(--ink-blue); outline-offset: 2px; }
-.task-ci.is-failure { border-width: 2px; padding: 1px 6px; }
+.task-ci.is-failure { border-width: 0 2px 2px; padding: 2px 8px 2px; }
 .task-ci.is-queued, .task-ci.is-infra { border-style: dashed; }
 .task-ci-run { animation: overlay-spin 1s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .task-ci-run { animation: none; } }

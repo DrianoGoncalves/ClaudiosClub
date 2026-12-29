@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import type { TaskStatus } from '../../../shared/model';
 import { t } from '../i18n';
 import { cardTone } from '../inbox/alertTone';
+import { CheckIcon } from '../icons';
 import { ActionBar, type BarAction, type MenuItem } from '../lib/ActionBar';
 import type { AskCard, FooterAction, FooterPlan, OwnerAsk } from './detailActions';
 import { coveredCard, type NextAction, type NextGo } from './nextAction';
@@ -79,6 +80,7 @@ export interface FooterProps {
   onGoPermission: () => void;
   onGoCard: (card: AskCard) => void;
   onGiveBack: () => void;
+  onCloseNoCode: () => void;
   onOpenChat: () => void;
   onUnqueue: () => void;
   onMove: (status: TaskStatus) => void;
@@ -106,6 +108,8 @@ export function TaskDetailFooter(p: FooterProps) {
         return { id, label: t(plan.goCard === 'followup' ? 'tasks.footGoFollowUp' : 'tasks.footGoDoubt'), onClick: () => plan.goCard && p.onGoCard(plan.goCard) };
       case 'giveBack':
         return { id, label: t('tasks.noCodeGiveBack'), title: t('tasks.noCodeGiveBackTitle'), onClick: p.onGiveBack, busy: p.givingBack, busyLabel: t('tasks.footGivingBack') };
+      case 'closeNoCode':
+        return { id, label: t('tasks.noCodeClose'), title: t('tasks.noCodeCloseTitle'), onClick: p.onCloseNoCode, icon: <CheckIcon />, iconOnly: true };
       case 'openChat':
         return p.chatLabel ? { id, label: p.chatLabel, onClick: p.onOpenChat } : null;
       case 'delegate':
