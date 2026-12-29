@@ -506,6 +506,8 @@ function setsCredential(sub, rest, pre) {
   if (rest.some((a) => !a.startsWith('-') && CRED_KEY.test(a))) return true;
   if (rest.some((a) => a === '-e' || longIs(a, 'edit') || (isCluster(a) && cluster(a, '').letters.has('e')))) return true;
   const pos = rest.filter((a) => !a.startsWith('-'));
+  // `git config edit [<arquivo>]` (subcomando do git 2.46+) abre a config no editor: o mesmo que `--edit` (R1 de f-775f74).
+  if (pos.includes('edit')) return true;
   const writes = pos.length >= 2 || head(rest).some((a) => /^--(add|unset|unset-all|replace-all|rename-section|remove-section)/.test(a));
   if (writes && pos.some((a) => INCLUDE_KEY.test(a))) return true;
   const at = rest.findIndex((a) => ALIAS_KEY.test(a));

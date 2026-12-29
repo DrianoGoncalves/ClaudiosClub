@@ -198,6 +198,7 @@ describe('f-775f74: include, alias com credencial e config --edit não religam o
     'git -c includeIf.gitdir:/x/.path=/tmp/cred.cfg status', 'git config include.path /tmp/cred.cfg', 'git config --global include.path /tmp/cred.cfg',
     'git config --global includeIf.gitdir:/x/.path /tmp/cred.cfg', 'git config --unset include.path', 'git config --add include.path /tmp/cred.cfg',
     'git config --edit', 'git config -e', 'git config --global --edit', 'git config -le',
+    'git config edit', 'git config edit --global', 'git config --global edit', 'git config -C . edit', 'git config --file /tmp/x edit',
     'git config alias.lr "-c credential.helper=manager ls-remote"', 'git config --global alias.lr "-c credential.helper=manager ls-remote"',
     'git config alias.lr "-c include.path=/tmp/cred.cfg ls-remote"', 'git config --global alias.lr "config --global include.path /tmp/x"',
     '$env:X=1; git config --global alias.lr "-c credential.helper=manager ls-remote"',
