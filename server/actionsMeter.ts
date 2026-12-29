@@ -17,13 +17,24 @@ export const SCOPE_COMMAND = 'gh auth refresh -h github.com -s user';
 export const INCLUDED_USD: Record<string, number> = { free: 12, pro: 18, team: 18, enterprise: 300 };
 
 const READ_TTL_MS = 3 * 60 * 60_000;
+/** Com o escopo `user` faltando, a conferência volta a cada minuto (o dono pode ter autorizado à mão). */
+const SCOPE_RECHECK_MS = 60_000;
 const AUTH_TIMEOUT_MS = 15 * 60_000;
 const CODE_WAIT_MS = 30_000;
 const THRESHOLDS = [75, 90, 100] as const;
+/** SKUs de minutos (compute). O de armazenamento (`actions_storage`) tem outra cota e fica de fora do %. */
+const MINUTE_SKU = /^actions_(linux|windows|macos)/i;
+
+/** Só a passagem de desligado para ligado pede o escopo e lê: a tela manda a config inteira, e um pedido com a opção já ligada não refaz nada. */
+export function enablesMeter(wasOn: boolean, patch: { actionsMeter?: boolean }): boolean {
+  return patch.actionsMeter === true && !wasOn;
+}
 
 export interface MeterProject {
   id: string;
   owner: string | null;
+  /** Nome do repositório (sem o dono), para separar a cobrança dos privados. */
+  repo: string | null;
   isPrivate: boolean | null;
 }
 
@@ -72,6 +83,7 @@ export class ActionsMeter {
   private stored: Stored | null = null;
   private running: Promise<void> | null = null;
   private auth: Auth | null = null;
+  private timer: NodeJS.Timeout | null = null;
 
   constructor(private readonly deps: MeterDeps) {}
 
@@ -107,13 +119,26 @@ export class ActionsMeter {
     await writeAtomic(this.deps.stateFile, JSON.stringify(s, null, 2) + '\n');
   }
 
-  /** O estado para a tela. Nunca chama o GitHub por si: só dispara uma leitura por trás quando a última passou do prazo. */
-  async view(): Promise<MeterView> {
+  /** O estado para a tela. Nunca chama o GitHub por si: só dispara uma leitura por trás quando a última passou do prazo (com o escopo faltando, a cada minuto). Código e URL do gh só vão ao navegador do dono. */
+  async view(fromBrowser = false): Promise<MeterView> {
     if (!(await this.deps.enabled())) return { state: 'desligado' };
-    if (this.auth) return { state: 'falta-autorizar', command: SCOPE_COMMAND, code: this.auth.code, url: this.auth.url };
+    if (this.auth) return { state: 'falta-autorizar', command: SCOPE_COMMAND, code: fromBrowser ? this.auth.code : null, url: fromBrowser ? this.auth.url : null };
     const s = await this.load();
-    if (!this.running && this.now() - s.checkedAt >= READ_TTL_MS) void this.refresh().catch(() => {});
+    const age = this.now() - s.checkedAt;
+    const due = age >= READ_TTL_MS || (s.last?.state === 'falta-autorizar' && age >= SCOPE_RECHECK_MS);
+    if (!this.running && due) void this.refresh().catch(() => {});
     return s.last ?? { state: 'ok', percent: null, used: null, included: null, unit: null, note: 'ainda sem leitura', readAt: null };
+  }
+
+  /** Relógio de 3 h, sem a tela aberta: os avisos 75/90/100 saem sozinhos. Não segura o processo. Uma vez por processo; cada volta confere a opção. */
+  start(): void {
+    if (this.timer) return;
+    this.timer = setInterval(() => void this.tick().catch(() => {}), READ_TTL_MS);
+    this.timer.unref();
+  }
+
+  private async tick(): Promise<void> {
+    if (await this.deps.enabled()) await this.refresh();
   }
 
   /** Uma leitura por vez: pedidos iguais em voo dividem a mesma. */
@@ -127,7 +152,8 @@ export class ActionsMeter {
     if (!(await this.deps.enabled())) return;
     const token = await this.deps.token();
     const viewer = token ? await this.deps.client.viewer(token).catch(() => null) : null;
-    if (viewer && !viewer.scopes?.includes('user')) {
+    // Escopos `null` (sem o cabeçalho, p.ex. token de grão fino): não dá para conferir, então não pede o gh.
+    if (viewer?.scopes && !viewer.scopes.includes('user')) {
       await this.refresh();
       this.startScope();
       return;
@@ -184,7 +210,8 @@ export class ActionsMeter {
     const token = await this.deps.token();
     if (!token) return { state: 'erro', reason: 'o gh desta máquina não está logado (gh auth login)' };
     const viewer = await this.deps.client.viewer(token);
-    if (!viewer.scopes?.includes('user')) return { state: 'falta-autorizar', command: SCOPE_COMMAND, code: null, url: null };
+    // Escopos `null`: sem como conferir; a leitura diz (403 = sem permissão).
+    if (viewer.scopes && !viewer.scopes.includes('user')) return { state: 'falta-autorizar', command: SCOPE_COMMAND, code: null, url: null };
 
     const privates = (await this.deps.projects())
       .filter((p) => p.isPrivate === true)
@@ -197,7 +224,8 @@ export class ActionsMeter {
     const d = new Date(this.now());
     const cycle = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
     const legacy = await this.deps.client.actionsBillingLegacy(viewer.login, token).catch((err: unknown) => {
-      if (err instanceof GitHubError && err.status === 404) return null;
+      // 404/410: o endpoint antigo não existe (ou saiu do GitHub): vale o relatório novo, sem ficar preso em erro.
+      if (err instanceof GitHubError && (err.status === 404 || err.status === 410)) return null;
       throw err;
     });
     let reading: Reading;
@@ -205,16 +233,21 @@ export class ActionsMeter {
       const percent = Math.min(100, Math.round((legacy.totalMinutes / legacy.includedMinutes) * 100));
       reading = { state: 'ok', percent, used: legacy.totalMinutes, included: legacy.includedMinutes, unit: 'min', note: null, readAt };
     } else {
-      reading = await this.usage(viewer.login, viewer.plan, token, d, readAt);
+      // Nomes dos repositórios privados da conta: `dono/repo` e o nome puro (o formato do relatório não foi conferido com resposta real).
+      const repos = new Set(mine.flatMap((p) => (p.repo ? [`${viewer.login}/${p.repo}`.toLowerCase(), p.repo.toLowerCase()] : [])));
+      reading = await this.usage(viewer.login, viewer.plan, token, d, readAt, repos);
     }
     if (reading.state === 'ok' && reading.percent !== null) await this.warn(s, cycle, reading.percent, mine[0]!.id, reading.used, reading.included, reading.unit);
     return reading;
   }
 
   /** Plataforma nova: o relatório do mês. O desconto é a parte da cota inclusa que cobriu o uso; valor líquido > 0 = cota estourada. */
-  private async usage(login: string, plan: string | null, token: string, d: Date, readAt: string): Promise<Reading> {
+  private async usage(login: string, plan: string | null, token: string, d: Date, readAt: string, repos: Set<string>): Promise<Reading> {
     const items = await this.deps.client.usageItems(login, token, d.getUTCFullYear(), d.getUTCMonth() + 1);
-    const actions = items.filter((i) => /actions/i.test(i.product) || i.sku.toLowerCase().startsWith('actions'));
+    // Só minutos dos repositórios privados: repositório público tem desconto no relatório e não é da cota. Linha sem nome fica (não dá para separar).
+    const actions = items.filter(
+      (i) => /actions/i.test(i.product) && MINUTE_SKU.test(i.sku) && (i.repositoryName === null || repos.has(i.repositoryName.toLowerCase())),
+    );
     if (!actions.length) return { state: 'ok', percent: null, used: null, included: null, unit: null, note: 'sem %: o relatório deste mês não traz linhas de Actions', readAt };
     const net = actions.reduce((n, i) => n + i.netAmount, 0);
     const disc = actions.reduce((n, i) => n + i.discountAmount, 0);
