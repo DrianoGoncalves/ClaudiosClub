@@ -67,6 +67,13 @@ describe('follow-up na caixa', () => {
     expect(out).not.toContain('fu-done');
   });
 
+  it('o critério de pronto sugerido aparece no item da caixa; sem critério, não há bloco', () => {
+    const out = menu([followUpItem({ acceptance: '1. Aviso mostra o critério.\n2. Campo editável.' })], [task({ status: 'doing' })]);
+    expect(out).toContain('Critério de pronto sugerido:');
+    expect(out).toContain('1. Aviso mostra o critério.\n2. Campo editável.');
+    expect(menu([followUpItem()], [task({ status: 'doing' })])).not.toContain('fu-accept');
+  });
+
   it('as saídas só ligam com a tarefa lida: sem a leitura (ainda não chegou ou falhou) ficam desligadas e a caixa diz por quê', () => {
     const out = menu([followUpItem()]);
     expect(out).toContain('Lendo a tarefa de origem');
@@ -103,12 +110,12 @@ describe('a leitura das tarefas que falha', () => {
 });
 
 describe('card sem código na caixa', () => {
-  it('mostra o que ele disse e as duas saídas: Cancelar e Devolver ao responsável', () => {
+  it('mostra o que ele disse e as três saídas: Concluir sem código, Cancelar e Devolver ao responsável', () => {
     const out = menu([noCodeItem()]);
     expect(out).toContain('Li o código.');
+    expect(out).toContain('Concluir sem código</button>');
     expect(out).toContain('Cancelar</button>');
     expect(out).toContain('Devolver ao responsável</button>');
-    expect(out).not.toContain('Concluir');
     expect(out).not.toContain('Criar card');
   });
 });

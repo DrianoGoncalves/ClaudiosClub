@@ -9,7 +9,8 @@ import { inboxText } from '../client/src/inbox/inboxText';
 import type { Tr } from '../client/src/inbox/secretText';
 import { taskIdOf } from '../client/src/inbox/taskAlerts';
 import { decisionErrorText, decisionOf, followUpAuthor, followUpBadgeText, followUpHasMore, followUpLine, followUpState, followUpText, openFollowUps } from '../client/src/tasks/followUp';
-import { FollowUpBadge, FollowUpBlock, FollowUpBlockView, FollowUpDecide, FollowUpGoneNote, sendDecision, submitDecision, type DecisionOutcome, type SubmitSetters } from '../client/src/tasks/TaskFollowUps';
+import { cardBody, cardDraft } from '../client/src/tasks/followUpNotice';
+import { FollowUpBadge, FollowUpBlock, FollowUpBlockView, FollowUpDecide, FollowUpGoneNote, sendCard, sendDecision, submitDecision, type DecisionOutcome, type SubmitSetters } from '../client/src/tasks/TaskFollowUps';
 import type { FollowUp, InboxItem, Task } from '../shared/model';
 
 afterEach(() => {
@@ -284,6 +285,32 @@ describe('as duas saídas', () => {
     expect(out).not.toContain('disabled');
   });
 
+  it('criar card: o campo do critério vem preenchido com o sugerido, e com ele o aviso é neutro (nada de "o card não começa")', () => {
+    const accept = '1. Aviso mostra o critério.\n2. Campo editável.';
+    const out = decide({ startMode: 'card', followUp: { id: 'f-a1b2c3', text: 'achado', acceptance: accept } });
+    expect(out).toContain('Critério de pronto');
+    expect(out).toMatch(/<textarea[^>]*maxLength="2000"[^>]*>1\. Aviso mostra o critério\.\n2\. Campo editável\.<\/textarea>/i);
+    expect(out).toContain('O texto que ficar aqui vai para o card.');
+    expect(out).not.toContain('fu-no-criterion');
+    expect(out).not.toContain('o card não começa');
+  });
+
+  it('criar card sem critério (follow-up antigo ou critério apagado): o campo vem vazio e o aviso diz que o card fica em Aguardar e não começa', () => {
+    const out = decide({ startMode: 'card' });
+    expect(out).toMatch(/<textarea[^>]*maxLength="2000"[^>]*><\/textarea>/i);
+    expect(out).toContain('fu-no-criterion');
+    expect(out).toContain('role="status"');
+    expect(out).toContain('Sem critério de pronto, o card não começa: fica em Aguardar');
+    // Só espaços também é sem critério.
+    expect(decide({ startMode: 'card', followUp: { id: 'f-a1b2c3', text: 'achado', acceptance: '  \n ' } })).toContain('fu-no-criterion');
+  });
+
+  it('descartar não pede critério: o campo e o aviso só existem ao criar o card', () => {
+    const out = decide({ startMode: 'discard' });
+    expect(out).not.toContain('<textarea');
+    expect(out).not.toContain('fu-no-criterion');
+  });
+
   it('descartar aberto: um só submit ("Descartar follow-up", desligado sem motivo) e os botões fechados somem', () => {
     const out = decide({ startMode: 'discard' });
     expect(out).toContain('Descartar follow-up</button>');
@@ -388,6 +415,20 @@ describe('enviar a decisão', () => {
     const fetch = stubServer(ok);
     await sendDecision(REF, decisionOf('card', ''), vi.fn());
     expect(sent(fetch).body).toEqual({ resolution: 'card' });
+  });
+
+  it('criar card: o critério editado vai no corpo da rota `card`; intocado não vai (o servidor usa o sugerido); apagado vai vazio', async () => {
+    const CARD_URL = '/api/projects/p-1/tasks/t-aaaaaa/followup/f-a1b2c3/card';
+    const created = reply(200, { task: { id: 't-bbbbbb', title: 'Juntar' }, followUp: { id: 'f-a1b2c3', status: 'resolved' } });
+    const initial = cardDraft({ title: 'Juntar', text: 'achado', staffId: 'beto', acceptance: '1. Item A\n2. Item B' }, { taskStaffId: null, finished: false, team: [{ id: 'beto', name: 'Beto' }] });
+    const bodyFor = async (acceptance: string) => {
+      const fetch = stubServer(created);
+      await sendCard(REF, cardBody({ ...initial, acceptance }, initial), vi.fn());
+      return sent(fetch);
+    };
+    expect(await bodyFor('1. Só o item A')).toEqual({ url: CARD_URL, method: 'POST', mycoHeader: '1', body: { staffId: 'beto', acceptance: '1. Só o item A' } });
+    expect((await bodyFor('1. Item A\n2. Item B')).body).toEqual({ staffId: 'beto' });
+    expect((await bodyFor('')).body).toEqual({ staffId: 'beto', acceptance: '' });
   });
 
   it('409 (já decidido por outro caminho): relê a lista e devolve o aviso no idioma da tela, não o texto do servidor, marcado como "gone"', async () => {
@@ -590,7 +631,7 @@ describe('textos nos 3 idiomas', () => {
     }
   };
 
-  it('en e es têm todas as chaves do follow-up do quadro', () => parity(tasksMsgs, /^tasks\.fu[A-Z]/, 70));
+  it('en e es têm todas as chaves do follow-up do quadro', () => parity(tasksMsgs, /^tasks\.fu[A-Z]/, 74));
 
   it('a dica do selo nos 3 idiomas diz a frase inteira: quem pediu a tarefa OU o dono decide, e o que a decisão pode ser', () => {
     expect(tasksMsgs['pt-BR']['tasks.fuBadgeHint']).toContain('Quem pediu a tarefa, ou você, decide: vira card ou é descartada.');
