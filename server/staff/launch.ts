@@ -100,6 +100,8 @@ export interface LaunchContext {
   sshMcpBundle?: string;
   /** Pacote do MCP de git (os testes trocam; padrão dist/git-mcp.mjs). Sem ele, o MCP não entra e a ficha diz "indisponível". Ver `gitLaunchOf`. */
   gitMcpBundle?: string;
+  /** Os repos extras que o dono declarou para o projeto (server/projectRepos.ts), lidos ao abrir a conversa: vão na política do myco-git. Ausente = nenhum. */
+  repos?: Array<{ id: string; path: string; origin: string }>;
   /** "Permitir que o GPT use meu Chrome" (`codexBrowser`), lida ao abrir a conversa. Sem ela, o Chrome não entra no Codex. */
   codexBrowser?: boolean;
   /** "Bloquear a tela do Claudio’s Club no navegador dos funcionários" (`clubGuard`). Só `false` desliga: ausente, bloqueia. */
@@ -595,7 +597,7 @@ export interface GitLaunch {
  */
 export async function gitLaunchOf(
   profile: Pick<StaffProfile, 'autonomy' | 'mcpAccess' | 'engine'>,
-  ctx: Pick<LaunchContext, 'projectPath' | 'gitMcpBundle'>,
+  ctx: Pick<LaunchContext, 'projectPath' | 'gitMcpBundle' | 'repos'>,
   cwd: string,
   sessionDir: string,
   readOnly = false,
@@ -608,7 +610,7 @@ export async function gitLaunchOf(
   const copied = gitBundleExists(bundle) && (await mkdir(sessionDir, { recursive: true }).then(() => copyFile(bundle, copy)).then(() => true, () => false));
   if (!copied) return { info: { mcp: false, motivos: ['indisponivel'] }, server: null };
   const level = profile.mcpAccess?.[GIT_MCP_NAME];
-  const policy = { engine: profile.engine === 'codex' ? ('codex' as const) : ('claude' as const), access: level === 'ask' || level === 'readonly' ? level : ('free' as const), autonomy: profile.autonomy, review: readOnly };
+  const policy = { engine: profile.engine === 'codex' ? ('codex' as const) : ('claude' as const), access: level === 'ask' || level === 'readonly' ? level : ('free' as const), autonomy: profile.autonomy, review: readOnly, ...(ctx.repos?.length && { repos: ctx.repos.map((r) => ({ id: r.id, rel: r.path, origin: r.origin })) }) };
   await writeGitPolicy(sessionDir, policy);
   const grant = gitGrant(policy);
   return {

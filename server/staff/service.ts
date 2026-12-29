@@ -264,6 +264,8 @@ export interface StaffServiceOptions {
   readUsage?: () => Promise<AccountUsage>;
   /** Cria a worktree da ficha (testes trocam o git). */
   ensureWorktree?: (projectPath: string, staffId: string) => Promise<Worktree>;
+  /** Os repos extras declarados pelo dono (server/projectRepos.ts): entram na política do myco-git da conversa. Ausente = nenhum. Não lança. */
+  repos?: (projectId: string) => Promise<Array<{ id: string; path: string; origin: string }>>;
   /** A ficha foi editada ou restaurada (as conversas abertas dela precisam saber). */
   onChange?: (prev: StaffProfile, next: StaffProfile) => void;
   /** Custo dos últimos 7 dias do projeto e da conta toda, para o orçamento por projeto. */
@@ -1894,6 +1896,8 @@ export class StaffService {
       internetAccess: config.internetAccess,
       // "Permitir que o GPT use meu Chrome": lida ao abrir a conversa (o MCP do Chrome entra só se ligada, ver prepareCodexRun).
       codexBrowser: config.codexBrowser,
+      // Os repos extras que o dono declarou: o myco-git os recebe na política da conversa (só o Club a grava).
+      repos: await this.opts.repos?.(project.id),
       // O navegador do funcionário não abre a tela do Club (hook e --blocked-origins); lida ao abrir a conversa.
       clubGuard: config.clubGuard,
       // As origens registradas que servem a tela do Club (o Vite do dev): entram no --blocked-origins do Codex e do navegador limpo (o hook do Claude relê a cada chamada).

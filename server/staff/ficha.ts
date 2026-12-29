@@ -323,6 +323,8 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
   const deploys = ruleDirOf(path.join(MYCO_HOME, 'deploys'));
   // O `testarLocal` (server/githubCiSetting.ts) desliga o push do Club com as credenciais do dono (o CI do GitHub é o padrão, ver server/ciMode.ts), e o estado do push e do CI (server/ciPush.ts) decide o que é empurrado e avisado: só o Club grava.
   const githubCi = ruleDirOf(path.join(MYCO_HOME, 'github-ci.json'));
+  // Os repositórios extras de cada projeto (server/projectRepos.ts): o myco-git publica em quem está na lista, com as credenciais do dono. Só a tela declara; um agente que editasse o arquivo publicaria em qualquer clone.
+  const projectRepos = ruleDirOf(path.join(MYCO_HOME, 'project-repos.json'));
   // A execução local por projeto (server/localExecPolicy.ts): ligada e a lista, só a tela muda; um funcionário que desligasse a regra liberaria o docker na máquina.
   const localExecFile = ruleDirOf(LOCAL_EXEC_FILE);
   // O staging remoto por projeto (server/stagingPolicy.ts): o script de deploy e o comando de saúde rodam no VPS, então quem grava o arquivo ganha shell lá. Só a tela grava.
@@ -386,6 +388,8 @@ export function secretDenyRules(p: StaffProfile, keyFiles: string[] = [], ftpSer
     `Write(${deploys}/**)`,
     `Edit(${githubCi}*)`,
     `Write(${githubCi}*)`,
+    `Edit(${projectRepos}*)`,
+    `Write(${projectRepos}*)`,
     `Edit(${ciPush}/**)`,
     `Write(${ciPush}/**)`,
     // Pasta de lançamento: o mcp.json das sessões (com a config dos MCPs do usuário e do projeto) não é lido. Sem Read da pasta toda:
