@@ -2417,11 +2417,16 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li>Card é para trabalho de código. Se o funcionário <b>termina o turno sem editar nenhum arquivo</b> (e sem pedir subtarefa), o card <b>não vai para revisão</b>: fica em <b>Fazendo</b> com o selo <b class="ui">Sem código</b>, e a fila do funcionário anda.</li>
       <li>Decide <b>quem pediu o card</b>: o gestor, pela conversa dele, ou <b>você</b>, quando foi você quem pediu (ou o aviso ao gestor se perdeu). Com você, o selo fica amarelo e o item aparece em <b class="ui">Inbox</b>, com o rótulo <b>parada</b>.</li>
       <li>No detalhe, o bloco <b class="ui">Terminou sem editar código</b> mostra o que o funcionário disse ao terminar (a análise ou a resposta costuma estar aí).</li>
+      <li>As três saídas aparecem no painel do card e no item <b>parada</b> da <b class="ui">Inbox</b>. No painel, <b class="ui">Concluir sem código</b> é o botão só com o ícone <b>✓</b> (o nome aparece ao passar o mouse), ao lado de <b>Devolver ao responsável</b>.</li>
     </ul>
     <div class="cards">
+      <div class="card"><h4><span class="mb">Concluir sem código</span></h4><p>Para quando a resposta do funcionário <b>já resolve o pedido</b> (era a entrega, o pedido já estava atendido, a premissa era falsa). Pede o <b>motivo</b> (obrigatório, até 500 caracteres) e leva o card a <b>Finalizado</b> como concluído, não como falha, sem revisão nem mescla. Quem esperava por ele pode começar. O botão é neutro, sem o vermelho de cancelar.</p></div>
       <div class="card"><h4><span class="mb">Cancelar</span></h4><p>Abre o diálogo de cancelar, com o <b>motivo</b>. O card não vira trabalho de código. O diálogo diz que o turno já terminou, sem nada a interromper.</p></div>
       <div class="card"><h4><span class="mb">Devolver ao responsável</span></h4><p>Manda uma mensagem na conversa de trabalho dele: o card sai de “sem código” e ele volta a trabalhar. Se a mensagem ficar guardada (ele está ocupado em outra tarefa), a tela avisa em texto comum, sem ser erro: não mande de novo.</p></div>
     </div>
+    <ul>
+      <li>Em <b>Finalizado</b>, o card concluído sem código leva o selo cinza <b class="ui">Sem código</b> (o mouse sobre ele mostra o motivo) e, no detalhe, o bloco <b class="ui">Concluído sem código</b> com quem decidiu (você ou o gestor), quando e o <b>motivo</b>, em texto comum. É cinza de propósito: concluído não é erro nem espera, ao contrário do amarelo do card que ainda espera você.</li>
+    </ul>
 
     <h4>Contestando a revisão</h4>
     <ul>
