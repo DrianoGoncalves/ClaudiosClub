@@ -59,8 +59,9 @@ describe('declarar repo extra: só a tela', () => {
 
   it('pela tela, corpo inválido e projeto inexistente são 400 (ProjectRepoError, não o 403), sem gravar', async () => {
     const f = await fixture();
-    for (const args of [[true, { repos: 'x' }], [true, BODY, null], [true, { repos: [{ path: '../fora' }] }]] as const) {
-      const err = await f.call(...args).catch((e: unknown) => e);
+    const cases = [() => f.call(true, { repos: 'x' }), () => f.call(true, BODY, null), () => f.call(true, { repos: [{ path: '../fora' }] })];
+    for (const run of cases) {
+      const err = await run().catch((e: unknown) => e);
       expect(err).toBeInstanceOf(ProjectRepoError);
       expect(err).not.toBeInstanceOf(ProjectRepoDenied);
     }
