@@ -99,6 +99,53 @@ describe('refs remotas e configuração de remoto: o terminal não escreve (e o 
   });
 });
 
+// f-a6adc1: a credencial do dono não sai pelo terminal. `git credential` devolve o token em texto (medido: com o helper do Windows, fill devolveu senha);
+// os binários com hífen são `git <sub>`; e a variável que troca a credencial ou o SSH do git/gh não entra na linha de git ou gh. Cada negativo tem um positivo.
+describe('credencial do git e do gh: não sai pelo terminal (f-a6adc1)', () => {
+  const CRED = [
+    'git credential fill', 'printf "protocol=https\\nhost=github.com\\n\\n" | git credential fill', 'git credential approve', 'git credential reject',
+    'git credential-manager get', 'git-credential-manager get', 'git-credential-manager-core get', 'git -C sub credential fill',
+    'git-push origin x', 'git-send-pack origin', 'git-receive-pack x', 'git-subtree push --prefix x origin main', 'git-subtree push --prefix=x . x',
+    'gh auth token',
+  ];
+
+  it.each(CRED)('%s: deny, nas duas ferramentas', (command) => {
+    for (const tool of TOOLS) {
+      expect(decision(command, tool), `${tool}: ${command}`).toBe('deny');
+      expect(reason(command, tool)).toMatch(/^\[MyCo\] Barrado: "(git|gh) /);
+    }
+  });
+
+  it('a recusa de credencial diz que o token não sai pelo terminal, e a de hífen diz que é push (mesma regra do `git <sub>`)', () => {
+    expect(reason('git credential fill')).toContain('a credencial do Git e do gh é do dono e não sai pelo terminal dos agentes');
+    expect(reason('git-push origin x')).toContain('push e PR só pelo MCP myco-git');
+  });
+
+  const ENV = [
+    'GIT_SSH_COMMAND=x git fetch origin', 'env GIT_ASKPASS=x git fetch origin', 'GIT_CONFIG_COUNT=1 git ls-remote origin', 'GH_TOKEN=x gh run list',
+    'GITHUB_TOKEN=x gh api repos/x/y', 'GCM_INTERACTIVE=always git status', '$env:GIT_SSH_COMMAND="x"; git fetch origin', '$env:GH_TOKEN="x"; gh run list',
+  ];
+
+  it.each(ENV)('%s: deny (variável de credencial na mesma linha de git ou gh)', (command) => {
+    for (const tool of TOOLS) {
+      expect(decision(command, tool), `${tool}: ${command}`).toBe('deny');
+      expect(reason(command, tool)).toContain('com variável de credencial');
+    }
+  });
+
+  it('o que não traz credencial passa: git fetch origin, gh de leitura, e o texto que cita o nome', () => {
+    for (const command of ['git fetch origin', 'git status', 'gh run list', 'echo credential', 'echo "GH_TOKEN"', 'git log --grep=credential']) {
+      expect(verdict(command), command).toBeNull();
+    }
+  });
+
+  it('a recusa do remoto não manda rodar git fetch origin (o agente não tem a credencial de rede)', () => {
+    const r = reason('git update-ref refs/remotes/origin/main HEAD');
+    expect(r).toContain('o terminal do agente não tem a credencial de rede');
+    expect(r).not.toContain('git fetch origin');
+  });
+});
+
 describe('o hook rodado como o Claude e o Codex o chamam: a mesma recusa, com o evento de cada um', () => {
   const run = (event: unknown) => spawnSync(process.execPath, [hook], { input: JSON.stringify(event), encoding: 'utf8', windowsHide: true });
 

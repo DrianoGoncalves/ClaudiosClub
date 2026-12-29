@@ -19,6 +19,11 @@
 // Barra `git push` e `send-pack` em qualquer forma; `gh` que escreve ou mostra o token (lista de leitura, o resto barrado); e o que mexe nas refs
 // remotas ou na configuração de remoto (update-ref, symbolic-ref, branch -r com escrita, fetch que grava refs/remotes de outro remoto que não o origin,
 // remote set-head/add/set-url/rename/remove, config remote.*/url.* e `-c remote.*`), porque a trava do MCP lê essas refs.
+//
+// Quarta regra (f-a6adc1), em qualquer repositório: a credencial do dono não sai pelo terminal. Barra `git credential*` (fill, get, approve, o helper
+// `credential-manager`), e o mesmo com hífen (`git-push`, `git-send-pack`, `git-subtree`… são `git <sub>`); e a variável que troca a credencial ou o SSH do git
+// ou do gh (GIT_SSH_COMMAND, GIT_ASKPASS, GIT_CONFIG_*, GH_TOKEN…) quando o comando roda git ou gh. O ambiente do agente já vem sem elas (server/auth.ts,
+// agentGitEnv): isto barra a tentativa de trazê-las de volta na linha.
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
@@ -49,7 +54,10 @@ function denial(hit) {
     return `Barrado: ${what}: push e PR só pelo MCP myco-git (git_push / git_pr_criar). O terminal dos agentes não publica no GitHub nem mostra o token do gh.`;
   }
   if (hit.where === 'remoteref') {
-    return `Barrado: ${what}: as refs remotas e a configuração de remoto são do Claudio’s Club (a trava do MCP lê delas). Para atualizar, use git fetch origin.`;
+    return `Barrado: ${what}: as refs remotas e a configuração de remoto são do Claudio’s Club (a trava do MCP lê delas). Quem atualiza as refs é o Claudio’s Club: o terminal do agente não tem a credencial de rede, então o fetch de repositório privado não funciona aqui.`;
+  }
+  if (hit.where === 'credential') {
+    return `Barrado: ${what}: a credencial do Git e do gh é do dono e não sai pelo terminal dos agentes (o git credential devolve o token em texto). Commit, push e PR pelo MCP myco-git.`;
   }
   const risk = 'No checkout principal ele descarta o trabalho não commitado de outras conversas.';
   if (hit.where === 'unresolved') return `Barrado: ${what} numa pasta que não deu para resolver (variável ou curinga; use o caminho literal). ${risk} ${WAY}`;
@@ -541,6 +549,7 @@ function ghHit(args) {
 function noteEnv(st, name, value) {
   const n = name.toUpperCase();
   if (n === 'GIT_DIR' || n === 'GIT_WORK_TREE') st.env[n] = value;
+  if (CRED_ENV.test(n)) st.credEnv = true;
 }
 
 /** As opções do git antes do subcomando: o `-C`, `--git-dir` e `--work-tree` que mudam onde ele cai; `pre` as devolve (alias reexpande com elas). */
@@ -595,13 +604,18 @@ function inlineAlias(pre, sub) {
 }
 
 const label = (sub, rest) => ['git', sub, ...rest.slice(0, 3)].join(' ').replace(/[\r\n]+/g, ' ').slice(0, 60);
+/** Variáveis que levam a credencial ou trocam o SSH/config do git e do gh (quarta regra). */
+const CRED_ENV = /^(GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|GH_CONFIG_DIR|GIT_ASKPASS|SSH_ASKPASS|GIT_SSH|GIT_SSH_COMMAND|GIT_CONFIG.*|GIT_CREDENTIAL.*|GCM_.*)$/i;
+/** `credential`, `credential fill`, `credential-manager`… (o git chama o helper dele pelo nome). */
+const isCredential = (sub) => sub === 'credential' || sub.startsWith('credential-');
 
 function gitCommand(args, st, depth) {
   const g = parseGit(args);
   if (g.sub === undefined) return null;
   // Publicar e refs remotas (terceira regra): vale em qualquer repositório, antes de onde o git cai (sem `where`, sem git extra).
   // `git subtree push` roda o `git push` como processo filho (o hook não o vê): barra pelo subcomando `push` na linha.
-  if (g.sub === 'push' || g.sub === 'send-pack' || (g.sub === 'subtree' && g.rest.includes('push'))) return { label: label(g.sub, g.rest), where: 'publish' };
+  if (g.sub === 'push' || g.sub === 'send-pack' || g.sub === 'receive-pack' || (g.sub === 'subtree' && g.rest.includes('push'))) return { label: label(g.sub, g.rest), where: 'publish' };
+  if (isCredential(g.sub)) return { label: label(g.sub, g.rest), where: 'credential' };
   if (writesRemote(g.sub, g.rest, g.pre)) return { label: label(g.sub, g.rest), where: 'remoteref' };
   if (g.sub === 'worktree') return checkWorktree(g, st, g.rest);
   const classify = CLASSIFY[g.sub];
@@ -677,11 +691,13 @@ function payloadOf(name, args) {
 function segment(words, prev, st, depth) {
   let i = 0;
   let passed = false;
+  let credEnv = false;
   while (i < words.length) {
     const w = words[i];
     const n = nameOf(w);
     if (ENV_ASSIGNMENT.test(w)) {
       noteEnv(st, w.slice(0, w.indexOf('=')), w.slice(w.indexOf('=') + 1));
+      if (CRED_ENV.test(w.slice(0, w.indexOf('=')))) credEnv = true;
       i++;
     } else if (PASS_THROUGH.has(n) || w === '.') {
       i++;
@@ -704,6 +720,13 @@ function segment(words, prev, st, depth) {
     return null;
   }
   const name = nameOf(first);
+  // Binário com hífen (`git-push`, `git-send-pack`, `git-subtree`…) é `git <sub>`: passa pelas mesmas regras (quarta regra).
+  if (name.startsWith('git-') && name.length > 4) {
+    if (credEnv || st.credEnv) return { label: `git ${name.slice(4)} (com variável de credencial)`.slice(0, 60), where: 'credential' };
+    return gitCommand([name.slice(4), ...args], st, depth + 1);
+  }
+  // Variável de credencial na mesma linha (`GIT_SSH_COMMAND=… git fetch`, `env GH_TOKEN=… gh run list`, `$env:GH_TOKEN=…`): git e gh não rodam com ela.
+  if ((credEnv || st.credEnv) && (name === 'git' || name === 'gh')) return { label: `${name} (com variável de credencial)`, where: 'credential' };
   if (CD.has(name)) {
     const target = cdTarget(args);
     if (PUSH.has(name)) st.dirs.push(st.dir);
