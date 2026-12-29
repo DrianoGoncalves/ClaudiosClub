@@ -485,15 +485,33 @@ const BUILTIN = new Set([
 
 const REMOTE_CONFIG = /^(remote|url)\./i;
 const CRED_KEY = /^credential(\.|=|$)/i;
+// include.path e includeIf.<condição>.path trazem outro arquivo de config: o [credential] dele religa o helper (f-775f74).
+const INCLUDE_KEY = /^(include|includeIf\..+)\.path(=|$)/i;
+const ALIAS_KEY = /^alias\./i;
+// Alias que grava credencial ou include: o git roda o valor depois (o resolvido passa pelo mesmo teste, no gitCommand).
+const ALIAS_VALUE = /credential\.|include/i;
 
-/** `-c`, `--config-env` ou `git config` que põe `credential.*` (o helper): o reset do ambiente do agente não vale depois dessa linha (R1). */
+/**
+ * `-c`, `--config-env` ou `git config` que põe `credential.*` ou `include.path` (o helper), grava alias com eles, ou edita a config
+ * (`--edit`/`-e`): o reset do ambiente do agente não vale depois dessa linha (R1). Leitura (`--get`, `--list`) passa.
+ */
 function setsCredential(sub, rest, pre) {
+  const bad = (k) => CRED_KEY.test(k) || INCLUDE_KEY.test(k);
   for (let i = 0; i < pre.length; i++) {
     const a = pre[i];
-    if ((a === '-c' || a === '--config-env') && CRED_KEY.test(pre[i + 1] ?? '')) return true;
-    if (a.startsWith('--config-env=') && CRED_KEY.test(a.slice('--config-env='.length))) return true;
+    if ((a === '-c' || a === '--config-env') && bad(pre[i + 1] ?? '')) return true;
+    if (a.startsWith('--config-env=') && bad(a.slice('--config-env='.length))) return true;
   }
-  return sub === 'config' && rest.some((a) => !a.startsWith('-') && CRED_KEY.test(a));
+  if (sub !== 'config') return false;
+  if (rest.some((a) => !a.startsWith('-') && CRED_KEY.test(a))) return true;
+  if (rest.some((a) => a === '-e' || longIs(a, 'edit') || (isCluster(a) && cluster(a, '').letters.has('e')))) return true;
+  const pos = rest.filter((a) => !a.startsWith('-'));
+  // `git config edit [<arquivo>]` (subcomando do git 2.46+) abre a config no editor: o mesmo que `--edit` (R1 de f-775f74).
+  if (pos.includes('edit')) return true;
+  const writes = pos.length >= 2 || head(rest).some((a) => /^--(add|unset|unset-all|replace-all|rename-section|remove-section)/.test(a));
+  if (writes && pos.some((a) => INCLUDE_KEY.test(a))) return true;
+  const at = rest.findIndex((a) => ALIAS_KEY.test(a));
+  return at !== -1 && rest.slice(at + 1).some((a) => ALIAS_VALUE.test(a));
 }
 
 /** Escrita em refs/remotes, no HEAD remoto ou na configuração de remoto (`git remote`, `git config remote.*`, `-c remote.*`). */
