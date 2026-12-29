@@ -633,6 +633,30 @@ export async function integratedSha(projectPath: string, end: string): Promise<s
   return merges.at(-1) ?? (await git(projectPath, ['rev-parse', '--short', end])).trim();
 }
 
+/**
+ * A entrega `end` só difere da entrega já aprovada (`approved`) pela resolução do conflito com o principal? O diff do card contra a base dele (o merge-base com o HEAD do principal) tem de ser o mesmo
+ * nas duas, fora dos arquivos que o card e o principal mudaram (`-U0`, sem a linha `index` nem o número do hunk, que o principal mexe). Vale para merge do principal e para rebase. Qualquer dúvida
+ * (commit que o git não acha, falha): false, e a entrega segue o caminho de sempre.
+ * ponytail: arquivo mexido pelos dois lados conta como "em conflito" mesmo se o git juntou limpo (lenient), melhorar com `merge-tree --name-only` se isso deixar passar mudança escondida.
+ */
+export async function onlyConflictResolvedSince(projectPath: string, approved: string, end: string): Promise<boolean> {
+  try {
+    const mainHead = (await git(projectPath, ['rev-parse', '--verify', 'HEAD'])).trim();
+    const baseOf = async (sha: string) => (await git(projectPath, ['merge-base', mainHead, sha])).trim();
+    const [oldBase, newBase] = [await baseOf(approved), await baseOf(end)];
+    const main = new Set(await diffNames(projectPath, [oldBase, mainHead]));
+    const skip = (await diffNames(projectPath, [oldBase, approved])).filter((f) => main.has(f)).map((f) => `:(exclude,literal)${f}`);
+    const patch = async (from: string, to: string) =>
+      (await git(projectPath, ['diff', '--no-color', '--no-ext-diff', '--no-renames', '-U0', from, to, '--', '.', ...NOT_MYCO, ...skip]))
+        .split(/\r?\n/)
+        .filter((l) => !l.startsWith('index ') && !l.startsWith('@@'))
+        .join('\n');
+    return (await patch(oldBase, approved)) === (await patch(newBase, end));
+  } catch {
+    return false;
+  }
+}
+
 /** Os commits que mesclar até `end` traz ao principal (do mais novo ao mais antigo, `end` entre eles): o que está em `end` e não no HEAD do principal. */
 export async function commitsToMerge(projectPath: string, end: string): Promise<string[]> {
   return (await git(projectPath, ['rev-list', `HEAD..${end}`])).split(/\r?\n/).filter(Boolean);
@@ -670,7 +694,7 @@ export async function testScope(
   dir: string,
   files: readonly string[] | null | undefined,
   opts: { ci?: boolean; scope?: ScopeConfig | null; capLocal?: boolean } = {},
-): Promise<{ command: string | null; reduced?: TestReduction; partial?: string; tsc?: string | null } | { ci: string; reduced?: TestReduction }> {
+): Promise<{ command: string | null; reduced?: TestReduction; partial?: string; tsc?: string | null; ranked?: string[] } | { ci: string; reduced?: TestReduction }> {
   if (opts.scope && files?.length && process.env.MYCO_FULL_TESTS !== '1') {
     const d = await decideScope(dir, files, opts.scope);
     if (d.kind === 'theme') return { command: d.command, reduced: d.reduced };
@@ -688,7 +712,8 @@ export async function testScope(
     const partial = `${r.ranked.length} testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: rodei ${tsc ? 'o tsc e ' : ''}os ${run.length} mais ligados aos arquivos mudados; os outros ${r.ranked.length - run.length} ficam para o CI do PR`;
     return { command: `npx vitest run ${run.join(' ')} --passWithNoTests --maxWorkers=2`, partial, tsc };
   }
-  return { command: r.command };
+  // `ranked`: os testes diretos por proximidade do card, quando passam do teto (a entrega começa pelo lote reduzido, ver `testsPlan` em server/deliveryProofs.ts).
+  return { command: r.command, ...(r.ranked && { ranked: r.ranked }) };
 }
 
 const TYPECHECK_SCRIPTS = ['typecheck', 'type-check', 'tsc', 'check:types', 'types'];
@@ -763,14 +788,19 @@ async function scopedTests(dir: string, files: readonly string[] | null | undefi
     ? `npx vitest run ${tests.join(' ')} --passWithNoTests --maxWorkers=2`
     : `npx vitest related ${seed.join(' ')} --run --passWithNoTests --maxWorkers=2`;
   if (tests.length > DIRECT_TESTS_MAX) {
-    // `ranked`: os testes por proximidade (o da própria lista, depois o de nome parecido com o arquivo mudado, depois o resto), para a mescla local rodar os primeiros do teto (ver `testScope`).
-    const stems = rel.filter((f) => CODE_FILE.test(f)).map((f) => path.posix.basename(f).replace(CODE_FILE, ''));
-    const rank = (t: string) => (rel.includes(t) ? 0 : stems.some((s) => path.posix.basename(t).startsWith(s)) ? 1 : 2);
-    const ranked = [...tests].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
-    return { command: command.length > RELATED_MAX_CHARS ? full : command, big: `${tests.length} testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: ficam para o CI do GitHub`, ranked };
+    // `ranked`: os testes por proximidade, para a mescla local (ver `testScope`) e a entrega (lote reduzido e retentativa, ver `testsPlan` em server/deliveryProofs.ts) rodarem os primeiros.
+    return { command: command.length > RELATED_MAX_CHARS ? full : command, big: `${tests.length} testes diretos, acima do teto de ${DIRECT_TESTS_MAX}: ficam para o CI do GitHub`, ranked: rankTests(tests, rel) };
   }
   if (command.length > RELATED_MAX_CHARS) return suite('lista longa demais para a linha de comando');
   return tests.length ? { command, direct: true } : { command, related: true };
+}
+
+/** Os testes por proximidade dos arquivos `rel`: o da própria lista, depois o de nome parecido com o arquivo mudado, depois o resto (alfabético). */
+export function rankTests(tests: readonly string[], rel: readonly string[]): string[] {
+  const own = rel.map((f) => f.replaceAll('\\', '/'));
+  const stems = own.filter((f) => CODE_FILE.test(f)).map((f) => path.posix.basename(f).replace(CODE_FILE, ''));
+  const rank = (t: string) => (own.includes(t) ? 0 : stems.some((s) => path.posix.basename(t).startsWith(s)) ? 1 : 2);
+  return [...new Set(tests)].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 }
 
 /**

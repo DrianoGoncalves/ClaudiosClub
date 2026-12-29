@@ -6,15 +6,17 @@ import { secretFileOf } from '../chat/secretAlerts';
 import { SecretVerdictRow } from '../chat/SecretVerdictRow';
 import { formatAgo } from '../format';
 import { t } from '../i18n';
-import { RecommendationBadge } from '../tasks/FollowUpFields';
+import { RecommendationBadge, SuggestedAcceptance } from '../tasks/FollowUpFields';
 import { followUpHasMore } from '../tasks/followUp';
 import { fullText, hasFields, taskFinished } from '../tasks/followUpNotice';
-import { giveBackBody, giveBackHeldNote } from '../tasks/noCode';
+import { giveBackBody, giveBackHeldNote, noCodeOf } from '../tasks/noCode';
+import { NoCodeCloseDialog } from '../tasks/NoCodeCloseDialog';
 import { PLAN_PREVIEW_MAX, type PlanDecisionBody } from '../tasks/planDecision';
 import { PlanDecisionForm } from '../tasks/PlanDecisionForm';
 import { DoubtAnswer } from '../tasks/TaskDoubt';
 import { FollowUpDecide, FollowUpDoneNote, FollowUpGoneNote } from '../tasks/TaskFollowUps';
 import { TaskCloseDialog } from '../tasks/TaskCloseDialog';
+import type { TaskWantOf } from '../tasks/taskWant';
 import { taskIn, useProjectTasks } from '../tasks/useProjectTasks';
 import { isInsideDialog } from '../lib/dialogStore';
 import { PlayIcon } from '../icons';
@@ -129,6 +131,8 @@ export function InboxMenu({
   const [fixNote, setFixNote] = useState<({ id: string } & FixNote) | null>(null);
   /** Cancelar um cartão esquecido ou sem código: o mesmo diálogo do quadro (motivo e o que fazer com quem espera), nunca um clique solto. */
   const [closing, setClosing] = useState<{ item: InboxItem; task: Task; tasks: Task[] } | null>(null);
+  /** "Concluir sem código" do item de um card sem código: o diálogo do motivo, o mesmo do quadro. */
+  const [closingNoCode, setClosingNoCode] = useState<{ item: InboxItem; task: Task } | null>(null);
   /** O item da revisão parada com o seletor de "Delegar revisão" aberto. */
   const [delegating, setDelegating] = useState<string | null>(null);
   /** Quem recebeu a revisão pedida pelo atalho: o item some da lista, então a frase fica aqui, no menu, até fechar ou novo pedido. */
@@ -140,23 +144,33 @@ export function InboxMenu({
   // O follow-up pede a tarefa de origem (Finalizado?, o responsável dela, o texto inteiro) e o atalho "Delegar revisão" o estado da revisão (status, quem revisou):
   // lê o quadro dos projetos que têm um desses itens, só com o menu aberto.
   // O "Continuar" do aviso do teto de minutos pede a tarefa da conversa (quantas continuações sobram).
-  const fuProjects = inbox.items.filter((i) => (i.kind === 'followUp' && i.followUp) || stuckOf(i)?.humanAction === 'review' || isMinutesCap(i)).map((i) => i.projectId);
-  const fuTasks = useProjectTasks(fuProjects, open && fuProjects.length > 0, initialTasks);
-
-  /** Lê o quadro do projeto (para achar quem espera a tarefa) e abre o diálogo de cancelar a tarefa `taskId` do item. */
+  const fuWants = inbox.items.flatMap((i): TaskWantOf[] => {
+    const taskId = i.kind === 'followUp' && i.followUp ? i.followUp.taskId : stuckOf(i)?.humanAction === 'review' ? stuckOf(i)!.taskId : null;
+    if (taskId) return [{ projectId: i.projectId, taskId }];
+    return isMinutesCap(i) ? [{ projectId: i.projectId, session: i.sessionId }] : [];
+  });
+  const fuTasks = useProjectTasks(fuWants, open, initialTasks);
+  /** Lê a lista leve do quadro (para achar quem espera a tarefa; só as abertas importam e vêm inteiras) e abre o diálogo de cancelar a tarefa `taskId` do item. */
   const askCancel = (item: InboxItem, taskId: string) =>
     run(item, async () => {
-      const tasks = (await api.tasks(item.projectId)) ?? [];
+      const tasks = (await api.tasks(item.projectId, { lite: true })) ?? [];
       const task = tasks.find((x) => x.id === taskId);
       // Sumiu ou já fechou entre a leitura da caixa e o clique: `run` relê a caixa e o item se vai.
       if (task && !isClosed(task)) setClosing({ item, task, tasks });
+    });
+
+  /** Lê o card e abre o diálogo do motivo para concluí-lo sem código; já decidido ou devolvido (sem a marca), `run` relê a caixa e o item se vai. */
+  const askCloseNoCode = (item: InboxItem, taskId: string) =>
+    run(item, async () => {
+      const task = ((await api.tasks(item.projectId)) ?? []).find((x) => x.id === taskId);
+      if (task && noCodeOf(task)) setClosingNoCode({ item, task });
     });
 
   /** Devolve o card sem código ao responsável: uma mensagem na conversa de trabalho dele, que tira a marca; sem a conversa, o erro diz para cancelar. */
   const giveBack = (item: InboxItem, taskId: string) =>
     run(item, async () => {
       setHeldNote(null);
-      const task = ((await api.tasks(item.projectId)) ?? []).find((x) => x.id === taskId);
+      const task = ((await api.tasks(item.projectId, { ids: [taskId] })) ?? []).find((x) => x.id === taskId);
       const body = giveBackBody(task);
       if (!body) throw new Error(t('tasks.noCodeNoSession'));
       const held = giveBackHeldNote(await withUsageConfirm((force) => api.chatSend(item.projectId, { ...body, force })));
@@ -431,11 +445,14 @@ export function InboxMenu({
                         {taskFinished(fuTask) && <span className={`task-badge small fu-done ${cardTone('resolved')}`}>{t('tasks.statusDone')}</span>}
                       </div>
                       {hasFields(fu) ? (
-                        fu.impact && (
-                          <p className="small inbox-fu-impact">
-                            <b>{t('tasks.fuImpact')}</b> {fu.impact}
-                          </p>
-                        )
+                        <>
+                          {fu.impact && (
+                            <p className="small inbox-fu-impact">
+                              <b>{t('tasks.fuImpact')}</b> {fu.impact}
+                            </p>
+                          )}
+                          <SuggestedAcceptance acceptance={fu.acceptance} className="fu-accept inbox-fu-accept" />
+                        </>
                       ) : (
                         /* Follow-up antigo, sem os campos do revisor: o achado inteiro (até 600 caracteres) só quando a linha do item não o mostra por completo. */
                         followUpHasMore(fu.text) && (
@@ -449,7 +466,7 @@ export function InboxMenu({
                         compact
                         projectId={item.projectId}
                         taskId={fu.taskId}
-                        followUp={{ id: fu.followUpId, title: fu.title, text: fullText(fuTask, fu.followUpId, fu.text), staffId: fu.staffId }}
+                        followUp={{ id: fu.followUpId, title: fu.title, text: fullText(fuTask, fu.followUpId, fu.text), staffId: fu.staffId, acceptance: fu.acceptance }}
                         task={fuTask}
                         loading={!fuTasks.byProject.has(item.projectId)}
                         team={staff.filter((s) => s.projectId === item.projectId)}
@@ -514,6 +531,9 @@ export function InboxMenu({
                         </details>
                       )}
                       <span className="inbox-dismiss">
+                        <button className="link small" title={t('tasks.noCodeCloseTitle')} disabled={busy === item.id} onClick={() => void askCloseNoCode(item, noCode.taskId)}>
+                          {t('tasks.noCodeClose')}
+                        </button>
                         <button className="link small" title={t('tasks.noCodeCancelTitle')} disabled={busy === item.id} onClick={() => void askCancel(item, noCode.taskId)}>
                           {t('tasks.noCodeCancel')}
                         </button>
@@ -623,6 +643,17 @@ export function InboxMenu({
             </label>
           )}
         </div>
+      )}
+      {closingNoCode && (
+        <NoCodeCloseDialog
+          key={closingNoCode.task.id}
+          task={closingNoCode.task}
+          onConfirm={async (reason) => {
+            await api.closeNoCodeTask(closingNoCode.item.projectId, closingNoCode.task.id, { reason });
+            await inbox.refresh();
+          }}
+          onClose={() => setClosingNoCode(null)}
+        />
       )}
       {closing && (
         <TaskCloseDialog

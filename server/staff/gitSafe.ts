@@ -189,6 +189,63 @@ export function validBranchName(name: string): boolean {
 export const isProtectedBranch = (name: string, defaultBranch: string | null): boolean =>
   [...PROTECTED_BRANCHES, ...(defaultBranch ? [defaultBranch] : [])].some((p) => p.toLowerCase() === name.toLowerCase());
 
+export interface GithubDirQuery {
+  /** Refs locais do que vai sair (o `HEAD`, `refs/heads/<b>`). */
+  heads: string[];
+  /** Branches que também valem como head, lidos no remoto (a PR leva o que o GitHub tem, não a cópia local). Os que o remoto não tem são ignorados. */
+  remoteHeads?: string[];
+  /** Candidatas a base, em ordem: vale a primeira que o remoto tem. */
+  bases: Array<string | null>;
+  retry?: RetryOptions;
+  /** O relógio do disjuntor da rede (os testes trocam). */
+  now?: () => number;
+}
+
+/**
+ * O que a consulta muda em `.github/` desde o que o remoto já tem (diff de três pontos: só o que é dos heads; com mais de um head, a união). A base e os `remoteHeads` vêm do
+ * REMOTO de verdade (`git ls-remote` na URL de push do `origin`, com o objeto trazido por `git fetch <sha>` se faltar), nunca do `refs/remotes/origin/*` local: quem tem shell
+ * no projeto forja essa ref com `git update-ref` e esvazia o diff. Heads locais que não existem são ignorados. Null: sem base no remoto ou sem head para comparar (fail closed:
+ * quem chama recusa). Lança se o remoto não responde (idem). Só olha `.github/` (workflows, actions compostas): código fora dele que o workflow executa roda no CI como em
+ * qualquer push (risco aceito, SPEC "Desempenho" 9).
+ */
+export async function githubDirChanges(git: GitRun, dir: string, q: GithubDirQuery): Promise<string[] | null> {
+  const isSha = (s: string) => /^[0-9a-f]{40}$/.test(s);
+  const resolve = async (ref: string): Promise<string> => {
+    const sha = (await git(dir, ['rev-parse', '--verify', '-q', `${ref}^{commit}`]).catch(() => '')).trim();
+    return isSha(sha) ? sha : '';
+  };
+  // A URL de push (a que o push usa e o `originRepo` conferiu), não a de busca: `remote.origin.url` pode apontar para outro lugar.
+  const url = (await git(dir, ['remote', 'get-url', '--push', 'origin'])).split(/\r?\n/)[0]!.trim();
+  if (!url) return null;
+  /** O commit de `refs/heads/<branch>` no remoto, já presente no repositório local; '' se o remoto não tem o branch. */
+  const remoteCommit = async (branch: string): Promise<string> => {
+    if (!validBranchName(branch)) return '';
+    const listed = await withNetworkRetry(() => git(dir, ['ls-remote', '--', url, `refs/heads/${branch}`], { timeoutMs: 60_000 }), q.retry, q.now);
+    const sha = listed.split(/\r?\n/).map((l) => l.split('\t')).find(([, ref]) => ref?.trim() === `refs/heads/${branch}`)?.[0]?.trim() ?? '';
+    if (!isSha(sha)) return '';
+    if (await resolve(sha)) return sha;
+    await withNetworkRetry(() => git(dir, ['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--', url, sha], { timeoutMs: 120_000 }), q.retry, q.now);
+    return await resolve(sha);
+  };
+  let base = '';
+  for (const b of q.bases) {
+    if (b && validBranchName(b) && (base = await remoteCommit(b))) break;
+  }
+  if (!base) return null;
+  const refs: string[] = [];
+  for (const head of q.heads) if (await resolve(head)) refs.push(head);
+  for (const b of q.remoteHeads ?? []) {
+    const sha = await remoteCommit(b);
+    if (sha) refs.push(sha);
+  }
+  const files = new Set<string>();
+  for (const head of refs) {
+    const out = await git(dir, ['diff', '--name-only', `${base}...${head}`, '--', '.github']);
+    for (const l of out.split(/\r?\n/)) if (l.trim()) files.add(l.trim());
+  }
+  return refs.length ? [...files] : null;
+}
+
 /** Falha de rede que vale tentar de novo (DNS, conexão, timeout, 5xx); rejeição do servidor, autenticação e o resto não. */
 export const isTransientGitError = (err: unknown): boolean =>
   /could not resolve host|no such host|connection (timed out|reset|refused)|timed out|i\/o timeout|handshake timeout|rpc failed|early eof|unexpected disconnect|remote end hung up|http 5\d\d|returned error: 5\d\d|temporary failure|network is unreachable/i.test(
