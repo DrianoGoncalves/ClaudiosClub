@@ -121,7 +121,7 @@ describe('a marca merging sem desfecho (serviço, git e fila de verdade)', () =>
       Object.assign(all.find((t) => t.id === id)!, fields);
       await fs.writeFile(file, JSON.stringify(all));
     };
-    const created = (await svc.create('p', { title: 'A', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
+    const created = (await svc.create('p', { acceptance: '1. ok', title: 'A', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
     await svc.start('p', created.id);
     const card = await get(created.id);
     await sleep(1100); // a prova de "sem código" compara o mtime com a hora do início
