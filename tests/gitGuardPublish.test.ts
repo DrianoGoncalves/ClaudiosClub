@@ -1,5 +1,7 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { guard } from '../scripts/hooks/git-guard-lib.mjs';
@@ -136,6 +138,20 @@ describe('credencial do git e do gh: não sai pelo terminal (f-a6adc1)', () => {
   it('o que não traz credencial passa: git fetch origin, gh de leitura, e o texto que cita o nome', () => {
     for (const command of ['git fetch origin', 'git status', 'gh run list', 'echo credential', 'echo "GH_TOKEN"', 'git log --grep=credential']) {
       expect(verdict(command), command).toBeNull();
+    }
+  });
+
+  it('alias gravado antes (git config alias.pp push, em outra linha) e chamado depois: deny, nas duas ferramentas', () => {
+    const repo = mkdtempSync(path.join(os.tmpdir(), 'alias-guard-'));
+    try {
+      execFileSync('git', ['init', '-q', repo]);
+      execFileSync('git', ['-C', repo, 'config', 'alias.pp', 'push']);
+      for (const tool of TOOLS) {
+        expect(decision('git pp origin HEAD', tool, repo), tool).toBe('deny');
+        expect(decision('git -c alias.zz=push zz origin HEAD', tool, repo), tool).toBe('deny');
+      }
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
     }
   });
 
