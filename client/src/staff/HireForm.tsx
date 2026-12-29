@@ -173,6 +173,8 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
   const [fallback, setFallback] = useState<FallbackDraft>(draftOf(editing?.fallback));
   const [canHire, setCanHire] = useState(editing?.canHire ?? false);
   const [canRelease, setCanRelease] = useState(editing?.canRelease ?? false);
+  // "Pode publicar pelo terminal": não vai no corpo da ficha; ao salvar, se mudou, sai pela rota própria (só o dono, pela tela). Contratar não tem: nasce desligado.
+  const [canPublish, setCanPublish] = useState(editing?.canPublish ?? false);
   const [playbook, setPlaybook] = useState<'' | Playbook>(editing?.playbook ?? '');
   const [personality, setPersonality] = useState<'' | Personality>(editing?.personality ?? '');
   const [memoryJump, setMemoryJump] = useState<MemoryJump | null>(null);
@@ -494,7 +496,10 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
       ...(editing ? {} : adopting ? { adoptSessionId: adopting.id, launch: false } : { launch: false }),
     };
     try {
-      if (editing) onSaved(await api.updateStaff(projectId, editing.id, input));
+      if (editing) {
+        const saved = await api.updateStaff(projectId, editing.id, input);
+        onSaved(canPublish === (editing.canPublish ?? false) ? saved : { ...saved, ...(await api.setStaffPublish(projectId, editing.id, canPublish)) });
+      }
       else if (adopting) onSaved((await api.hire(projectId, input)).profile);
       else {
         // Abrir a sessão ao contratar passa pela trava de consumo.
@@ -1121,6 +1126,17 @@ export function StaffForm({ board, projectId, mode, simple = false, embedded = f
             <span className="muted small">{t('detail.canReleaseHint')}</span>
           </span>
         </label>
+        {editing && (
+          <label className="check">
+            <input type="checkbox" checked={canPublish} onChange={(e) => setCanPublish(e.target.checked)} />
+            <span className="check-text">
+              <span>
+                <FieldName text={t('detail.canPublish')} field="canPublish" on={scoped} />
+              </span>
+              <span className="muted small">{t('detail.canPublishHint')}</span>
+            </span>
+          </label>
+        )}
         </div>
           </>
         )}
