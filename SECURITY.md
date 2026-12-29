@@ -69,6 +69,7 @@ Este documento diz o que o Club protege, de quem, onde cada proteção mora e o 
 **Git**
 - `.gitignore` exclui `.env*`, `.vps/`, `.myco/`, `faces/`, `PLANO.md`, `.claude/worktrees`, `.claude/settings.local.json` e `.claude/agents`.
 - O MCP `myco-git` commita só os caminhos informados, nunca dá push em main/master nem force. O merge é do dono.
+- Chave por ficha "Pode publicar pelo terminal" (`canPublish`, t-f0c4af; só o dono liga, pela tela; padrão desligado; selada como `canRelease`): o terminal mantém a credencial do GitHub e o `git-guard` roda com `--publish`, que libera só `git push origin <branch>` e `gh pr create`. Segue barrado: force, main/master, apagar branch remoto, `--all`/`--tags`, outro remoto, `gh pr merge`, token do gh, mudança em `.github/` (conferida contra `refs/remotes/origin/main|master`; sem base ou com erro do git, barra) e as outras regras do hook. O terminal do Codex não tem rede para o GitHub. Ver a lacuna 6.
 
 **Navegador**
 - Navegador do dono (Claude in Chrome): regras só no prompt da ficha (veja lacuna 3).
@@ -81,6 +82,7 @@ Este documento diz o que o Club protege, de quem, onde cada proteção mora e o 
 3. **Navegador do dono sem barreira técnica.** São só instruções ao modelo. Prompt injection em página com sessão logada é o maior risco residual.
 4. **Regra com espaço no caminho não vale.** Sobra só o bloqueio por nome. Correção em outro card.
 5. **Falsos negativos dos hooks `git-guard` e `remote-guard`:** comando montado, binário renomeado, socket aberto por Node ou Python.
+6. **Ficha com a chave de publicar é voto de confiança.** Com a credencial no ambiente do terminal, `printenv GH_TOKEN` (se o token estiver na variável), a leitura do login do `gh` (`~/.config/gh/hosts.yml`) ou um script em Node ou Python a alcançam: o `git-guard` só recusa a forma direta do comando. A chave vale a partir da próxima conversa: desligá-la não tira a credencial de uma conversa já aberta (o ambiente do processo é fixo). Mitigação: ligar só para quem o dono confia; guardar o login do `gh` e do Git no cofre do sistema (keyring/Git Credential Manager), não em variável de ambiente.
 
 ## Reportar vulnerabilidade
 
