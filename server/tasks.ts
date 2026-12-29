@@ -2688,7 +2688,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         wt.linked.length ? `${wt.linked.map((n) => `\`${n}\``).join(' e ')} ${wt.linked.length > 1 ? 'apontam' : 'aponta'} para ${wt.linked.length > 1 ? 'os do' : 'o do'} projeto (sem cópia): não instale nem remova pacotes aqui; se o card precisar de dependência nova, avise quem pediu.` : '',
         port ? `Servidor de tela ou de desenvolvimento deste card: use a porta ${port} (reservada só para ele). Não use a 4848 (o Claudio’s Club) nem a porta de outro card.` : '',
         declared && repo
-          ? `Este card também trabalha no repositório \`${declared.id}\` (${declared.origin}${declared.description ? `: ${declared.description}` : ''}). A cópia git dele está em \`${repo.path}\` (a mesma pasta relativa da principal: \`${declared.path}\`), no branch \`${repo.branch}\`${repo.base ? `, saído do HEAD ${repo.base.slice(0, 7)} do clone sem buscar o remoto: confira se o clone está em dia` : ''}. Não clone o repositório na pasta do card (a limpeza a apaga). Commit, push e PR dele só pelo myco-git, com \`repo: "${declared.id}"\`.`
+          ? `Este card também trabalha no repositório \`${declared.id}\` (${declared.origin}${declared.description ? `: ${declared.description}` : ''}). A cópia git dele está em \`${repo.path}\` (a mesma pasta relativa da principal: \`${declared.path}\`), no branch \`${repo.branch}\`${repo.base ? `, saído do HEAD ${repo.base.slice(0, 7)} do clone sem buscar o remoto: confira se o clone está em dia` : ''}. Não clone o repositório na pasta do card (a limpeza a apaga). Commit, push e PR dele só pelo myco-git, com \`extra: "${declared.id}"\`.`
           : '',
       ]
         .filter(Boolean)

@@ -92,12 +92,12 @@ describe('myco-git com `repo`: o repositório declarado', () => {
   it('publica no repo declarado: o HEAD da worktree do extra chega ao remoto dele, e a PR sai para o origin dele', async () => {
     const f = await fixture();
     const s = await server(f);
-    const r = await s.call('git_push', { repo: 'app', branch: 'feat/x' });
+    const r = await s.call('git_push', { extra: 'app', branch: 'feat/x' });
     expect(r, r.text).toMatchObject({ error: false });
     expect(r.text).toMatch(/^push ok: origin\/feat\/x @ [0-9a-f]+/);
     expect(git(f.bare, 'rev-parse', 'refs/heads/feat/x')).toBe(git(f.extra, 'rev-parse', 'HEAD'));
     expect(s.pushes().map((p) => path.resolve(p.cwd))).toEqual([path.resolve(f.extra)]); // só o repo extra recebeu push
-    const pr = await s.call('git_pr_criar', { repo: 'app', titulo: 'Teto de limite', branch: 'feat/x' });
+    const pr = await s.call('git_pr_criar', { extra: 'app', titulo: 'Teto de limite', branch: 'feat/x' });
     expect(pr.error, pr.text).toBe(false);
     expect(s.ghCalls[0]).toContain('-R');
     expect(s.ghCalls[0]).toContain('github.com/acme/app');
@@ -106,11 +106,11 @@ describe('myco-git com `repo`: o repositório declarado', () => {
   it('leitura e commit no repo extra; sem `repo` vale o repositório da pasta de trabalho, como sempre', async () => {
     const f = await fixture();
     const s = await server(f);
-    expect((await s.call('git_status', { repo: 'app' })).text).toContain('## feat/x');
+    expect((await s.call('git_status', { extra: 'app' })).text).toContain('## feat/x');
     expect((await s.call('git_status')).text).toContain('## myco-card/t-x');
-    expect((await s.call('git_status', { repo: null })).text).toContain('## myco-card/t-x');
+    expect((await s.call('git_status', { extra: null })).text).toContain('## myco-card/t-x');
     await fs.writeFile(path.join(f.extra, 'outro.txt'), 'x\n');
-    const c = await s.call('git_commit', { repo: 'app', mensagem: 'outro', caminhos: ['outro.txt'] });
+    const c = await s.call('git_commit', { extra: 'app', mensagem: 'outro', caminhos: ['outro.txt'] });
     expect(c.error, c.text).toBe(false);
     expect(git(f.extra, 'log', '-1', '--format=%s')).toBe('outro');
     expect(git(f.card, 'log', '-1', '--format=%s')).toBe('base');
@@ -120,7 +120,7 @@ describe('myco-git com `repo`: o repositório declarado', () => {
     const f = await fixture();
     git(f.clone, 'checkout', '-q', '-b', 'feat/y');
     const s = await server(f, AUTO, f.proj);
-    const r = await s.call('git_push', { repo: 'app' });
+    const r = await s.call('git_push', { extra: 'app' });
     expect(r.text, r.text).toMatch(/^push ok: origin\/feat\/y/);
     expect(git(f.bare, 'rev-parse', 'refs/heads/feat/y')).toBe(git(f.clone, 'rev-parse', 'HEAD'));
   });
@@ -129,19 +129,19 @@ describe('myco-git com `repo`: o repositório declarado', () => {
     const f = await fixture();
     for (const [policy, repo] of [[AUTO, 'outro'], [{ ...AUTO, repos: undefined }, 'app'], [AUTO, 5], [AUTO, ['app']], [AUTO, '../ext/app'], [AUTO, 'APP']] as const) {
       const s = await server(f, policy);
-      const r = await s.call('git_push', { repo, branch: 'feat/x' });
+      const r = await s.call('git_push', { extra: repo, branch: 'feat/x' });
       expect(r.error, String(repo)).toBe(true);
       expect(r.text, String(repo)).toMatch(/não está declarado|precisa ser texto/);
       expect(s.pushes()).toEqual([]);
     }
-    expect((await (await server(f, { ...AUTO, repos: undefined })).call('git_status', { repo: 'app' })).text).toContain('declarados: nenhum');
+    expect((await (await server(f, { ...AUTO, repos: undefined })).call('git_status', { extra: 'app' })).text).toContain('declarados: nenhum');
   });
 
   it('config do repo extra fora de LOCAL_OK recusa a chamada, citando a chave', async () => {
     const f = await fixture();
     git(f.clone, 'config', 'core.fsmonitor', 'nao-existe-fsmonitor');
     const s = await server(f);
-    const r = await s.call('git_push', { repo: 'app', branch: 'feat/x' });
+    const r = await s.call('git_push', { extra: 'app', branch: 'feat/x' });
     expect(r.error).toBe(true);
     expect(r.text).toContain('core.fsmonitor');
     expect(s.pushes()).toEqual([]);
@@ -152,10 +152,10 @@ describe('myco-git com `repo`: o repositório declarado', () => {
     const f = await fixture();
     git(f.clone, 'remote', 'set-url', 'origin', 'https://github.com/acme/outro-repo-do-dono.git');
     const s = await server(f);
-    const push = await s.call('git_push', { repo: 'app', branch: 'feat/x' });
+    const push = await s.call('git_push', { extra: 'app', branch: 'feat/x' });
     expect(push.error).toBe(true);
     expect(push.text).toMatch(/não é o que o dono declarou \(acme\/app\)/);
-    const pr = await s.call('git_pr_criar', { repo: 'app', titulo: 'x', branch: 'feat/x' });
+    const pr = await s.call('git_pr_criar', { extra: 'app', titulo: 'x', branch: 'feat/x' });
     expect(pr.error).toBe(true);
     expect(pr.text).toMatch(/não é o que o dono declarou/);
     expect(s.pushes()).toEqual([]);
@@ -168,7 +168,7 @@ describe('myco-git com `repo`: o repositório declarado', () => {
     await fs.rm(path.join(f.extra, '.git'), { force: true });
     await fs.writeFile(path.join(f.extra, '.git'), `gitdir: ${fwd(path.join(f.proj, '.git'))}\n`);
     const s = await server(f);
-    const r = await s.call('git_push', { repo: 'app', branch: 'feat/x' });
+    const r = await s.call('git_push', { extra: 'app', branch: 'feat/x' });
     expect(r.error).toBe(true);
     expect(r.text).toMatch(/não é o do projeto|não é um repositório git/);
     expect(s.pushes()).toEqual([]);
@@ -177,7 +177,7 @@ describe('myco-git com `repo`: o repositório declarado', () => {
     const f2 = await fixture();
     git(f2.clone, 'worktree', 'add', '-q', '-b', 'outra', path.join(f2.proj, 'ext', 'app-wt'));
     const s2 = await server(f2, { ...AUTO, repos: [{ id: 'app', rel: 'ext/app-wt', origin: 'acme/app' }] }, f2.proj);
-    const r2 = await s2.call('git_status', { repo: 'app' });
+    const r2 = await s2.call('git_status', { extra: 'app' });
     expect(r2.error).toBe(true);
     expect(r2.text).toMatch(/não tem o .git como pasta/);
   });
@@ -185,8 +185,8 @@ describe('myco-git com `repo`: o repositório declarado', () => {
   it('as travas de autonomia valem no repo extra: só leitura não publica', async () => {
     const f = await fixture();
     const s = await server(f, { ...AUTO, access: 'readonly' });
-    expect((await s.call('git_status', { repo: 'app' })).error).toBe(false);
-    const r = await s.call('git_push', { repo: 'app', branch: 'feat/x' });
+    expect((await s.call('git_status', { extra: 'app' })).error).toBe(false);
+    const r = await s.call('git_push', { extra: 'app', branch: 'feat/x' });
     expect(r.error).toBe(true);
     expect(r.text).toMatch(/não é permitido agora/);
     expect(s.pushes()).toEqual([]);
@@ -206,7 +206,7 @@ describe('política com `repos` e esquema das ferramentas', () => {
   });
 
   it('toda ferramenta aceita o `repo` opcional (texto)', () => {
-    for (const t of TOOLS) expect((t.inputSchema.properties as Record<string, { type: string }>).repo, t.name).toMatchObject({ type: 'string' });
+    for (const t of TOOLS) expect((t.inputSchema.properties as Record<string, { type: string }>).extra, t.name).toMatchObject({ type: 'string' });
     for (const t of TOOLS) expect((t.inputSchema as { required?: string[] }).required ?? [], t.name).not.toContain('repo');
   });
 });

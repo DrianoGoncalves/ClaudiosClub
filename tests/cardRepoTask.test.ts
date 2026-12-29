@@ -121,7 +121,7 @@ describe('começar o card com repo extra', () => {
     expect(done.codeAt?.repo).toEqual({ id: 'ai-webapp', rel: EXTRA, path: extra, branch: wt.branch, base: git(p.clone, 'rev-parse', 'HEAD') });
     expect(p.sent[0]!.place).toEqual({ path: wt.path, branch: wt.branch });
     expect(p.sent[0]!.text).toContain(`\`${extra}\``);
-    expect(p.sent[0]!.text).toContain('repo: "ai-webapp"');
+    expect(p.sent[0]!.text).toContain('extra: "ai-webapp"');
     expect(p.sent[0]!.text).toContain('sem buscar o remoto');
     expect(git(wt.path, 'status', '--porcelain')).toBe('');
   });
@@ -133,7 +133,7 @@ describe('começar o card com repo extra', () => {
     await until(async () => (await p.get(t.id)).sessionId);
     expect((await p.get(t.id)).codeAt?.repo).toBeUndefined();
     expect(existsSync(path.join(cardWorktreeFor(p.dir, t.id).path, ...EXTRA.split('/')))).toBe(false);
-    expect(p.sent[0]!.text).not.toContain('repo: "');
+    expect(p.sent[0]!.text).not.toContain('extra: "');
   });
 
   it('repo que o dono tirou da lista antes da partida: o card não começa, fica em Aguardar com o motivo', async () => {

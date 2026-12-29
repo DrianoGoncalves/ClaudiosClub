@@ -52,7 +52,7 @@ export interface GitPolicy {
   autonomy: Autonomy;
   /** Conversa de revisão de tarefa: só leitura. */
   review: boolean;
-  /** Os repos extras que o DONO declarou para o projeto (server/projectRepos.ts), com o `owner/repo` do origin fixado. Só o Club grava; o agente cita o `id` no argumento `repo`. Ausente = só o repo da pasta de trabalho. */
+  /** Os repos extras que o DONO declarou para o projeto (server/projectRepos.ts), com o `owner/repo` do origin fixado. Só o Club grava; o agente cita o `id` no argumento `extra`. Ausente = só o repo da pasta de trabalho. */
   repos?: PolicyRepo[];
 }
 
@@ -149,7 +149,7 @@ export interface GitMcpOptions {
   safe?: Partial<SafeToolsOptions>;
   /** Espera entre tentativas de rede (os testes não esperam). */
   sleep?: (ms: number) => Promise<void>;
-  /** Interno (o servidor de um repo extra declarado, criado por `repo`): o `owner/repo` fixado na declaração e o `.git` do clone como pasta obrigatória. */
+  /** Interno (o servidor de um repo extra declarado, criado por `extra`): o `owner/repo` fixado na declaração e o `.git` do clone como pasta obrigatória. */
   declared?: { origin: string };
 }
 
@@ -394,12 +394,12 @@ export function createGitMcp(opts: GitMcpOptions) {
   type ToolResult = { content: Array<{ type: 'text'; text: string }>; isError?: true };
 
   /**
-   * A ferramenta num repo extra: `repo` é o ID de um repo que o dono declarou (a política da conversa, relida agora e gravada só pelo Club). O servidor desse repo é o mesmo código, com a pasta
+   * A ferramenta num repo extra: `extra` é o ID de um repo que o dono declarou (a política da conversa, relida agora e gravada só pelo Club). O servidor desse repo é o mesmo código, com a pasta
    * e o clone do projeto trocados pelos do repo, a conferência de repo própria (`.git` como pasta) e o origin fixado. O agente nunca manda caminho: id fora da política é recusado.
    */
   async function viaRepo(name: ToolName, a: Record<string, unknown>): Promise<ToolResult> {
-    const { repo, ...rest } = a;
-    if (typeof repo !== 'string') throw new GitMcpError('"repo" precisa ser texto: o id de um repositório que o dono declarou para o projeto');
+    const { extra: repo, ...rest } = a;
+    if (typeof repo !== 'string') throw new GitMcpError('"extra" precisa ser texto: o id de um repositório que o dono declarou para o projeto');
     const declared = (await readGitPolicy(opts.runDir))?.repos ?? [];
     const found = declared.find((r) => r.id === repo);
     if (!found) {
@@ -416,7 +416,7 @@ export function createGitMcp(opts: GitMcpOptions) {
     if (typeof args !== 'object' || Array.isArray(args)) return text('argumentos inválidos: esperava um objeto', true);
     try {
       const a = args as Record<string, unknown>;
-      if (a.repo !== undefined && a.repo !== null && !opts.declared) return await viaRepo(name, a);
+      if (a.extra !== undefined && a.extra !== null && !opts.declared) return await viaRepo(name, a);
       return text(await handlers[name](a));
     } catch (err) {
       // Erro nosso já vem em palavras; o resto, sem detalhe (pode ter caminho interno).
@@ -444,7 +444,7 @@ export function createGitMcp(opts: GitMcpOptions) {
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: GIT_MCP_NAME, version: VERSION },
           instructions:
-            'Git do Claudio’s Club para esta pasta de trabalho. Leitura: git_status, git_diff, git_log. Escrita: git_commit (só os caminhos informados), git_push (origin no GitHub, branch que não é main/master, nunca force) e git_pr_criar (a PR fica aberta; o merge é do dono). Sem hooks do projeto. Não há reset, rebase, checkout, merge nem comando livre. Com `repo` (id de um repositório que o dono declarou) tudo isso vale para esse repositório.',
+            'Git do Claudio’s Club para esta pasta de trabalho. Leitura: git_status, git_diff, git_log. Escrita: git_commit (só os caminhos informados), git_push (origin no GitHub, branch que não é main/master, nunca force) e git_pr_criar (a PR fica aberta; o merge é do dono). Sem hooks do projeto. Não há reset, rebase, checkout, merge nem comando livre. Com `extra` (id de um repositório que o dono declarou) tudo isso vale para esse repositório.',
         });
       }
       case 'ping':
@@ -524,8 +524,8 @@ const REPO_PROP = {
   description: 'Id de um repositório extra que o dono declarou para o projeto (a ficha do card diz qual). Sem ele, vale o repositório da pasta de trabalho. Só o dono declara repositórios.',
 };
 
-/** As ferramentas, todas com o argumento opcional `repo` (ver `viaRepo`). */
-export const TOOLS: typeof BASE_TOOLS = BASE_TOOLS.map((t) => ({ ...t, inputSchema: { ...t.inputSchema, properties: { ...(t.inputSchema.properties as Record<string, unknown>), repo: REPO_PROP } } }));
+/** As ferramentas, todas com o argumento opcional `extra` (ver `viaRepo`). */
+export const TOOLS: typeof BASE_TOOLS = BASE_TOOLS.map((t) => ({ ...t, inputSchema: { ...t.inputSchema, properties: { ...(t.inputSchema.properties as Record<string, unknown>), extra: REPO_PROP } } }));
 
 /** Lê `--chave valor` dos argumentos. */
 function argOf(argv: string[], key: string): string | undefined {
