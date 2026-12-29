@@ -276,7 +276,6 @@ describe('motor secundário na tarefa (TaskService)', () => {
     const casos: Array<[Task['status'], Partial<StaffProfile>, string]> = [
       ['planning', { autonomy: 'auto' }, 'plan'],
       ['planning', { autonomy: 'manual' }, 'manual'], // a ficha manual não sobe para plano
-      ['doing', { autonomy: 'plan' }, 'acceptEdits'], // ficha de plano executa em "aceitar edições" (ChatView)
       ['doing', { autonomy: 'auto' }, 'auto'],
       ['doing', { autonomy: 'manual' }, 'manual'],
       ['waiting', { autonomy: 'bypassPermissions' }, 'bypassPermissions'],
@@ -614,8 +613,8 @@ describe('limite no meio do turno (onLimit)', () => {
     expect(t!.history.at(-1)!.note).toMatch(/troca para Codex não feita: O Codex está desligado/);
   });
 
-  it('fase: "fazendo" segue fazendo e a nova abre no modo em que a antiga estava (não no plano da ficha)', async () => {
-    const { svc, sent, asserted } = await project('modo-doing', doing(), { ...withFallback, autonomy: 'plan' }, { limits: { claude: hit(120) }, mode: 'acceptEdits' });
+  it('fase: "fazendo" segue fazendo e a nova abre no modo em que a antiga estava (não no plano da fase)', async () => {
+    const { svc, sent, asserted } = await project('modo-doing', doing(), withFallback, { limits: { claude: hit(120) }, mode: 'acceptEdits' });
     await svc.onLimit({ sessionId: 'sess-velha', engine: 'claude', hit: hit(120) });
     expect(sent[0]![4]).toEqual({ engine: 'codex', model: 'gpt-5', autonomy: 'acceptEdits' });
     expect(asserted[0]).toEqual({ engine: 'codex', model: 'gpt-5', autonomy: 'acceptEdits' });
@@ -630,7 +629,7 @@ describe('limite no meio do turno (onLimit)', () => {
   });
 
   it('fase "fazendo" sem leitura do modo: abre em manual (o mínimo), e não em "aceitar edições" por chute', async () => {
-    const { svc, sent } = await project('modo-sem-leitura', doing(), { ...withFallback, autonomy: 'plan' }, { limits: { claude: hit(120) } });
+    const { svc, sent } = await project('modo-sem-leitura', doing(), withFallback, { limits: { claude: hit(120) } });
     await svc.onLimit({ sessionId: 'sess-velha', engine: 'claude', hit: hit(120) });
     expect(sent[0]![4]).toEqual({ engine: 'codex', model: 'gpt-5', autonomy: 'manual' });
   });

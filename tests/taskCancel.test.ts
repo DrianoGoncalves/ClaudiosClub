@@ -110,7 +110,7 @@ function board(dirName: string, opts: { ana?: Partial<StaffProfile> } = {}) {
     await svc.onTurnDone(session);
   };
   const make = async (title: string, o: { blockedBy?: string[]; by?: string; reviewerId?: string | null } = {}) =>
-    (await svc.create('p', { title, staffId: 'ana-1', ...(o.blockedBy && { blockedBy: o.blockedBy }), ...(o.reviewerId !== undefined && { reviewerId: o.reviewerId }) }, o.by ?? null))!;
+    (await svc.create('p', { acceptance: '1. ok', title, staffId: 'ana-1', ...(o.blockedBy && { blockedBy: o.blockedBy }), ...(o.reviewerId !== undefined && { reviewerId: o.reviewerId }) }, o.by ?? null))!;
   const list = async () => (await svc.list('p'))!;
   const get = async (id: string) => (await list()).find((t) => t.id === id)!;
   const settle = () => new Promise((r) => setTimeout(r, 25));
@@ -190,7 +190,7 @@ describe('cancelar: tarefa em andamento', () => {
   it('sem conversa (a fazer, Aguardar): não interrompe nada; já pronta ou já cancelada, 409; tarefa que não existe, null', async () => {
     const b = board('c-sem-conversa');
     const a = await b.make('A');
-    const w = (await b.svc.create('p', { title: 'W', staffId: 'ana-1', start: false }))!; // Aguardar
+    const w = (await b.svc.create('p', { acceptance: '1. ok', title: 'W', staffId: 'ana-1', start: false }))!; // Aguardar
     await b.svc.update('p', w.id, { waitReason: 'espera o cliente' });
     expect(await b.svc.cancel('p', a.id, { by: 'user' })).toMatchObject({ status: 'cancelled', cancelReason: null });
     expect(await b.svc.cancel('p', w.id, { by: 'user', reason: '  vários\n   espaços  ' })).toMatchObject({ status: 'cancelled', cancelReason: 'vários espaços', waitReason: null });
@@ -586,7 +586,7 @@ describe('cartão esquecido: "a fazer" parado há mais de 2 dias vira item da ca
   }
   /** Tarefa criada em "a fazer" (o padrão do `create`): fora da fila e sem conversa até alguém mandar começar. */
   const draft = async (b: ReturnType<typeof board>, title: string, o: { blockedBy?: string[]; staffId?: string | null } = {}) =>
-    (await b.svc.create('p', { title, staffId: o.staffId === undefined ? 'ana-1' : o.staffId, ...(o.blockedBy && { blockedBy: o.blockedBy }) }))!;
+    (await b.svc.create('p', { acceptance: '1. ok', title, staffId: o.staffId === undefined ? 'ana-1' : o.staffId, ...(o.blockedBy && { blockedBy: o.blockedBy }) }))!;
   const forgotten = async (b: ReturnType<typeof board>) => notStartedTasks(await b.list()).map((n) => n.task.title);
 
   it('o prazo é uma constante nomeada de 2 dias; no limite não aparece, passando dele aparece com os dias inteiros', async () => {
@@ -632,7 +632,7 @@ describe('cartão esquecido: "a fazer" parado há mais de 2 dias vira item da ca
     const bloqCanc = await draft(b, 'Bloqueada por cancelada', { blockedBy: [cancBase.id] });
     await b.svc.cancel('p', cancBase.id, { by: 'user' });
     const recente = await draft(b, 'Recente');
-    const espera = (await b.svc.create('p', { title: 'Aguardar', staffId: 'ana-1', start: false }))!;
+    const espera = (await b.svc.create('p', { acceptance: '1. ok', title: 'Aguardar', staffId: 'ana-1', start: false }))!;
     expect(espera.status).toBe('waiting'); // `start: false` cria em Aguardar
     const pronta = await draft(b, 'Pronta');
     await b.svc.update('p', pronta.id, { status: 'done' });
@@ -1090,9 +1090,15 @@ describe('cancelar no meio de outra operação: a cancelada não volta a andar',
   });
 
   it('planejando: cancelada, o cartão do plano é negado e aprovar (ou recusar) o plano depois não grava plano nem muda nada na tarefa', async () => {
-    const b = board('cancela-plano', { ana: { autonomy: 'plan' } });
+    const b = board('cancela-plano');
     const t = await b.make('Planejar');
-    expect((await b.svc.start('p', t.id))!).toMatchObject({ status: 'planning', sessionId: 's-1' });
+    await b.svc.start('p', t.id);
+    b.edit((all) => {
+      const x = all.find((y) => y.id === t.id)!;
+      x.status = 'planning';
+      x.history.at(-1).status = 'planning';
+    });
+    expect(await b.get(t.id)).toMatchObject({ status: 'planning', sessionId: 's-1' });
     await b.svc.cancel('p', t.id, { by: 'user' });
     expect(b.dismissed.map((d) => d.sessionId)).toEqual(['s-1']);
     const before = await b.get(t.id);

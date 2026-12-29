@@ -47,7 +47,7 @@ async function club(dirName: string, titles = ['A', 'B', 'C']) {
   });
   const ids: Record<string, string> = {};
   for (const title of titles) {
-    const t = (await svc.create('p', { title, staffId: 'ana-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, staffId: 'ana-1' }))!;
     await svc.start('p', t.id); // Ana ocupada: entra na fila
     ids[title] = t.id;
   }

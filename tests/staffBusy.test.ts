@@ -52,8 +52,8 @@ describe('“trabalhando” é por projeto: o mesmo staffId em dois projetos nã
       branchFor: async () => null,
       isWorking: (projectId, staffId, except) => chats.staffWorking(projectId, staffId, except),
     });
-    const noP1 = (await svc.create('p1', { title: 'Tarefa no p1', staffId: 'ana' }))!;
-    const noP2 = (await svc.create('p2', { title: 'Tarefa no p2', staffId: 'ana' }))!;
+    const noP1 = (await svc.create('p1', { acceptance: '1. ok', title: 'Tarefa no p1', staffId: 'ana' }))!;
+    const noP2 = (await svc.create('p2', { acceptance: '1. ok', title: 'Tarefa no p2', staffId: 'ana' }))!;
 
     expect(await svc.start('p2', noP2.id)).toMatchObject({ status: 'doing', sessionId: 's-p2-novo' });
     expect(enviados).toEqual(['p2']);

@@ -8,7 +8,7 @@ import { TaskService, ownAlerts, planHash, stuckState } from '../server/tasks';
 import type { Engine, StaffProfile } from '../shared/model';
 import { removeTemp } from './support/tmp';
 
-// Portão 'ai' da política de fluxo (t-9008cc): o plano de um card (cartão ExitPlanMode no Claude; fim de turno com plano primeiro em qualquer motor; fim de turno da ficha `plan` no Codex) é decidido
+// Portão 'ai' da política de fluxo (t-9008cc): o plano de um card (cartão ExitPlanMode no Claude; fim de turno com plano primeiro em qualquer motor) é decidido
 // pela IA, sem clique do dono: o gestor que pediu o card decide numa conversa dele, que responde APROVADO ou REPROVADO na primeira linha; sem gestor, o revisor do quadro; sem nenhum dos dois,
 // o dono (item na caixa), nunca aprova sozinho. Aprovado: planejando → fazendo, com o plano guardado. Reprovado: os ajustes voltam a quem planejou, que replaneja. A aprovação vale para a versão do plano.
 
@@ -45,10 +45,11 @@ async function club(dirName: string, opts: Opts = {}) {
     'gio-1': person('gio-1', 'Gio', { role: 'Orquestrador', engine }),
     'ana-1': person('ana-1', 'Ana', { engine, reportsTo: ['gio-1'] }),
     'rui-1': person('rui-1', 'Rui', { role: 'Revisor', engine }),
-    // Ficha "só planeja": no Claude o plano vem pelo cartão ExitPlanMode; no Codex, pelo fim do turno em "planejando".
-    'cla-1': person('cla-1', 'Cla', { engine: 'claude', autonomy: 'plan', reportsTo: ['gio-1'] }),
-    'pla-1': person('pla-1', 'Pla', { engine: 'codex', autonomy: 'plan', reportsTo: ['gio-1'] }),
+    // Card em "planejando": no Claude o plano vem pelo cartão ExitPlanMode; no Codex, o fim do turno entrega. A ficha "só planeja" saiu: `begin` põe o card deles em "planejando" pelo estado gravado.
+    'cla-1': person('cla-1', 'Cla', { engine: 'claude', reportsTo: ['gio-1'] }),
+    'pla-1': person('pla-1', 'Pla', { engine: 'codex', reportsTo: ['gio-1'] }),
   };
+  const PLANNING = new Set(['cla-1', 'pla-1']);
   const h = {
     sent: [] as Array<{ staffId: string; text: string; reviewOnly: boolean | undefined; session: string }>,
     delivered: [] as Array<{ sessionId: string; text: string }>,
@@ -100,9 +101,17 @@ async function club(dirName: string, opts: Opts = {}) {
   const get = async (id: string) => (await list()).find((t) => t.id === id)!;
   /** O card de `staffId` pedido por `by` (null = o dono pela tela), já começado; devolve a conversa de trabalho. */
   const begin = async (extra: Record<string, unknown> = {}, by: string | null = 'gio-1', staffId = 'ana-1') => {
-    const body = { title: 'Exportar CSV', description: 'Faça a exportação', staffId, reviewerId: null, ...extra };
+    const body = { title: 'Exportar CSV', description: 'Faça a exportação', acceptance: '1. ok', staffId, reviewerId: null, ...extra };
     const t = (await svc.create('p', body, by, by ? 'gio-s' : undefined))!;
     await svc.start('p', t.id);
+    if (PLANNING.has(staffId)) {
+      const file = path.join(dir, '.myco', 'tasks.json');
+      const all = JSON.parse(await fs.readFile(file, 'utf8')) as Array<Record<string, any>>;
+      const mine = all.find((x) => x.id === t.id)!;
+      mine.status = 'planning';
+      mine.history.at(-1).status = 'planning';
+      await fs.writeFile(file, JSON.stringify(all, null, 2));
+    }
     return { id: t.id, work: (await get(t.id)).sessionId! };
   };
   /** O fim do turno da conversa, com a última mensagem `text`, pelo aviso do motor dela (o do Claude é o vigia, o do Codex o `onIdle`). */
@@ -132,7 +141,7 @@ async function club(dirName: string, opts: Opts = {}) {
   return { dir, h, svc, list, get, begin, endTurn, card, decisions, decide, pending, people };
 }
 
-describe('portão ai: o cartão de plano (Claude, ficha plan) é decidido pelo gestor, sem clique do dono', () => {
+describe('portão ai: o cartão de plano (Claude, card em planejando) é decidido pelo gestor, sem clique do dono', () => {
   it('o plano vai ao gestor numa conversa de decisão; APROVADO responde o cartão, grava o plano e a versão, e o card segue a "fazendo"', async () => {
     const b = await club('claude-aprova', { gate: 'ai' });
     const { id, work } = await b.begin({}, 'gio-1', 'cla-1');
@@ -303,25 +312,8 @@ describe.each<Engine>(['claude', 'codex'])('portão ai: o plano entregue no fim 
   });
 });
 
-describe('portão ai: a ficha plan no Codex (o fim do turno em "planejando")', () => {
-  it('card que pede plano primeiro: o plano vai à decisão da IA em vez de virar entrega com plan: null', async () => {
-    const b = await club('codex-plan', { engine: 'codex', gate: 'ai' });
-    const { id, work } = await b.begin({ planFirst: true }, 'gio-1', 'pla-1');
-    expect((await b.get(id)).status).toBe('planning');
-    await b.endTurn(work, 'pla-1', PLAN, 'codex');
-    const t = await b.get(id);
-    expect(t).toMatchObject({ status: 'planning', plan: null });
-    expect(t.review).toBeUndefined();
-    expect(t.delivery).toBeUndefined();
-    expect([...new Set(t.history.map((x) => x.status))]).toEqual(['todo', 'planning']);
-    expect(t.planWait).toMatchObject({ to: 'manager', text: PLAN, ai: { by: 'manager', staffId: 'gio-1' } });
-    expect(b.decisions()).toHaveLength(1);
-    await b.decide(b.decisions()[0]!.session, 'APROVADO');
-    expect(await b.get(id)).toMatchObject({ status: 'doing', plan: PLAN });
-    expect(b.h.delivered.filter((x) => x.sessionId === work).at(-1)!.text).toContain('O plano foi aprovado por Gio (IA)');
-  });
-
-  it('card que NÃO pede plano (análise de uma ficha plan) segue entregando, como sempre', async () => {
+describe('portão ai: o card em "planejando" no Codex (o fim do turno entrega)', () => {
+  it('card que NÃO pede plano (análise) segue entregando, como sempre', async () => {
     const b = await club('codex-analise', { engine: 'codex', gate: 'ai' });
     const { id, work } = await b.begin({ planFirst: false }, 'gio-1', 'pla-1');
     await b.endTurn(work, 'pla-1', 'Análise pronta: três pontos de atenção.', 'codex');

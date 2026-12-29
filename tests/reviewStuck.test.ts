@@ -163,7 +163,7 @@ async function club(dirName: string, opts: { repo?: boolean } = {}) {
   const get = async (id: string) => (await svc.list('p'))!.find((t) => t.id === id)!;
   /** O card de Ana, pedido por Gio, com Rui de revisor, já começado e com a conversa de trabalho parada (ninguém trabalha). */
   const begin = async () => {
-    const t = (await svc.create('p', { title: 'Exportar CSV', description: 'Faça a exportação', staffId: 'ana-1', reviewerId: 'rui-1' }, 'gio-1', 'gio-s'))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Exportar CSV', description: 'Faça a exportação', staffId: 'ana-1', reviewerId: 'rui-1' }, 'gio-1', 'gio-s'))!;
     await svc.start('p', t.id);
     return { id: t.id, work: (await get(t.id)).sessionId! };
   };

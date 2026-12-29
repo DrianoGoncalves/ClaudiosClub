@@ -34,6 +34,9 @@ async function club(dirName: string, opts: { engine?: Engine; worktree?: boolean
     delivered: [] as Array<{ sessionId: string; text: string }>,
     answeredAsks: [] as Array<{ sessionId: string; requestId: string; by: string | undefined }>,
     asks: new Set<string>(),
+    /** Avisos passivos (`passiveNotice`) que o gestor ou o revisor recebeu; `passiveFails` faz o envio falhar. */
+    passive: [] as Array<{ sessionId: string; staffId: string; text: string }>,
+    passiveFails: false,
     /** Conversas trabalhando agora (o turno, ou a pergunta pendente: para o chat ela também está "ocupada"). */
     working: new Set<string>(),
     texts: {} as Record<string, string>,
@@ -58,6 +61,10 @@ async function club(dirName: string, opts: { engine?: Engine; worktree?: boolean
       return sessionId;
     },
     notify: async () => {},
+    passiveNotice: async (_p, sessionId, staffId, text) => {
+      if (h.passiveFails) throw new Error('conversa fechando');
+      h.passive.push({ sessionId, staffId, text });
+    },
     lastText: (s) => h.texts[s] ?? null,
     hasAsk: (_s, id) => h.asks.has(id),
     answerAsk: (sessionId, requestId, _answers, by) => {
@@ -87,13 +94,13 @@ type Club = Awaited<ReturnType<typeof club>>;
 
 /** A tarefa da Ana pedida pela Giovana, começada (a conversa dela trabalha), e as da fila dela atrás, nesta ordem. */
 async function fila(b: Club, titles = ['Próxima']) {
-  const p = (await b.svc.create('p', { title: 'Relatório', description: 'Exportar CSV', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
+  const p = (await b.svc.create('p', { acceptance: '1. ok', title: 'Relatório', description: 'Exportar CSV', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
   await b.svc.start('p', p.id);
   const work = (await b.get(p.id)).sessionId!;
   b.h.working.add(work);
   const next: string[] = [];
   for (const title of titles) {
-    const t = (await b.svc.create('p', { title, staffId: 'ana-1', reviewerId: null }))!;
+    const t = (await b.svc.create('p', { acceptance: '1. ok', title, staffId: 'ana-1', reviewerId: null }))!;
     await b.svc.start('p', t.id);
     next.push(t.id);
   }
@@ -412,6 +419,102 @@ describe('(6) ajuste guardado comum não solta a fila (só a resposta da dúvida
     b.h.working.add(nova);
     await b.svc.answerQuestion('p', f.p, null, { questionId: (await b.get(f.p)).question!.id, text: 'Pode apagar.' }, true);
     expect((await b.get(f.p)).held).toEqual([expect.objectContaining({ doubt: true })]);
+  });
+});
+
+describe('(7) você responde antes do gestor: o gestor é avisado, sem acordar conversa', () => {
+  /** A dúvida com o gestor da Giovana (aberta), a conversa dela já aberta, e o aviso esperado. */
+  const warn = (managerSession: string, answer: string) => ({ sessionId: managerSession, staffId: 'gio-1', text: expect.stringContaining(`: “${answer}”. Não precisa responder.`) });
+
+  it('dúvida escrita aberta: a conversa do gestor recebe o aviso com a resposta, o funcionário e a tarefa', async () => {
+    const b = await club('sete-texto', { manager: true });
+    const { p, work } = await fila(b);
+    await textDoubt(b, work);
+    const q = (await b.get(p)).question!;
+    await b.svc.answerQuestion('p', p, null, { questionId: q.id, text: 'Pode apagar.' }, true);
+    expect(b.h.passive).toEqual([warn(q.managerSession!, 'Pode apagar.')]);
+    expect(b.h.passive[0]!.text).toBe(`[MyCo] O usuário já respondeu à dúvida de Ana na tarefa “Relatório” (${p}): “Pode apagar.”. Não precisa responder.`);
+    expect((await b.get(p)).question).toMatchObject({ status: 'answered', answeredBy: 'user' });
+  });
+
+  it('dúvida por opções aberta: o aviso leva a resposta marcada', async () => {
+    const b = await club('sete-opcoes', { manager: true });
+    const { p, work } = await fila(b);
+    await askDoubt(b, work);
+    const q = (await b.get(p)).question!;
+    expect(q.managerSession).toBeTruthy();
+    await b.svc.answerQuestion('p', p, null, { questionId: 'req-1', answers: { 'Qual banco?': 'Postgres' } }, true);
+    expect(b.h.passive).toEqual([warn(q.managerSession!, 'Qual banco?: Postgres')]);
+  });
+
+  it('dúvida escalada (o gestor não respondeu a tempo): o aviso também sai', async () => {
+    const b = await club('sete-escalada', { manager: true });
+    const { p, work } = await fila(b);
+    await textDoubt(b, work);
+    await b.svc.tick(new Date(Date.now() + ESCALATE_AFTER_MS + MIN));
+    const q = (await b.get(p)).question!;
+    expect(q.status).toBe('escalated');
+    await b.svc.answerQuestion('p', p, null, { questionId: q.id, text: 'Pode apagar.' }, true);
+    expect(b.h.passive).toEqual([warn(q.managerSession!, 'Pode apagar.')]);
+  });
+
+  it('o gestor responde: nenhum aviso para ele mesmo', async () => {
+    const b = await club('sete-gestor', { manager: true });
+    const { p, work } = await fila(b);
+    await textDoubt(b, work);
+    const q = (await b.get(p)).question!;
+    await b.svc.answerQuestion('p', p, { staffId: 'gio-1', sessionId: q.managerSession! }, { questionId: q.id, text: 'Sim.' });
+    expect(b.h.passive).toEqual([]);
+  });
+
+  it('o aviso falha: a resposta ao funcionário foi entregue e a dúvida fica respondida', async () => {
+    const b = await club('sete-falha', { manager: true });
+    const { p, work } = await fila(b);
+    await textDoubt(b, work);
+    b.h.passiveFails = true;
+    const out = await b.svc.answerQuestion('p', p, null, { questionId: (await b.get(p)).question!.id, text: 'Pode apagar.' }, true);
+    expect(out?.question).toMatchObject({ status: 'answered', answeredBy: 'user' });
+    expect(b.h.delivered).toEqual([{ sessionId: work, text: 'Resposta do usuário à sua dúvida: Pode apagar.' }]);
+    expect(b.h.passive).toEqual([]);
+  });
+
+  it('dúvida que nunca chegou ao gestor (sem `managerSession`): ninguém a viu, sem aviso', async () => {
+    const b = await club('sete-sem-gestor');
+    const { p, work } = await fila(b);
+    await textDoubt(b, work);
+    const q = (await b.get(p)).question!;
+    expect(q.managerSession).toBeUndefined();
+    await b.svc.answerQuestion('p', p, null, { questionId: q.id, text: 'Pode apagar.' }, true);
+    expect(b.h.passive).toEqual([]);
+  });
+
+  it('dúvida ao revisor: o aviso vai à conversa dele (`managerSession`), nunca à de quem pediu a tarefa', async () => {
+    const b = await club('sete-revisor', { manager: true });
+    const { p, work } = await fila(b);
+    await textDoubt(b, work);
+    await b.edit((all) => {
+      const t = all.find((x) => x.id === p)!;
+      t.question = { ...t.question, to: 'reviewer', reviewerId: 'gio-1' };
+    });
+    const q = (await b.get(p)).question!;
+    await b.svc.answerQuestion('p', p, null, { questionId: q.id, text: 'Pode apagar.' }, true);
+    expect(b.h.passive).toEqual([warn(q.managerSession!, 'Pode apagar.')]);
+  });
+
+  it('a pergunta por opções fechada pela conversa do funcionário (`onAskAnswered`): avisa uma vez, e só se foi você', async () => {
+    const b = await club('sete-ask-chat', { manager: true });
+    const { p, work } = await fila(b);
+    await askDoubt(b, work);
+    const q = (await b.get(p)).question!;
+    await b.svc.onAskAnswered(work, 'req-1', 'user', 'Qual banco?: Postgres');
+    await b.svc.onAskAnswered(work, 'req-1', 'user', 'Qual banco?: Postgres');
+    expect(b.h.passive).toEqual([warn(q.managerSession!, 'Qual banco?: Postgres')]);
+
+    const m = await club('sete-ask-gestor', { manager: true });
+    const g = await fila(m);
+    await askDoubt(m, g.work);
+    await m.svc.onAskAnswered(g.work, 'req-1', 'manager', 'Qual banco?: MySQL');
+    expect(m.h.passive).toEqual([]);
   });
 });
 

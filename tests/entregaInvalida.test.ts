@@ -454,7 +454,7 @@ async function club(dirName: string, opts: { engine?: Engine; repo?: boolean } =
   };
   /** O card de Ana, pedido por `by` (null = o dono pela tela), com Rui de revisor; já começado. */
   const begin = async (title = 'Exportar CSV', by: string | null = 'gio-1') => {
-    const t = (await svc.create('p', { title, description: 'Faça a exportação', staffId: 'ana-1', reviewerId: 'rui-1' }, by, by ? 'gio-s' : undefined))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, description: 'Faça a exportação', staffId: 'ana-1', reviewerId: 'rui-1' }, by, by ? 'gio-s' : undefined))!;
     await svc.start('p', t.id);
     return { id: t.id, work: (await get(t.id)).sessionId! };
   };
@@ -599,10 +599,15 @@ describe.each<Engine>(['claude', 'codex'])('o card cujo turno terminou em erro d
     expect((await b.get(id)).engineStop).toBeUndefined();
   });
 
-  it('card que planeja (ficha `plan`): o erro do motor também o para em Aguardar (no Codex o fim do turno de planejando seria a entrega)', async () => {
+  it('card em planejando: o erro do motor também o para em Aguardar (no Codex o fim do turno de planejando seria a entrega)', async () => {
     const b = await club(`plano-${engine}`, { engine });
-    b.people['ana-1'] = profile('ana-1', 'Ana', { engine, reportsTo: ['gio-1'], autonomy: 'plan' });
     const { id, work } = await b.begin();
+    const file = path.join(b.dir, '.myco', 'tasks.json');
+    const all = JSON.parse(await fs.readFile(file, 'utf8')) as Array<Record<string, any>>;
+    const mine = all.find((x) => x.id === id)!;
+    mine.status = 'planning';
+    mine.history.at(-1).status = 'planning';
+    await fs.writeFile(file, JSON.stringify(all, null, 2));
     expect((await b.get(id)).status).toBe('planning');
     b.h.stop = authStop(engine);
     await b.endTurn(work);
@@ -968,7 +973,7 @@ describe.each<Engine>(['claude', 'codex'])('concluir sem código: %s', (engine) 
     await b.endTurn(work);
     expect((await b.get(id)).noCode).toBeDefined();
     expect(ownAlerts(await b.list()).map((a) => a.task.id)).toContain(id);
-    const dep = (await b.svc.create('p', { title: 'Depende dela', description: 'Só depois', staffId: 'ana-1', reviewerId: 'rui-1', blockedBy: [id] }, 'gio-1', 'gio-s'))!;
+    const dep = (await b.svc.create('p', { acceptance: '1. ok', title: 'Depende dela', description: 'Só depois', staffId: 'ana-1', reviewerId: 'rui-1', blockedBy: [id] }, 'gio-1', 'gio-s'))!;
     expect(blockers((await b.get(dep.id))!, await b.list())).toEqual([id]);
 
     const out = await b.svc.closeNoCode('p', id, null, true, { reason: REASON });

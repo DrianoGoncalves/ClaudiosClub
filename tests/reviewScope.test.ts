@@ -60,7 +60,7 @@ async function project(name: string, reviewerEngine: 'claude' | 'codex') {
   const file = path.join(dir, '.myco', 'tasks.json');
   /** Cria a tarefa e grava os campos que a detecção de edição (`noteTaskEdit`) e o quadro gravariam. */
   const task = async (title: string, patch: Record<string, unknown> = {}) => {
-    const t = (await svc.create('p', { title, description: `Pedido de ${title}`, staffId: 'ana-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, description: `Pedido de ${title}`, staffId: 'ana-1' }))!;
     const all = JSON.parse(await fs.readFile(file, 'utf8')) as Array<Record<string, any>>;
     Object.assign(all.find((x) => x.id === t.id)!, patch);
     await fs.writeFile(file, JSON.stringify(all));

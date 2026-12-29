@@ -398,6 +398,8 @@ export interface AppConfig {
   aiTitles: boolean;
   /** Parar o Claudio’s Club sozinho quando a última aba dele fechar (mesmo caminho do botão Parar), depois de uma carência sem nenhuma aba. Desligado por padrão: fechar o navegador deixa o servidor em segundo plano. Lido a cada checagem (server/tabPresence.ts). */
   stopOnTabClose: boolean;
+  /** Medidor de minutos do GitHub Actions (opt-in): avisa em 75, 90 e 100% da cota do mês e pede o escopo `user` ao gh uma vez ao ligar. Desligado por padrão: sem consulta à cobrança e sem pedido de escopo (ver server/actionsMeter.ts). */
+  actionsMeter: boolean;
 }
 
 export const CONTEXT_SWITCHES = ['auto', 'suggest', 'off'] as const;
@@ -1107,6 +1109,8 @@ export interface Task {
   capAccepted?: TaskCapAccepted;
   /** Quantas vezes quem pediu reabriu a tarefa no limite de revisões (cada uma dá UMA rodada a mais, ver `TaskService.decideCap`). Ausente = nenhuma. Só o servidor grava. */
   capReopens?: number;
+  /** A decisão que a devolução da mescla (conflito, testes) deixou para a entrega seguinte: se ela só junta o principal, a mescla volta com ela, sem nova revisão (ver `TaskMergeResume`). Só o servidor grava. */
+  mergeResume?: TaskMergeResume;
   /**
    * O revisor não respondeu no prazo (dúvida ao revisor ou revisão sem veredito) e quem pediu a tarefa encaminha: devolve ao revisor, pede a outro ou passa ao usuário. Quem pediu NÃO responde nem
    * aprova no lugar dele: a reprovação vale até um veredito válido. Ver `TaskReviewerWait` e server/reviewerWait.ts. Só o servidor grava.
@@ -1671,6 +1675,25 @@ export interface TaskCapAccepted {
   items: TaskCapItem[];
 }
 
+/**
+ * A decisão de uma entrega que a mescla automática devolveu ao responsável (`Task.mergeResume`): a aprovação do revisor, ou o trade-off que quem pediu aceitou no limite de revisões. A entrega seguinte que só
+ * resolve o conflito com o principal volta à mescla com esta decisão (sem revisão nem decisão de limite); com mudança de código além do conflito, o registro é descartado e vale o caminho de sempre.
+ */
+export interface TaskMergeResume {
+  /** Quando a mescla devolveu a entrega (ISO). */
+  at: string;
+  /** O commit da entrega decidida (`autoMerge.sha`): a entrega nova é comparada com ele. */
+  sha: string;
+  /** A revisão (conversa) e a entrega que decidiram (`autoMerge.verdict`). */
+  verdict: { sessionId: string; deliveryAt: string | null };
+  /** O nome de quem aprovou. */
+  by: string;
+  /** Quando a decisão foi tomada (ISO): a aprovação do revisor, ou o aceite no limite. */
+  decidedAt: string;
+  /** O aceite com trade-off no limite de revisões, quando foi ele que decidiu (a aprovação do revisor não o tem). */
+  capAccepted?: TaskCapAccepted;
+}
+
 /** O plano que espera decisão (`Task.planWait`). */
 export interface TaskPlanWait {
   /** Quando o plano foi entregue (ISO); também identifica esta espera (a decisão só vale para ela). */
@@ -2204,6 +2227,8 @@ export interface HeldMessage {
   auto?: true;
   /** É a devolução da mescla automática (conflito ou teste vermelho, ver `bounceMerge` em server/tasks.ts): vale só para a aprovação que a pediu, e a aprovação seguinte do mesmo card a descarta. */
   mergeBounce?: true;
+  /** É o ajuste de uma reprovação (de revisor ou do dono, ver `reject` em server/tasks.ts): sozinho, ao ir na vez do funcionário, abre a rodada em conversa nova (`freshRound`) em vez de retomar a antiga. */
+  round?: true;
 }
 
 /** Pendência de uma tentativa que falhou e vai ser repetida (ver server/retryPolicy.ts): quantas já foram, a próxima, a primeira e o último erro. */

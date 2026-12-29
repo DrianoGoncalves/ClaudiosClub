@@ -47,11 +47,12 @@ async function club(dirName: string, opts: { engine?: Engine } = {}) {
     'gio-1': profile('gio-1', 'Gio', { role: 'Orquestrador', engine }),
     'ana-1': profile('ana-1', 'Ana', { engine, reportsTo: ['gio-1'] }),
     'rui-1': profile('rui-1', 'Rui', { engine }),
-    'pla-1': profile('pla-1', 'Pla', { engine: 'codex', autonomy: 'plan', reportsTo: ['gio-1'] }),
-    // Ficha "só planeja" no Claude: o plano vem pelo cartão ExitPlanMode da conversa (`TaskService.onPlan`).
-    'cla-1': profile('cla-1', 'Cla', { engine: 'claude', autonomy: 'plan', reportsTo: ['gio-1'] }),
-    'cla-2': profile('cla-2', 'Clo', { engine: 'claude', autonomy: 'plan', reportsTo: ['gio-1'] }),
+    'pla-1': profile('pla-1', 'Pla', { engine: 'codex', reportsTo: ['gio-1'] }),
+    // Card em "planejando" no Claude: o plano vem pelo cartão ExitPlanMode da conversa (`TaskService.onPlan`). A ficha "só planeja" saiu: `begin` põe o card deles em "planejando" pelo estado gravado.
+    'cla-1': profile('cla-1', 'Cla', { engine: 'claude', reportsTo: ['gio-1'] }),
+    'cla-2': profile('cla-2', 'Clo', { engine: 'claude', reportsTo: ['gio-1'] }),
   };
+  const PLANNING = new Set(['pla-1', 'cla-1', 'cla-2']);
   const h = {
     sent: [] as Array<{ staffId: string; text: string; reviewOnly: boolean | undefined }>,
     delivered: [] as Array<{ sessionId: string; text: string }>,
@@ -103,9 +104,17 @@ async function club(dirName: string, opts: { engine?: Engine } = {}) {
   };
   /** O card de `staffId`, pedido por `by` (null = o dono pela tela), já começado; devolve a conversa de trabalho. Sem `reviewerId` no corpo, o gestor que pediu é o revisor. */
   const begin = async (extra: Record<string, unknown> = {}, by: string | null = 'gio-1', staffId = 'ana-1') => {
-    const body = { title: 'Exportar CSV', description: 'Faça a exportação', staffId, ...(by === null && { reviewerId: null }), ...extra };
+    const body = { title: 'Exportar CSV', description: 'Faça a exportação', acceptance: '1. ok', staffId, ...(by === null && { reviewerId: null }), ...extra };
     const t = (await svc.create('p', body, by, by ? 'gio-s' : undefined))!;
     await svc.start('p', t.id);
+    if (PLANNING.has(staffId)) {
+      const file = path.join(dir, '.myco', 'tasks.json');
+      const all = JSON.parse(await fs.readFile(file, 'utf8')) as Array<Record<string, any>>;
+      const mine = all.find((x) => x.id === t.id)!;
+      mine.status = 'planning';
+      mine.history.at(-1).status = 'planning';
+      await fs.writeFile(file, JSON.stringify(all, null, 2));
+    }
     return { id: t.id, work: (await get(t.id)).sessionId! };
   };
   /** O turno da conversa acaba, com a última mensagem `text`. */
@@ -174,7 +183,7 @@ describe.each<Engine>(['claude', 'codex'])('card de plano primeiro entrega o pla
     const b = await club(`libera-${engine}`, { engine });
     const first = await b.begin({ planFirst: true, title: 'Com plano' });
     // Estava na fila antes de o plano chegar: o fim do turno do plano (que acorda a fila) já o começa.
-    const queued = (await b.svc.create('p', { title: 'Na fila', description: 'x', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
+    const queued = (await b.svc.create('p', { acceptance: '1. ok', title: 'Na fila', description: 'x', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
     await b.svc.start('p', queued.id);
     expect((await b.get(queued.id)).sessionId).toBeNull();
     await b.endTurn(first.work);
@@ -182,7 +191,7 @@ describe.each<Engine>(['claude', 'codex'])('card de plano primeiro entrega o pla
     expect(started.status).toBe('doing');
     expect(started.sessionId).toBeTruthy();
     // Um card que chega depois também começa na hora (o funcionário não está ocupado pelo plano).
-    const late = (await b.svc.create('p', { title: 'Depois', description: 'x', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
+    const late = (await b.svc.create('p', { acceptance: '1. ok', title: 'Depois', description: 'x', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
     await b.svc.start('p', late.id);
     expect((await b.get(late.id)).sessionId).toBeNull(); // o da fila já ocupa: este espera a vez dele, como sempre
     // O plano segue esperando quem pediu, no mesmo card.
@@ -196,7 +205,7 @@ describe.each<Engine>(['claude', 'codex'])('card de plano primeiro entrega o pla
     const b = await club(`livre-${engine}`, { engine });
     const first = await b.begin({ planFirst: true, title: 'Com plano' });
     await b.endTurn(first.work);
-    const next = (await b.svc.create('p', { title: 'Próxima', description: 'x', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
+    const next = (await b.svc.create('p', { acceptance: '1. ok', title: 'Próxima', description: 'x', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
     await b.svc.start('p', next.id);
     const t = await b.get(next.id);
     expect(t.status).toBe('doing');
@@ -218,7 +227,7 @@ describe.each<Engine>(['claude', 'codex'])('card de plano primeiro entrega o pla
     const b = await club(`aprova-ocupado-${engine}`, { engine });
     const first = await b.begin({ planFirst: true, title: 'Com plano' });
     await b.endTurn(first.work);
-    const other = (await b.svc.create('p', { title: 'Outro card', description: 'x', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
+    const other = (await b.svc.create('p', { acceptance: '1. ok', title: 'Outro card', description: 'x', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
     await b.svc.start('p', other.id);
     const otherWork = (await b.get(other.id)).sessionId!;
     expect(otherWork).toBeTruthy();
@@ -248,7 +257,7 @@ describe.each<Engine>(['claude', 'codex'])('card de plano primeiro entrega o pla
     const b = await club(`recusa-ocupado-${engine}`, { engine });
     const first = await b.begin({ planFirst: true, title: 'Com plano' });
     await b.endTurn(first.work);
-    const other = (await b.svc.create('p', { title: 'Outro card', description: 'x', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
+    const other = (await b.svc.create('p', { acceptance: '1. ok', title: 'Outro card', description: 'x', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
     await b.svc.start('p', other.id);
     const otherWork = (await b.get(other.id)).sessionId!;
     const out = await b.svc.decidePlan('p', first.id, b.as('gio-1', 'gio-s'), false, { decision: 'reject', reason: 'Falta a migração.' });
@@ -265,7 +274,7 @@ describe.each<Engine>(['claude', 'codex'])('card de plano primeiro entrega o pla
     const b = await club(`mensagem-ocupado-${engine}`, { engine });
     const first = await b.begin({ planFirst: true, title: 'Com plano' });
     await b.endTurn(first.work);
-    const other = (await b.svc.create('p', { title: 'Outro card', description: 'x', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
+    const other = (await b.svc.create('p', { acceptance: '1. ok', title: 'Outro card', description: 'x', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
     await b.svc.start('p', other.id);
     const otherWork = (await b.get(other.id)).sessionId!;
     const reason = await b.svc.hold(first.work, { text: 'Mude o plano: use a lib X.' });
@@ -531,7 +540,7 @@ describe('plano pedido pelo dono, aviso que falha e a rede de segurança', () =>
 // decidir pelo cartão da conversa (`onPlanApproved`, `onPlanRejected`, `onPlanDenied`) encerra a espera. O cartão pendente não prende o funcionário (t-d85ca6): com ele em outro card na hora da decisão,
 // a resposta ao cartão fica guardada no card (`HeldMessage.plan`) e sai uma vez só, na vez dele.
 describe('plano pelo cartão ExitPlanMode da conversa (ficha plan, Claude)', () => {
-  const newCard = (b: Awaited<ReturnType<typeof club>>, title: string, staffId = 'cla-1') => b.svc.create('p', { title, description: 'x', staffId, reviewerId: null }, 'gio-1', 'gio-s');
+  const newCard = (b: Awaited<ReturnType<typeof club>>, title: string, staffId = 'cla-1') => b.svc.create('p', { acceptance: '1. ok', title, description: 'x', staffId, reviewerId: null }, 'gio-1', 'gio-s');
 
   it('card de gestor: o plano vai ao gestor, e o cartão não é item da caixa do dono nem selo "by: owner"; o card não prende o funcionário', async () => {
     const b = await club('cartao-gestor');
@@ -701,7 +710,7 @@ describe('plano pelo cartão ExitPlanMode da conversa (ficha plan, Claude)', () 
     expect(t.planWait!.card).toBeUndefined();
     expect(t.history.at(-1)!.note).toContain('o cartão do plano não está mais pendente');
     // Sem o cartão, ele é parado como o plano do fim de turno: a fila segue andando.
-    expect((await b.get(next.id)).sessionId).toBeTruthy(); // ficha `plan`: o card começa em "planejando"
+    expect((await b.get(next.id)).sessionId).toBeTruthy();
     // Aprovado agora (com a outra no lugar): volta à fila com a aprovação guardada, como o plano entregue no fim do turno.
     const out = await b.svc.decidePlan('p', id, b.as('gio-1', 'gio-s'), false, { decision: 'approve' });
     expect(b.h.answered).toEqual([]);
@@ -837,6 +846,48 @@ describe('plano pelo cartão ExitPlanMode da conversa (ficha plan, Claude)', () 
     expect(back.held ?? []).toEqual([]);
   });
 
+  // O dono decide pelo cartão da conversa (a rota `/chat/:id/permission`): o mesmo cuidado da rota `/plan` (t-be591a).
+  it('o dono aprova pelo cartão da conversa com o funcionário em outro card: o cartão NÃO é respondido, a autonomia escolhida fica guardada e nunca há dois ocupantes', async () => {
+    const b = await club('cartao-clique-aprova-ocupado');
+    const { x, y } = await waitingPlusBusy(b);
+    expect(await b.svc.answerPlanCard(x.work, 'r1', { allow: true, executeAs: 'bypassPermissions' })).toBe(true);
+    expect(b.h.answered).toEqual([]);
+    const held = await b.get(x.id);
+    expect(held).toMatchObject({ status: 'todo', plan: PLAN, sessionId: x.work });
+    expect(held.held![0]).toMatchObject({ plan: { requestId: 'r1', allow: true, executeAs: 'bypassPermissions' } });
+    expect(held.held![0]!.text).toContain('O plano foi aprovado por o usuário');
+    expect((await b.list()).filter((t) => t.status === 'doing' || t.status === 'planning').map((t) => t.id)).toEqual([y.id]);
+    await finish(b, y);
+    expect(b.h.answered).toEqual([{ sessionId: x.work, requestId: 'r1', allow: true, executeAs: 'bypassPermissions' }]);
+    expect(await b.get(x.id)).toMatchObject({ status: 'doing', plan: PLAN });
+  });
+
+  it('o dono nega pelo cartão da conversa com o funcionário em outro card: a mensagem fica guardada e o cartão é negado só na vez dele', async () => {
+    const b = await club('cartao-clique-nega-ocupado');
+    const { x, y } = await waitingPlusBusy(b);
+    expect(await b.svc.answerPlanCard(x.work, 'r1', { allow: false, message: 'Falta a migração.' })).toBe(true);
+    expect(b.h.answered).toEqual([]);
+    expect((await b.get(x.id)).held![0]).toMatchObject({ plan: { requestId: 'r1', allow: false, message: expect.stringContaining('Falta a migração.') } });
+    await finish(b, y);
+    expect(b.h.answered).toHaveLength(1);
+    expect(b.h.answered[0]).toMatchObject({ requestId: 'r1', allow: false, message: expect.stringContaining('Falta a migração.') });
+    expect(await b.get(x.id)).toMatchObject({ status: 'planning', plan: null });
+  });
+
+  it('o dono aprova pelo cartão com o funcionário livre: responde na hora, com a autonomia da tela; cartão que não é de espera de plano fica para o caminho comum', async () => {
+    const b = await club('cartao-clique-livre');
+    const { id, work } = await b.begin({}, 'gio-1', 'cla-1');
+    await b.card(work);
+    expect(await b.svc.answerPlanCard(work, 'r9', { allow: true })).toBe(false); // outro cartão: não é o desta espera
+    expect(b.h.answered).toEqual([]);
+    expect(await b.svc.answerPlanCard(work, 'r1', { allow: true, executeAs: 'auto' })).toBe(true);
+    expect(b.h.answered).toEqual([{ sessionId: work, requestId: 'r1', allow: true, executeAs: 'auto' }]);
+    expect(await b.get(id)).toMatchObject({ status: 'doing', plan: PLAN });
+    // Já decidido: nada a fazer aqui (o caminho comum responde "sem cartão").
+    expect(await b.svc.answerPlanCard(work, 'r1', { allow: true })).toBe(false);
+    expect(await b.svc.answerPlanCard('sessao-sem-card', 'r1', { allow: true })).toBe(false);
+  });
+
   it('com o funcionário livre a decisão responde o cartão na hora, como antes (sem passar pela fila)', async () => {
     const b = await club('cartao-livre');
     const { id, work } = await b.begin({}, 'gio-1', 'cla-1');
@@ -901,7 +952,7 @@ describe('o que não muda', () => {
     expect(t.status).toBe('doing');
   });
 
-  it('ficha "só planeja" (autonomia plan) segue como antes: no Codex o fim do turno em planejando entrega (codexPlanDelivery); nada de plano pendente por aqui', async () => {
+  it('card em "planejando" no Codex segue como antes: o fim do turno entrega (codexPlanDelivery); nada de plano pendente por aqui', async () => {
     const b = await club('so-planeja');
     const { id, work } = await b.begin({ planFirst: true, reviewerId: null }, 'gio-1', 'pla-1');
     expect((await b.get(id)).status).toBe('planning');
@@ -914,29 +965,27 @@ describe('o que não muda', () => {
 });
 
 describe('a abertura do card e a API de tarefa', () => {
-  it('o card de plano primeiro abre com a regra do plano (os dois motores); o comum e o da ficha "só planeja" não a levam', async () => {
+  it('o card de plano primeiro abre com a regra do plano (os dois motores); o comum não a leva', async () => {
     for (const engine of ['claude', 'codex'] as const) {
       const b = await club(`abertura-${engine}`, { engine });
       await b.begin({ planFirst: true, title: 'Com plano' });
       await b.begin({ title: 'Comum' }, 'gio-1', 'rui-1');
-      await b.begin({ planFirst: true, title: 'Só planeja', reviewerId: null }, 'gio-1', 'pla-1');
       const text = (title: string) => b.h.sent.find((s) => s.text.includes(`[Tarefa "${title}"]`))!.text;
       expect(text('Com plano')).toContain('Esta tarefa pede o plano primeiro: nesta rodada NÃO edite arquivos');
       expect(text('Comum')).not.toContain('pede o plano primeiro');
-      expect(text('Só planeja')).not.toContain('pede o plano primeiro');
     }
   });
 
   it('criar e editar aceitam planFirst (booleano); outro tipo é 400; a chave de idempotência o confere', async () => {
     const b = await club('api');
-    const made = (await b.svc.create('p', { title: 'A', description: 'x', staffId: 'ana-1', planFirst: true, start: false, idempotencyKey: 'plano-chave-0001' }, 'gio-1', 'gio-s'))!;
+    const made = (await b.svc.create('p', { acceptance: '1. ok', title: 'A', description: 'x', staffId: 'ana-1', planFirst: true, start: false, idempotencyKey: 'plano-chave-0001' }, 'gio-1', 'gio-s'))!;
     expect(made.planFirst).toBe(true);
-    expect((await b.svc.create('p', { title: 'B', description: 'x', staffId: 'ana-1', start: false }, 'gio-1', 'gio-s'))!.planFirst).toBeUndefined();
-    await expect(b.svc.create('p', { title: 'C', description: 'x', staffId: 'ana-1', planFirst: 'sim' }, 'gio-1', 'gio-s')).rejects.toBeInstanceOf(TaskError);
+    expect((await b.svc.create('p', { acceptance: '1. ok', title: 'B', description: 'x', staffId: 'ana-1', start: false }, 'gio-1', 'gio-s'))!.planFirst).toBeUndefined();
+    await expect(b.svc.create('p', { acceptance: '1. ok', title: 'C', description: 'x', staffId: 'ana-1', planFirst: 'sim' }, 'gio-1', 'gio-s')).rejects.toBeInstanceOf(TaskError);
     // Retry igual: a mesma tarefa; mesma chave com outro planFirst: 409.
-    const again = (await b.svc.create('p', { title: 'A', description: 'x', staffId: 'ana-1', planFirst: true, start: false, idempotencyKey: 'plano-chave-0001' }, 'gio-1', 'gio-s'))!;
+    const again = (await b.svc.create('p', { acceptance: '1. ok', title: 'A', description: 'x', staffId: 'ana-1', planFirst: true, start: false, idempotencyKey: 'plano-chave-0001' }, 'gio-1', 'gio-s'))!;
     expect(again).toMatchObject({ id: made.id, idempotentReplay: true });
-    await expect(b.svc.create('p', { title: 'A', description: 'x', staffId: 'ana-1', planFirst: false, start: false, idempotencyKey: 'plano-chave-0001' }, 'gio-1', 'gio-s')).rejects.toBeInstanceOf(TaskConflictError);
+    await expect(b.svc.create('p', { acceptance: '1. ok', title: 'A', description: 'x', staffId: 'ana-1', planFirst: false, start: false, idempotencyKey: 'plano-chave-0001' }, 'gio-1', 'gio-s')).rejects.toBeInstanceOf(TaskConflictError);
     // Edição: pela tela (update) e pelo gestor (editFrom), antes de a tarefa começar.
     expect((await b.svc.update('p', made.id, { planFirst: false }))!.planFirst).toBe(false);
     const edited = await b.svc.editFrom('p', made.id, b.as('gio-1', 'gio-s'), { planFirst: true });

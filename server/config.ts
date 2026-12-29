@@ -72,6 +72,8 @@ const DEFAULTS: AppConfig = {
   aiTitles: true,
   // Desligado: o servidor segue em segundo plano ao fechar a aba; só o botão Parar o encerra (ver server/tabPresence.ts).
   stopOnTabClose: false,
+  // Desligado: nenhuma consulta de minutos do GitHub Actions e nenhum pedido de escopo ao gh (ver server/actionsMeter.ts).
+  actionsMeter: false,
 };
 
 /** Slug de modelo do Codex (`gpt-6-sol`): só letras, números e `. _ : -`; vazio = o padrão do Codex. Vai a `-m` do `codex exec`. */
@@ -167,6 +169,7 @@ const ConfigFile = z
     maxTurnMinutes: MAX_TURN_MINUTES.optional().catch(undefined),
     aiTitles: z.boolean().optional().catch(undefined),
     stopOnTabClose: z.boolean().optional().catch(undefined),
+    actionsMeter: z.boolean().optional().catch(undefined),
   })
   .passthrough();
 
@@ -244,6 +247,8 @@ export const ConfigPatch = z.object({
   aiTitles: z.boolean().optional(),
   /** "Parar o Claudio’s Club ao fechar a aba" (ver AppConfig). */
   stopOnTabClose: z.boolean().optional(),
+  /** Medidor de minutos do GitHub Actions (ver server/actionsMeter.ts). Ligar pode pedir o escopo `user` ao gh, uma vez. */
+  actionsMeter: z.boolean().optional(),
 });
 
 export const ArchiveRequest = z.object({
@@ -314,6 +319,7 @@ export async function readConfig(file = CONFIG_FILE): Promise<AppConfig> {
     maxTurnMinutes: d.maxTurnMinutes ?? DEFAULTS.maxTurnMinutes,
     aiTitles: d.aiTitles ?? DEFAULTS.aiTitles,
     stopOnTabClose: d.stopOnTabClose ?? DEFAULTS.stopOnTabClose,
+    actionsMeter: d.actionsMeter ?? DEFAULTS.actionsMeter,
     ...readWorkspaces(d.workspaces, d.projectWorkspaces),
   };
 }

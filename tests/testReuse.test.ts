@@ -77,7 +77,7 @@ async function proj(name: string) {
   const get = async (id: string) => (await readTasks(dir)).find((t) => t.id === id)!;
   /** O card nasce, o funcionário escreve `src.ts` na worktree dele (gravação direta) e entrega: o checkpoint commita. */
   const delivered = async (files: Record<string, string> = { 'src.ts': 'export const x = 2;\n' }) => {
-    const t = (await svc.create('p', { title: 'A', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'A', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
     await svc.start('p', t.id);
     const card = await get(t.id);
     await sleep(1100); // a prova de "sem código" compara o mtime com a hora do início

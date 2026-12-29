@@ -52,6 +52,7 @@ import { ServerLog } from '../office/ServerLog';
 import { ArchiveIcon, ArchiveRestoreIcon, CopyIcon, GhostIcon, MessageIcon, PencilIcon, PlusIcon, PowerIcon } from '../icons';
 import { forProject } from '../tasks/openTaskCard';
 import { PausedTag } from '../tasks/ProjectPauseBar';
+import { ActionsMeterBadge } from '../actionsMeter/ActionsMeterBadge';
 import { OpenTerminalButton } from './OpenTerminalButton';
 import { employeeBarPlan, PlanBar, projectBarPlan, useArchiveAction } from './PanelBars';
 import { ActionBar } from '../lib/ActionBar';
@@ -1001,6 +1002,7 @@ export function ProjectPanel({
           {!project.exists && <span className="badge warn">{t('detail.folderMissing')}</span>}
           {archived && <span className="badge dim">{t('detail.archived')}</span>}
           {tasks?.paused && <PausedTag pause={tasks.paused} now={Date.now()} className="badge is-paused" />}
+          <ActionsMeterBadge projectId={project.id} />
         </p>
         {tasks && (
           <p className="muted small">

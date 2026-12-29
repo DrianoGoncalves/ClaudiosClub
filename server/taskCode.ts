@@ -638,6 +638,30 @@ export async function integratedSha(projectPath: string, end: string): Promise<s
   return merges.at(-1) ?? (await git(projectPath, ['rev-parse', '--short', end])).trim();
 }
 
+/**
+ * A entrega `end` só difere da entrega já aprovada (`approved`) pela resolução do conflito com o principal? O diff do card contra a base dele (o merge-base com o HEAD do principal) tem de ser o mesmo
+ * nas duas, fora dos arquivos que o card e o principal mudaram (`-U0`, sem a linha `index` nem o número do hunk, que o principal mexe). Vale para merge do principal e para rebase. Qualquer dúvida
+ * (commit que o git não acha, falha): false, e a entrega segue o caminho de sempre.
+ * ponytail: arquivo mexido pelos dois lados conta como "em conflito" mesmo se o git juntou limpo (lenient), melhorar com `merge-tree --name-only` se isso deixar passar mudança escondida.
+ */
+export async function onlyConflictResolvedSince(projectPath: string, approved: string, end: string): Promise<boolean> {
+  try {
+    const mainHead = (await git(projectPath, ['rev-parse', '--verify', 'HEAD'])).trim();
+    const baseOf = async (sha: string) => (await git(projectPath, ['merge-base', mainHead, sha])).trim();
+    const [oldBase, newBase] = [await baseOf(approved), await baseOf(end)];
+    const main = new Set(await diffNames(projectPath, [oldBase, mainHead]));
+    const skip = (await diffNames(projectPath, [oldBase, approved])).filter((f) => main.has(f)).map((f) => `:(exclude,literal)${f}`);
+    const patch = async (from: string, to: string) =>
+      (await git(projectPath, ['diff', '--no-color', '--no-ext-diff', '--no-renames', '-U0', from, to, '--', '.', ...NOT_MYCO, ...skip]))
+        .split(/\r?\n/)
+        .filter((l) => !l.startsWith('index ') && !l.startsWith('@@'))
+        .join('\n');
+    return (await patch(oldBase, approved)) === (await patch(newBase, end));
+  } catch {
+    return false;
+  }
+}
+
 /** Os commits que mesclar até `end` traz ao principal (do mais novo ao mais antigo, `end` entre eles): o que está em `end` e não no HEAD do principal. */
 export async function commitsToMerge(projectPath: string, end: string): Promise<string[]> {
   return (await git(projectPath, ['rev-list', `HEAD..${end}`])).split(/\r?\n/).filter(Boolean);

@@ -64,9 +64,9 @@ export function rejectionHistory(rejections: readonly Rejection[] | undefined, m
 /**
  * Os blocos do card para a rodada de ajuste (`HandoffInput.card`): onde está o código, as reprovações anteriores com a resposta do executor, o relatório da entrega reprovada, a resposta a uma
  * dúvida e o plano aprovado. `task` é o card ANTES de gravar a reprovação desta rodada (que vai inteira no fim do pacote, como mensagem). O pedido (título, descrição, meta, critério) é do
- * `buildHandoff`. Bloco vazio nem vem.
+ * `buildHandoff`. Bloco vazio nem vem. `merge`: a rodada é a devolução da mescla (a entrega não foi reprovada), só o título do relatório muda.
  */
-export function roundCardOf(task: Task, place: CodePlace | null): Array<{ title: string; text: string; max?: number }> {
+export function roundCardOf(task: Task, place: CodePlace | null, merge = false): Array<{ title: string; text: string; max?: number }> {
   const sha = task.checkpoint?.sha ?? task.checkpoints?.at(-1);
   const where = [
     task.branch && `Branch: ${task.branch}`,
@@ -83,7 +83,7 @@ export function roundCardOf(task: Task, place: CodePlace | null): Array<{ title:
   return [
     { title: 'Onde o card está', text: where.join('\n') },
     { title: 'Reprovações anteriores deste card (o que foi pedido e o que o executor respondeu)', text: history, max: ROUND_HISTORY_MAX + 400 },
-    { title: 'Relatório da entrega reprovada agora', text: report },
+    { title: merge ? 'Relatório da entrega que a mescla devolveu' : 'Relatório da entrega reprovada agora', text: report },
     { title: 'Resposta a uma dúvida', text: doubt },
     { title: 'Plano aprovado', text: task.plan ?? '' },
   ];

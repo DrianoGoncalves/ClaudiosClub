@@ -44,7 +44,7 @@ async function club(name: string) {
     sandboxApiUrl: 'http://127.0.0.2:4848',
     releaseScope: async () => h.scope,
   });
-  const add = async (title: string) => (await svc.create('p', { title, staffId: 'ana-1', start: false }))!;
+  const add = async (title: string) => (await svc.create('p', { acceptance: '1. ok', title, staffId: 'ana-1', start: false }))!;
   const get = async (id: string) => (await svc.list('p'))!.find((t) => t.id === id)!;
   const opened = (title: string) => h.opened.some((o) => o.text.includes(`[Tarefa "${title}"]`));
   return { svc, h, add, get, opened };

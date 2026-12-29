@@ -10,7 +10,8 @@
 // Também barra o terminal que mexe no arquivo dos comandos de rotina (`routine-commands.json` em ~/.myco): o Edit e o Write já são negados
 // na ficha (ficha.ts); este pega o Bash e o PowerShell. Substring: não é barreira completa (um interpretador monta o nome e escapa).
 // E o terminal que grava nos arquivos de política e estado do dono em ~/.myco (POLICY_FILES e POLICY_DIRS, os mesmos negados no Edit e no
-// Write da ficha): leitura passa; gravação é um verbo de escrita (ou `>`) antes do nome, no mesmo trecho do comando. Residual: escrita montada
+// Write da ficha): leitura passa; gravação é um verbo de escrita (ou `>`) antes do nome, no mesmo trecho do comando. Depois de `cd` para a
+// pasta, o nome vale sem o prefixo; caminho guardado em variável e gravação em outro trecho também nega. Residual: escrita montada
 // por string ou por interpretador escapa.
 
 import path from 'node:path';
@@ -43,11 +44,65 @@ const WRITE = new RegExp(
     '|writefile|appendfile|copyfile|unlink|rmsync|renamesync|writeall|appendall|write_text|write_bytes|shutil\\.|rename\\(',
   'i',
 );
-/** Gravação num trecho do comando (separado por `;`, `&`, `|` ou quebra de linha): um verbo de escrita antes do nome de um arquivo da lista. */
-const writesPolicy = (cmd) =>
+// Cópia (cp, Copy-Item) lê a origem: só grava quando o nome é o destino. mv não entra: tira o arquivo da pasta, então a origem conta.
+const COPY = /^(?:cp|copy|copy-item|cpi)(?![\w-])/i;
+// Destino dado antes do nome: -Destination, -t (cp; `-tDIR` colado também) e --target-directory. `-To` (Copy-Item -ToSession) não entra.
+const DEST = /(?<![\w-])(?:-dest|-t(?!o)|--target-directory)/i;
+// Comentário do shell: `#` no começo ou depois de espaço não é argumento.
+const COMMENT = /(^|\s)#.*$/;
+// Pasta do MYCO_HOME por cd/Set-Location/pushd: os trechos seguintes ficam dentro dela, e o nome vale sem o prefixo.
+const CD = /^\s*(?:cd|chdir|pushd|set-location|sl|push-location)(?![\w-])\s*/i;
+const HOME_TARGET = new RegExp(`(?:^|[\\\\/\\s"'])(?:${HOMES})[\\\\/]*["'\`]?\\s*$`, 'i');
+const BARE = new RegExp(`(?<![\\w.-])(?:${[...POLICY_FILES, ...POLICY_DIRS].map(esc).join('|')})(?![\\w-])`, 'gi');
+// Atribuição de variável (`$p=` ou `P=`): o caminho da lista guardado para depois.
+const ASSIGN = /\$[\w:{}]+\s*=(?!=)|(?:^|\s)[A-Za-z_]\w*=/;
+
+/** Um trecho grava num nome da lista: verbo de escrita (ou `>`) antes do nome. Cópia só conta se o nome é o destino. */
+function writesIn(seg, names) {
+  const w = seg.search(WRITE);
+  if (w === -1) return false;
+  const copy = COPY.test(seg.slice(w));
+  return [...seg.matchAll(names)].some((m) => {
+    if (m.index < w) return false;
+    if (!copy) return true;
+    if (DEST.test(seg.slice(w, m.index))) return true;
+    const rest = seg.slice(m.index + m[0].length).replace(COMMENT, '');
+    // Aspas ou `\ ` no resto do caminho: não dá para separar o nome dos outros argumentos sem parser de shell, então nega.
+    // ponytail: cópia com origem protegida entre aspas também nega (falso positivo); melhorar com um parser de shell.
+    if (/["'`]|\\ /.test(rest)) return true;
+    // Pasta protegida: o resto do caminho (`/key`, `\a.md`) faz parte do nome, então não conta como outro argumento.
+    const tail = rest
+      .replace(/^[\\/][^\s"'`;|&<>]*/, '')
+      .replace(/\d*[<>]+\S*/g, ' ')
+      .split(/\s+/)
+      .filter((t) => t && !t.startsWith('-'));
+    return tail.length === 0;
+  });
+}
+
+/** Gravação num trecho do comando (separado por `;`, `&`, `|` ou quebra de linha) num arquivo da lista. */
+// ponytail: cd só com alvo literal (sem variável nem caminho relativo), e variável só pelo verbo no comando inteiro (nega até cp $p legítimo); melhorar com um parser de shell.
+function writesPolicy(cmd) {
+  let home = false;
+  let assigned = false;
+  let writes = false;
+  for (const seg of cmd.split(/[;&|\r\n]+/)) {
+    if (CD.test(seg)) home = HOME_TARGET.test(seg.replace(CD, ''));
+    if (writesIn(seg, POLICY) || (home && writesIn(seg, BARE))) return true;
+    if (ASSIGN.test(seg) && seg.search(POLICY) !== -1) assigned = true;
+    if (seg.search(WRITE) !== -1) writes = true;
+  }
+  return assigned && writes;
+}
+
+// As refs remotas do git (`.git/packed-refs`, `.git/refs/remotes`) são o que a trava do MCP myco-git lê: gravar nelas pelo terminal é barrado.
+// Os comandos do git que as escrevem são barrados no git-guard-lib; aqui, a gravação de arquivo (verbo de escrita antes do caminho, no mesmo trecho).
+const REFS = /\.git[\\/]+(?:packed-refs|refs[\\/]+remotes)(?![\w-])/gi;
+const REFS_MSG = 'As refs remotas do git (.git/packed-refs, .git/refs/remotes) são do Claudio’s Club: a trava do MCP myco-git lê delas. Para atualizar, use git fetch origin.';
+const writesRefs = (cmd) =>
   cmd.split(/[;&|\r\n]+/).some((seg) => {
     const w = seg.search(WRITE);
-    return w !== -1 && [...seg.matchAll(POLICY)].some((m) => m.index > w);
+    return w !== -1 && [...seg.matchAll(REFS)].some((m) => m.index > w);
   });
 
 const out = (permissionDecision, reason) => ({
@@ -89,6 +144,7 @@ function verdict(raw) {
   if (typeof cmd !== 'string') return out('deny', 'comando sem texto: bloqueado por segurança.');
   if (ROUTINE_FILE.test(cmd)) return out('deny', ROUTINE_MSG);
   if (writesPolicy(cmd)) return out('deny', POLICY_MSG);
+  if (writesRefs(cmd)) return out('deny', REFS_MSG);
   if (hasRemote(cmd) || /git_ssh|sshcommand|rsync_rsh/.test(cmd.toLowerCase()) || encodedPs(cmd)) return out('deny', MSG);
   return null;
 }

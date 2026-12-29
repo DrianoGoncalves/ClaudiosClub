@@ -223,7 +223,7 @@ describe('o brief da tarefa (nos dois motores): começo, retomada na fila e hand
 
   it.each(ENGINES)('retomada na fila (o card voltou para "a fazer"), %s: o mesmo fim', async (engine) => {
     const c = await club(`retomada-${engine}`, engine);
-    const t = (await c.svc.create('p', { title: 'Refazer', description: 'Refaça a tela.', staffId: 'ana-1' }))!;
+    const t = (await c.svc.create('p', { acceptance: '1. ok', title: 'Refazer', description: 'Refaça a tela.', staffId: 'ana-1' }))!;
     await c.svc.start('p', t.id);
     await c.edit(t.id, (x) => {
       x.status = 'todo';
@@ -275,16 +275,13 @@ describe('o brief da tarefa (nos dois motores): começo, retomada na fila e hand
     expect(text).toContain(PLAN_LINE);
   });
 
-  it('handoff da troca de motor: sem a linha do plano quando o plano já foi aprovado, quando o campo dispensa e quando a ficha só planeja', async () => {
+  it('handoff da troca de motor: sem a linha do plano quando o plano já foi aprovado e quando o campo dispensa', async () => {
     const aprovado = await handoff('handoff-plano-aprovado', 'claude', { planFirst: true }, {}, (x) => {
       x.plan = 'Plano aprovado: mudar o botão.';
     });
     expect(aprovado.text).not.toContain(PLAN_LINE);
     const dispensado = await handoff('handoff-plano-dispensado', 'claude', { planFirst: false, description: 'PLANO PRIMEIRO, mas o dono dispensou.' });
     expect(dispensado.text).not.toContain(PLAN_LINE);
-    const soPlaneja = await handoff('handoff-plano-ficha-plan', 'claude', { planFirst: true }, { autonomy: 'plan' });
-    expect(soPlaneja.text).not.toContain(PLAN_LINE); // a ficha "só planeja" já tem o plano pelo cartão da conversa
-    brief(soPlaneja.text);
   });
 });
 

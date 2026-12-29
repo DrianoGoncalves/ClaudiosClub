@@ -57,7 +57,7 @@ export async function project(root: string, name: string) {
   };
   /** Cria a tarefa e grava o que a detecção de edição gravaria. */
   const task = async (title: string, patch: Record<string, unknown> = {}) => {
-    const t = (await svc.create('p', { title, description: `Pedido de ${title}`, staffId: 'ana-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, description: `Pedido de ${title}`, staffId: 'ana-1' }))!;
     await edit(t.id, patch);
     return t.id;
   };

@@ -190,7 +190,7 @@ describe('idempotência na criação', () => {
   it('chave fora do formato é 400; sem chave, tudo como antes (cada pedido cria uma tarefa)', async () => {
     const b = board('idem-formato');
     for (const key of ['curta', 'com espaço aqui', 'a'.repeat(101), 'acento-ção-aqui']) {
-      const err = await b.attempt(b.svc.create('p', { title: 'X', staffId: 'ana-1', start: false, idempotencyKey: key }, 'gio-1'));
+      const err = await b.attempt(b.svc.create('p', { acceptance: '1. ok', title: 'X', staffId: 'ana-1', start: false, idempotencyKey: key }, 'gio-1'));
       expect(err, key).toBeInstanceOf(TaskError);
       expect(err, key).not.toBeInstanceOf(TaskConflictError);
     }
@@ -242,7 +242,7 @@ describe('aviso de possível duplicata', () => {
   it('o POST (createAndStart) leva o aviso na resposta, mesmo depois de começar', async () => {
     const b = board('dup-post');
     await b.make('Exportar relatório de vendas em CSV');
-    const out = await b.svc.createAndStart('p', { title: 'Exportar relatório de vendas em CSV', staffId: 'ana-1', start: true, description: 'x' }, 'gio-1', 'c-gio-1', { start: true });
+    const out = await b.svc.createAndStart('p', { acceptance: '1. ok', title: 'Exportar relatório de vendas em CSV', staffId: 'ana-1', start: true, description: 'x' }, 'gio-1', 'c-gio-1', { start: true });
     expect(out).toMatchObject({ status: 'doing' });
     expect(out!.warnings).toHaveLength(1);
   });
@@ -256,7 +256,7 @@ describe('POST que grava e falha ao começar', () => {
       calls++;
       throw new Error('worktree quebrada');
     };
-    const body = { title: 'Exportar CSV', description: 'o pedido', staffId: 'ana-1', start: true, idempotencyKey: 'exportar-csv-a1b2' };
+    const body = { title: 'Exportar CSV', description: 'o pedido', acceptance: '1. ok', staffId: 'ana-1', start: true, idempotencyKey: 'exportar-csv-a1b2' };
     const out = (await b.svc.createAndStart('p', body, 'gio-1', 'c-gio-1', { start: true })) as TaskCreateResult;
     expect(out).toMatchObject({ title: 'Exportar CSV', status: 'todo', sessionId: null, startError: 'worktree quebrada', requestedBy: 'gio-1' });
     expect(out.id).toMatch(/^t-/);
@@ -275,17 +275,17 @@ describe('POST que grava e falha ao começar', () => {
 
   it('falha antes de gravar (ficha do responsável inexistente) continua sendo erro: nada foi gravado', async () => {
     const b = board('post-antes');
-    const err = await b.attempt(b.svc.createAndStart('p', { title: 'X', staffId: 'nao-existe', start: true }, 'gio-1', 'c-gio-1', { start: true }));
+    const err = await b.attempt(b.svc.createAndStart('p', { acceptance: '1. ok', title: 'X', staffId: 'nao-existe', start: true }, 'gio-1', 'c-gio-1', { start: true }));
     expect(err).toBeInstanceOf(TaskError);
     expect(await b.list()).toHaveLength(0);
   });
 
   it('sem start (rascunho) ou com sucesso, a resposta é a tarefa de sempre, sem startError', async () => {
     const b = board('post-ok');
-    const draft = await b.svc.createAndStart('p', { title: 'Rascunho', staffId: 'ana-1', start: false }, 'gio-1', 'c-gio-1', { start: false });
+    const draft = await b.svc.createAndStart('p', { acceptance: '1. ok', title: 'Rascunho', staffId: 'ana-1', start: false }, 'gio-1', 'c-gio-1', { start: false });
     expect(draft).toMatchObject({ status: 'waiting' });
     expect(draft?.startError).toBeUndefined();
-    const run = await b.svc.createAndStart('p', { title: 'Vai', staffId: 'ana-1', start: true }, 'gio-1', 'c-gio-1', { start: true });
+    const run = await b.svc.createAndStart('p', { acceptance: '1. ok', title: 'Vai', staffId: 'ana-1', start: true }, 'gio-1', 'c-gio-1', { start: true });
     expect(run).toMatchObject({ status: 'doing' });
     expect(run?.startError).toBeUndefined();
   });

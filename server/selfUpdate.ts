@@ -211,8 +211,10 @@ export async function applyUpdate(root = ROOT, install = npmInstall): Promise<Up
   if (s.diverged) throw new UpdateError(`este código tem commits que a ${s.latest} não tem: atualize pelo terminal (git merge ${s.latest})`);
 
   const from = s.current ?? (await git(root, ['rev-parse', '--short', 'HEAD'])).out;
-  const changed = await git(root, ['diff', '--name-only', 'HEAD', s.latest, '--', 'package.json', 'package-lock.json']);
-  const merged = await git(root, ['merge', '--ff-only', '--quiet', s.latest], 60_000);
+  // `refs/tags/`: um branch com o mesmo nome da tag deixaria o nome ambíguo (o git preferiria o branch).
+  const tagRef = `refs/tags/${s.latest}`;
+  const changed = await git(root, ['diff', '--name-only', 'HEAD', tagRef, '--', 'package.json', 'package-lock.json']);
+  const merged = await git(root, ['merge', '--ff-only', '--quiet', tagRef], 60_000);
   if (!merged.ok) throw new UpdateError(`o git não conseguiu avançar: ${gitMessage(merged)}`);
   const to = s.latest;
 

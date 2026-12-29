@@ -227,13 +227,13 @@ function sealedList(sealed: readonly string[] | undefined, disk: readonly string
  * A ficha como a conversa do motor secundário a enxerga (ver `chatSpawn`). Claude no lugar de Codex roda fora da sandbox: sem
  * Chrome, MCPs, servidores nem contratar. A autonomia é `aceitar edições` (o padrão), ou o modo que a conversa já tinha
  * (`o.autonomy`), nunca acima de `aceitar edições` (sem sandbox, `auto` daria ao Claude mais do que o Codex tinha) nem da
- * ficha Codex: se ela é `plan` ou `manual`, fica a dela. Modo desconhecido já chega como `manual` (ver tasks.ts).
+ * ficha Codex: se ela é `manual`, fica a dela. Modo desconhecido já chega como `manual` (ver tasks.ts).
  */
 function asEngine(profile: StaffProfile, o: EngineOverride): StaffProfile {
   const base: StaffProfile = { ...profile, engine: o.engine, model: o.model || null, effort: o.effort ?? null, ...(o.autonomy && { autonomy: o.autonomy }) };
   if (o.engine === 'claude' && profile.engine === 'codex') {
     const teto = profile.autonomy;
-    const autonomy = teto === 'plan' || teto === 'manual' ? teto : atMostAutonomy(atMostAutonomy(o.autonomy ?? 'acceptEdits', teto), 'acceptEdits');
+    const autonomy = teto === 'manual' ? teto : atMostAutonomy(atMostAutonomy(o.autonomy ?? 'acceptEdits', teto), 'acceptEdits');
     return { ...base, autonomy, browser: false, mcps: [], canHire: false, canRelease: false, servers: [] };
   }
   return base;

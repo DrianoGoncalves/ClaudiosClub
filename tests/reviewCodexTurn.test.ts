@@ -245,7 +245,7 @@ async function wired(dirName: string, engine: 'claude' | 'codex') {
   const opened = () => (engine === 'claude' ? procs.length : codex.runs.length);
   /** Tarefa da Ana com o Rui de revisor: começa, entrega e a conversa de revisão abre (a execução 1). */
   const review = async () => {
-    const t = (await svc.create('p', { title: 'Relatório', description: 'Exportar CSV', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Relatório', description: 'Exportar CSV', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
     await svc.start('p', t.id);
     await vi.waitFor(() => expect(opened()).toBeGreaterThan(0));
     await say(0, 'feito');

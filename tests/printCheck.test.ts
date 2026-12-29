@@ -196,7 +196,7 @@ describe.each(['claude', 'codex'] as const)('na entrega e no pedido de revisão,
     const state = { svc: make() };
     /** Tarefa começada, com o texto de entrega dela (o print em `shots/<nome>.png`). */
     const doing = async (staffId: string, title: string, reply: (shot: string) => string, shotName = 'a.png') => {
-      const t = (await state.svc.create('p', { title, description: title, staffId, reviewerId: null }))!;
+      const t = (await state.svc.create('p', { acceptance: '1. ok', title, description: title, staffId, reviewerId: null }))!;
       const sessionId = (await state.svc.start('p', t.id))!.sessionId!;
       const shot = path.join(dir, 'shots', `${title}-${shotName}`);
       texts.set(sessionId, reply(shot));

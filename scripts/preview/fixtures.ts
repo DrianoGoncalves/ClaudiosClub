@@ -113,6 +113,24 @@ const ownerApproved = {
   ],
 } as unknown as Task;
 
+/** t-demo14: terminou o turno sem editar código e espera o dono (selo "Sem código", botão "Concluir sem código" no rodapé). */
+const noCodeWaiting = {
+  ...task('t-demo14', P1, 'Qual banco o checkout usa?', 'doing', 'bruno-0003'),
+  sessionId: 's-bruno',
+  noCode: { since: ago(12), to: 'owner', summary: 'Li o código: o checkout grava no Postgres (api/pedidos.ts). Não há o que editar, a resposta é essa.' },
+} as unknown as Task;
+
+/** t-demo15: já concluído sem código (selo neutro "Sem código" em Finalizado e o motivo no painel). */
+const noCodeClosed = {
+  ...task('t-demo15', P1, 'Confirmar o formato da data', 'done', 'bruno-0003'),
+  sessionId: 's-bruno',
+  resolution: { kind: 'noCode', reason: 'A resposta já resolve: a data é ISO 8601, como o relatório já usa.', by: 'user', at: ago(25) },
+  history: [
+    { at: ago(600), status: 'doing', by: 'you' },
+    { at: ago(25), status: 'done', by: 'you', note: 'concluída sem código pelo usuário' },
+  ],
+} as unknown as Task;
+
 /** t-demo09 a t-demo13: cards mesclados no modo CI, um por estado do CI do GitHub (só os dois últimos com link do run). */
 const ciRun = 'https://github.com/exemplo/loja-demo/actions/runs/1';
 const withCi = (id: string, title: string, ci: NonNullable<Task['ci']>): Task =>
@@ -128,6 +146,9 @@ const ciCards = [
 export const tasks: Record<string, Task[]> = {
   [P1]: [
     ownerApproved,
+    noCodeWaiting,
+    noCodeClosed,
+
     ...ciCards,
     task('t-demo01', P1, 'Tela de checkout no celular', 'doing', 'ana-0002'),
     task('t-demo02', P1, 'API de pedidos', 'todo', 'bruno-0003'),
@@ -149,6 +170,10 @@ export const inbox: InboxItem[] = [
   inboxItem('permission:s-bruno', 'permission', P1, 'loja-demo', 's-bruno', 'bruno-0003', 'Bruno', 'Pede para editar api/pedidos.ts'),
   inboxItem('error:s-bruno', 'error', P1, 'loja-demo', 's-bruno', 'bruno-0003', 'Bruno', 'Falha ao entregar a mensagem'),
   inboxItem('waiting:s-caio', 'waiting', P2, 'site-demo', 's-caio', 'caio-0004', 'Caio', 'Qual paleta usar na página inicial?'),
+  {
+    ...inboxItem('stuck:t-demo14:decide', 'stuck', P1, 'loja-demo', '', 'bruno-0003', 'Bruno', '“Qual banco o checkout usa?” está parada: terminou o turno sem editar código'),
+    stuck: { taskId: 't-demo14', taskTitle: 'Qual banco o checkout usa?', reason: 'noCode', selfHeals: false, humanAction: 'decide', since: ago(12), noCode: true, summary: 'Li o código: o checkout grava no Postgres (api/pedidos.ts).' },
+  },
 ];
 
 export const roles: RoleEntry[] = BUILTIN_ROLES.map((r) => ({ ...r, builtin: true, edited: false, isDefault: r.id === 'desenvolvedor' }));
@@ -187,7 +212,11 @@ export const config = {
   maxTurnTools: 0,
   maxTurnMinutes: 0,
   aiTitles: false,
+  actionsMeter: true,
 } as unknown as AppConfig;
+
+/** O medidor de minutos do GitHub Actions (GET /api/actions-meter): 92% da cota, no alerta (>= 90%). Só a loja-demo é de repositório privado: a site-demo (pública) fica sem selo. */
+export const actionsMeter = { state: 'ok', percent: 92, used: 2208, included: 2400, unit: 'min', note: null, readAt: '2026-12-29T10:00:00.000Z', privateProjectIds: ['-exemplo-loja-demo'] };
 
 export const taskSummary = { open: 4, review: 1, progress: { points: 3, max: 7 } };
 export const server = { daemon: false, paired: true, pid: 0, port: 0, startedAt: ago(60), working: { busy: 0, background: 0 }, pendingRestart: false };
