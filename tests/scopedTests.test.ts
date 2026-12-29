@@ -239,7 +239,10 @@ describe('testScope', () => {
 
     it('lista de testes grande demais para a linha de comando: roda os do teto, não a suíte inteira (o caso da t-4ce360)', async () => {
       const dir = await project(vitestPkg, { 'server/a.ts': 'export const a = 1;\n', ...citing(400), ...ci });
-      expect(await testScope(dir, ['server/a.ts'])).toEqual({ command: 'npm test' }); // sem `cap`: o fallback de sempre (provas da entrega)
+      // sem `cap`: o fallback de sempre (provas da entrega), mais `ranked` (os 400 por proximidade, que a entrega reduz em `testsPlan`)
+      const plain = await testScope(dir, ['server/a.ts']);
+      expect(plain).toMatchObject({ command: 'npm test' });
+      expect('ranked' in plain && plain.ranked).toHaveLength(400);
       const r = await testScope(dir, ['server/a.ts'], { capLocal: true });
       expect('command' in r && r.command!.match(/tests\/\S+\.test\.ts/g)).toHaveLength(DIRECT_TESTS_MAX);
       expect('command' in r && r.command!.length).toBeLessThan(RELATED_MAX_CHARS);
