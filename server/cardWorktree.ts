@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { safeRepoRel } from './staff/gitSafe';
 import { gitReason, hasWorktree, runGit, type GitRun, type Worktree } from './staff/worktree';
 
 // A worktree de um CARD: cada tarefa que edita código trabalha numa cópia git só dela (`<projeto>/.claude/worktrees/myco-card-<id>`, branch `myco-card/<id>`), criada a partir do HEAD do
@@ -105,12 +106,53 @@ export function ensureCardWorktree(projectPath: string, taskId: string, git: Git
   return run;
 }
 
-async function create(projectPath: string, taskId: string, git: GitRun): Promise<CardWorktree> {
-  const wt = cardWorktreeFor(projectPath, taskId);
+/** A worktree de um repo extra declarado (ver server/projectRepos.ts), dentro da do card: `rel` é o caminho do clone relativo ao projeto, e o mesmo caminho dentro da worktree do card. */
+export interface RepoWorktree extends CardWorktree {
+  rel: string;
+  /** O clone de que a worktree saiu. */
+  clone: string;
+}
+
+export function repoWorktreeFor(projectPath: string, rel: string, taskId: string): { clone: string; wt: Worktree } {
+  if (safeRepoRel(rel) !== rel) throw new CardWorktreeError(`caminho de repositório inválido: ${String(rel).slice(0, 60)}`);
+  const card = cardWorktreeFor(projectPath, taskId);
+  const sub = rel.split('/');
+  return { clone: path.join(projectPath, ...sub), wt: { path: path.join(card.path, ...sub), branch: card.branch } };
+}
+
+const creatingRepo = new Map<string, Promise<RepoWorktree>>();
+
+/**
+ * A worktree do repo extra `rel` para o card: `git worktree add` a partir do clone, no mesmo caminho relativo dentro da worktree do card (o agente vê `<card>/_refactor_app/ai-webapp`, como o
+ * `<principal>/_refactor_app/ai-webapp`). Idempotente como `ensureCardWorktree`; a worktree do card já tem de existir. Parte do HEAD do clone (sem `fetch`: o clone pode estar atrás do remoto).
+ */
+export function ensureRepoWorktree(projectPath: string, rel: string, taskId: string, git: GitRun = runGit): Promise<RepoWorktree> {
+  const { clone, wt } = repoWorktreeFor(projectPath, rel, taskId);
+  const running = creatingRepo.get(wt.path);
+  if (running) return running;
+  const run = (async () => {
+    if (!(await hasWorktree(cardWorktreeFor(projectPath, taskId).path))) throw new CardWorktreeError('a worktree do card ainda não existe');
+    return { ...(await createAt(clone, wt, git, true)), rel, clone };
+  })().finally(() => creatingRepo.delete(wt.path));
+  creatingRepo.set(wt.path, run);
+  return run;
+}
+
+const create = (projectPath: string, taskId: string, git: GitRun): Promise<CardWorktree> => createAt(projectPath, cardWorktreeFor(projectPath, taskId), git, false);
+
+/**
+ * `repoDir`: o repositório de que a worktree sai (o projeto, ou o clone de um repo extra). `nested`: a worktree de um repo extra, dentro da worktree do card: o caminho pode já existir por
+ * obra do repo da raiz (que o versiona), então pasta com conteúdo que não é worktree NÃO é apagada (seria apagar arquivo do card), e a criação para com o motivo.
+ */
+async function createAt(repoDir: string, wt: Worktree, git: GitRun, nested: boolean): Promise<CardWorktree> {
+  const projectPath = repoDir;
   const head = async (dir: string) => (await git(dir, ['rev-parse', '--verify', '--quiet', 'HEAD']).catch(() => '')).trim() || null;
   if (await hasWorktree(wt.path)) return { ...wt, base: await head(wt.path), linked: await linkDeps(projectPath, wt.path, git) };
   // Pasta que não é worktree (criação cortada no meio): sai antes de refazer, junções primeiro (ver `unlinkAll`).
-  if (await fs.stat(wt.path).then(() => true, () => false)) {
+  if (nested && (await fs.readdir(wt.path).then((n) => n.length > 0, () => false))) {
+    throw new CardWorktreeError(`o caminho ${wt.path} já existe na worktree do card com conteúdo que não é do repositório extra (o repositório da raiz versiona essa pasta?)`);
+  }
+  if (!nested && (await fs.stat(wt.path).then(() => true, () => false))) {
     const gone = await unlinkAll(wt.path);
     if (!gone.ok) throw new CardWorktreeError(`sobrou uma pasta incompleta em ${wt.path} e não deu para limpá-la: ${gone.reason}`);
     await fs.rm(wt.path, { recursive: true, force: true });
@@ -234,16 +276,18 @@ export interface CardRemoval {
  * Guarda o que há na worktree do card cancelado em `refs/myco/cancelled/<id>` e CONFERE: sem mudança por commitar, com o HEAD lido e o ref apontando para ele. Qualquer falha devolve o motivo,
  * e quem chama não apaga nada (a pasta é a única cópia do que não foi commitado). Arquivo ignorado pelo git (build, dependências) não entra, como sempre.
  */
-async function rescueWork(projectPath: string, wtPath: string, taskId: string, git: GitRun): Promise<{ ok: true } | { ok: false; reason: string }> {
+async function rescueWork(projectPath: string, wtPath: string, taskId: string, git: GitRun, keep = false): Promise<{ ok: true } | { ok: false; reason: string }> {
   const scope = ['--', '.', ':(exclude).myco', ':(exclude).myco/**'];
   try {
     // Os links ainda estão aqui, mas `node_modules`/`vendor` são ignorados: o `add -A` não os leva.
     await git(wtPath, ['add', '-A', ...scope]);
     const pending = async () => (await git(wtPath, ['status', '--porcelain', ...scope])).trim();
-    if (await pending()) await git(wtPath, ['-c', 'user.name=Claudio’s Club', '-c', 'user.email=club@localhost', 'commit', '-q', '-m', `Cancelado (${taskId}): trabalho guardado`]);
+    if (await pending()) await git(wtPath, ['-c', 'user.name=Claudio’s Club', '-c', 'user.email=club@localhost', 'commit', '-q', '-m', keep ? `Card ${taskId}: trabalho guardado` : `Cancelado (${taskId}): trabalho guardado`]);
     if (await pending()) return { ok: false, reason: 'ficou mudança sem commit na pasta' };
     const tip = await headOf(git, wtPath);
     if (!tip) return { ok: false, reason: 'não consegui ler o HEAD da pasta' };
+    // `keep` (worktree de repo extra): o branch fica no clone com o trabalho; não há ref de cancelado.
+    if (keep) return { ok: true };
     await git(projectPath, ['update-ref', rescueRefFor(taskId), tip]);
     const saved = (await git(projectPath, ['rev-parse', '--verify', rescueRefFor(taskId)])).trim();
     return saved === tip ? { ok: true } : { ok: false, reason: 'o ref de resgate não aponta para o trabalho' };
@@ -257,11 +301,16 @@ async function rescueWork(projectPath: string, wtPath: string, taskId: string, g
  * para um cancelamento por engano não perder nada. Sem `discard` (card junto ao principal), o branch só sai se já está todo nele (`branch -d`). Ordem fixa: links, worktree, branch. Falha no meio
  * devolve o motivo e não apaga o que vem depois; chamar de novo continua de onde parou.
  */
-export async function removeCardWorktree(projectPath: string, taskId: string, opts: { discard?: boolean; git?: GitRun } = {}): Promise<CardRemoval> {
+export async function removeCardWorktree(projectPath: string, taskId: string, opts: { discard?: boolean; git?: GitRun; repos?: string[] } = {}): Promise<CardRemoval> {
   const git = opts.git ?? runGit;
   const wt = cardWorktreeFor(projectPath, taskId);
   const there = await fs.stat(wt.path).then((s) => s.isDirectory(), () => false);
   if (there) {
+    // As worktrees dos repos extras moram DENTRO da do card: saem antes, com o trabalho guardado no branch do clone. Sem elas fora, a pasta do card (e o trabalho) não é apagada.
+    for (const rel of opts.repos ?? []) {
+      const done = await removeRepoWorktree(projectPath, rel, taskId, git);
+      if (done) return { removed: false, reason: done };
+    }
     if (opts.discard && (await hasWorktree(wt.path))) {
       // O que não foi commitado também fica no resgate; sem ele confirmado, nada é apagado (a pasta fica e a limpeza é refeita).
       const rescued = await rescueWork(projectPath, wt.path, taskId, git);
@@ -286,6 +335,27 @@ export async function removeCardWorktree(projectPath: string, taskId: string, op
     return { removed: true, branchKept: true };
   }
   return { removed: true };
+}
+
+/**
+ * Tira a worktree do repo extra `rel` do card: o que está nela é commitado no branch `myco-card/<id>` do clone (e CONFERIDO) antes de a pasta sair, e o branch NUNCA é apagado aqui (é o
+ * trabalho que ainda não foi publicado nem mesclado). Devolve o motivo se algo impediu (nada mais é apagado), ou null.
+ */
+async function removeRepoWorktree(projectPath: string, rel: string, taskId: string, git: GitRun): Promise<string | null> {
+  const { clone, wt } = repoWorktreeFor(projectPath, rel, taskId);
+  if (!(await hasWorktree(wt.path))) return null;
+  // Sem o clone (apagado por fora) não há de onde guardar nem como remover: a pasta fica, e a limpeza avisa.
+  if (!(await fs.stat(path.join(clone, '.git')).then(() => true, () => false))) return `o clone ${rel} não existe mais: o trabalho do card nesse repositório fica em ${wt.path}`;
+  const kept = await rescueWork(clone, wt.path, taskId, git, true);
+  if (!kept.ok) return `não deu para guardar o trabalho do card em ${rel} antes de apagar (${kept.reason}); a pasta fica como está`;
+  const gone = await unlinkAll(wt.path);
+  if (!gone.ok) return gone.reason;
+  try {
+    await git(clone, ['worktree', 'remove', '--force', wt.path], ADD_TIMEOUT_MS);
+  } catch (err) {
+    return gitReason((err as Error).message);
+  }
+  return (await fs.stat(wt.path).then(() => true, () => false)) ? `a pasta ${rel} da worktree continua lá (algo a mantém aberta)` : null;
 }
 
 const headOf = async (git: GitRun, dir: string): Promise<string> => (await git(dir, ['rev-parse', 'HEAD'])).trim();

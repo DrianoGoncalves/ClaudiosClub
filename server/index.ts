@@ -136,6 +136,7 @@ import { CiService } from './ciStatus';
 import { ActionsMeter, enablesMeter } from './actionsMeter';
 import { CiPusher, withCiState } from './ciPush';
 import { GithubCiInput, GithubCiSettings, testarLocalOf } from './githubCiSetting';
+import { ProjectRepoError, ProjectRepos, ReposInput } from './projectRepos';
 import { pushAllowed, resolveCiMode, type CiModeDeps } from './ciMode';
 import { DeployError, DeployService } from './deploy';
 import { parsePrUrl, type CiMode, type GithubCiView } from '../shared/ci';
@@ -444,8 +445,11 @@ const codexPolicy = new CodexPasswordPolicy();
 /** Vínculos de consulta entre projetos (só a tela grava) e o registro das consultas, que sobrevive a reinício (ver server/consult/). */
 const consultLinks = new ConsultLinks(path.join(MYCO_HOME, 'consult', 'links.json'));
 const consultStore = new ConsultStore(path.join(MYCO_HOME, 'consult', 'records.json'));
+/** Os repositórios git extras de cada projeto, declarados pelo dono (ver server/projectRepos.ts): em `~/.myco`, fora do projeto; só a rota `repos`, pela tela, os muda. */
+const projectRepos = new ProjectRepos(path.join(MYCO_HOME, 'project-repos.json'));
 const staff: StaffService = new StaffService(adapter, {
   runDir: path.join(MYCO_HOME, 'run'),
+  repos: (projectId) => projectRepos.list(projectId),
   // A seção Consulta da ficha: só os projetos que o dono liberou a este funcionário (sem vínculo, a ficha fica como antes).
   consultTargets: async (projectId, staffId) => {
     const ids = await consultLinks.targetsOf(projectId, staffId);
@@ -907,6 +911,7 @@ const tasks = new TaskService({
   releaseScope: (projectId) => releases.scope(projectId),
   flow: flowPolicies,
   githubCi: async (projectId) => (await ciModeOf(projectId)).mode === 'ci',
+  repos: (projectId) => projectRepos.list(projectId),
   afterMerge: (projectId, m) => void ciPusher.afterMerge(projectId, m),
   budgets: new TaskBudgets(path.join(MYCO_HOME, 'task-budgets')),
 });
@@ -2188,6 +2193,24 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       if (!(await projectPathOf(id!))) throw new BadRequest('projeto não encontrado');
       await githubCiSettings.setTestarLocal(id!, testarLocalOf(b));
       return githubCiView(id!);
+    },
+  ],
+  // Os repositórios git extras do projeto (ver server/projectRepos.ts): `{ repos: [{ id, path, description, origin, at }] }`. Ler é livre (o funcionário que cria card escolhe o `repo` entre eles); declarar
+  // (`{ repos: [{ path, description }] }`, a lista inteira) só pela tela: 403 a quem não é ela, e o funcionário nem tem este POST na lista de apiPolicy.ts. O servidor confere cada clone antes de gravar.
+  ['GET', new RegExp(`^/api/projects/${ID}/repos$`), async ({ params: [id] }) => ({ repos: await projectRepos.list(id!) })],
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/repos$`),
+    async ({ params: [id], body, fromBrowser }) => {
+      if (!fromBrowser) throw new Forbidden('só pelo Claudio’s Club: declarar um repositório libera o push nele com as credenciais do dono');
+      const b = parse(ReposInput, body);
+      const dir = await projectPathOf(id!);
+      if (!dir) throw new BadRequest('projeto não encontrado');
+      try {
+        return { repos: await projectRepos.set(id!, dir, b) };
+      } catch (err) {
+        throw err instanceof ProjectRepoError ? new BadRequest(err.message) : err;
+      }
     },
   ],
   // Um escritor por vez no checkout principal: `{ singleWriter }` (ver server/boardConfig.ts e TaskService.writeSlot). Como o commit automático: ler é livre, gravar só pela tela (o serviço
