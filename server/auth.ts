@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { statSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { AuthStatus } from '../shared/model';
@@ -32,6 +32,35 @@ export function withoutMycoToken(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 export function withoutChromeToken(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const { PLAYWRIGHT_MCP_EXTENSION_TOKEN: _, ...rest } = env;
   return rest;
+}
+
+/** Pasta de config do gh que não existe: o gh do agente não acha o login do dono (o do keyring não entra sem o arquivo de hosts). */
+export const AGENT_GH_CONFIG_DIR = join(tmpdir(), 'myco-agente-sem-gh');
+
+// Variáveis que levam a credencial do dono ou trocam o caminho de rede do git (f-a6adc1). O SSH do GitHub também cai aqui: sem o GIT_SSH_COMMAND e com o
+// insteadOf abaixo, o agente não usa a chave dele. O SSH_AUTH_SOCK fica (outras ferramentas dele usam o agente de chaves; o SSH do GitHub é reescrito).
+const AGENT_GIT_DROP = /^(GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|GH_CONFIG_DIR|GIT_ASKPASS|SSH_ASKPASS|GIT_SSH|GIT_SSH_COMMAND|GIT_CONFIG.*|GIT_CREDENTIAL.*|GCM_.*)$/i;
+
+/**
+ * Ambiente do terminal do agente (Claude e Codex) sem a credencial do GitHub do dono: o gh não acha o login, o helper de credencial do Git é zerado (`credential.helper=`)
+ * e o SSH do GitHub vira HTTPS (sem credencial, o push falha; o fetch de repo público segue). Quem publica é o MCP de git, que monta o ambiente pela lista de permitidos
+ * (server/staff/gitSafe.ts, sem GIT_* nem GH_*) e não herda isto; o servidor do Club também não usa este ambiente.
+ */
+export function agentGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return {
+    ...Object.fromEntries(Object.entries(env).filter(([k]) => !AGENT_GIT_DROP.test(k))),
+    GIT_TERMINAL_PROMPT: '0',
+    GCM_INTERACTIVE: 'never',
+    GH_PROMPT_DISABLED: '1',
+    GH_CONFIG_DIR: AGENT_GH_CONFIG_DIR,
+    GIT_CONFIG_COUNT: '3',
+    GIT_CONFIG_KEY_0: 'credential.helper',
+    GIT_CONFIG_VALUE_0: '',
+    GIT_CONFIG_KEY_1: 'url.https://github.com/.insteadOf',
+    GIT_CONFIG_VALUE_1: 'git@github.com:',
+    GIT_CONFIG_KEY_2: 'url.https://github.com/.insteadOf',
+    GIT_CONFIG_VALUE_2: 'ssh://git@github.com/',
+  };
 }
 
 /** Lê o JSON do `claude auth status`. Null quando não dá para ler (timeout, saída vazia, JSON fora do formato): isso não é "deslogado". */

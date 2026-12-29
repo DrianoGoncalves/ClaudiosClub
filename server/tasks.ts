@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { ACK_CANCELLED_DAYS, AUTO_REVIEW_ROUNDS, CHANGED_FILES_MAX, CHECKPOINTS_MAX, COMMIT_LIST_MAX, COMMIT_REDOS_MAX, FILE_OVERLAPS_MAX, TASK_STATUSES, TURN_CONTINUE_MAX, awaitsMerge, isClosed, satisfiesDependency, type Autonomy, type BackgroundTask, type BoardCommitConfig, type BoardConfig, type BoardCardWorktreeConfig, type BoardWriterConfig, type CancelRequest,type ChatItem, type ChatSnapshot, type Engine, type EngineOverride, type FileOverlap, type FollowUp, type FollowUpCardResult, type FollowUpResult, type HeldMessage, type HumanAction, type PermissionWait, type ProjectPause, type StaffProfile, type Task,type TaskCode, type TaskCommit, type TaskCreateResult, type TaskCreateWarning, type TaskDelivery, type TaskEngineStop, type TaskCapAccepted, type TaskCapItem, type TaskCapWait, type TaskReturned, type TaskFallback, type TaskHandoff, type TaskPause, type TaskPlanWait, TaskRetry, type TaskQuestion, type TaskSession, type TaskStatus, type TaskDependencyRef, type TaskSubtaskRef, type TaskSummary,type TestRun, type TurnCapHit, type UsageStopHit } from '../shared/model';
+import { ACK_CANCELLED_DAYS, AUTO_REVIEW_ROUNDS, CHANGED_FILES_MAX, CHECKPOINTS_MAX, COMMIT_LIST_MAX, COMMIT_REDOS_MAX, FILE_OVERLAPS_MAX, TASK_STATUSES, TURN_CONTINUE_MAX, awaitsMerge, isClosed, satisfiesDependency, type Autonomy, type BackgroundTask, type BoardCommitConfig, type BoardConfig, type BoardCardWorktreeConfig, type BoardWriterConfig, type CancelRequest,type ChatItem, type ChatSnapshot, type Engine, type EngineOverride, type FileOverlap, type FollowUp, type FollowUpCardResult, type FollowUpResult, type HeldMessage, type HumanAction, type PermissionWait, type ProjectPause, type StaffProfile, type Task,type TaskCode, type TaskCommit, type TaskCreateResult, type TaskCreateWarning, type TaskDelivery, type TaskEngineStop, type TaskCapAccepted, TaskMergeResume, type TaskCapItem, type TaskCapWait, type TaskReturned, type TaskFallback, type TaskHandoff, type TaskPause, type TaskPlanWait, TaskRetry, type TaskQuestion, type TaskSession, type TaskStatus, type TaskDependencyRef, type TaskSubtaskRef, type TaskSummary,type TestRun, type TurnCapHit, type UsageStopHit } from '../shared/model';
 import { kanbanProgress } from '../shared/kanbanProgress';
 import { OWNER_APPROVED_NOTE } from '../shared/ownerApproval';
 import { commitMessage, commitPaths, commitTaskFiles, leftText, ownerWrote, summarize, type SharedHold, type SlotFound } from './autoCommit';
@@ -46,7 +46,7 @@ import { writeAtomic } from './staff/store';
 import { cancelWith, forwardWith, impasseWith, limitWith, tarefaMcpOn, tarefaToolName } from './staff/tarefaText';
 import { assertOwner, ownsProject } from './projectOwner';
 import { metricOf, recordLedger, testsNote as mergeRunNote } from './testLedger';
-import { abortStaleMerge, checkpointHolds, checkpointOutcome, cleanTree, CodeError, codeTouchedSince, commitExists, commitsToMerge, detectTest, dropReviewRef, formatLimit, headOf, headSha, integratedSha, ledgerProbe, locateCode, mergeCode, mergeCollision, mergeTestsNote, readCode, REVIEW_DIFF_MAX, reviewRefHolds, reviewRefShas, runTests, snapshotDelivery, syncedTip, TEST_TIMEOUT_MS, testScope, unresolvedFiles, WORKTREE_CHANGED, type CodePlace, type MainRed, type MergeResult, type SnapshotResult } from './taskCode';
+import { abortStaleMerge, checkpointHolds, checkpointOutcome, cleanTree, CodeError, codeTouchedSince, commitExists, commitsToMerge, detectTest, dropReviewRef, formatLimit, headOf, headSha, integratedSha, ledgerProbe, locateCode, mergeCode, mergeCollision, mergeTestsNote, onlyConflictResolvedSince, readCode, REVIEW_DIFF_MAX, reviewRefHolds, reviewRefShas, runTests, snapshotDelivery, syncedTip, TEST_TIMEOUT_MS, testScope, unresolvedFiles, WORKTREE_CHANGED, type CodePlace, type MainRed, type MergeResult, type SnapshotResult } from './taskCode';
 import { recordFlaky } from './flakyTests';
 import { scopeConfigOf, themeOf } from './testScope';
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
@@ -7201,8 +7201,36 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     return { id: board.reviewerId, fromBoard: true };
   }
 
+  /**
+   * A entrega nova de um card que a mescla automática devolveu (`bounceMerge`) só resolveu o conflito com o principal (`onlyConflictResolvedSince`)? A decisão de antes (aprovação do revisor, ou o trade-off
+   * aceito no limite) volta a valer e a mescla é pedida de novo, sem revisão nem decisão de limite (ficaria no limite a cada volta do principal). Com mudança de código além do conflito (ou sem como conferir),
+   * a decisão guardada é descartada com uma nota e a entrega segue o caminho de sempre. Entrega que não é nova (a do ajuste ainda por fazer) não decide nada. Devolve se a mescla foi retomada.
+   */
+  private async resumeMerge(projectId: string, task: Task): Promise<boolean> {
+    const mr = task.mergeResume;
+    const sha = deliveredAt(task);
+    const deliveryAt = task.delivery?.at ?? null;
+    if (!mr || !sha || !task.delivery || task.status !== 'review' || mr.verdict.deliveryAt === deliveryAt) return false;
+    const dir = await this.deps.projectPath(projectId);
+    // Prova vermelha desta entrega não é só conflito; e a decisão guardada é da revisão que o card ainda tem.
+    const redProofs = !!task.proofs && task.proofs.at >= task.delivery.at && proofBlockers(task.proofs).length > 0;
+    const only = !!dir && !redProofs && task.review?.sessionId === mr.verdict.sessionId && (await onlyConflictResolvedSince(dir, mr.sha, sha));
+    const at = new Date().toISOString();
+    let resumed = false;
+    await this.change(projectId, task.id, (t) => {
+      if (!onDelivery(t, deliveryAt) || deliveredAt(t) !== sha || t.mergeResume?.at !== mr.at) return t;
+      if (!only) return noted({ ...t, mergeResume: undefined }, `entrega ${sha.slice(0, 7)} com mudança além da resolução do conflito (ou que não deu para conferir): segue para a revisão, sem retomar a mescla`);
+      resumed = true;
+      return noted(withMergeResumed(t, mr, sha, at), `conflito resolvido em ${sha.slice(0, 7)}, mescla retomada com a aprovação de ${mr.decidedAt.slice(0, 10)}`);
+    });
+    if (resumed) this.mergeSoon(projectId);
+    return resumed;
+  }
+
   /** Entregue com revisor (o da tarefa ou o do quadro, ver `reviewerOf`): pede a revisão sozinho, até AUTO_REVIEW_ROUNDS rodadas. */
   private async autoReview(projectId: string, task: Task): Promise<void> {
+    // Antes do revisor e do limite: a entrega que só resolve o conflito da mescla volta a ela com a decisão de antes (ver `resumeMerge`).
+    if (task.mergeResume && (await this.resumeMerge(projectId, task))) return;
     // A pausa não barra a revisão: ela confere uma entrega que já está feita e só grava o veredito (não abre trabalho de execução). O que a pausa segura é o que sai do veredito: o ajuste
     // da reprovação fica guardado (`reject`) e a fila só anda ao retomar (`takeNext`).
     const reviewer = await this.reviewerOf(projectId, task);
@@ -7821,7 +7849,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       op: `mescla ${task.id}`,
       current: (t) => stillAsked(t, am),
       // A aprovação do revisor era desta entrega, e a mescla (etapa seguinte da Revisão) falhou com ela: o card não está mais aprovado, nem devolvido para "fazendo" nem com o ajuste guardado em "revisão".
-      strip: (t) => overruledByMerge({ ...(tests ? withMergeTests(t, tests) : t), autoMerge: undefined }),
+      // Guarda a decisão (aprovação ou trade-off) para a entrega seguinte que só resolver o conflito (`resumeMerge`): a entrega nova apaga `capAccepted` e a aprovação (`supersedeReview`).
+      strip: (t) => overruledByMerge({ ...(tests ? withMergeTests(t, tests) : t), autoMerge: undefined, mergeResume: mergeResumeOf(t, am) }),
       instruction,
       note: `mescla automática falhou: ${why}; devolvida ao responsável${liveReview(task)?.verdict === 'approved' ? ` (a aprovação do revisor, ${untrustedLine(am.by, 80)}, foi superada por esta entrega)` : ''}`,
       failNote: 'ajuste da mescla automática não foi enviado',
@@ -9491,6 +9520,25 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   }
 
   /**
+   * O dono respondeu o cartão de plano direto na conversa (`POST /api/chat/:id/permission`: aprovar, ou negar com mensagem). O card que espera a decisão não prende o funcionário (`parked`): responder o
+   * cartão pelo caminho comum reanimaria o processo parado nele ao lado de outro card dele (dois trabalhando, e a aprovação sem passar pela vaga de escrita). Então a decisão vai pelo mesmo caminho da rota
+   * `/plan` (`decidePlanCard`): na vez do funcionário, e com ele ocupado fica guardada e o card volta à fila. A autonomia escolhida na tela vale (`executeAs`). True se foi tratada aqui; false se o
+   * cartão não é o de um card esperando plano (ou a espera mudou): quem chamou responde o cartão como sempre.
+   */
+  async answerPlanCard(sessionId: string, requestId: string, d: { allow: boolean; message?: string; executeAs?: Autonomy }): Promise<boolean> {
+    const where = await this.where(sessionId);
+    if (where?.role !== 'work') return false;
+    const first = await this.fresh(where.projectId, where.taskId);
+    if (!first?.staffId || first.sessionId !== sessionId || !waitsPlan(first) || first.planWait!.card !== requestId) return false;
+    try {
+      return !!(await this.decidePlanCard(where.projectId, first, d.allow, { reason: d.message ?? 'sem motivo informado' }, 'o usuário', d.executeAs));
+    } catch (err) {
+      if (err instanceof TaskConflictError) return false;
+      throw err;
+    }
+  }
+
+  /**
    * Aplica a decisão do plano que espera (`first`): a de quem pediu ou do dono (`decidePlan`) e a da IA (`onPlanTurn`) são a mesma, só muda quem assina (`who`). Aprovar grava o plano e a versão
    * aprovada (`Task.planApproved`); recusar leva o motivo ao responsável. Quem chama já conferiu quem pode decidir; aqui se confere o estado, na vez do funcionário (409 se o plano já foi decidido).
    */
@@ -9563,7 +9611,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * enquanto espera (ver `parked`): com outro card ocupando-o na hora da decisão (ou a vaga de escrita, na aprovação) o cartão NÃO é respondido, para o processo parado nele não trabalhar junto. A resposta vira ajuste
    * guardado (`HeldMessage.plan`) e o card volta à fila ("a fazer"), com o plano gravado se aprovado; `takeNextFrom` responde o cartão na vez dele, uma vez só.
    */
-  private async decidePlanCard(projectId: string, first: Task, approve: boolean, input: { reason?: string; note?: string }, who: string): Promise<Task | null> {
+  private async decidePlanCard(projectId: string, first: Task, approve: boolean, input: { reason?: string; note?: string }, who: string, executeAs?: Autonomy): Promise<Task | null> {
     const staffId = first.staffId!;
     const sessionId = first.sessionId!;
     const card = first.planWait!.card!;
@@ -9579,7 +9627,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         const now = await this.fresh(projectId, first.id);
         if (!now || !waitsPlan(now) || now.planWait!.since !== since || now.planWait!.card !== card || !this.deps.hasPlanCard?.(sessionId, card)) throw stale();
         const answer = approve
-          ? { allow: true, executeAs: profile?.autonomy ?? 'acceptEdits' }
+          ? { allow: true, executeAs: executeAs ?? profile?.autonomy ?? 'acceptEdits' }
           : { allow: false, message: `O plano foi recusado por ${who}. Motivo: ${input.reason}\n\nAjuste o plano e apresente-o de novo: ${again}. Ainda sem editar arquivos.` };
         // Enquanto o plano esperava, a fila dele andou (ver `parked`): responder o cartão reanima o processo parado nele, e com outro card ocupando o funcionário (ou a vaga de escrita) seriam dois
         // trabalhando. A resposta fica guardada no card (`HeldMessage.plan`), que volta à fila e a envia na vez dele (ver `takeNextFrom`), no mesmo cartão e na mesma conversa.
@@ -10141,6 +10189,13 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (!sha && place) {
       const open = await unresolvedFiles(place.path).catch(() => []);
       if (open.length) await this.change(projectId, task.id, (t) => noted(t, `entrega sem commit: conflito não resolvido na worktree em ${oneLine(open.slice(0, 8).join(', '), 200)}`));
+    }
+    // Entrega nova SEM commit (o git recusou, conflito aberto, ou não deu para ler a worktree) não herda o `checkpoint` de uma rodada anterior: ele é a entrega velha, e `deliveredAt` o devolveria à
+    // mescla (a do funcionário e a do card) e ao "aprovado", levando código diferente do que o revisor viu. Sem `checkpoint` a mescla recusa (`no-delivery`); `checkpoints` guarda o commit velho, que segue no branch.
+    if (!sha && task.checkpoint) {
+      await this.change(projectId, task.id, (t) =>
+        t.checkpoint ? noted({ ...t, checkpoint: null }, `entrega anterior (commit ${t.checkpoint.sha.slice(0, 7)}) deixou de valer: a entrega nova não tem commit, e a mescla não leva o commit velho`) : t,
+      );
     }
     // O `checkpoint` é só o último; a lista guarda todos, para a mescla automática saber de quem é o commit da entrega reprovada que segue no branch (ver `Task.checkpoints`).
     if (sha) await this.change(projectId, task.id, (t) => noted({ ...t, checkpoint: { sha, at: new Date().toISOString() }, checkpoints: [...new Set([...(t.checkpoints ?? []), sha])].slice(-CHECKPOINTS_MAX) }, `entrega no commit ${sha.slice(0, 7)}`));
@@ -11949,6 +12004,26 @@ const overruledByMerge = (t: Task): Task => {
   const r = liveReview(t);
   return r?.verdict === 'approved' && !r.overruled ? { ...t, review: { ...t.review!, overruled: { by: 'merge', at: new Date().toISOString(), deliveryAt: t.delivery?.at ?? null } } } : t;
 };
+
+/** A decisão que a mescla devolvida deixa para a entrega seguinte (`Task.mergeResume`): a aprovação do revisor nesta entrega, ou o trade-off aceito nela. O pedido do dono (`byOwner`) e a mescla sem commit não deixam nada: a entrega nova é revisada. */
+function mergeResumeOf(t: Task, am: TaskAutoMerge): TaskMergeResume | undefined {
+  const r = liveReview(t);
+  const accepted = capAcceptedHere(t) ? t.capAccepted : undefined;
+  if (am.byOwner || !am.sha || !(accepted || reviewerApproves(r))) return undefined;
+  return { at: new Date().toISOString(), sha: am.sha, verdict: am.verdict, by: am.by, decidedAt: accepted?.at ?? r?.decidedAt ?? r?.doneAt ?? am.since, ...(accepted && { capAccepted: accepted }) };
+}
+
+/**
+ * A decisão guardada (`mergeResume`) volta a valer para a entrega de agora (só junta o principal): a revisão da decisão é a desta entrega de novo, sem o veredito superado, e o aceite no limite (se foi ele)
+ * é desta entrega; a mescla automática é pedida como na aprovação. As rodadas de revisão não mudam.
+ */
+function withMergeResumed(t: Task, mr: TaskMergeResume, sha: string, at: string): Task {
+  const deliveryAt = t.delivery?.at ?? null;
+  const review: TaskHandoff = { ...t.review!, at, deliveryAt, superseded: undefined, overruled: undefined };
+  const resumed: Task = { ...t, review, mergeResume: undefined, mergeNotice: undefined, autoMerge: { verdict: { sessionId: mr.verdict.sessionId, deliveryAt }, sha, by: mr.by, since: at } };
+  const accepted = mr.capAccepted && { ...mr.capAccepted, deliveryAt, sha };
+  return withoutStaleMergeBounce(accepted ? { ...resumed, capAccepted: accepted } : resumed, at, 'devolução da mescla anterior descartada: a mescla automática foi pedida de novo');
+}
 
 /** Entrega nova (o turno terminou, ou a conversa parou): o pedido de revisão que havia é da rodada anterior e deixa de valer (ver `liveReview`). */
 const supersedeReview = (t: Task): Task => {

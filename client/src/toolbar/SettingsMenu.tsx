@@ -12,6 +12,7 @@ import { LOCALES, locale, setLocale, t, type Locale } from '../i18n';
 import { OPEN_SETTINGS_EVENT } from './openSettings';
 import { ExtensionControls } from './ExtensionControls';
 import { ChromeTokenField } from './ChromeTokenField';
+import { ActionsMeterControl } from '../actionsMeter/ActionsMeterControl';
 import { PairControls } from './PairControls';
 import { useSystemMonitor } from './SystemMonitor';
 import { RolesEditor } from './RolesEditor';
@@ -82,6 +83,8 @@ interface Props {
   codexBrowser: boolean | null;
   /** Bloquear a tela do Club no navegador dos funcionários; null = config ainda não chegou. */
   clubGuard: boolean | null;
+  /** Medidor de minutos do GitHub Actions; null = config ainda não chegou (ou o servidor é anterior ao medidor: o item nem aparece). */
+  actionsMeter: boolean | null;
   /** Dias parado até o Freela ser arquivado sozinho (0 = nunca); null = config ainda não chegou. */
   freelaArchiveDays: number | null;
   /** Gate de recursos da fila (só o início automático); null = config ainda não chegou. */
@@ -963,6 +966,20 @@ function buildSettings(
       description: t('toolbar.clubGuardDesc'),
       keywords: t('toolbar.clubGuardKeywords'),
       toggle: { checked: p.clubGuard, onChange: (v) => void api.saveConfig({ clubGuard: v }).then(p.onConfig, () => {}) },
+      advanced: true,
+    });
+  }
+
+  // Minutos do GitHub Actions: desligado por padrão; ligar faz o servidor pedir o escopo `user` ao gh, e o passo de autorização aparece aqui embaixo.
+  if (p.actionsMeter !== null) {
+    out.push({
+      id: 'actions-meter',
+      group: 'usage',
+      title: t('toolbar.actionsMeterTitle'),
+      description: t('toolbar.actionsMeterDesc'),
+      keywords: t('toolbar.actionsMeterKeywords'),
+      toggle: { checked: p.actionsMeter, onChange: (v) => void api.saveConfig({ actionsMeter: v }).then(p.onConfig, () => {}) },
+      control: p.actionsMeter ? <ActionsMeterControl /> : undefined,
       advanced: true,
     });
   }

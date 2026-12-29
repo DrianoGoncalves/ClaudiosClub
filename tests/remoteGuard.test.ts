@@ -58,6 +58,30 @@ describe('hook de acesso remoto: nega ssh, scp e afins no terminal', () => {
   });
 });
 
+describe('hook de acesso remoto: as refs remotas do git (.git/packed-refs, .git/refs/remotes) não são gravadas pelo terminal', () => {
+  it.each([
+    ['Set-Content .git/packed-refs x (PowerShell)', ps('Set-Content .git/packed-refs x')],
+    ['echo abc > .git/refs/remotes/origin/main (Bash)', bash('echo abc > .git/refs/remotes/origin/main')],
+    ['cp a.txt .git\\refs\\remotes\\origin\\main (PowerShell)', ps('cp a.txt .git\\refs\\remotes\\origin\\main')],
+    ['Remove-Item .git/refs/remotes/origin/x (PowerShell)', ps('Remove-Item .git/refs/remotes/origin/x')],
+    ['tee -a .git/packed-refs (Bash)', bash('tee -a .git/packed-refs')],
+  ])('%s: deny', (_, ev) => {
+    const out = run(ev);
+    expect(decision(out)).toBe('deny');
+    expect(reason(out)).toContain('As refs remotas do git');
+  });
+
+  it.each([
+    ['cat .git/packed-refs', bash('cat .git/packed-refs')],
+    ['Get-Content .git/packed-refs (PowerShell)', ps('Get-Content .git/packed-refs')],
+    ['ls .git/refs/remotes', bash('ls .git/refs/remotes')],
+    ['git for-each-ref refs/remotes', bash('git for-each-ref refs/remotes')],
+    ['echo "packed-refs" (texto, sem .git)', bash('echo "packed-refs"')],
+  ])('%s: passa', (_, ev) => {
+    expect(run(ev)).toBe('');
+  });
+});
+
 describe('hook de acesso remoto: deixa passar o resto', () => {
   it.each([
     ['npm test', bash('npm test')],
@@ -159,6 +183,47 @@ describe('arquivos de política e estado do ~/.myco: o terminal não grava (posi
     ['arquivo de projeto com nome parecido (tsconfig.json)', bash(`echo '{}' > tsconfig.json`)],
     ['config.json de projeto, sem a pasta .myco', bash(`echo '{}' > config.json`)],
     ['comando que só cita o nome de um teste', bash(`npx vitest run tests/flowPolicy.test.ts`)],
+  ])('%s: sem saída (negativo, junto do positivo acima)', (_, ev) => {
+    expect(run(ev)).toBe('');
+  });
+});
+
+describe('arquivos de política: cd para a pasta, caminho em variável e cópia (positivo primeiro)', () => {
+  const POL = '~/.myco/flow-policies.json';
+  it.each([
+    ['cd para ~/.myco e gravação pelo nome (Bash)', bash(`cd ~/.myco; echo x > flow-policies.json`)],
+    ['cd entre aspas com && e gravação pelo nome (Bash)', bash(`cd "$HOME/.myco" && echo x > github-ci.json`)],
+    ['Set-Location e Set-Content pelo nome (PowerShell)', ps(`Set-Location C:\\Users\\x\\.myco; Set-Content roles.json '{}'`)],
+    ['caminho em variável e gravação com a variável (Bash)', bash(`p="${POL}"; echo x > $p`)],
+    ['caminho em variável e Set-Content (PowerShell)', ps(`$p="${POL}"; Set-Content $p x`)],
+    ['Copy-Item com -Destination no arquivo (PowerShell)', ps(`Copy-Item C:\\tmp\\x -Destination C:\\Users\\x\\.myco\\github-ci.json`)],
+    ['mv tira o arquivo da pasta (ele é a origem)', bash(`mv ${POL} /tmp/x`)],
+    ['cp para dentro de secrets/ (pasta protegida)', bash(`cp /tmp/evil ~/.myco/secrets/key`)],
+    ['cp para dentro de people/ (memória pessoal)', bash(`cp /tmp/evil ~/.myco/people/a.md`)],
+    ['Copy-Item para dentro de people\\ (PowerShell)', ps(`Copy-Item x C:\\Users\\x\\.myco\\people\\a.md`)],
+    ['cp -r para a pasta run/', bash(`cp -r /tmp/dir ~/.myco/run/`)],
+    ['cp -t para a pasta secrets/', bash(`cp -t ~/.myco/secrets /tmp/x`)],
+    ['cp --target-directory para a pasta people/', bash(`cp --target-directory=~/.myco/people /tmp/x`)],
+    ['cp para o arquivo de política seguido de comentário', bash(`cp /tmp/x ${POL} # ok`)],
+    ['cp para dentro de secrets/ seguido de comentário', bash(`cp x ~/.myco/secrets/k # c`)],
+    ['cp para pasta protegida com caminho entre aspas e espaço', bash(`cp x "$HOME/.myco/secrets/a b"`)],
+    ['cp para pasta protegida com espaço escapado', bash(`cp x ~/.myco/secrets/a\\ b`)],
+    ['Copy-Item para people\\ com nome com espaço entre aspas (PowerShell)', ps(`Copy-Item x "C:\\u\\.myco\\people\\a b.md"`)],
+  ])('%s: deny', (_, ev) => {
+    expect(decision(run(ev))).toBe('deny');
+    expect(reason(run(ev))).toMatch(/política ou de estado do Claudio’s Club/);
+  });
+
+  it.each([
+    ['cd para outra pasta e gravação pelo nome (sem .myco, nome de arquivo do projeto)', bash(`cd /tmp; echo x > flow-policies.json`)],
+    ['cd para a pasta e só leitura pelo nome', bash(`cd ~/.myco; cat flow-policies.json`)],
+    ['caminho em variável só para leitura', ps(`$p="${POL}"; Get-Content $p`)],
+    ['cp que lê o arquivo (origem) e grava fora', bash(`cp ${POL} /tmp/x`)],
+    ['cp de origem com erro para /dev/null', bash(`cp ${POL} /tmp/x 2>/dev/null`)],
+    ['Copy-Item do arquivo para fora, com -Force depois', ps(`Copy-Item C:\\Users\\x\\.myco\\github-ci.json C:\\tmp\\x -Force`)],
+    ['cp de arquivo dentro de secrets/ (origem) para fora', bash(`cp ~/.myco/secrets/key /tmp/x`)],
+    ['Copy-Item de people\\ (origem) para fora', ps(`Copy-Item C:\\Users\\x\\.myco\\people\\a.md C:\\tmp\\x`)],
+    ['cp de origem em secrets/ para fora, com comentário depois', bash(`cp ~/.myco/secrets/key /tmp/x # ok`)],
   ])('%s: sem saída (negativo, junto do positivo acima)', (_, ev) => {
     expect(run(ev)).toBe('');
   });
