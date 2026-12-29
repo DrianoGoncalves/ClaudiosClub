@@ -9,7 +9,8 @@ import { commitMessage, commitPaths, commitTaskFiles, leftText, ownerWrote, summ
 import { autoLeft, deferredReady } from './commitAuto';
 import { keyOfLeft, leftKey, leftoversPreview, planLeftovers, redoOpen, withCommitLeft } from './commitLeft';
 import { BoardCardWorktreeInput, BoardCommitInput, BoardConfigInput, BoardWriterInput, DEFAULT_BOARD_CONFIG, readBoardCardWorktree, readBoardCommit, readBoardConfig, readBoardWriter, writeBoardCardWorktree, writeBoardCommit, writeBoardConfig, writeBoardWriter } from './boardConfig';
-import { allocateCardPort, cardWorktreeAvailable, cardWorktreeFor, ensureCardWorktree, listCardWorktrees, removeCardWorktree, type CardWorktree, type FreeBytes } from './cardWorktree';
+import { allocateCardPort, cardWorktreeAvailable, cardWorktreeFor, ensureCardWorktree, ensureRepoWorktree, listCardWorktrees, removeCardWorktree, type CardWorktree, type FreeBytes, type RepoWorktree } from './cardWorktree';
+import type { DeclaredRepo } from './projectRepos';
 import type { Worktree } from './staff/worktree';
 import { pathKey, readOwnerWrites } from './ownerEdits';
 import { changedSince, readSnapshots, takeSnapshot, updateSnapshots } from './slotSnapshot';
@@ -266,6 +267,8 @@ export const TaskInput = z.object({
   blockedBy: BlockedBy.default([]),
   /** true = pede o plano primeiro (ver `Task.planFirst`); false = nunca espera plano; ausente = vale o que a descrição pede (`wantsPlan`). */
   planFirst: z.boolean({ message: 'planFirst: true (pede o plano primeiro) ou false' }).optional(),
+  /** O id de um repositório extra que o dono declarou para o projeto (ver `Task.repo`); só na criação. */
+  repo: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, 'repo: id de um repositório declarado pelo dono').optional(),
   /** false = só criar: a tarefa fica em Aguardar, sem começar. */
   start: z.boolean().default(true),
   /** Chave de idempotência (ver `TaskService.create`): quem repete o pedido (retry) manda a mesma. */
@@ -668,6 +671,8 @@ export interface TaskServiceDeps {
    * projeto inteiro, e a mescla não roda teste na máquina. Sem ele (ou false), tudo roda na máquina como antes. Não lança.
    */
   githubCi?: (projectId: string) => Promise<boolean>;
+  /** Os repositórios extras que o dono declarou para o projeto (ver projectRepos.ts). Sem ele, nenhum projeto tem: o card com `repo` é recusado. Não lança. */
+  repos?: (projectId: string) => Promise<DeclaredRepo[]>;
   /** Uma mescla entrou no principal (ver ciPush.ts): empurra o branch e acompanha o CI em segundo plano. `ci`: os testes não rodaram na máquina. Não pode lançar nem esperar. */
   afterMerge?: (projectId: string, merge: { base: string; sha: string; taskId: string; title: string; ci?: string }) => void;
 }
@@ -1240,6 +1245,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (prior) return { ...prior, idempotentReplay: true };
     }
     if (input.staffId) await this.staffOrThrow(projectId, input.staffId);
+    if (input.repo && !(await this.deps.repos?.(projectId))?.some((r) => r.id === input.repo)) throw new TaskError(`repo: "${input.repo}" não é um repositório declarado para este projeto (só o dono declara, pela tela)`);
     const manager = requestedBy ? await this.staffOrThrow(projectId, requestedBy) : null;
     const reviewerId = manager && input.staffId && manager.id !== input.staffId && !sentReviewer ? manager.id : input.reviewerId;
     await this.checkReviewer(projectId, reviewerId, input.staffId, true);
@@ -1259,6 +1265,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       acceptance: input.acceptance ?? null,
       ...(input.blockedBy.length && { blockedBy: input.blockedBy }),
       ...(input.planFirst !== undefined && { planFirst: input.planFirst }),
+      ...(input.repo && { repo: input.repo }),
       status: initial,
       staffId: input.staffId,
       reviewerId,
@@ -2654,7 +2661,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * git, sem commit, sem disco ou com falha ao criar. Fica no principal SEM motivo quando o dono desligou a opção, na troca de motor no meio do turno, no card automático e no card que já começou fora de
    * worktree de card (não se muda o lugar do código no meio do trabalho). Nunca lança: o início do card não depende dela.
    */
-  private async openCardWorktree(dir: string, task: Task, sw: boolean): Promise<{ wt?: CardWorktree; port?: number; why?: string; text?: string; note?: string; blocked?: string }> {
+  private async openCardWorktree(projectId: string, dir: string, task: Task, sw: boolean): Promise<{ wt?: CardWorktree; repo?: RepoWorktree; port?: number; why?: string; text?: string; note?: string; blocked?: string }> {
     if (sw || task.autoCreated || (task.codeAt && !task.codeAt.card)) return {};
     if (!(await readBoardCardWorktree(dir).catch(() => ({ cardWorktree: true }))).cardWorktree) return {};
     const left = (why: string) => ({ why, note: `worktree do card não usada: ${why}; o card edita no checkout principal`, text: `Aviso: este card não ganhou uma worktree própria (${why}): você edita no checkout principal, como antes.` });
@@ -2662,8 +2669,17 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const blocked = (cause: string, fix: string) => ({ blocked: `não começou: ${oneLine(cause, 110)}; ${fix} e mova o card para A fazer` });
     const free = await cardWorktreeAvailable(dir, undefined, this.deps.cardFree);
     if (!free.ok) return free.blocked ? blocked(free.reason, free.blocked === 'disk' ? 'libere espaço em disco' : 'confira o git do projeto') : left(free.reason);
+    // O repo extra do card (ver `Task.repo`): tem de estar declarado AGORA (o dono pode ter tirado) e o clone tem de aguentar a worktree. Sem ele o card não começa no principal: o trabalho que ele faria no
+    // outro repositório é justo o que se perde (agente clona na pasta do card e a limpeza apaga).
+    const declared = task.repo ? (await this.deps.repos?.(projectId))?.find((r) => r.id === task.repo) : undefined;
+    if (task.repo && !declared) return blocked(`o repositório "${task.repo}" não está mais declarado para o projeto`, 'o dono declara o repositório de novo na tela');
+    if (declared) {
+      const cloneFree = await cardWorktreeAvailable(path.join(dir, ...declared.path.split('/')), undefined, this.deps.cardFree);
+      if (!cloneFree.ok) return blocked(`${declared.path}: ${cloneFree.reason}`, cloneFree.blocked === 'disk' ? 'libere espaço em disco' : 'confira o clone do repositório extra');
+    }
     try {
       const wt = await ensureCardWorktree(dir, task.id);
+      const repo = declared ? await ensureRepoWorktree(dir, declared.path, task.id) : undefined;
       const taken = (await readTasks(dir)).filter((t) => t.id !== task.id).map((t) => t.codeAt?.port).filter((p): p is number => typeof p === 'number');
       const port = task.codeAt?.port ?? (await allocateCardPort(task.id, taken)) ?? undefined;
       const rel = path.relative(dir, wt.path).split(path.sep).join('/');
@@ -2671,10 +2687,13 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         `Você trabalha numa cópia git só deste card: \`${wt.path}\`, no branch \`${wt.branch}\`${wt.base ? ` (saiu do HEAD ${wt.base.slice(0, 7)} do principal)` : ''}. Edite só dentro dela, não troque de branch e não mexa na pasta principal do projeto: a edição nela é barrada (o arquivo \`<principal>/x\` é o \`${wt.path}/x\`; ler a principal pode). ${NO_OWN_WORKTREE} Faça commits pequenos quando uma parte ficar pronta; o Claudio’s Club junta o branch no principal quando a entrega for aprovada.`,
         wt.linked.length ? `${wt.linked.map((n) => `\`${n}\``).join(' e ')} ${wt.linked.length > 1 ? 'apontam' : 'aponta'} para ${wt.linked.length > 1 ? 'os do' : 'o do'} projeto (sem cópia): não instale nem remova pacotes aqui; se o card precisar de dependência nova, avise quem pediu.` : '',
         port ? `Servidor de tela ou de desenvolvimento deste card: use a porta ${port} (reservada só para ele). Não use a 4848 (o Claudio’s Club) nem a porta de outro card.` : '',
+        declared && repo
+          ? `Este card também trabalha no repositório \`${declared.id}\` (${declared.origin}${declared.description ? `: ${declared.description}` : ''}). A cópia git dele está em \`${repo.path}\` (a mesma pasta relativa da principal: \`${declared.path}\`), no branch \`${repo.branch}\`${repo.base ? `, saído do HEAD ${repo.base.slice(0, 7)} do clone sem buscar o remoto: confira se o clone está em dia` : ''}. Não clone o repositório na pasta do card (a limpeza a apaga). Commit, push e PR dele só pelo myco-git, com \`repo: "${declared.id}"\`.`
+          : '',
       ]
         .filter(Boolean)
         .join('\n');
-      return { wt, port, text, note: `worktree do card em ${rel} (branch ${wt.branch}${wt.base ? `, base ${wt.base.slice(0, 7)}` : ''}${port ? `, porta ${port}` : ''})` };
+      return { wt, repo, port, text, note: `worktree do card em ${rel} (branch ${wt.branch}${wt.base ? `, base ${wt.base.slice(0, 7)}` : ''}${port ? `, porta ${port}` : ''})` };
     } catch (err) {
       return blocked(err instanceof Error ? err.message : String(err), 'corrija o erro do git');
     }
@@ -2716,7 +2735,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     // Nunca bloqueia o início: o que não avançou vira nota no card e aviso na conversa (ver `syncWorktree`).
     const base = !sw && profile.worktree ? await (this.deps.syncWorktree ?? syncWorktree)(dir, profile.id).catch(() => null) : null;
     // A worktree DO CARD (ver `openCardWorktree`): criada agora, do HEAD do principal, e a conversa nova abre nela. A troca de motor no meio do turno abre a nova conversa na mesma pasta.
-    const card = await this.openCardWorktree(dir, task, !!sw);
+    const card = await this.openCardWorktree(projectId, dir, task, !!sw);
     if (card.blocked) return this.holdForWorktree(projectId, taskId, card.blocked);
     const place: Worktree | undefined = card.wt ? { path: card.wt.path, branch: card.wt.branch } : sw && task.codeAt?.card && task.codeAt.path ? { path: task.codeAt.path, branch: task.codeAt.branch ?? '' } : undefined;
     const baseText = [card.text, base ? baseWarning(base) : null].filter(Boolean).join('\n\n') || null;
@@ -2789,7 +2808,15 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const codeAt: Task['codeAt'] | null = !first
       ? null
       : card.wt
-        ? { where: 'worktree', branch: card.wt.branch, path: card.wt.path, card: true, base: card.wt.base, ...(card.port && { port: card.port }) }
+        ? {
+            where: 'worktree',
+            branch: card.wt.branch,
+            path: card.wt.path,
+            card: true,
+            base: card.wt.base,
+            ...(card.port && { port: card.port }),
+            ...(card.repo && { repo: { id: task.repo!, rel: card.repo.rel, path: card.repo.path, branch: card.repo.branch, base: card.repo.base } }),
+          }
         : located
           ? { where: located.where, branch: located.branch, ...(startAt && { base: startAt }), ...(card.why && { why: card.why }) }
           : card.why
@@ -4866,7 +4893,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     try {
       const dir = await this.deps.projectPath(projectId);
       if (!dir || !task.codeAt?.card) return;
-      const result = await removeCardWorktree(dir, task.id, { discard });
+      const result = await removeCardWorktree(dir, task.id, { discard, ...(task.codeAt.repo && { repos: [task.codeAt.repo.rel] }) });
       const ok = result.removed;
       let firstRescueFailure = false;
       await this.change(projectId, task.id, (t) => {
@@ -12613,7 +12640,7 @@ class AutoAttempt extends TaskConflictError {
 /** A impressão do conteúdo de um pedido de criar (para a chave de idempotência): o mesmo conteúdo, a mesma impressão; qualquer campo diferente, outra. */
 function contentHash(input: z.output<typeof TaskInput>, sentReviewer: boolean): string {
   // `planFirst` só entra quando vem: a impressão de quem criou antes do campo existir não muda (o retry com a mesma chave não vira 409).
-  const parts = [input.title, input.description, input.goal ?? null, input.acceptance ?? null, input.staffId, input.reviewerId, sentReviewer, [...input.blockedBy].sort(), input.start, ...(input.planFirst !== undefined ? [input.planFirst] : [])];
+  const parts = [input.title, input.description, input.goal ?? null, input.acceptance ?? null, input.staffId, input.reviewerId, sentReviewer, [...input.blockedBy].sort(), input.start, ...(input.planFirst !== undefined ? [input.planFirst] : []), ...(input.repo ? [`repo:${input.repo}`] : [])];
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32);
 }
 

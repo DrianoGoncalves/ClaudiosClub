@@ -28,7 +28,7 @@ const MSG =
   'para procurar texto, use a ferramenta Grep.';
 const ROUTINE_MSG = 'O arquivo dos comandos de rotina (~/.myco/routine-commands.json) é do Claudio’s Club: só a tela mexe nele.';
 const POLICY_FILES = [
-  'flow-policies.json', 'github-ci.json', 'config.json', 'local-exec-policies.json', 'staging.json', 'project-guides.json', 'mcp-tools.json',
+  'flow-policies.json', 'github-ci.json', 'project-repos.json', 'config.json', 'local-exec-policies.json', 'staging.json', 'project-guides.json', 'mcp-tools.json',
   'mcps.json', 'routines.json', 'paused-projects.json', 'roles.json',
 ];
 const POLICY_DIRS = ['people', 'secrets', 'run', 'backups', 'task-budgets', 'consult', 'releases', 'deploys', 'ci-push'];

@@ -1142,8 +1142,9 @@ export interface Task {
    * anterior a este campo) = vale a worktree atual dele (ver `locateTaskCode`). Só o servidor grava: nenhuma edição (tela ou API) aceita este campo.
    * Worktree DO CARD (ver server/cardWorktree.ts): `path` é a pasta dela e `card: true`; `port` a porta de servidor de tela reservada ao card; `base` o HEAD de onde partiu. Card que ficou no principal
    * porque a worktree não deu (sem git, sem commit, disco, falha): `why` diz o motivo. `cleanup`: a limpeza da pasta (card junto ou cancelado) não terminou e é refeita.
+   * `repo`: a worktree do repo extra do card (`Task.repo`): `rel` o caminho do clone no projeto (e dentro da worktree do card), `path` a pasta dela, `base` o HEAD do clone de onde partiu.
    */
-  codeAt?: { where: 'worktree' | 'project'; branch: string | null; path?: string; card?: true; port?: number; base?: string | null; why?: string; cleanup?: { reason: string; since: string } };
+  codeAt?: { where: 'worktree' | 'project'; branch: string | null; path?: string; card?: true; port?: number; base?: string | null; why?: string; cleanup?: { reason: string; since: string }; repo?: { id: string; rel: string; path: string; branch: string; base: string | null } };
   /** Último teste rodado pelo Claudio’s Club para esta tarefa. */
   tests?: TestRun | null;
   /** O custo dos testes deste card, da entrega e da mescla (espera na fila, duração, arquivos selecionados, se reaproveitou a execução); só o servidor grava. Ver `TestMetric`. */
@@ -1191,6 +1192,11 @@ export interface Task {
    * servidor lê a descrição e a meta (frases como "comece pelo plano" ou "plano primeiro"; ver `wantsPlan` em server/tasks.ts). Aceito na criação e na edição da tarefa.
    */
   planFirst?: boolean;
+  /**
+   * O id de um repositório EXTRA do projeto (declarado pelo dono, ver server/projectRepos.ts) em que este card trabalha além do da raiz: o card ganha também a worktree desse repo e o myco-git
+   * publica nele (argumento `repo`). Escolhido só na criação, entre os declarados (id desconhecido: 400). Ausente = só o repo da raiz, como sempre.
+   */
+  repo?: string;
   /**
    * O plano que o responsável entregou num card que pedia plano primeiro (`planFirst`), esperando a decisão de quem pediu: aprovar (o card segue em "fazendo", no mesmo card,
    * com o plano gravado em `plan`) ou recusar com o motivo (volta ao responsável, em "fazendo"). Só existe com o card em "planejando"; sair de lá (decisão, mensagem na conversa do

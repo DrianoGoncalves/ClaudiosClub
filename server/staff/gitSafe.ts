@@ -106,14 +106,31 @@ async function commonDirOf(run: GitRun, cwd: string): Promise<string | null> {
  * sairia com as credenciais do dono para lá. O `.git` do projeto é a referência (a pasta `.git` do projeto, ou, se o projeto não a tem como pasta, o que o git
  * resolve a partir dele). Vem ANTES de `assertSafeConfig`: a config conferida tem de ser a do repositório certo.
  */
-export async function assertProjectRepo(run: GitRun, root: string, projectPath: string): Promise<void> {
+export async function assertProjectRepo(run: GitRun, root: string, projectPath: string, strict = false): Promise<void> {
   const own = path.join(projectPath, '.git');
-  const expected = (await fs.stat(own).then((s) => s.isDirectory(), () => false)) ? await realPath(own) : await commonDirOf(run, projectPath);
+  const hasOwn = await fs.stat(own).then((s) => s.isDirectory(), () => false);
+  // `strict` (repo extra declarado pelo dono): o clone tem de ter o `.git` como PASTA; sem ela não há referência que um arquivo `.git` forjado não consiga redirecionar.
+  if (strict && !hasOwn) throw new GitMcpError('o repositório declarado não tem o .git como pasta (clone próprio): recuso. O dono precisa corrigir o clone.');
+  const expected = hasOwn ? await realPath(own) : await commonDirOf(run, projectPath);
   const actual = await commonDirOf(run, root);
   if (!actual) throw new GitMcpError('a pasta de trabalho não é um repositório git: recuso.');
   if (!expected || !sameDir(actual, expected)) {
     throw new GitMcpError('o repositório desta pasta de trabalho não é o do projeto (o arquivo .git aponta para outro lugar): recuso. O dono precisa corrigir o .git da pasta.');
   }
+}
+
+/**
+ * O caminho de um repo extra declarado (relativo à pasta do projeto) na forma canônica, com "/": sem barra no começo, letra de unidade, "..", ".git", NUL ou controle, e fora de `.claude` e
+ * `.myco`. Null se não vale. Serve à declaração (server/projectRepos.ts) e ao MCP, que o relê da política da conversa.
+ */
+export function safeRepoRel(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !raw || raw.length > 200 || /[\x00-\x1f\x7f:]/.test(raw)) return null;
+  const norm = raw.replace(/\\/g, '/');
+  if (norm.startsWith('/')) return null;
+  const parts = norm.split('/').filter((s) => s && s !== '.');
+  if (!parts.length || parts.some((s) => s === '..' || s.toLowerCase() === '.git' || /[\s.]$/.test(s))) return null;
+  if (['.claude', '.myco'].includes(parts[0]!.toLowerCase())) return null;
+  return parts.join('/');
 }
 
 export interface SafeToolsOptions extends SafeEnvOptions {
