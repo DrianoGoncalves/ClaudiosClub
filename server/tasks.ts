@@ -9529,6 +9529,25 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   }
 
   /**
+   * O dono respondeu o cartão de plano direto na conversa (`POST /api/chat/:id/permission`: aprovar, ou negar com mensagem). O card que espera a decisão não prende o funcionário (`parked`): responder o
+   * cartão pelo caminho comum reanimaria o processo parado nele ao lado de outro card dele (dois trabalhando, e a aprovação sem passar pela vaga de escrita). Então a decisão vai pelo mesmo caminho da rota
+   * `/plan` (`decidePlanCard`): na vez do funcionário, e com ele ocupado fica guardada e o card volta à fila. A autonomia escolhida na tela vale (`executeAs`). True se foi tratada aqui; false se o
+   * cartão não é o de um card esperando plano (ou a espera mudou): quem chamou responde o cartão como sempre.
+   */
+  async answerPlanCard(sessionId: string, requestId: string, d: { allow: boolean; message?: string; executeAs?: Autonomy }): Promise<boolean> {
+    const where = await this.where(sessionId);
+    if (where?.role !== 'work') return false;
+    const first = await this.fresh(where.projectId, where.taskId);
+    if (!first?.staffId || first.sessionId !== sessionId || !waitsPlan(first) || first.planWait!.card !== requestId) return false;
+    try {
+      return !!(await this.decidePlanCard(where.projectId, first, d.allow, { reason: d.message ?? 'sem motivo informado' }, 'o usuário', d.executeAs));
+    } catch (err) {
+      if (err instanceof TaskConflictError) return false;
+      throw err;
+    }
+  }
+
+  /**
    * Aplica a decisão do plano que espera (`first`): a de quem pediu ou do dono (`decidePlan`) e a da IA (`onPlanTurn`) são a mesma, só muda quem assina (`who`). Aprovar grava o plano e a versão
    * aprovada (`Task.planApproved`); recusar leva o motivo ao responsável. Quem chama já conferiu quem pode decidir; aqui se confere o estado, na vez do funcionário (409 se o plano já foi decidido).
    */
@@ -9601,7 +9620,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * enquanto espera (ver `parked`): com outro card ocupando-o na hora da decisão (ou a vaga de escrita, na aprovação) o cartão NÃO é respondido, para o processo parado nele não trabalhar junto. A resposta vira ajuste
    * guardado (`HeldMessage.plan`) e o card volta à fila ("a fazer"), com o plano gravado se aprovado; `takeNextFrom` responde o cartão na vez dele, uma vez só.
    */
-  private async decidePlanCard(projectId: string, first: Task, approve: boolean, input: { reason?: string; note?: string }, who: string): Promise<Task | null> {
+  private async decidePlanCard(projectId: string, first: Task, approve: boolean, input: { reason?: string; note?: string }, who: string, executeAs?: Autonomy): Promise<Task | null> {
     const staffId = first.staffId!;
     const sessionId = first.sessionId!;
     const card = first.planWait!.card!;
@@ -9617,7 +9636,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         const now = await this.fresh(projectId, first.id);
         if (!now || !waitsPlan(now) || now.planWait!.since !== since || now.planWait!.card !== card || !this.deps.hasPlanCard?.(sessionId, card)) throw stale();
         const answer = approve
-          ? { allow: true, executeAs: executeAutonomyOf(profile?.autonomy ?? 'plan') }
+          ? { allow: true, executeAs: executeAs ?? executeAutonomyOf(profile?.autonomy ?? 'plan') }
           : { allow: false, message: `O plano foi recusado por ${who}. Motivo: ${input.reason}\n\nAjuste o plano e apresente-o de novo: ${again}. Ainda sem editar arquivos.` };
         // Enquanto o plano esperava, a fila dele andou (ver `parked`): responder o cartão reanima o processo parado nele, e com outro card ocupando o funcionário (ou a vaga de escrita) seriam dois
         // trabalhando. A resposta fica guardada no card (`HeldMessage.plan`), que volta à fila e a envia na vez dele (ver `takeNextFrom`), no mesmo cartão e na mesma conversa.
