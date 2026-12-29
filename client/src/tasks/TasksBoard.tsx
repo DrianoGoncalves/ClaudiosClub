@@ -32,6 +32,7 @@ import { TaskCodePanel } from './TaskCodePanel';
 import { DoubtBadge, DoubtBlock } from './TaskDoubt';
 import { PauseNote, pauseText } from './TaskPause';
 import { PausedBanner, PauseButton, useProjectPause } from './ProjectPauseBar';
+import { ActionsMeterBadge } from '../actionsMeter/ActionsMeterBadge';
 import { ReleaseBanner, ReleaseDialog, useRelease } from './ReleaseDialog';
 import { Portrait, portraitUrl } from '../board/nodes';
 import { CardCi } from './CardCi';
@@ -624,6 +625,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
             {projectPause.pause !== undefined && (
               <PauseButton paused={projectPause.pause !== null} busy={projectPause.busy} onClick={projectPause.toggle} version={isVersionPause(projectPause.pause)} />
             )}
+            <ActionsMeterBadge />
           </div>
           <span className="tasks-head-actions">
             <button className="btn-secondary release-open-btn" onClick={() => setReleaseOpen(true)} title={t('release.openTitle')}>
