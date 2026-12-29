@@ -70,10 +70,11 @@ export interface GitHubViewer {
   scopes: string[] | null;
 }
 
-/** Uma linha do relatório de uso: `discountAmount` é o que a cota inclusa cobriu, `netAmount` o que foi cobrado (USD). */
+/** Uma linha do relatório de uso: `discountAmount` é o que a cota inclusa cobriu, `netAmount` o que foi cobrado (USD). `repositoryName` é o repositório da linha (null se o relatório não traz). */
 export interface UsageItem {
   product: string;
   sku: string;
+  repositoryName: string | null;
   discountAmount: number;
   netAmount: number;
 }
@@ -473,6 +474,7 @@ export function createGitHubClient(deps: GitHubDeps = {}): GitHubClient & GitHub
       return {
         product: typeof r.product === 'string' ? r.product : '',
         sku: typeof r.sku === 'string' ? r.sku : '',
+        repositoryName: typeof r.repositoryName === 'string' ? r.repositoryName : null,
         discountAmount: typeof r.discountAmount === 'number' ? r.discountAmount : 0,
         netAmount: typeof r.netAmount === 'number' ? r.netAmount : 0,
       };
