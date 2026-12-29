@@ -839,6 +839,8 @@ const tasks = new TaskService({
   sendTo: (projectId, sessionId, staffId, text, images, origin) => chats.send(projectId, sessionId, staffId, text, 'next', images, [], !!origin, origin),
   // Aviso da plataforma (pedido de cancelamento ao responsável): não conta como resposta sua nem tira o "continue" agendado.
   sendNotice: (projectId, sessionId, staffId, text) => chats.sendNotice(projectId, sessionId, staffId, text),
+  // Aviso que não gasta turno (a dúvida que você já respondeu, ao gestor): ver ChatManager.passiveNotice.
+  passiveNotice: (projectId, sessionId, staffId, text) => chats.passiveNotice(projectId, sessionId, staffId, text),
   secondOpinion: (input) => codex.review(input),
   // O Codex está ligado nas configurações? O revisor que roda nele com o Codex desligado revisa no Claude (ver tasks.ts, `requestReview`).
   codexOn: async () => (await readConfig()).codexReview,

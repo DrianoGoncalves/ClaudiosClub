@@ -368,6 +368,7 @@ Abra o cartão da tarefa. O bloco **Dúvida do funcionário** (com borda amarela
 - **Dúvida por opções**: marque uma opção em cada pergunta (nas que dizem "Dá para marcar mais de uma opção", quantas quiser) e clique em **Responder**. O botão só liga com todas as perguntas respondidas. Se nenhuma opção serve, responda na conversa do funcionário.
 - A resposta fecha a dúvida (o bloco passa a "Respondida por você") e chega ao funcionário na conversa da tarefa. Se ele estiver ocupado com outra tarefa, ela espera a vez dele, como um ajuste guardado.
 - Se o gestor respondeu primeiro, o bloco mostra a resposta dele e o Club avisa que já foi respondida: ninguém responde duas vezes.
+- Se **você** responde antes do gestor (dúvida ainda com ele ou já escalada), o Club avisa a conversa dele, com uma linha: "O usuário já respondeu à dúvida de {funcionário} na tarefa {título}: {resposta}. Não precisa responder." Assim ele não segue analisando uma dúvida fechada. O aviso **não acorda nem abre conversa**: entra no turno que ele já tem em andamento (Claude) ou na próxima mensagem dele (conversa parada ou fechada, e sempre no Codex). Vale também para a dúvida ao revisor. Se o aviso falhar, a sua resposta ao funcionário não é afetada. Se o Club reiniciar antes de ele escrever, o aviso se perde e ele só descobre ao tentar responder (a mensagem de que você já respondeu).
 - Sem o navegador pareado, o botão não funciona e aparece o aviso de pareamento (ver 01).
 - Só o bloco com o selo **aguardando você** tem o campo. Com o gestor, ele é só leitura.
 
