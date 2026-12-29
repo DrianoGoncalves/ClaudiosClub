@@ -76,7 +76,7 @@ async function club(dirName: string, opts: Opts = {}) {
   const get = async (id: string) => ((await svc.list('p'))!).find((t) => t.id === id)!;
   /** O card da Ana, pedido por `by` (null = o dono pela tela), começado; devolve a conversa de trabalho. */
   const begin = async (by: string | null = 'gio-1') => {
-    const t = (await svc.create('p', { title: 'Exportar CSV', description: 'Faça a exportação', staffId: 'ana-1', reviewerId: null }, by, by ? 'gio-s' : undefined))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Exportar CSV', description: 'Faça a exportação', staffId: 'ana-1', reviewerId: null }, by, by ? 'gio-s' : undefined))!;
     await svc.start('p', t.id);
     return { id: t.id, work: (await get(t.id)).sessionId! };
   };
@@ -238,7 +238,7 @@ describe("'owner' e a dúvida sobre um 🔴 da reprovação: vai ao dono, não a
 
   it('a dúvida que abre com o id de um 🔴 é escalada ao dono: o revisor que reprovou e o gestor não recebem nada e a tarefa segue parada', async () => {
     const b = await club('owner-vermelho', { gate: 'owner' });
-    const t = (await b.svc.create('p', { title: 'Exportar CSV', description: 'Faça a exportação', staffId: 'ana-1', reviewerId: 'rui-1' }, 'gio-1', 'gio-s'))!;
+    const t = (await b.svc.create('p', { acceptance: '1. ok', title: 'Exportar CSV', description: 'Faça a exportação', staffId: 'ana-1', reviewerId: 'rui-1' }, 'gio-1', 'gio-s'))!;
     await b.svc.start('p', t.id);
     const work = (await b.get(t.id)).sessionId!;
     b.h.texts[work] = 'Fiz a exportação.';

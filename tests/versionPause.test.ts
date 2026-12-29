@@ -244,7 +244,7 @@ async function club(name: string, opts: { engine?: Engine; projects?: string[] }
     fn(all.find((t) => t.id === id)!);
     await fs.writeFile(file, JSON.stringify(all));
   };
-  const add = async (title: string, extra: Record<string, unknown> = {}, p = 'p') => (await svc.create(p, { title, staffId: 'ana-1', ...extra }))!;
+  const add = async (title: string, extra: Record<string, unknown> = {}, p = 'p') => (await svc.create(p, { acceptance: '1. ok', title, staffId: 'ana-1', ...extra }))!;
   const turnEnds = async (session: string, p = 'p') => {
     h.busy[`${p}:ana-1`] = false;
     if (opts.engine === 'codex') await svc.onIdle(session, p, 'ana-1', 'turn', 'codex');

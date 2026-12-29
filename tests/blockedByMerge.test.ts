@@ -141,7 +141,7 @@ async function flow(name: string, opts: { worktree: boolean }) {
   const get = async (id: string) => (await svc.list('p'))!.find((t) => t.id === id)!;
   /** O card da Ana mexe em código, entrega e o Rui aprova (s-1 é a conversa dela, s-2 a do revisor). */
   const blocker = async () => {
-    const t = (await svc.create('p', { title: 'Tipos novos', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Tipos novos', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
     await svc.start('p', t.id);
     // No Windows o mtime do arquivo pode ficar até ~15 ms atrás do relógio do Node: escrito logo após o início, o card pareceria "sem código" (ver `codeTouchedSince`). O agente real leva segundos.
     await new Promise((r) => setTimeout(r, 100));
@@ -154,7 +154,7 @@ async function flow(name: string, opts: { worktree: boolean }) {
   };
   /** O card do Ben espera `blockerId`: entra na fila e só começa quando a bloqueadora satisfizer. */
   const dependent = async (blockerId: string) => {
-    const t = (await svc.create('p', { title: 'Usa os tipos', staffId: 'ben-1', blockedBy: [blockerId], start: false }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Usa os tipos', staffId: 'ben-1', blockedBy: [blockerId], start: false }))!;
     await svc.start('p', t.id);
     return t.id;
   };
@@ -206,7 +206,7 @@ describe('a fila: a dependente só começa com o trabalho da bloqueadora no proj
 
   it('pronta SEM código (o dono a levou a "Pronto" sem edição), como já está gravada no quadro (t-eed87a): o tick acorda a dependente sozinho; com `changedFiles` e sem checkpoint, não', async () => {
     const f = await flow('pronta-sem-codigo', { worktree: true });
-    const a = (await f.svc.create('p', { title: 'Só análise', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
+    const a = (await f.svc.create('p', { acceptance: '1. ok', title: 'Só análise', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
     await f.svc.start('p', a.id);
     const d = await f.dependent(a.id);
     expect(await f.get(d)).toMatchObject({ status: 'todo' });
@@ -263,7 +263,7 @@ describe('a fila: a dependente só começa com o trabalho da bloqueadora no proj
     const f = await flow('liga-depois', { worktree: true });
     const a = await f.blocker();
     await f.svc.update('p', a, { status: 'done' }, true);
-    const free = (await f.svc.create('p', { title: 'Livre', staffId: 'ben-1', start: false }))!;
+    const free = (await f.svc.create('p', { acceptance: '1. ok', title: 'Livre', staffId: 'ben-1', start: false }))!;
     await f.svc.update('p', free.id, { blockedBy: [a] });
     await f.svc.start('p', free.id);
     await f.svc.tick(new Date(), 'p');

@@ -60,7 +60,7 @@ async function club(dirName: string) {
     state.cap = cap;
   };
   const parked = async (title: string, staffId = 'ana-1', cap: TurnCapHit | null = minutes) => {
-    const t = (await svc.create('p', { title, staffId, description: 'Revise a tela.' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, staffId, description: 'Revise a tela.' }))!;
     await svc.start('p', t.id); // abre a conversa
     await hit(t.id, cap);
     state.sentTo.length = 0;
@@ -211,7 +211,7 @@ describe('só vale para a tarefa parada pelo teto de minutos', () => {
   it('card que não está em Aguardar', () => refused('fazendo', async (b, id) => void (await b.svc.update('p', id, { status: 'doing' }, true)), 'não está em Aguardar'));
   it('card sem conversa', async () => {
     const b = await club('sem-conversa');
-    const t = (await b.svc.create('p', { title: 'Nova', staffId: 'ana-1', start: false }))!;
+    const t = (await b.svc.create('p', { acceptance: '1. ok', title: 'Nova', staffId: 'ana-1', start: false }))!;
     await b.svc.update('p', t.id, { status: 'waiting' }, true);
     b.state.cap = minutes;
     await expect(b.svc.continueCapped('p', t.id, true)).rejects.toThrow('não está em Aguardar com uma conversa');

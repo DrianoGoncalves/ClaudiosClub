@@ -87,13 +87,13 @@ type Club = Awaited<ReturnType<typeof club>>;
 
 /** A tarefa da Ana pedida pela Giovana, começada (a conversa dela trabalha), e as da fila dela atrás, nesta ordem. */
 async function fila(b: Club, titles = ['Próxima']) {
-  const p = (await b.svc.create('p', { title: 'Relatório', description: 'Exportar CSV', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
+  const p = (await b.svc.create('p', { acceptance: '1. ok', title: 'Relatório', description: 'Exportar CSV', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
   await b.svc.start('p', p.id);
   const work = (await b.get(p.id)).sessionId!;
   b.h.working.add(work);
   const next: string[] = [];
   for (const title of titles) {
-    const t = (await b.svc.create('p', { title, staffId: 'ana-1', reviewerId: null }))!;
+    const t = (await b.svc.create('p', { acceptance: '1. ok', title, staffId: 'ana-1', reviewerId: null }))!;
     await b.svc.start('p', t.id);
     next.push(t.id);
   }

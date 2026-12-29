@@ -137,7 +137,7 @@ async function proj(name: string, opts: { policy?: Policy; tests?: boolean; vite
   /** O funcionário faz um card na worktree dele: escreve `files` e entrega; a revisão do Rui abre sozinha. */
   const deliver = async (staffId: string, title: string, files: Record<string, string>, afterStart?: () => Promise<void>) => {
     if (!wts.has(staffId)) wts.set(staffId, (await ensureWorktree(dir, staffId)).path);
-    const t = (await svc.create('p', { title, staffId, reviewerId: 'rev-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, staffId, reviewerId: 'rev-1' }))!;
     await svc.start('p', t.id); // o começo do card avança a worktree ao HEAD do principal (ver `syncWorktree`)
     // A prova de "sem código" (`codeTouchedSince`) compara o mtime do arquivo com a hora do início: sem folga, o arquivo escrito poucos ms depois cai "antes" pela granularidade do relógio de arquivo no Windows.
     await sleep(1100);
@@ -401,6 +401,51 @@ describe('mescla automática na aprovação', () => {
     expect(await fs.readFile(path.join(p.dir, 'a.txt'), 'utf8')).toBe('do A, corrigido\n');
     expect(await fs.readFile(path.join(p.dir, 'b.txt'), 'utf8')).toBe('do B\n');
     expect(p.clean()).toBe('');
+  });
+
+  // t-9da820: entrega da rodada 2 cujo commit o git recusou não herda o checkpoint da rodada 1 (o `deliveredAt` o devolvia à mescla, que levava o código velho e dava "pronto" sem o trabalho novo).
+  it('rodada 2 com o commit recusado (hook): o checkpoint da rodada 1 cai, a mescla (clique e automática) recusa e o card não vai a pronto', async () => {
+    const p = await proj('rodada2-sem-commit', { policy: 'auto' });
+    const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A, rodada 1\n' });
+    expect(a.sha).toBeTruthy();
+
+    p.texts.set(a.review, 'REPROVADO\n\n🔴 R1 · a.txt — falta tratar o caso vazio\n  Como provar: ler a.txt' + BLOCK);
+    await p.svc.onTurnDone(a.review);
+    await until(async () => (await p.get(a.id)).status === 'doing');
+
+    const hook = path.join(p.dir, '.git', 'hooks', 'pre-commit');
+    await fs.mkdir(path.dirname(hook), { recursive: true });
+    await fs.writeFile(hook, '#!/bin/sh\necho "bloqueado pelo hook do teste" >&2\nexit 1\n');
+    try {
+      await sleep(1100); // folga do mtime (ver `deliver`): sem ela o arquivo cai "antes" do começo da rodada e a entrega vira "sem código"
+      await fs.writeFile(path.join(p.wts.get('ana-1')!, 'a.txt'), 'do A, rodada 2 (sem commit)\n');
+      await p.svc.onTurnDone(a.work);
+      await until(async () => {
+        const t = await p.get(a.id);
+        return t.status === 'review' && t.review?.sessionId !== a.review;
+      });
+    } finally {
+      await fs.rm(hook, { force: true });
+    }
+    const before = p.head();
+    const second = await p.get(a.id);
+    expect(second.checkpoint ?? null).toBeNull(); // o commit da rodada 1 não é a entrega da rodada 2
+    expect(second.checkpoints).toEqual([a.sha]); // segue na lista: o commit velho está no branch
+    expect(second.history.map((h) => h.note ?? '').join('\n')).toMatch(/entrega anterior \(commit \w{7}\) deixou de valer/);
+
+    // O clique do dono: recusa, sem levar o commit velho.
+    await expect(p.svc.merge('p', a.id, true, true)).rejects.toMatchObject({ code: 'no-delivery' });
+    // A aprovação automática: para na hora, sem mesclar nada.
+    p.texts.set(second.review!.sessionId, 'APROVADO\n\nTudo conferido.');
+    await p.svc.onTurnDone(second.review!.sessionId);
+    await p.settle();
+    expect(await p.get(a.id)).toMatchObject({ status: 'review', autoMerge: { sha: null, stopped: { detail: expect.stringMatching(/não tem commit gravado/) } } });
+    expect(p.head()).toBe(before);
+    expect(existsSync(path.join(p.dir, 'a.txt'))).toBe(false);
+    // Nem a conferência periódica leva o card a pronto.
+    await p.sweep(new Date(Date.now() + 3_600_000));
+    expect((await p.get(a.id)).status).toBe('review');
+    expect(p.head()).toBe(before);
   });
 
   it('o card do meio do caminho foi cancelado: fail closed, a mescla para para o dono decidir (esperar não resolveria)', async () => {
@@ -714,7 +759,7 @@ describe('mescla automática na aprovação', () => {
     const p = await proj('sujo-dono', { policy: 'auto' });
     const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n', 'b.txt': 'do A\n' });
     // Um card aberto de outra pessoa que edita `a.txt` direto no projeto (o caso dos docs em revisão); `b.txt` é do dono, sem card.
-    const other = (await p.svc.create('p', { title: 'Docs do Belchior', staffId: 'bia-1' }))!;
+    const other = (await p.svc.create('p', { acceptance: '1. ok', title: 'Docs do Belchior', staffId: 'bia-1' }))!;
     await p.patch(other.id, { changedFiles: ['a.txt'] });
     await fs.writeFile(path.join(p.dir, 'a.txt'), 'do Belchior\n');
     await fs.writeFile(path.join(p.dir, 'b.txt'), 'do dono\n');
@@ -748,11 +793,11 @@ describe('mescla automática na aprovação', () => {
     // O próprio card que espera lista o arquivo no changedFiles (a worktree dele) e não é dono.
     await p.patch(a.id, { changedFiles: ['a.txt'] });
     // Um card com worktree de card (`codeAt.card`) tem o arquivo só na cópia dele.
-    const copy = (await p.svc.create('p', { title: 'Card em cópia', staffId: 'gio-1' }))!;
+    const copy = (await p.svc.create('p', { acceptance: '1. ok', title: 'Card em cópia', staffId: 'gio-1' }))!;
     await p.patch(copy.id, { changedFiles: ['a.txt'], codeAt: { where: 'worktree', branch: 'myco-card/x', card: true } });
     // Um card da Bia, com worktree própria na ficha (a pasta existe), também só mexeu na cópia dela.
     await ensureWorktree(p.dir, 'bia-1');
-    const own = (await p.svc.create('p', { title: 'Card da worktree da Bia', staffId: 'bia-1' }))!;
+    const own = (await p.svc.create('p', { acceptance: '1. ok', title: 'Card da worktree da Bia', staffId: 'bia-1' }))!;
     await p.patch(own.id, { changedFiles: ['a.txt'] });
     await fs.writeFile(path.join(p.dir, 'a.txt'), 'edição solta\n');
     const before = p.head();

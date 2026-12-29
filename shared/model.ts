@@ -398,6 +398,8 @@ export interface AppConfig {
   aiTitles: boolean;
   /** Parar o Claudio’s Club sozinho quando a última aba dele fechar (mesmo caminho do botão Parar), depois de uma carência sem nenhuma aba. Desligado por padrão: fechar o navegador deixa o servidor em segundo plano. Lido a cada checagem (server/tabPresence.ts). */
   stopOnTabClose: boolean;
+  /** Medidor de minutos do GitHub Actions (opt-in): avisa em 75, 90 e 100% da cota do mês e pede o escopo `user` ao gh uma vez ao ligar. Desligado por padrão: sem consulta à cobrança e sem pedido de escopo (ver server/actionsMeter.ts). */
+  actionsMeter: boolean;
 }
 
 export const CONTEXT_SWITCHES = ['auto', 'suggest', 'off'] as const;
@@ -2225,6 +2227,8 @@ export interface HeldMessage {
   auto?: true;
   /** É a devolução da mescla automática (conflito ou teste vermelho, ver `bounceMerge` em server/tasks.ts): vale só para a aprovação que a pediu, e a aprovação seguinte do mesmo card a descarta. */
   mergeBounce?: true;
+  /** É o ajuste de uma reprovação (de revisor ou do dono, ver `reject` em server/tasks.ts): sozinho, ao ir na vez do funcionário, abre a rodada em conversa nova (`freshRound`) em vez de retomar a antiga. */
+  round?: true;
 }
 
 /** Pendência de uma tentativa que falhou e vai ser repetida (ver server/retryPolicy.ts): quantas já foram, a próxima, a primeira e o último erro. */

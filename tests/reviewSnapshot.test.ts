@@ -261,7 +261,7 @@ async function board(name: string, opts: { worktree: boolean }) {
   const card = async (id: string) => (await svc.list('p'))!.find((t) => t.id === id)!;
   /** Tarefa da Ana em "revisão", entregue (sem checkpoint), com o código na worktree do tipo pedido e os arquivos que a edição registrou. */
   const delivered = async (title: string, kind: (typeof KINDS)[number], changedFiles: string[], extra: Record<string, unknown> = {}) => {
-    const t = (await svc.create('p', { title, description: `Pedido de ${title}`, staffId: 'ana-1', reviewerId: 'rev-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, description: `Pedido de ${title}`, staffId: 'ana-1', reviewerId: 'rev-1' }))!;
     const wt = await kind.make(dir, t.id);
     await patch(t.id, { status: 'review', requestedBy: 'ger-1', changedFiles, codeAt: wt.codeAt, delivery: { at: '2026-01-01T00:00:00.000Z', summary: 'feito' }, ...extra });
     return { id: t.id, wt };
@@ -352,7 +352,7 @@ describe('pedido de revisão: duas tarefas da mesma pessoa na mesma worktree', (
 
   it('sem worktree (o código está no projeto): sem snapshot, sem a exceção SEM ENTREGA, e nenhuma pasta extra', async () => {
     const b = await board(`projeto-${Math.random().toString(36).slice(2, 8)}`, { worktree: false });
-    const t = (await b.svc.create('p', { title: 'No projeto', description: 'x', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
+    const t = (await b.svc.create('p', { acceptance: '1. ok', title: 'No projeto', description: 'x', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
     await b.patch(t.id, { status: 'review', changedFiles: ['a.ts'], codeAt: { where: 'project', branch: 'main' }, delivery: { at: '2026-01-01T00:00:00.000Z', summary: 'feito' } });
     await write(b.dir, 'a.ts', 'export const a = 2;\n');
     await b.svc.requestReview('p', t.id, 'rev-1');
