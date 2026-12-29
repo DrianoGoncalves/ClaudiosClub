@@ -21,6 +21,7 @@ export const ALLOCATION_FIELDS = [
   'knowledge',
   'canHire',
   'canRelease',
+  'canPublish',
   'worktree',
   'servers',
   'sshWrite',

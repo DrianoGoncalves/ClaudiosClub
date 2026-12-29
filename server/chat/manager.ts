@@ -75,6 +75,8 @@ export interface ChatSpawn {
   consult?: ConsultStamp;
   /** Argumentos do `claude`. Com `engine: 'codex'` ficam vazios: valem os de `codex`. */
   args: string[];
+  /** A ficha tem a chave de publicar pelo terminal (só no Claude; no Codex vale `codex.heavyGuard.git.publish`): o processo mantém a credencial do GitHub (ver `agentGitEnv`). */
+  publish?: boolean;
   /** Quem roda a conversa; ausente = `claude`. */
   engine?: 'claude' | 'codex';
   /** Como abrir a conversa no Codex (só com `engine: 'codex'`). */
@@ -1948,6 +1950,7 @@ export class ChatManager {
       mycoToken: spawn.consult ? undefined : this.opts.tokens?.issue({ staffId, projectId, sessionId: spawn.sessionId, engine: codex ? 'codex' : 'claude', ...(reviewOnly && { reviewOnly: true }) }),
       // Quem abriu a conversa do card já decidiu (`cardProofs` de `send`); senão (conversa existente, ex.: retomada) vale o vínculo da tarefa.
       cardProofs: !spawn.consult && (!!cardProofs || !!(await this.opts.cardProofs?.(spawn.sessionId))),
+      gitPublish: !spawn.consult && spawn.publish === true,
       ...(spawn.consult && { denyPermissions: 'Conversa de consulta de outro projeto: só leitura da pasta do projeto, e nenhum pedido de permissão é aprovado.' }),
       onExit: (pid, error) => {
         this.log(`${spawn.sessionId} saiu (pid ${pid})${error ? `: ${error.slice(0, 200)}` : ''}`);

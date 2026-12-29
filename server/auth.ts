@@ -45,8 +45,11 @@ const AGENT_GIT_DROP = /^(GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTER
  * Ambiente do terminal do agente (Claude e Codex) sem a credencial do GitHub do dono: o gh não acha o login, o helper de credencial do Git é zerado (`credential.helper=`)
  * e o SSH do GitHub vira HTTPS (sem credencial, o push falha; o fetch de repo público segue). Quem publica é o MCP de git, que monta o ambiente pela lista de permitidos
  * (server/staff/gitSafe.ts, sem GIT_* nem GH_*) e não herda isto; o servidor do Club também não usa este ambiente.
+ * `publish` (a ficha tem "Pode publicar pelo terminal", t-f0c4af): a credencial fica (token, helper, login do gh, SSH); só os avisos que travariam esperando resposta seguem desligados.
+ * O que o terminal pode fazer com ela é do git-guard (`--publish`); o hook não é barreira completa, então a chave é um voto de confiança (SECURITY.md).
  */
-export function agentGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function agentGitEnv(env: NodeJS.ProcessEnv, o: { publish?: boolean } = {}): NodeJS.ProcessEnv {
+  if (o.publish) return { ...env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GH_PROMPT_DISABLED: '1' };
   return {
     ...Object.fromEntries(Object.entries(env).filter(([k]) => !AGENT_GIT_DROP.test(k))),
     GIT_TERMINAL_PROMPT: '0',
