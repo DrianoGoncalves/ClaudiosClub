@@ -59,7 +59,7 @@ Pode sozinho (desde que o pedido esteja claro; pedido vago → perguntas de cont
 - criar, ordenar e passar tarefas entre funcionários; planejar e aprovar plano de tarefa que ele mesmo pediu
 - editar código e docs do repositório, rodar tsc, testes e build local
 - revisar, reprovar, devolver ajustes, aprovar e juntar o card na branch de trabalho quando provas, revisor e mescla estão verdes
-- commit local, push e PR em branch que não é `main`/`master`
+- commit local; push e PR em branch que não é `main`/`master`, só pelo MCP `myco-git` (o terminal do agente não tem a credencial do dono, ver abaixo)
 - registrar follow-up (quem decide se vira card segue a regra do follow-up)
 - gravar em "Lições da revisão" a regra que saiu de um 🔴, como o pedido de revisão orienta (única exceção à trava do guia abaixo)
 
@@ -72,6 +72,14 @@ Nunca sozinho (pede ao dono, com bônus e ônus, e espera):
 - gasto pago, publicidade ou serviço externo novo
 - mudar este guia (`SPEC.md`) fora de "Lições da revisão": propõe, o dono decide
 - reiniciar ou atualizar o Claudio's Club
+
+Credencial no terminal (f-a6adc1, 2026-12-29): o terminal do agente (Claude e Codex) nasce sem a credencial do GitHub do dono. Push, PR, release e tag saem só pelo MCP `myco-git` ou pelo Claudio's Club, com o dono. Como: `agentGitEnv` (server/auth.ts) tira `GH_TOKEN`, `GITHUB_TOKEN`, `GIT_ASKPASS`, `GIT_SSH_COMMAND`, `GIT_CONFIG_*` e `GCM_*`, zera o `credential.helper` e troca o SSH do GitHub por HTTPS. O guard barra `git credential*`, os binários com hífen (`git-push`, `git-send-pack`, `git-receive-pack`, `git-subtree`) e a variável de credencial na linha de git ou gh (inclui `GIT_TRACE*`, que imprime o cabeçalho com o token). Religar o helper na linha (`-c credential.*`, `--config-env` com `credential.*`, `git config … credential.*`) também é barrado, porque o reset do ambiente só vale até a próxima configuração. O MCP de git monta o ambiente dele pela lista de permitidos (server/staff/gitSafe.ts) e não herda isso.
+Efeito medido no ambiente do agente:
+- `git credential fill` com o helper do sistema devolvia a senha do dono; com o ambiente do agente, não devolve.
+- `gh repo view`, `gh run list` e `gh auth status` falham ("gh auth login"), mesmo em repo público (o do projeto é público). Leitura de CI pelo agente não funciona; a tela segue pelo login do servidor.
+- `git ls-remote` anônimo de repo público segue; o SSH do origin vira HTTPS (`git ls-remote --get-url` confirma).
+- Fetch e pull de repo privado pelo agente falham: inferido (não medido, o repo do projeto é público). Por isso a recusa de refs remotas não manda mais rodar `git fetch origin`.
+- Não é barreira absoluta: quem tem shell pode limpar o próprio ambiente (inferido, não testado). O guard cobre a forma direta e as variantes do texto; o resto é residual.
 
 ### Rotina de comando (sem IA quando dá certo)
 

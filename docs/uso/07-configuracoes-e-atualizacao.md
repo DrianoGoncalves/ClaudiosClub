@@ -33,6 +33,7 @@
 | **Usar o Codex (GPT)** | Geral, seção Internet e GPT (avançado) | Liga o Codex. Ao ligar, o Club instala o Codex CLI se ele faltar. Gasta a cota do seu ChatGPT. |
 | **Modelo do GPT** | Geral, seção Internet e GPT (avançado) | Modelo do Codex usado nas perguntas ao GPT. **Padrão do Codex** deixa o Codex escolher. Só aparece com o Codex ligado. |
 | **Token da extensão (sem clicar em Permitir)** | Geral, seção Internet e GPT (avançado) | Campo de senha só de escrita para o token da extensão Playwright MCP Bridge, logo abaixo de **Permitir que o GPT use meu Chrome**. Com ele o GPT conecta ao seu Chrome sem o **Permitir**. Onde achar o token e o risco: "Chrome do GPT: token da extensão" abaixo. |
+| **Avisar quando os minutos do GitHub Actions estiverem acabando** | Consumo (avançado) | Desligado por padrão. Ligado, mostra em % no quadro e no painel do projeto quanto da cota do mês já foi usada. Ligar pede ao `gh` a permissão `user`. Passo a passo: "Minutos do GitHub Actions" abaixo. |
 | **Avisos e tarefa rápida no Chrome** | Geral, seção Extensão do Chrome | Baixa a extensão do Chrome, mostra como instalar, gera o código de pareamento e lista os pareamentos, com **Revogar**. Ver a página 09. |
 | **Atualizações** | Geral, seção Sistema | Mostra a versão e tem **Procurar agora**. Ver "Atualizar o Club" abaixo. |
 | **Bloquear o Claudio’s Club no navegador dos funcionários** | Geral (avançado) | Ligado por padrão: o navegador do funcionário (que é o seu, já pareado) não abre a tela do Club, para ele não aprovar nem mesclar no seu lugar. Vale para qualquer endereço que mostre a tela do Club, não só a porta do servidor: `claudio.localhost`, e também `localhost` e `127.0.0.1` na porta do Vite do `npm run dev` (5173). Desligue só para testar o próprio Club. Para o funcionário ver uma tela sem o servidor, use a prévia (`npm run preview:ui`, `http://127.0.0.1:5199`, com dados fictícios): ela segue aberta. Vale para conversas novas; no Codex a lista de endereços fica fixa ao abrir a conversa, então suba o `npm run dev` antes dela. |
@@ -63,6 +64,30 @@ Com **Permitir que o GPT use meu Chrome** ligado, a extensão **Playwright MCP B
 - **Sem token**: tudo segue como antes, com o **Permitir** a cada pedido.
 - O campo é **só de escrita**: depois de salvo, o valor fica no cofre do Club e **nunca volta para a tela** (nem no campo, nem na página). Só o navegador do Club salva ou apaga o token; funcionário não consegue.
 - **Risco aceito**: o token dá **controle do Chrome sem o Permitir**, e **qualquer programa rodando com o mesmo usuário do Windows consegue ler o token** do ambiente dos processos do Club durante a conversa. Quem não aceitar isso deixa o campo **vazio**.
+
+## Minutos do GitHub Actions
+
+O CI de um repositório **privado** gasta uma cota de minutos por mês na conta do GitHub. Quando ela acaba, o CI para de rodar (ou passa a ser cobrado). Este aviso mostra, em %, quanto da cota já foi usado.
+
+1. Em **Configurações** → **Consumo** (avançado), ligue **Avisar quando os minutos do GitHub Actions estiverem acabando**. Vem **desligado** e, desligado, o Club não consulta nem pede nada ao GitHub.
+2. Ligar pede ao `gh` (o GitHub CLI desta máquina) a permissão **`user`**: é a que deixa ler a cobrança da conta. Se ela já estiver lá, não pede de novo.
+3. Se faltar, o item mostra o passo de autorização: um **código** (`XXXX-XXXX`), o link da página do GitHub para digitar o código e, de reserva, o comando `gh auth refresh -h github.com -s user` com o ícone **Copiar comando**. Confirme no GitHub; a tela atualiza sozinha.
+
+O **selo** aparece no **painel do projeto** (ao lado das etiquetas, como **CLAUDE.md**) e no **cabeçalho do quadro de tarefas**, **só nos projetos de repositório privado**: no projeto de repositório público (que não gasta a cota) e naquele em que o Club não conseguiu saber se o repositório é privado, o selo não aparece, mesmo com a opção ligada. É só um ícone com o %; a frase completa aparece ao passar o mouse:
+
+| O que aparece | Significado |
+| --- | --- |
+| Nada | Opção desligada, ou ligada mas sem número para mostrar (por exemplo, nenhum projeto com repositório privado). |
+| Medidor cinza com **%** | Menos de 75% da cota. |
+| Medidor laranja com **%** | **Atenção**, a partir de 75%. |
+| Medidor vermelho, em negrito, com **%** | **Alerta**, a partir de 90%. Em 100% a cota acabou e o que passar disso é cobrado. |
+| Cadeado tracejado | Falta autorizar o `gh` (permissão `user`). O passo está nas Configurações. |
+| Triângulo tracejado cinza | Sem permissão: por exemplo, os repositórios privados são de uma organização, e o medidor só lê a conta pessoal. |
+| Triângulo tracejado vermelho | Erro de leitura (por exemplo, o `gh` desta máquina não está logado). O motivo vem na dica. |
+
+- O número é da **conta**, não de um projeto: é o mesmo em todos os selos que aparecem (os dos projetos privados). O Club não vai ao GitHub quando você abre a tela; ele lê por trás, no máximo de 3 em 3 horas, e a tela só relê o que ele já guardou.
+- O Club também manda um aviso do projeto, uma vez por mês e por faixa (75%, 90% e 100%).
+- O token do `gh` fica só no servidor: nunca vai para a tela.
 
 ## Claude
 

@@ -134,6 +134,20 @@ describe('atualizar o Claudio’s Club pela versão publicada no GitHub', () => 
     expect(await readUpdateStatus(app, { fetch: false })).toMatchObject({ current: 'v0.2.0', behind: 0 });
   });
 
+  it('o avanço usa refs/tags/: um branch local com o nome da tag não o desvia', async () => {
+    release('v0.1.0');
+    commit(dev, 'a.txt', 'a\n', 'novidade');
+    git(dev, 'push', '-q');
+    release('v0.2.0');
+    git(app, 'fetch', '-q', '--tags');
+    git(app, 'branch', 'v0.2.0', 'HEAD'); // o nome fica ambíguo: tag e branch
+    vi.mocked(execFile).mockClear();
+    const r = await applyUpdate(app, noInstall);
+    expect(r.to).toBe('v0.2.0');
+    expect(git(app, 'rev-parse', 'HEAD')).toBe(git(app, 'rev-parse', 'refs/tags/v0.2.0^{commit}'));
+    expect(gitRuns().some((c) => c.includes('merge --ff-only --quiet refs/tags/v0.2.0'))).toBe(true);
+  });
+
   it('a versão mais nova é pela ordem das versões, não pela data', async () => {
     release('v0.9.0');
     commit(dev, 'a.txt', 'a\n', 'nova');

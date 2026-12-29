@@ -837,6 +837,48 @@ describe('plano pelo cartão ExitPlanMode da conversa (ficha plan, Claude)', () 
     expect(back.held ?? []).toEqual([]);
   });
 
+  // O dono decide pelo cartão da conversa (a rota `/chat/:id/permission`): o mesmo cuidado da rota `/plan` (t-be591a).
+  it('o dono aprova pelo cartão da conversa com o funcionário em outro card: o cartão NÃO é respondido, a autonomia escolhida fica guardada e nunca há dois ocupantes', async () => {
+    const b = await club('cartao-clique-aprova-ocupado');
+    const { x, y } = await waitingPlusBusy(b);
+    expect(await b.svc.answerPlanCard(x.work, 'r1', { allow: true, executeAs: 'bypassPermissions' })).toBe(true);
+    expect(b.h.answered).toEqual([]);
+    const held = await b.get(x.id);
+    expect(held).toMatchObject({ status: 'todo', plan: PLAN, sessionId: x.work });
+    expect(held.held![0]).toMatchObject({ plan: { requestId: 'r1', allow: true, executeAs: 'bypassPermissions' } });
+    expect(held.held![0]!.text).toContain('O plano foi aprovado por o usuário');
+    expect((await b.list()).filter((t) => t.status === 'doing' || t.status === 'planning').map((t) => t.id)).toEqual([y.id]);
+    await finish(b, y);
+    expect(b.h.answered).toEqual([{ sessionId: x.work, requestId: 'r1', allow: true, executeAs: 'bypassPermissions' }]);
+    expect(await b.get(x.id)).toMatchObject({ status: 'doing', plan: PLAN });
+  });
+
+  it('o dono nega pelo cartão da conversa com o funcionário em outro card: a mensagem fica guardada e o cartão é negado só na vez dele', async () => {
+    const b = await club('cartao-clique-nega-ocupado');
+    const { x, y } = await waitingPlusBusy(b);
+    expect(await b.svc.answerPlanCard(x.work, 'r1', { allow: false, message: 'Falta a migração.' })).toBe(true);
+    expect(b.h.answered).toEqual([]);
+    expect((await b.get(x.id)).held![0]).toMatchObject({ plan: { requestId: 'r1', allow: false, message: expect.stringContaining('Falta a migração.') } });
+    await finish(b, y);
+    expect(b.h.answered).toHaveLength(1);
+    expect(b.h.answered[0]).toMatchObject({ requestId: 'r1', allow: false, message: expect.stringContaining('Falta a migração.') });
+    expect(await b.get(x.id)).toMatchObject({ status: 'planning', plan: null });
+  });
+
+  it('o dono aprova pelo cartão com o funcionário livre: responde na hora, com a autonomia da tela; cartão que não é de espera de plano fica para o caminho comum', async () => {
+    const b = await club('cartao-clique-livre');
+    const { id, work } = await b.begin({}, 'gio-1', 'cla-1');
+    await b.card(work);
+    expect(await b.svc.answerPlanCard(work, 'r9', { allow: true })).toBe(false); // outro cartão: não é o desta espera
+    expect(b.h.answered).toEqual([]);
+    expect(await b.svc.answerPlanCard(work, 'r1', { allow: true, executeAs: 'auto' })).toBe(true);
+    expect(b.h.answered).toEqual([{ sessionId: work, requestId: 'r1', allow: true, executeAs: 'auto' }]);
+    expect(await b.get(id)).toMatchObject({ status: 'doing', plan: PLAN });
+    // Já decidido: nada a fazer aqui (o caminho comum responde "sem cartão").
+    expect(await b.svc.answerPlanCard(work, 'r1', { allow: true })).toBe(false);
+    expect(await b.svc.answerPlanCard('sessao-sem-card', 'r1', { allow: true })).toBe(false);
+  });
+
   it('com o funcionário livre a decisão responde o cartão na hora, como antes (sem passar pela fila)', async () => {
     const b = await club('cartao-livre');
     const { id, work } = await b.begin({}, 'gio-1', 'cla-1');

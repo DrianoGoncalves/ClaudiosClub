@@ -455,6 +455,7 @@ export function BoardView(props: BoardViewProps) {
             internetAccess={config?.internetAccess ?? null}
             codexBrowser={config?.codexBrowser ?? null}
             clubGuard={config?.clubGuard ?? null}
+            actionsMeter={typeof config?.actionsMeter === 'boolean' ? config.actionsMeter : null}
             freelaArchiveDays={config?.freelaArchiveDays ?? null}
             queueGate={
               config

@@ -394,8 +394,16 @@ export class CiPusher {
       return stop('unsafe', `Não empurrei ${base}: ${firstLine(err)}`);
     }
     // Lote que mexe em `.github/` (workflows, actions compostas, scripts que eles chamam): roda no GitHub com os segredos do repositório. Não sai sozinho.
-    // Referência: `origin/<branch>` ou, num branch novo, o padrão do origin. Null: sem referência no remoto (fail closed: não empurra).
-    const workflows = await githubDirChanges(this.deps.git, dir, [`refs/heads/${base}`], [base, def]).catch(() => null);
+    // Referência: o `<branch>` no remoto de verdade (não o `refs/remotes/origin/*` local, que se forja) ou, num branch novo, o padrão do origin. Null: sem referência no remoto (fail closed: não empurra).
+    // Remoto sem resposta por rede: fica para a próxima janela, como o push.
+    let workflows: string[] | null = null;
+    try {
+      workflows = await githubDirChanges(this.deps.git, dir, { heads: [`refs/heads/${base}`], bases: [base, def], retry: this.deps.retry, now: this.now });
+    } catch (err) {
+      if (err instanceof GitMcpError || isTransientGitError(err)) {
+        return stop('network', `Não empurrei ${base}: não consegui consultar o remoto para conferir se o lote muda .github/ (sem rede ou o GitHub não respondeu). Tento de novo na próxima janela.`);
+      }
+    }
     if (workflows === null) {
       return stop('workflow', `Não empurrei ${base}: não achei no remoto uma referência (origin/${base} ou o branch padrão) para conferir se o lote muda .github/. Empurre à mão uma vez (git push origin ${base}).`);
     }
