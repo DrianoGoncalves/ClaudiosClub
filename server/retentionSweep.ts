@@ -68,6 +68,8 @@ export interface RetentionDeps {
   liveSessions: () => Promise<LiveSession[]>;
   /** Em turno (inclui mensagem na fila e conversas abertas ociosas) e com despertador/auto-continue pendente. Lança se não lê. */
   busy: () => Promise<Set<string>>;
+  /** Com pendência na caixa (pergunta aberta, permissão esperando você): não saem, como as em turno. Sem ele, nada extra. */
+  awaiting?: () => Set<string>;
   codex: { deleteThread: (threadId: string) => Promise<boolean> };
   /** Tira a conversa da ficha (store.dropStaffSessions). */
   dropStaffSession: (projectPath: string, staffId: string, sessionId: string) => Promise<boolean>;
@@ -211,10 +213,17 @@ function poolOf(scopes: Scope[], registry: Map<string, RegisteredSession>): Map<
 
 const aliveIds = (live: LiveSession[]) => new Set(live.filter((l) => l.alive).map((l) => l.sessionId));
 
+/** Em turno, despertador, auto-continue e pendência da caixa: nenhuma sai nesta varredura. */
+async function busyOf(deps: RetentionDeps): Promise<Set<string>> {
+  const busy = await deps.busy();
+  for (const id of deps.awaiting?.() ?? []) busy.add(id);
+  return busy;
+}
+
 /** Candidatos: velhos (criação e atividade antes do corte), fora do ao vivo, do turno e da proteção. */
 async function candidatesOf(deps: RetentionDeps, pool: Map<string, Pool>, cutoff: number, registryFile: string): Promise<Candidate[]> {
   const alive = aliveIds(await deps.liveSessions());
-  const busy = await deps.busy();
+  const busy = await busyOf(deps);
   const out: Candidate[] = [];
   for (const [id, c] of pool) {
     // A atividade nunca é anterior à criação: criada depois do corte, não é candidata (NaN também não passa).
@@ -315,7 +324,7 @@ export async function runRetentionSweep(deps: RetentionDeps): Promise<SweepResul
       }
       const cutoffNow = now - cfgNow.deleteAfterDays * DAY_MS;
       const alive = aliveIds(await deps.liveSessions());
-      const busy = await deps.busy();
+      const busy = await busyOf(deps);
       const id = c.sessionId;
       const fresh = await currentActivity(deps, c, registryFile);
       if (alive.has(id) || busy.has(id) || !fresh || fresh.last >= cutoffNow) {
@@ -346,7 +355,7 @@ export async function runRetentionSweep(deps: RetentionDeps): Promise<SweepResul
     if (!stopped) {
       // Sobras só para conversa que NÃO está ao vivo nem em turno agora (uma conversa aberta sem arquivo ainda não é sobra).
       const aliveNow = aliveIds(await deps.liveSessions());
-      const busyNow = await deps.busy();
+      const busyNow = await busyOf(deps);
       // Só vira "sumiu" com o cwd conhecido: sem ele (ficha antiga, possível worktree) não dá para provar que o transcript não existe.
       const isSobra = (id: string, c: Pick<Pool, 'createdAt' | 'scope' | 'cwdKnown'>) =>
         !handled.has(id) && c.cwdKnown && c.createdAt < cutoff && !c.scope.keep.has(id) && !aliveNow.has(id) && !busyNow.has(id);

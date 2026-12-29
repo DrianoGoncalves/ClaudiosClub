@@ -180,7 +180,7 @@ import { writeOwnerFile } from './ownerEdits';
 import { sendBytes } from './httpCache';
 import { liteTask, parseIds, pickTasks } from './taskView';
 import { SAFE_ID, START_DEADLINE_MS, TaskBusyError, TaskConflictError, TaskError, TaskForbiddenError, TaskService, cancelRequest, commitAlerts, deleteRequest, followUpAlerts, notStartedTasks, ownAlerts, readTasks, reasonRequest, stuckDependencies, stuckState } from './tasks';
-import { retainedSessionIds } from './retention';
+import { archiveRefusal, awaitingArchives, awaitingSessionIds, openSessionIds, retainedSessionIds } from './retention';
 import { listRoles, removeRole, restoreBuiltins, RoleError, saveRole, setDefaultRole } from './roles';
 import { ROOT } from './root';
 import { cleanRunDir } from './runCleanup';
@@ -396,8 +396,12 @@ const includeOld = (url: URL) => url.searchParams.get('old') === '1';
 const boardCache = new TtlCache<Board>(5_000);
 /** Conversas que a retenção nunca arquiva no projeto (ver server/retention.ts). Lê ficha e tarefas do disco, sem efeito colateral. */
 async function retainedOf(projectId: string, projectPath: string): Promise<Set<string>> {
-  return retainedSessionIds(await listProjectStaff(projectPath, projectId), await readTasks(projectPath));
+  const keep = retainedSessionIds(await listProjectStaff(projectPath, projectId), await readTasks(projectPath));
+  for (const id of awaitingNow()) keep.add(id);
+  return keep;
 }
+/** Conversas com pendência na caixa agora (ver retention.ts: a mesma fonte do destaque em `getInbox`). */
+const awaitingNow = () => awaitingSessionIds(chats.pendingQuestions(), chats.attention());
 /** A exclusão da retenção (ver retentionSweep.ts): as mesmas fontes que o quadro usa. Só lê o que as closures pedem, na hora. */
 /** Horário da última varredura da retenção (sobrevive a reinícios). */
 const retentionLastRun = path.join(MYCO_HOME, 'retention-last-run.json');
@@ -413,6 +417,8 @@ const retentionDeps: RetentionDeps = {
   // arquivo estragado LANÇA e a varredura aborta.
   busy: async () =>
     new Set([...chats.runningSessionIds(), ...(await autoContinue.sessionIdsStrict()), ...(await wakeups.sessionIdsStrict()), ...(await turnRetries.sessionIdsStrict())]),
+  // Pendência na caixa (pergunta, permissão): não sai pela retenção, nem na lista nem no apagar.
+  awaiting: awaitingNow,
   codex: { deleteThread: (threadId) => codex.deleteThread(threadId) },
   dropStaffSession: (projectPath, staffId, sessionId) => dropStaffSessions(projectPath, staffId, [sessionId]),
   forgetTitles: (ids) => titles.forget(ids),
@@ -3279,6 +3285,8 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       const parsed = ArchiveBody.safeParse(body);
       if (!parsed.success) throw new BadRequest('pedido de arquivamento inválido');
       const { confirm, ...req } = parsed.data;
+      // Conversa com pendência ou card aberto não arquiva à mão (409 com o motivo; ver refuseArchiveIfPending).
+      if (req.archived && req.kind !== 'project' && !req.id.startsWith('staff:')) await refuseArchiveIfPending(req.id);
       // Arquivar também fecha o processo (libera memória). Uma conversa que trabalha sem confirmação, ou com efeito incerto, recusa (409) e NADA é arquivado.
       const closing = req.archived ? await chats.closeForArchive(req, confirm) : null;
       const config = await setArchived(req);
@@ -3836,6 +3844,30 @@ async function getCommitWaiting(): Promise<CommitWaitingSummary> {
 }
 
 /**
+ * Conversa arquivada que tem pendência (pergunta, permissão, ou card aberto ligado a ela) volta à lista, sem ação do dono. Roda ao calcular a caixa
+ * (ver `getInbox`); só grava quando acha uma, então a leitura da caixa segue barata.
+ */
+async function restoreAwaitingArchives(tasks: Task[]): Promise<void> {
+  const wanted = new Set([...awaitingNow(), ...openSessionIds(tasks)]);
+  const back = awaitingArchives((await readConfig()).archived, wanted);
+  if (!back.sessions.length && !back.conversations.length) return;
+  for (const id of back.sessions) await setArchived({ kind: 'session', id, archived: false });
+  for (const id of back.conversations) await setArchived({ kind: 'conversation', id, archived: false });
+  boardCache.invalidate();
+}
+
+/**
+ * Arquivar conversa à mão recusa (409, com o motivo) se ela tem pendência na caixa ou card aberto (ver `archiveRefusal`). Lê as tarefas de
+ * todos os projetos do quadro: é ação rara do dono, não leitura de polling.
+ */
+async function refuseArchiveIfPending(sessionId: string): Promise<void> {
+  const projects = await projectsLite();
+  const tasks = (await Promise.all(projects.filter((p) => p.exists && !p.worktreeOf).map((p) => readTasks(p.path)))).flat();
+  const why = archiveRefusal(sessionId, awaitingNow(), tasks);
+  if (why) throw new ChatError(why);
+}
+
+/**
  * Tudo que espera você, de todas as salas: planos prontos e permissões pendentes das conversas
  * no Claudio’s Club, sessões esperando resposta em outro lugar (app, terminal), conversas que pararam com
  * erro e processos órfãos de um reinício. Arquivados ficam de fora. Aviso de erro cujo problema já passou
@@ -3844,7 +3876,6 @@ async function getCommitWaiting(): Promise<CommitWaitingSummary> {
 async function getInbox(): Promise<InboxItem[]> {
   const readAt = resolver.begin();
   const [projects, live] = await Promise.all([projectsLite(), adapter.listLiveSessions()]);
-  const { where, hidden } = await sessionPlacesNow(projects);
 
   const out: InboxItem[] = [];
   const liveById = new Map(live.map((l) => [l.sessionId, l]));
@@ -3853,6 +3884,9 @@ async function getInbox(): Promise<InboxItem[]> {
   // Com o estado do aviso de commit parcial (`commitLeft`, ver server/commitLeft.ts).
   const boardProjects = projects.filter((x) => x.exists && !x.worktreeOf);
   const boards = await Promise.all(boardProjects.map(async (p) => ({ p, tasks: await withCommitLeft((await readTasks(p.path)).map((t) => tasks.withPermission(t)), p.id, p.path) })));
+  // Antes de ler quem está arquivado: conversa com pendência volta à lista (o destaque não aponta para conversa escondida).
+  await restoreAwaitingArchives(boards.flatMap((b) => b.tasks));
+  const { where, hidden } = await sessionPlacesNow(projects);
   // Cartão de plano (ExitPlanMode) de card pedido por gestor: o plano é decisão dele (ver `TaskService.onPlan`), então não vira item da sua caixa; o cartão segue na conversa e você ainda pode decidir por ele.
   const toManager = new Set(boards.flatMap((b) => [...managerPlanItemIds(b.tasks)]));
   for (const { sessionId, pending, error } of chats.attention()) {
