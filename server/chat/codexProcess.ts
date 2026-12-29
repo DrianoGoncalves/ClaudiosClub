@@ -245,6 +245,8 @@ export class CodexProcess extends ChatProcess {
   private closing = false;
   /** O plano B está escolhendo o modelo, ou o Codex está sendo conferido: a fila espera (não abre outra execução no meio). */
   private holding = false;
+  /** O que foi pedido ao `codex-thread.json` (gravar o thread, apagar o do plano B), uma operação depois da outra: o apagar atrasado não leva o thread novo (ver `onThreadFile`). */
+  private threadIo: Promise<void> = Promise.resolve();
   /** O aviso de que a rede local ficou desligada (falta o `network_proxy`) já foi dado: uma vez por conversa. */
   private networkWarned = false;
   /** O aviso de que a fila de validação pesada ficou de fora (hooks.json na conta) já foi dado: zera quando o arquivo some, para avisar de novo se voltar. */
@@ -267,6 +269,17 @@ export class CodexProcess extends ChatProcess {
 
   override get engine(): 'claude' | 'codex' {
     return 'codex';
+  }
+
+  /** Uma operação no arquivo do thread, na fila das anteriores; falhar não derruba nada (o thread só serve para retomar). */
+  private onThreadFile(op: (file: string) => Promise<unknown>): void {
+    const file = this.codex.threadFile;
+    if (file) this.threadIo = this.threadIo.then(() => op(file)).then(() => {}, () => {});
+  }
+
+  /** Só os testes: espera o que já foi pedido ao arquivo do thread. */
+  threadFileSettled(): Promise<void> {
+    return this.threadIo;
   }
 
   /** Pid da execução em andamento; entre as mensagens não há processo. */
@@ -688,7 +701,7 @@ export class CodexProcess extends ChatProcess {
     if (this.closing || !this.state.running) return;
     if (run.fresh) {
       this.thread = null;
-      if (this.codex.threadFile) void fs.rm(this.codex.threadFile, { force: true }).catch(() => {});
+      this.onThreadFile((file) => fs.rm(file, { force: true }));
     }
     this.addNotice(`O modelo ${wanted} não está disponível na sua conta; usei ${substitute ?? 'o padrão do Codex'} nesta mensagem. Troque na ficha se quiser.`, 'warn');
     job.retried = true;
@@ -753,7 +766,7 @@ export class CodexProcess extends ChatProcess {
         if (id && id !== this.thread) {
           this.thread = id;
           if (this.current) this.subagents.start(id, true); // conversa nova: o rollout acabou de nascer, lê desde o início
-          if (this.codex.threadFile) void writeCodexThread(this.codex.threadFile, id).catch(() => {});
+          this.onThreadFile((file) => writeCodexThread(file, id));
           this.codex.onThread?.(id);
         }
         return;

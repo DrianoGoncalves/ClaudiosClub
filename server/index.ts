@@ -82,7 +82,7 @@ import { convertStaffSkills, migrateLibraryToGlobal } from './skillMigration';
 import { migrateProjectAgents } from './staff/presetMigration';
 import { skillSourcesOf } from './skillAccess';
 import { applyUpdate, checkUpdate, GitHubInstallBatchInput, GitHubInstallInput, GitHubPreviewInput, GitHubSkillInput, GitHubStatusQuery, GitHubUpdateInput, githubSkillsIn, installBatch, installSkill, previewSkill, rollback, SkillConflictError, UpdateChecker, type InstallTarget } from './skillInstall';
-import { GitHubError, GitHubRateLimited, githubActions, githubCi } from './adapters/github/client';
+import { GitHubError, GitHubRateLimited, githubActions, githubBilling, githubCi } from './adapters/github/client';
 import { FileError, projectImageUrl, readAccountRules, readProjectImage, saveAccountRules, saveProjectImage } from './files';
 import { createGuide, GuideExistsError, guideStatus, readShowcase } from './projectGuide';
 import { GuidesPatchSchema, guidesStatus, projectGuides } from './docGuides';
@@ -133,6 +133,7 @@ import { ProjectPauses } from './projectPause';
 import { ReleaseError, ReleaseService, type ReleaseDeps } from './release';
 import { createSafeTools, githubRepoOf } from './staff/gitSafe';
 import { CiService } from './ciStatus';
+import { ActionsMeter, enablesMeter } from './actionsMeter';
 import { CiPusher, withCiState } from './ciPush';
 import { GithubCiInput, GithubCiSettings, testarLocalOf } from './githubCiSetting';
 import { pushAllowed, resolveCiMode, type CiModeDeps } from './ciMode';
@@ -957,6 +958,24 @@ const ciPusher = new CiPusher({
   noteCards: (projectId, ids, note) => tasks.ciNote(projectId, ids, note),
   notify: (projectId, text) => releases.addNotice(projectId, text),
 });
+// Medidor de minutos do GitHub Actions (opt-in; ver server/actionsMeter.ts). Os projetos com o dono do repositório e se é privado (a privacidade vem do CI, guardada 24 h); o worktree fica de fora.
+const actionsMeter = new ActionsMeter({
+  stateFile: path.join(MYCO_HOME, 'actions-meter.json'),
+  enabled: async () => (await readConfig()).actionsMeter,
+  client: githubBilling,
+  token: githubToken,
+  projects: async () =>
+    Promise.all(
+      (await projectsLite())
+        .filter((p) => p.exists && !p.worktreeOf)
+        .map(async (p) => {
+          const repo = await ciRepoOf(p.id);
+          return { id: p.id, owner: repo?.owner ?? null, repo: repo?.repo ?? null, isPrivate: repo ? await ci.isPrivate(p.id) : null };
+        }),
+    ),
+  notify: (projectId, text) => releases.addNotice(projectId, text),
+});
+actionsMeter.start();
 /** O CI do GitHub do projeto para a tela: o modo, o `testarLocal` e o push e o CI (ver shared/ci.ts `GithubCiView`). */
 async function githubCiView(projectId: string): Promise<GithubCiView> {
   const [mode, testarLocal, push] = await Promise.all([ciModeOf(projectId), githubCiSettings.testarLocal(projectId), ciPusher.view(projectId)]);
@@ -2060,6 +2079,8 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       // Um funcionário não aprova pedido de permissão (nem o dele, nem o de outro).
       if (!fromBrowser) throw new BadRequest('só pelo Claudio’s Club');
       const b = parse(PermissionBody, body);
+      // Cartão de plano de card que espera a decisão (não prende o funcionário): vai pela vez dele, não reanima o processo ao lado de outro card (ver `TaskService.answerPlanCard`). Recusa de vez segue o caminho comum.
+      if (!b.reject && (await tasks.answerPlanCard(sid!, b.requestId, { allow: b.allow, message: b.message, executeAs: b.executeAs }))) return { ok: true };
       return {
         ok: chats.answer(sid!, b.requestId, b.allow, {
           message: b.message,
@@ -3492,9 +3513,15 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       if (!fromBrowser) throw new BadRequest('só pelo Claudio’s Club');
       const patch = ConfigPatch.safeParse(body);
       if (!patch.success) throw new BadRequest(patch.error.issues[0]?.message ?? 'configuração inválida');
-      return updateConfig(patch.data);
+      const wasOn = (await readConfig()).actionsMeter;
+      const next = await updateConfig(patch.data);
+      // Ligar o medidor pede o escopo `user` ao gh, se faltar (em segundo plano: a resposta não espera o gh). Só na passagem de desligado para ligado.
+      if (enablesMeter(wasOn, patch.data)) void actionsMeter.onEnable().catch(() => {});
+      return next;
     },
   ],
+  // Medidor do Actions (ver server/actionsMeter.ts): só o estado guardado; a ida ao GitHub roda por trás, com prazo. Código e URL do gh só ao navegador do dono.
+  ['GET', /^\/api\/actions-meter$/, ({ fromBrowser }) => actionsMeter.view(fromBrowser)],
   // Retenção (etapa 2): a prévia só lê; ligar a exclusão exige o navegador (ver retentionSweep.ts); desligar é sempre permitido.
   ['GET', /^\/api\/retention\/preview$/, () => retentionPreview(retentionDeps)],
   ['POST', /^\/api\/retention\/enable$/, ({ fromBrowser }) => setRetentionDeletion(true, { fromBrowser })],

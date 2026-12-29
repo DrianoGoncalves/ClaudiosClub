@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BoardReview, type BoardReviewState } from '../client/src/tasks/BoardReview';
 import { boardEscapeAction, type BoardEscapeState } from '../client/src/tasks/boardEscape';
@@ -19,6 +21,17 @@ describe('Esc no quadro (boardEscapeAction)', () => {
     expect(boardEscapeAction('Escape', { ...idle, closing: true })).toBe('none');
     expect(boardEscapeAction('Escape', { ...idle, releaseOpen: true })).toBe('none');
     expect(boardEscapeAction('Enter', idle)).toBe('none');
+  });
+  it('o diálogo de Concluir sem código (closingNoCode) segura o Esc do quadro, com ou sem detalhe aberto', () => {
+    // O TasksBoard soma `closingNoCode` ao `closing` do guarda; o Esc é do diálogo (useEscape), não do detalhe nem do quadro.
+    const board = readFileSync(join(__dirname, '..', 'client', 'src', 'tasks', 'TasksBoard.tsx'), 'utf8');
+    expect(board).toContain('closing: !!closing || !!returning || !!closingNoCode');
+    const closingNoCode = 't-aaaaaa';
+    const state = (selected: boolean): BoardEscapeState => ({ ...idle, closing: !!closingNoCode, selected });
+    expect(boardEscapeAction('Escape', state(true))).toBe('none');
+    expect(boardEscapeAction('Escape', state(false))).toBe('none');
+    // Fechado o diálogo, o Esc volta ao detalhe.
+    expect(boardEscapeAction('Escape', { ...idle, selected: true })).toBe('back');
   });
 });
 
