@@ -170,19 +170,36 @@ describe('editar tarefa pela API: sempre responde no prazo', () => {
   });
 
   it('o prazo passa com a gravação já decidida: a resposta espera por ela, grava e devolve 200 (a edição que grava sempre responde)', async () => {
-    // O prazo tem de passar DEPOIS de a gravação estar decidida (ler a ficha e a vez levam tempo, que sob carga passa de 60 ms) e ANTES de a gravação acabar: prazo 400 ms, rename 800 ms.
-    const b = board('prazo-gravando', { lockDeadlineMs: 400 });
+    const DEADLINE_MS = 60;
+    const b = board('prazo-gravando', { lockDeadlineMs: DEADLINE_MS });
     const t = await b.make('Relatório', { description: 'texto original' });
     const rename = fs.rename.bind(fs);
+    const boardFile = path.resolve(b.file).toLowerCase();
+    // O prazo é um timer que o teste segura e vence quando quer, com a gravação do quadro em curso. Com 60 ms de relógio real, sob carga o prazo passava antes da gravação ser decidida e a edição era recusada.
+    const realSetTimeout = globalThis.setTimeout;
+    let expire: (() => void) | undefined;
+    const timers = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) => {
+      if (ms !== DEADLINE_MS) return realSetTimeout(fn, ms, ...rest);
+      expire = fn;
+      return 0 as unknown as NodeJS.Timeout;
+    }) as unknown as typeof setTimeout);
+    let expired = false;
     const slow = vi.spyOn(fs, 'rename').mockImplementation(async (...args: Parameters<typeof fs.rename>) => {
-      await new Promise((r) => setTimeout(r, 800));
+      // Só a troca do arquivo do quadro, que é depois do ponto sem volta (a cópia de segurança que a criação da tarefa deixou em segundo plano também passa por `rename`: não é a edição).
+      if (path.resolve(String(args[1])).toLowerCase() === boardFile) {
+        expire?.(); // vence o prazo com a gravação já decidida
+        expired = !!expire;
+        await new Promise((r) => setImmediate(r)); // a resposta já viu o prazo vencido e agora espera pela gravação
+      }
       return rename(...args);
     });
     try {
       const out = await b.tryEdit(t.id, b.as('gio-1'), { description: 'texto novo' });
+      expect(expired).toBe(true);
       expect(out).toMatchObject({ description: 'texto novo' });
     } finally {
       slow.mockRestore();
+      timers.mockRestore();
     }
     expect((await b.get(t.id)).description).toBe('texto novo');
   });
@@ -482,7 +499,9 @@ describe('editar tarefa pela API: dependências', () => {
     expect(await b.get(t.id)).toMatchObject({ status: 'todo' });
     expect(b.sent).toHaveLength(0);
     await b.svc.editFrom('p', t.id, b.as('gio-1'), { blockedBy: [] });
-    await vi.waitFor(async () => expect(await b.get(t.id)).toMatchObject({ status: 'doing', staffId: 'ana-1' }));
+    // A edição chama `kick` sem esperar; o `kickStaff` entra na mesma fila da vez da Ana, então só volta depois do `kick` da edição: espera por ele, não por um prazo.
+    await b.svc.kickStaff('p', 'ana-1');
+    expect(await b.get(t.id)).toMatchObject({ status: 'doing', staffId: 'ana-1' });
   });
 });
 
