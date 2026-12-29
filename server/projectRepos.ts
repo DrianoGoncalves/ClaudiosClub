@@ -12,6 +12,8 @@ import { assertSafeConfig, createSafeTools, githubRepoOf, safeRepoRel } from './
 // Arquivo estragado ou ilegível: nenhum repo declarado (falha fechada: o myco-git recusa, o card com `repo` não começa) até o dono gravar de novo.
 
 export class ProjectRepoError extends Error {}
+/** Quem pediu não é a tela do dono (a rota responde 403). */
+export class ProjectRepoDenied extends ProjectRepoError {}
 
 /** Id do repo (também o que o card e o myco-git citam): derivado do nome da última pasta. `raiz` é o repo do próprio projeto. */
 export const REPO_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -39,6 +41,18 @@ const Decl = z
 export const ReposInput = z.object({ repos: z.array(Decl).max(MAX_REPOS, `no máximo ${MAX_REPOS} repositórios`) }).strict();
 export type ReposInput = z.infer<typeof ReposInput>;
 
+/**
+ * O corpo da rota `POST /api/projects/:id/repos`: só a tela do dono declara (`fromBrowser`; um token de funcionário ou de ferramenta recebe `ProjectRepoDenied` antes de qualquer leitura ou gravação),
+ * depois valida o corpo e o projeto. `dir`: a pasta do projeto, ou null se ele não existe.
+ */
+export async function declareRepos(repos: ProjectRepos, req: { fromBrowser: boolean; projectId: string; dir: string | null; body: unknown }): Promise<DeclaredRepo[]> {
+  if (!req.fromBrowser) throw new ProjectRepoDenied('só pelo Claudio’s Club: declarar um repositório libera o push nele com as credenciais do dono');
+  const input = ReposInput.safeParse(req.body);
+  if (!input.success) throw new ProjectRepoError(input.error.issues[0]?.message ?? 'pedido inválido');
+  if (!req.dir) throw new ProjectRepoError('projeto não encontrado');
+  return repos.set(req.projectId, req.dir, input.data);
+}
+
 const Entry = z
   .object({
     id: z.string().regex(REPO_ID),
@@ -62,6 +76,8 @@ export class ProjectRepos {
     private readonly file: string,
     private readonly git: GitRun = createSafeTools({ hooksDir: path.join(os.tmpdir(), 'myco-nohooks') }).git,
     private readonly log: (line: string) => void = (line) => console.warn(`[repos] ${line}`),
+    /** Depois de gravar a lista: o Club leva a lista nova às conversas abertas do projeto (quem saiu deixa de publicar sem reabrir a conversa). Falha só vai no log: a lista já está gravada. */
+    private readonly onSet?: (projectId: string, repos: DeclaredRepo[]) => Promise<void>,
   ) {}
 
   /** Os repos extras declarados do projeto. Nunca lança: o que não dá para ler vale "nenhum". */
@@ -99,6 +115,7 @@ export class ProjectRepos {
       else map.delete(projectId);
       throw err;
     }
+    await this.onSet?.(projectId, next).catch((err) => this.log(`a lista nova de ${projectId} não chegou às conversas abertas (valem as da abertura até reabrirem): ${err instanceof Error ? err.message : String(err)}`));
     return next;
   }
 
