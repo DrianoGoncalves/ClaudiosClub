@@ -40,8 +40,10 @@ async function harness(opts: Opts = {}) {
     head: SHA,
     /** O que o `git diff … -- .github/workflows` do lote devolve. */
     workflowDiff: '',
-    /** O remoto tem `origin/<branch>` (ou o padrão) para comparar. */
+    /** O remoto (ls-remote) tem o `<branch>` (ou o padrão) para comparar. */
     remoteRef: true,
+    /** O ls-remote falha com este erro (remoto sem resposta). */
+    lsRemoteError: null as Error | null,
     diag: { kind: 'test', reason: 'falha de teste' } as { kind: 'test' | 'not-run' | 'billing'; reason: string },
     private: true as boolean | null,
     proof: { ok: true, summary: 'passou' } as LocalProofResult,
@@ -55,10 +57,12 @@ async function harness(opts: Opts = {}) {
     git: async (_cwd, args) => {
       calls.push(args);
       if (args[0] === 'config') return '';
-      if (args[0] === 'rev-parse') {
-        if (String(args.at(-1)).startsWith('refs/remotes/') && !flags.remoteRef) throw new Error('fatal: Needed a single revision');
-        return `${flags.head}\n`;
+      if (args[0] === 'remote') return 'https://github.com/o/r.git\n';
+      if (args[0] === 'ls-remote') {
+        if (flags.lsRemoteError) throw flags.lsRemoteError;
+        return flags.remoteRef ? `${flags.head}\t${args.at(-1)}\n` : '';
       }
+      if (args[0] === 'rev-parse') return `${flags.head}\n`;
       if (args[0] === 'diff') return flags.workflowDiff;
       if (args[0] === 'push') {
         pushes.push(args);
@@ -659,6 +663,23 @@ describe('o lote que muda .github/ (workflows, actions)', () => {
     await h.mergeCi('t-1');
     expect(h.pushes).toEqual([]);
     expect(h.notices[0]).toContain('Empurre à mão');
+  });
+
+  it('a base vem do ls-remote na URL de push do origin, não do tracking local', async () => {
+    const h = await harness();
+    await h.mergeCi('t-1');
+    expect(h.calls.find((c) => c[0] === 'ls-remote')).toEqual(['ls-remote', '--', 'https://github.com/o/r.git', `refs/heads/${BASE}`]);
+    expect(h.calls.some((c) => c[0] === 'rev-parse' && c.some((a) => a.startsWith('refs/remotes/')))).toBe(false);
+  });
+
+  it('remoto sem resposta na conferência: não empurra e o lote fica para a próxima janela (sem prova local)', async () => {
+    const h = await harness();
+    h.flags.lsRemoteError = new Error('fatal: unable to access: Could not resolve host: github.com');
+    await h.mergeCi('t-1');
+    await h.settle();
+    expect(h.pushes).toEqual([]);
+    expect(h.proofs).toEqual([]);
+    expect((await h.pusher.view('p')).pending).toBe(true);
   });
 });
 

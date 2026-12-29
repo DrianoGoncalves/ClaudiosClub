@@ -109,7 +109,7 @@ export function TaskDetailFooter(p: FooterProps) {
       case 'giveBack':
         return { id, label: t('tasks.noCodeGiveBack'), title: t('tasks.noCodeGiveBackTitle'), onClick: p.onGiveBack, busy: p.givingBack, busyLabel: t('tasks.footGivingBack') };
       case 'closeNoCode':
-        return { id, label: t('tasks.noCodeClose'), title: t('tasks.noCodeCloseTitle'), onClick: p.onCloseNoCode, icon: <CheckIcon />, iconOnly: true };
+        return { id, label: t('tasks.noCodeClose'), title: t('tasks.noCodeCloseTitle'), onClick: p.onCloseNoCode, icon: <CheckIcon /> };
       case 'openChat':
         return p.chatLabel ? { id, label: p.chatLabel, onClick: p.onOpenChat } : null;
       case 'delegate':
