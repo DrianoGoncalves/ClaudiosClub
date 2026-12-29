@@ -3,14 +3,19 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { ActionsMeterBadgeView } from '../client/src/actionsMeter/ActionsMeterBadge';
 import { ActionsMeterControlView } from '../client/src/actionsMeter/ActionsMeterControl';
-import { meterBadge, meterLevel, type MeterView } from '../client/src/actionsMeter/meterRules';
+import { meterBadge, meterLevel, type MeterResponse, type MeterView } from '../client/src/actionsMeter/meterRules';
 import { route } from '../scripts/preview/mockApi';
 
 // Medidor de minutos do GitHub Actions na tela: as regras do selo (oculto, falta autorizar, %, sem permissão, erro; atenção a partir de 75%, alerta a partir de 90%)
 // e o passo de autorização das Configurações. O servidor está em tests/actionsMeter.test.ts.
 
 const ok = (percent: number | null, over: Partial<Extract<MeterView, { state: 'ok' }>> = {}): MeterView => ({ state: 'ok', percent, used: 2208, included: 2400, unit: 'min', note: null, readAt: '2026-12-29T10:00:00.000Z', ...over });
-const badge = (view: MeterView | null | undefined) => renderToStaticMarkup(createElement(ActionsMeterBadgeView, { view }));
+/** Os projetos de teste: `priv` tem repositório privado; `pub` é público (ou de privacidade desconhecida) e não entra na lista. */
+const PRIV = 'priv';
+const PUB = 'pub';
+const resp = (view: MeterView): MeterResponse => ({ ...view, privateProjectIds: [PRIV] });
+const rules = (view: MeterView | null | undefined, projectId = PRIV) => meterBadge(view ? resp(view) : view, projectId);
+const badge = (view: MeterView | null | undefined, projectId = PRIV) => renderToStaticMarkup(createElement(ActionsMeterBadgeView, { view: view ? resp(view) : view, projectId }));
 const control = (view: MeterView | null | undefined, copied = false) => renderToStaticMarkup(createElement(ActionsMeterControlView, { view, copied, onCopy: () => {} }));
 
 describe('meterLevel', () => {
@@ -21,17 +26,29 @@ describe('meterLevel', () => {
 
 describe('meterBadge', () => {
   it('oculto: desligado, sem leitura, servidor sem a rota e "ligado sem %"', () => {
-    expect(meterBadge({ state: 'desligado' })).toBeNull();
-    expect(meterBadge(undefined)).toBeNull();
-    expect(meterBadge(null)).toBeNull();
-    expect(meterBadge(ok(null, { note: 'nenhum projeto com repositório privado: nada a medir' }))).toBeNull();
+    expect(rules({ state: 'desligado' })).toBeNull();
+    expect(rules(undefined)).toBeNull();
+    expect(rules(null)).toBeNull();
+    expect(rules(ok(null, { note: 'nenhum projeto com repositório privado: nada a medir' }))).toBeNull();
   });
 
   it('cada estado vira um selo próprio', () => {
-    expect(meterBadge({ state: 'falta-autorizar', command: 'gh auth refresh', code: null, url: null })).toEqual({ kind: 'auth' });
-    expect(meterBadge({ state: 'sem-permissao', reason: 'x' })).toEqual({ kind: 'no-permission', reason: 'x' });
-    expect(meterBadge({ state: 'erro', reason: 'y' })).toEqual({ kind: 'error', reason: 'y' });
-    expect(meterBadge(ok(80))).toMatchObject({ kind: 'percent', percent: 80, level: 'attention' });
+    expect(rules({ state: 'falta-autorizar', command: 'gh auth refresh', code: null, url: null })).toEqual({ kind: 'auth' });
+    expect(rules({ state: 'sem-permissao', reason: 'x' })).toEqual({ kind: 'no-permission', reason: 'x' });
+    expect(rules({ state: 'erro', reason: 'y' })).toEqual({ kind: 'error', reason: 'y' });
+    expect(rules(ok(80))).toMatchObject({ kind: 'percent', percent: 80, level: 'attention' });
+  });
+
+  it('repositório público (fora da lista de privados): sem selo em nenhum estado, mesmo com % calculado', () => {
+    for (const view of [ok(92), ok(80), ok(50), { state: 'falta-autorizar', command: 'c', code: null, url: null } as MeterView, { state: 'erro', reason: 'y' } as MeterView]) {
+      expect(rules(view, PUB)).toBeNull();
+      expect(rules(view, PRIV)).not.toBeNull();
+    }
+  });
+
+  it('resposta sem a lista (servidor antigo) ou com a lista vazia: nenhum projeto mostra o selo', () => {
+    expect(meterBadge(ok(92) as MeterResponse, PRIV)).toBeNull();
+    expect(meterBadge({ ...ok(92), privateProjectIds: [] }, PRIV)).toBeNull();
   });
 });
 
@@ -40,6 +57,13 @@ describe('ActionsMeterBadgeView', () => {
     expect(badge({ state: 'desligado' })).toBe('');
     expect(badge(ok(null))).toBe('');
     expect(badge(undefined)).toBe('');
+  });
+
+  it('projeto público: nada no HTML (mesmo a 92%); projeto privado: o selo com o mesmo estado', () => {
+    expect(badge(ok(92), PUB)).toBe('');
+    expect(badge({ state: 'sem-permissao', reason: 'r' }, PUB)).toBe('');
+    expect(badge(ok(92), PRIV)).toContain('data-level="alert"');
+    expect(badge(ok(75), PRIV)).toContain('data-level="attention"');
   });
 
   it('92%: nível de alerta, o % visível e a frase inteira no title e no aria-label', () => {
@@ -113,7 +137,7 @@ describe('ActionsMeterControlView', () => {
 
 describe('prévia (npm run preview:ui)', () => {
   it('a rota do medidor devolve 92% e a config liga a opção', () => {
-    expect(route('GET', '/api/actions-meter').body).toMatchObject({ state: 'ok', percent: 92 });
+    expect(route('GET', '/api/actions-meter').body).toMatchObject({ state: 'ok', percent: 92, privateProjectIds: ['-exemplo-loja-demo'] });
     expect(route('GET', '/api/config').body).toMatchObject({ actionsMeter: true });
   });
 });

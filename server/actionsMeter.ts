@@ -45,6 +45,9 @@ export type MeterView =
   | { state: 'sem-permissao'; reason: string }
   | { state: 'erro'; reason: string };
 
+/** O que `GET /api/actions-meter` devolve: o estado e os projetos de repositório privado (só neles o selo aparece; privacidade desconhecida não entra). */
+export type MeterResponse = MeterView & { privateProjectIds: string[] };
+
 /** O que a leitura guarda e devolve (o `desligado` só sai da checagem da opção). */
 type Kept = Exclude<MeterView, { state: 'desligado' }>;
 type Reading = Extract<Kept, { state: 'ok' }>;
@@ -71,6 +74,8 @@ interface Stored {
   sent: number[];
   checkedAt: number;
   last: Kept | null;
+  /** Os projetos de repositório privado na última leitura (a privacidade vem do CI, guardada 24 h). null = estado antigo, sem a lista. */
+  privateIds: string[] | null;
 }
 
 interface Auth {
@@ -110,6 +115,7 @@ export class ActionsMeter {
       sent: Array.isArray(parsed?.sent) ? parsed.sent.filter((n): n is number => typeof n === 'number') : [],
       checkedAt: typeof parsed?.checkedAt === 'number' ? parsed.checkedAt : 0,
       last: parsed?.last ?? null,
+      privateIds: Array.isArray(parsed?.privateIds) ? parsed.privateIds.filter((id): id is string => typeof id === 'string') : null,
     };
     return this.stored;
   }
@@ -125,9 +131,17 @@ export class ActionsMeter {
     if (this.auth) return { state: 'falta-autorizar', command: SCOPE_COMMAND, code: fromBrowser ? this.auth.code : null, url: fromBrowser ? this.auth.url : null };
     const s = await this.load();
     const age = this.now() - s.checkedAt;
-    const due = age >= READ_TTL_MS || (s.last?.state === 'falta-autorizar' && age >= SCOPE_RECHECK_MS);
+    // Estado de antes da lista de privados (`privateIds` null): relê já, senão o selo ficaria oculto até 3 h.
+    const due = age >= READ_TTL_MS || (s.last?.state === 'falta-autorizar' && age >= SCOPE_RECHECK_MS) || (s.last !== null && s.privateIds === null);
     if (!this.running && due) void this.refresh().catch(() => {});
     return s.last ?? { state: 'ok', percent: null, used: null, included: null, unit: null, note: 'ainda sem leitura', readAt: null };
+  }
+
+  /** O que a rota devolve: o estado de `view` mais os projetos de repositório privado, lidos do que já está guardado (sem ir ao GitHub). Desligado: lista vazia. */
+  async response(fromBrowser = false): Promise<MeterResponse> {
+    const view = await this.view(fromBrowser);
+    if (view.state === 'desligado') return { ...view, privateProjectIds: [] };
+    return { ...view, privateProjectIds: [...((await this.load()).privateIds ?? [])] };
   }
 
   /** Relógio de 3 h, sem a tela aberta: os avisos 75/90/100 saem sozinhos. Não segura o processo. Uma vez por processo; cada volta confere a opção. */
@@ -197,8 +211,11 @@ export class ActionsMeter {
   private async read(): Promise<void> {
     if (!(await this.deps.enabled())) return;
     const s = await this.load();
+    // A lista de projetos entra antes de tudo: o selo precisa saber quem é privado também nos estados de autorizar e de erro. Falhou: a lista anterior fica e o `compute` tenta de novo.
+    const projects = await this.deps.projects().catch(() => null);
+    if (projects) s.privateIds = projects.filter((p) => p.isPrivate === true).map((p) => p.id).sort();
     try {
-      s.last = await this.compute(s);
+      s.last = await this.compute(s, projects);
     } catch (err) {
       s.last = failure(err);
     }
@@ -206,14 +223,14 @@ export class ActionsMeter {
     await this.save(s);
   }
 
-  private async compute(s: Stored): Promise<Kept> {
+  private async compute(s: Stored, listed: MeterProject[] | null): Promise<Kept> {
     const token = await this.deps.token();
     if (!token) return { state: 'erro', reason: 'o gh desta máquina não está logado (gh auth login)' };
     const viewer = await this.deps.client.viewer(token);
     // Escopos `null`: sem como conferir; a leitura diz (403 = sem permissão).
     if (viewer.scopes && !viewer.scopes.includes('user')) return { state: 'falta-autorizar', command: SCOPE_COMMAND, code: null, url: null };
 
-    const privates = (await this.deps.projects())
+    const privates = (listed ?? (await this.deps.projects()))
       .filter((p) => p.isPrivate === true)
       .sort((a, b) => a.id.localeCompare(b.id));
     const readAt = new Date(this.now()).toISOString();

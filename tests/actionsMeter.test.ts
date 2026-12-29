@@ -464,6 +464,71 @@ describe('relógio de fundo e passagem de ligar', () => {
   it('a rota de config usa a passagem, e a de leitura repassa o navegador', async () => {
     const index = await fs.readFile(path.resolve('server', 'index.ts'), 'utf8');
     expect(index).toContain('if (enablesMeter(wasOn, patch.data))');
-    expect(index).toContain('actionsMeter.view(fromBrowser)');
+    expect(index).toContain('actionsMeter.response(fromBrowser)');
+  });
+});
+
+describe('projetos de repositório privado na resposta (o selo só aparece neles)', () => {
+  const mixed: Array<{ id: string; owner: string; isPrivate: boolean | null }> = [
+    { id: 'zeta', owner: 'ada', isPrivate: true },
+    { id: 'aberto', owner: 'ada', isPrivate: false },
+    { id: 'incerto', owner: 'ada', isPrivate: null },
+    { id: 'alfa', owner: 'ada', isPrivate: true },
+  ];
+
+  it('lista só os privados (ordenados); público e privacidade desconhecida ficam de fora', async () => {
+    const r = make({ projects: mixed });
+    await r.m.refresh();
+    expect(await r.m.response()).toMatchObject({ state: 'ok', privateProjectIds: ['alfa', 'zeta'] });
+  });
+
+  it('a lista vale também com o escopo faltando e com erro de leitura (o selo de aviso precisa saber quem é privado)', async () => {
+    const auth = make({ projects: mixed, viewer: { login: 'ada', plan: 'pro', scopes: [] } });
+    await auth.m.refresh();
+    expect(await auth.m.response()).toMatchObject({ state: 'falta-autorizar', privateProjectIds: ['alfa', 'zeta'] });
+    const off = make({ projects: mixed, viewer: null });
+    await off.m.refresh();
+    expect(await off.m.response()).toMatchObject({ state: 'erro', privateProjectIds: ['alfa', 'zeta'] });
+  });
+
+  it('só público: lista vazia; desligado: lista vazia e nenhuma leitura', async () => {
+    const pub = make({ projects: [{ id: 'lib', owner: 'ada', isPrivate: false }] });
+    await pub.m.refresh();
+    expect(await pub.m.response()).toMatchObject({ state: 'ok', percent: null, privateProjectIds: [] });
+    const off = make({ on: false, projects: mixed });
+    expect(await off.m.response()).toEqual({ state: 'desligado', privateProjectIds: [] });
+    expect(off.viewer).not.toHaveBeenCalled();
+  });
+
+  it('a leitura da tela não chama o GitHub nem a lista de projetos: só o que está guardado', async () => {
+    const calls = { projects: 0 };
+    const r = make({ projects: mixed });
+    const inner = (r.m as unknown as { deps: { projects: () => Promise<unknown> } }).deps;
+    const original = inner.projects;
+    inner.projects = async () => (calls.projects++, original());
+    await r.m.refresh();
+    const afterRead = { projects: calls.projects, viewer: r.viewer.mock.calls.length };
+    await r.m.response();
+    await r.m.response();
+    expect(calls.projects).toBe(afterRead.projects);
+    expect(r.viewer.mock.calls.length).toBe(afterRead.viewer);
+  });
+
+  it('a lista fica guardada: outro processo com o mesmo arquivo a devolve sem reler', async () => {
+    const r = make({ projects: mixed });
+    await r.m.refresh();
+    const file = (r.m as unknown as { deps: { stateFile: string } }).deps.stateFile;
+    const again = make({ projects: [] });
+    (again.m as unknown as { deps: { stateFile: string } }).deps.stateFile = file;
+    expect(await again.m.response()).toMatchObject({ privateProjectIds: ['alfa', 'zeta'] });
+  });
+
+  it('estado guardado antes da lista (sem privateIds): relê por trás para preencher, em vez de esconder o selo por 3 h', async () => {
+    const r = make({ projects: mixed });
+    const file = (r.m as unknown as { deps: { stateFile: string } }).deps.stateFile;
+    await fs.writeFile(file, JSON.stringify({ v: 1, cycle: '2026-12', sent: [], checkedAt: T0, last: { state: 'ok', percent: 50, used: 1, included: 2, unit: 'min', note: null, readAt: null } }));
+    expect(await r.m.response()).toMatchObject({ state: 'ok', percent: 50 });
+    await r.m.refresh();
+    expect(await r.m.response()).toMatchObject({ privateProjectIds: ['alfa', 'zeta'] });
   });
 });

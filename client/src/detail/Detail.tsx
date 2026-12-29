@@ -1002,7 +1002,7 @@ export function ProjectPanel({
           {!project.exists && <span className="badge warn">{t('detail.folderMissing')}</span>}
           {archived && <span className="badge dim">{t('detail.archived')}</span>}
           {tasks?.paused && <PausedTag pause={tasks.paused} now={Date.now()} className="badge is-paused" />}
-          <ActionsMeterBadge />
+          <ActionsMeterBadge projectId={project.id} />
         </p>
         {tasks && (
           <p className="muted small">

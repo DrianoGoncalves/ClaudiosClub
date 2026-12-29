@@ -3257,7 +3257,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <p class="st">Se faltar, o item mostra o passo de autorização: um <b>código</b> (<code>XXXX-XXXX</code>), o link da página do GitHub para digitar o código e, de reserva, o comando <code>gh auth refresh -h github.com -s user</code> com o ícone <b class="ui">Copiar comando</b>. Confirme no GitHub; a tela atualiza sozinha.</p>
       </li>
     </ol>
-    <p>O <b>selo</b> aparece no <b>painel do projeto</b> (ao lado das etiquetas, como <b class="ui">CLAUDE.md</b>) e no <b>cabeçalho do quadro de tarefas</b>. É só um ícone com o %; a frase completa aparece ao passar o mouse:</p>
+    <p>O <b>selo</b> aparece no <b>painel do projeto</b> (ao lado das etiquetas, como <b class="ui">CLAUDE.md</b>) e no <b>cabeçalho do quadro de tarefas</b>, <b>só nos projetos de repositório privado</b>: no projeto de repositório público (que não gasta a cota) e naquele em que o Club não conseguiu saber se o repositório é privado, o selo não aparece, mesmo com a opção ligada. É só um ícone com o %; a frase completa aparece ao passar o mouse:</p>
     <ul class="gests">
       <li><h4><span class="tag">Nada</span></h4><p>Opção desligada, ou ligada mas sem número para mostrar (por exemplo, nenhum projeto com repositório privado).</p></li>
       <li><h4><span class="tag good">Medidor cinza com %</span></h4><p>Menos de 75% da cota.</p></li>
@@ -3267,7 +3267,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li><h4><span class="tag">Triângulo tracejado cinza</span></h4><p>Sem permissão: por exemplo, os repositórios privados são de uma organização, e o medidor só lê a conta pessoal.</p></li>
       <li><h4><span class="tag bad">Triângulo tracejado vermelho</span></h4><p>Erro de leitura (por exemplo, o <code>gh</code> desta máquina não está logado). O motivo vem na dica.</p></li>
     </ul>
-    <p>O número é da <b>conta</b>, não de um projeto: é o mesmo em todos os selos. O Club não vai ao GitHub quando você abre a tela; ele lê por trás, no máximo de 3 em 3 horas, e a tela só relê o que ele já guardou. Ele também manda um aviso do projeto, uma vez por mês e por faixa (75%, 90% e 100%). O token do <code>gh</code> fica só no servidor: nunca vai para a tela.</p>
+    <p>O número é da <b>conta</b>, não de um projeto: é o mesmo em todos os selos que aparecem (os dos projetos privados). O Club não vai ao GitHub quando você abre a tela; ele lê por trás, no máximo de 3 em 3 horas, e a tela só relê o que ele já guardou. Ele também manda um aviso do projeto, uma vez por mês e por faixa (75%, 90% e 100%). O token do <code>gh</code> fica só no servidor: nunca vai para a tela.</p>
   </article>
 
   <article class="blk" id="claude">
