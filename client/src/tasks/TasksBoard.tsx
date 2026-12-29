@@ -54,8 +54,9 @@ import { FollowUpBadge, FollowUpBlock } from './TaskFollowUps';
 import { followUpsOf } from './followUp';
 import { cardVerdict, chatFollowUpIds, conversationItemFor } from './followUpNotice';
 import { panelTask } from './taskWant';
-import { giveBackBody, giveBackHeldNote, noCodeOf } from './noCode';
-import { NoCodeBadge, NoCodeBlock } from './TaskNoCode';
+import { giveBackBody, giveBackHeldNote, noCodeOf, resolutionOf } from './noCode';
+import { NoCodeCloseDialog } from './NoCodeCloseDialog';
+import { NoCodeBadge, NoCodeBlock, NoCodeResolvedBlock } from './TaskNoCode';
 import { TaskPlanBlock } from './TaskPlanBlock';
 import { planWaitOf } from './planDecision';
 import { ContestBadge, ContestBlock } from './TaskContest';
@@ -210,6 +211,8 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   const [closing, setClosing] = useState<{ mode: DepMode; id: string } | null>(null);
   /** Diálogo do motivo aberto para o card de Revisão que você está levando para A fazer (id da tarefa). */
   const [returning, setReturning] = useState<string | null>(null);
+  /** Diálogo do motivo aberto para concluir sem código o card `id`. */
+  const [closingNoCode, setClosingNoCode] = useState<string | null>(null);
   /** O card sem código que está sendo devolvido ao responsável (o botão espera o envio). */
   const [givingBack, setGivingBack] = useState<string | null>(null);
   /** O que o último "Devolver" deixou quando não falhou: a mensagem ficou guardada (aviso neutro, não erro). Vale só para o card dele. */
@@ -271,13 +274,13 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   useEffect(() => {
     // Com o diálogo de cancelar/apagar, a página da versão ou os ajustes abertos, o Esc é dele (fecha só o diálogo).
     const onKey = (e: KeyboardEvent) => {
-      const action = boardEscapeAction(e.key, { closing: !!closing || !!returning, releaseOpen, settingsOpen, selected: !!selected });
+      const action = boardEscapeAction(e.key, { closing: !!closing || !!returning || !!closingNoCode, releaseOpen, settingsOpen, selected: !!selected });
       if (action === 'back') setSelected(null);
       else if (action === 'close') onClose();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [onClose, selected, closing, returning, releaseOpen, settingsOpen]);
+  }, [onClose, selected, closing, returning, closingNoCode, releaseOpen, settingsOpen]);
 
   // O erro de uma tarefa não segue para a próxima.
   useEffect(() => setError(null), [selected]);
@@ -344,6 +347,12 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
       await api.deleteTask(projectId, task.id, dependents);
       setSelected(null);
     }
+    load();
+    onChanged();
+  };
+  /** Concluir sem código, já com o motivo do diálogo (o erro vai para ele, que continua aberto). */
+  const closeNoCode = async (task: Task, reason: string) => {
+    await api.closeNoCodeTask(projectId, task.id, { reason });
     load();
     onChanged();
   };
@@ -417,6 +426,8 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
     return s ? <Portrait id={s.id} label={s.name} src={s.portrait ? portraitUrl(projectId, s) : null} size={22} variant="portrait" /> : null;
   };
   const closingTask = closing ? (tasks?.find((t) => t.id === closing.id) ?? null) : null;
+  /** Só abre para o card que ainda está marcado "sem código": decidido ou devolvido enquanto o diálogo estava aberto, ele fecha. */
+  const closingNoCodeTask = closingNoCode ? (tasks?.find((t) => t.id === closingNoCode && noCodeOf(t)) ?? null) : null;
   const returningTask = returning ? (tasks?.find((t) => t.id === returning && t.status === 'review') ?? null) : null;
 
   /**
@@ -438,6 +449,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
         tasks={tasks ?? []}
         labels={LABEL}
         onOpen={setSelected}
+        foot={<CardCi ci={task.ci} />}
         onDragOver={(e) => {
           const { after, to } = dropOn(task, e);
           // Sem lugar válido aqui: apaga o traço de antes e deixa o evento subir (a coluna segue valendo para mudar de coluna).
@@ -549,8 +561,6 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
         <CommitBadge task={task} />
       </button>
       </SubtaskStack>
-      {/* O CI do GitHub do cartão mesclado: fora do botão (o ícone é link para o run). Sem `ci`, nada. */}
-      <CardCi ci={task.ci} />
       {/* Atalho do pedido de permissão: fora do botão do cartão (botão não cabe dentro de botão). */}
       <PermissionGo onOpen={openPermission(task)} />
       {/* Motivo de Aguardar: fica fora do botão (o cartão é um botão, e campo não cabe dentro). Salva ao sair do campo. */}
@@ -797,6 +807,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
             givingBack={givingBack === current.id}
             giveBackNote={giveBackNote?.id === current.id ? giveBackNote.text : null}
             onGiveBack={() => void giveBack(current)}
+            onCloseNoCode={() => setClosingNoCode(current.id)}
             onOpenTask={setSelected}
             nameOf={nameOf}
             onCancel={() => setClosing({ mode: 'cancel', id: current.id })}
@@ -835,6 +846,9 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
             }}
             onClose={() => setReturning(null)}
           />
+        )}
+        {closingNoCodeTask && (
+          <NoCodeCloseDialog key={closingNoCodeTask.id} task={closingNoCodeTask} onConfirm={(reason) => closeNoCode(closingNoCodeTask, reason)} onClose={() => setClosingNoCode(null)} />
         )}
         {closing && closingTask && (
           <TaskCloseDialog
@@ -1096,6 +1110,7 @@ function TaskDetail({
   givingBack,
   giveBackNote,
   onGiveBack,
+  onCloseNoCode,
   onOpenTask,
   onDelete,
   onCancel,
@@ -1151,6 +1166,8 @@ function TaskDetail({
   giveBackNote: string | null;
   /** Card sem código: devolve ao responsável (uma mensagem na conversa dele). */
   onGiveBack: () => void;
+  /** Card sem código: abre o diálogo do motivo para concluí-lo sem código. */
+  onCloseNoCode: () => void;
   /** Abre o detalhe de outra tarefa do quadro (a subtarefa ou o card de origem). */
   onOpenTask: (id: string) => void;
   onDelete: () => void;
@@ -1317,6 +1334,7 @@ function TaskDetail({
           )}
         {planWaitOf(task) && slot('plan', <TaskPlanBlock projectId={projectId} task={task} nameOf={nameOf} onChanged={onChanged} />)}
         {noCodeOf(task) && slot('nocode', <NoCodeBlock task={task} nameOf={nameOf} note={giveBackNote} />)}
+        {resolutionOf(task) && slot('nocode', <NoCodeResolvedBlock task={task} nameOf={nameOf} />)}
         {contestOf(task) && slot('contest', <ContestBlock task={task} nameOf={nameOf} />)}
         {task.cancelRequest && slot('cancelreq', <CancelRequestBlock request={task.cancelRequest} staffName={who?.name ?? null} nameOf={nameOf} now={now} open={!isClosed(task)} />)}
         {/* Explica por que o card está parado em Fazendo e leva à subtarefa (ou ao card de origem); no celular o detalhe cobre o quadro. */}
@@ -1553,6 +1571,7 @@ function TaskDetail({
         onGoPermission={() => onOpenPermission?.()}
         onGoCard={goTo}
         onGiveBack={onGiveBack}
+        onCloseNoCode={onCloseNoCode}
         onOpenChat={onOpen}
         onUnqueue={onUnqueue}
         onMove={onMove}

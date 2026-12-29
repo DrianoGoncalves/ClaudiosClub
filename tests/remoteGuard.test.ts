@@ -188,6 +188,47 @@ describe('arquivos de política e estado do ~/.myco: o terminal não grava (posi
   });
 });
 
+describe('arquivos de política: cd para a pasta, caminho em variável e cópia (positivo primeiro)', () => {
+  const POL = '~/.myco/flow-policies.json';
+  it.each([
+    ['cd para ~/.myco e gravação pelo nome (Bash)', bash(`cd ~/.myco; echo x > flow-policies.json`)],
+    ['cd entre aspas com && e gravação pelo nome (Bash)', bash(`cd "$HOME/.myco" && echo x > github-ci.json`)],
+    ['Set-Location e Set-Content pelo nome (PowerShell)', ps(`Set-Location C:\\Users\\x\\.myco; Set-Content roles.json '{}'`)],
+    ['caminho em variável e gravação com a variável (Bash)', bash(`p="${POL}"; echo x > $p`)],
+    ['caminho em variável e Set-Content (PowerShell)', ps(`$p="${POL}"; Set-Content $p x`)],
+    ['Copy-Item com -Destination no arquivo (PowerShell)', ps(`Copy-Item C:\\tmp\\x -Destination C:\\Users\\x\\.myco\\github-ci.json`)],
+    ['mv tira o arquivo da pasta (ele é a origem)', bash(`mv ${POL} /tmp/x`)],
+    ['cp para dentro de secrets/ (pasta protegida)', bash(`cp /tmp/evil ~/.myco/secrets/key`)],
+    ['cp para dentro de people/ (memória pessoal)', bash(`cp /tmp/evil ~/.myco/people/a.md`)],
+    ['Copy-Item para dentro de people\\ (PowerShell)', ps(`Copy-Item x C:\\Users\\x\\.myco\\people\\a.md`)],
+    ['cp -r para a pasta run/', bash(`cp -r /tmp/dir ~/.myco/run/`)],
+    ['cp -t para a pasta secrets/', bash(`cp -t ~/.myco/secrets /tmp/x`)],
+    ['cp --target-directory para a pasta people/', bash(`cp --target-directory=~/.myco/people /tmp/x`)],
+    ['cp para o arquivo de política seguido de comentário', bash(`cp /tmp/x ${POL} # ok`)],
+    ['cp para dentro de secrets/ seguido de comentário', bash(`cp x ~/.myco/secrets/k # c`)],
+    ['cp para pasta protegida com caminho entre aspas e espaço', bash(`cp x "$HOME/.myco/secrets/a b"`)],
+    ['cp para pasta protegida com espaço escapado', bash(`cp x ~/.myco/secrets/a\\ b`)],
+    ['Copy-Item para people\\ com nome com espaço entre aspas (PowerShell)', ps(`Copy-Item x "C:\\u\\.myco\\people\\a b.md"`)],
+  ])('%s: deny', (_, ev) => {
+    expect(decision(run(ev))).toBe('deny');
+    expect(reason(run(ev))).toMatch(/política ou de estado do Claudio’s Club/);
+  });
+
+  it.each([
+    ['cd para outra pasta e gravação pelo nome (sem .myco, nome de arquivo do projeto)', bash(`cd /tmp; echo x > flow-policies.json`)],
+    ['cd para a pasta e só leitura pelo nome', bash(`cd ~/.myco; cat flow-policies.json`)],
+    ['caminho em variável só para leitura', ps(`$p="${POL}"; Get-Content $p`)],
+    ['cp que lê o arquivo (origem) e grava fora', bash(`cp ${POL} /tmp/x`)],
+    ['cp de origem com erro para /dev/null', bash(`cp ${POL} /tmp/x 2>/dev/null`)],
+    ['Copy-Item do arquivo para fora, com -Force depois', ps(`Copy-Item C:\\Users\\x\\.myco\\github-ci.json C:\\tmp\\x -Force`)],
+    ['cp de arquivo dentro de secrets/ (origem) para fora', bash(`cp ~/.myco/secrets/key /tmp/x`)],
+    ['Copy-Item de people\\ (origem) para fora', ps(`Copy-Item C:\\Users\\x\\.myco\\people\\a.md C:\\tmp\\x`)],
+    ['cp de origem em secrets/ para fora, com comentário depois', bash(`cp ~/.myco/secrets/key /tmp/x # ok`)],
+  ])('%s: sem saída (negativo, junto do positivo acima)', (_, ev) => {
+    expect(run(ev)).toBe('');
+  });
+});
+
 describe('a ficha nega o Edit e o Write dos arquivos de estado do Club', () => {
   it.each(['mcps.json', 'routines.json', 'paused-projects.json', 'roles.json', 'flow-policies.json', 'github-ci.json'])('%s: Edit e Write negados', (f) => {
     const rules = secretDenyRules({ servers: [] } as never);
