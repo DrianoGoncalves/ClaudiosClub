@@ -1,4 +1,4 @@
-﻿import { promises as fs } from 'node:fs';
+import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -78,7 +78,7 @@ type Board = Awaited<ReturnType<typeof board>>;
 
 /** A Ana começa e entrega a tarefa. `reviewerId`: o do card (sem ele, vale o do quadro). */
 async function entregue(b: Board, reviewerId: string | null = null) {
-  const t = (await b.svc.create('p', { title: 'Tela', staffId: 'ana-1', reviewerId }))!;
+  const t = (await b.svc.create('p', { acceptance: '1. ok', title: 'Tela', staffId: 'ana-1', reviewerId }))!;
   await b.svc.start('p', t.id);
   const work = (await b.get(t.id)).sessionId!;
   await b.svc.onTurnDone(work);
@@ -98,7 +98,7 @@ describe('revisão em paralelo e sem edição', () => {
   it('o revisor do card vale mais que o do quadro e abre na hora, mesmo trabalhando em outra tarefa', async () => {
     const b = await board('paralelo-abre');
     // O Rui está no meio do trabalho dele (uma conversa trabalhando).
-    const mine = (await b.svc.create('p', { title: 'Tarefa do Rui', staffId: 'rev-1' }))!;
+    const mine = (await b.svc.create('p', { acceptance: '1. ok', title: 'Tarefa do Rui', staffId: 'rev-1' }))!;
     await b.svc.start('p', mine.id);
     const ruiWork = (await b.get(mine.id)).sessionId!;
     b.h.working.set(ruiWork, 'rev-1');
@@ -119,7 +119,7 @@ describe('revisão em paralelo e sem edição', () => {
     const { id } = await entregue(b, 'rev-1');
     const review = (await b.get(id)).review!.sessionId;
     b.h.working.set(review, 'rev-1'); // ele está revisando agora
-    const next = (await b.svc.create('p', { title: 'Do Rui', staffId: 'rev-1' }))!;
+    const next = (await b.svc.create('p', { acceptance: '1. ok', title: 'Do Rui', staffId: 'rev-1' }))!;
     await b.svc.start('p', next.id);
     // Começou na hora: a conversa de revisão não conta como trabalho.
     expect(await b.get(next.id)).toMatchObject({ status: 'doing', sessionId: expect.any(String) });
@@ -127,7 +127,7 @@ describe('revisão em paralelo e sem edição', () => {
     // Controle: com uma conversa de trabalho dele trabalhando, a próxima espera.
     const work = (await b.get(next.id)).sessionId!;
     b.h.working.set(work, 'rev-1');
-    const queued = (await b.svc.create('p', { title: 'Outra do Rui', staffId: 'rev-1' }))!;
+    const queued = (await b.svc.create('p', { acceptance: '1. ok', title: 'Outra do Rui', staffId: 'rev-1' }))!;
     await b.svc.start('p', queued.id);
     expect(await b.get(queued.id)).toMatchObject({ status: 'todo', queuedAt: expect.any(String), sessionId: null });
   });
@@ -136,7 +136,7 @@ describe('revisão em paralelo e sem edição', () => {
     const b = await board('paralelo-ajuste');
     const first = await entregue(b, 'rev-1'); // card da Ana, revisado pelo Rui
     // A Ana também revisa (o card do Rui) e está nessa conversa agora.
-    const rui = (await b.svc.create('p', { title: 'Do Rui', staffId: 'rev-1', reviewerId: 'ana-1' }))!;
+    const rui = (await b.svc.create('p', { acceptance: '1. ok', title: 'Do Rui', staffId: 'rev-1', reviewerId: 'ana-1' }))!;
     await b.svc.start('p', rui.id);
     await b.svc.onTurnDone((await b.get(rui.id)).sessionId!);
     const anaReviewing = (await b.get(rui.id)).review!.sessionId;

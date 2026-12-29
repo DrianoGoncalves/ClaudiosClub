@@ -1,4 +1,5 @@
-import type { Rejection, ReviewBase, ReviewBlocker, TaskContestItem } from '../shared/model';
+import type { Rejection, ReviewBase, ReviewBlocker, Task, TaskContestItem } from '../shared/model';
+import { hasPremiseLine } from './deliveryRules';
 
 // A reprovação da revisão com itens (t-33b84c): o revisor fecha o REPROVADO com um bloco `[BLOQUEADORES]`, uma linha por 🔴 (id estável Rn, arquivo:linha, problema,
 // como provar, base). Aqui ficam só as funções puras (ler o bloco, a base de cada 🔴, cortar o texto sem perder 🔴, o que o revisor lê); quem grava e manda é `TaskService.reject` / `requestReview`.
@@ -85,21 +86,54 @@ export function criterionItems(acceptance: string | null | undefined): Set<numbe
   return new Set(Array.from({ length: bullets || 1 }, (_, i) => i + 1));
 }
 
-/** Os 🔴 do bloco separados pelo que valem: `reprovam` (base válida), `dono` (conferência do dono: não reprova) e `rebaixados` a 🟡 (sem base, ou base que o critério da tarefa não sustenta), cada um com o porquê. */
+/** Os 🔴 do bloco separados pelo que valem: `reprovam` (base válida), `dono` (conferência do dono: não reprova) e `rebaixados` a 🟡 (sem base, base que o critério da tarefa não sustenta, ou id novo na trava da rodada), cada um com o porquê. `followUp`: o rebaixado pela trava, que vira follow-up. */
 export interface SplitBlockers {
   reprovam: ReviewBlocker[];
   dono: ReviewBlocker[];
-  rebaixados: { blocker: ReviewBlocker; why: string }[];
+  rebaixados: { blocker: ReviewBlocker; why: string; followUp?: true }[];
 }
 
-export function splitBlockers(blockers: ReviewBlocker[], acceptance: string | null | undefined): SplitBlockers {
+/** Da revisão seguinte a esta quantidade de reprovações do card, só reprova o que já estava aberto (ver `BlockerLock`). */
+export const LOCK_AFTER_REJECTIONS = 2;
+
+/**
+ * A trava de id novo (t-81c9c6): da 3ª revisão do card em diante, o 🔴 com id que a reprovação anterior não tinha (`open`) não reprova: vira 🟡 e follow-up. Seguem reprovando o id aberto, o item do
+ * critério de pronto, a segurança e o 🔴 da premissa quando a resposta ao ajuste não traz a linha `PREMISSA:` (`premiseMissing`, fato que o Club confere; a rubrica manda reprovar essa falta).
+ * `round`: o número desta revisão. ponytail: o revisor que reaproveita um id aberto para um problema novo escapa da trava, melhorar se aparecer.
+ */
+export interface BlockerLock {
+  open: string[];
+  round: number;
+  premiseMissing: boolean;
+}
+
+/**
+ * A trava de `t`, ou nada: vale a partir da 3ª revisão (já houve `LOCK_AFTER_REJECTIONS` reprovações, a do dono conta, e `reworkRounds` não zera no limite nem na delegação) e só se a última
+ * reprovação tem ids para comparar (a do dono sem itens e a sem bloco não têm). Com revisão em paralelo, `open` é o da última reprovação gravada, mesmo de outro revisor.
+ */
+export function lockOf(t: Pick<Task, 'rejections' | 'reworkRounds'>): BlockerLock | undefined {
+  const rounds = t.reworkRounds ?? 0;
+  const last = t.rejections?.at(-1);
+  const open = priorBlockers(t.rejections).open;
+  if (rounds < LOCK_AFTER_REJECTIONS || !last || !open.length) return undefined;
+  return { open, round: rounds + 1, premiseMissing: !hasPremiseLine(last.reply?.text ?? '') };
+}
+
+/** O que o revisor lê da trava, no pedido de revisão da 3ª rodada em diante (ver `previousRound`). */
+export const lockNotice = (lock: BlockerLock): string =>
+  `Esta é a ${lock.round}ª revisão deste card: daqui em diante só reprova o item que já estava aberto na reprovação anterior (mesmo id), o item do critério de pronto e a falha de segurança. Qualquer outro 🔴 com id novo o Claudio’s Club rebaixa a 🟡: ele não reprova e vira follow-up para quem pediu o card decidir. Escreva-o no bloco mesmo assim, com o id novo, para o Club registrá-lo.`;
+
+export function splitBlockers(blockers: ReviewBlocker[], acceptance: string | null | undefined, lock?: BlockerLock): SplitBlockers {
   const items = criterionItems(acceptance);
   const out: SplitBlockers = { reprovam: [], dono: [], rebaixados: [] };
+  const locked = (b: ReviewBlocker): boolean => !!lock && !lock.open.includes(b.id) && b.base !== 'seguranca' && !(lock.premiseMissing && /premissa/i.test(b.problem));
   for (const b of blockers) {
     if (!b.base) out.rebaixados.push({ blocker: b, why: 'sem base válida' });
     else if (b.base === 'dono') out.dono.push(b);
-    else if (b.base !== 'criterio') out.reprovam.push(b);
-    else if (b.item !== undefined && items.has(b.item)) out.reprovam.push(b);
+    else if (b.base !== 'criterio') {
+      if (locked(b)) out.rebaixados.push({ blocker: b, why: `id novo na ${lock!.round}ª revisão (só o item aberto reprova): vira follow-up`, followUp: true });
+      else out.reprovam.push(b);
+    } else if (b.item !== undefined && items.has(b.item)) out.reprovam.push(b);
     else out.rebaixados.push({ blocker: b, why: items.size ? `o critério de pronto não tem o item ${b.item}` : 'a tarefa não tem critério de pronto' });
   }
   return out;

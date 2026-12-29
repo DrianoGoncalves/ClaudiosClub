@@ -232,7 +232,7 @@ describe('quem pode decidir', () => {
     expect(await b.svc.decideCap('p', 't-000000', caller('gio-1'), false, body)).toBeNull();
 
     const other = await board('autoriza-sem-limite');
-    const t = (await other.svc.create('p', { title: 'Em andamento', staffId: 'ana-1', reviewerId: 'rev-1' }, 'gio-1', 'c-gio-1'))!;
+    const t = (await other.svc.create('p', { acceptance: '1. ok', title: 'Em andamento', staffId: 'ana-1', reviewerId: 'rev-1' }, 'gio-1', 'c-gio-1'))!;
     await expect(other.svc.decideCap('p', t.id, caller('gio-1'), false, body)).rejects.toBeInstanceOf(TaskConflictError);
   });
 

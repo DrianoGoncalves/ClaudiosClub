@@ -1,4 +1,4 @@
-﻿import { promises as fs } from 'node:fs';
+import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -47,7 +47,7 @@ async function club(dirName: string) {
   const list = async () => (await svc.list('p'))!;
   const get = async (id: string) => (await list()).find((t) => t.id === id)!;
   /** Um card em "a fazer", fora da fila (como `create` o deixa). */
-  const make = async (title: string, extra: Record<string, unknown> = {}) => (await svc.create('p', { title, staffId: 'ana-1', ...extra }))!;
+  const make = async (title: string, extra: Record<string, unknown> = {}) => (await svc.create('p', { acceptance: '1. ok', title, staffId: 'ana-1', ...extra }))!;
   /** Muda o arquivo por fora (o estado em que o card ficou). */
   const edit = async (id: string, fn: (t: Record<string, any>) => void) => {
     const all = JSON.parse(await fs.readFile(file, 'utf8')) as Array<Record<string, any>>;

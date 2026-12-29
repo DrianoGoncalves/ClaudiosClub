@@ -57,6 +57,8 @@ async function club(name: string, opts: Opts = {}) {
     n: 0,
   };
   let live: { busy: boolean; background: BackgroundTask[] } | null = null;
+  /** Só esta conversa tem o estado live (as outras, fechadas): a entrega de outra tarefa da Ana não fica presa ao segundo plano da conversa de teste. */
+  let liveFor: string | null = null;
   const svc = new TaskService({
     projectPath: async () => dir,
     projectIds: async () => ['p'],
@@ -88,7 +90,7 @@ async function club(name: string, opts: Opts = {}) {
     cancelContinue: async () => null,
     snapshot: async (_p, sid) =>
       ({ sessionId: sid, history: (opts.history ?? []).map((m, k) => ({ kind: m.kind, id: `i${k}`, text: m.text, at: null })), live: null }) as unknown as ChatSnapshot,
-    ...(!opts.noLive && { liveWork: () => live }),
+    ...(!opts.noLive && { liveWork: (sid: string) => (liveFor && sid !== liveFor ? null : live) }),
     apiUrl: 'http://127.0.0.1:4848',
     sandboxApiUrl: 'http://127.0.0.2:4848',
   });
@@ -103,6 +105,9 @@ async function club(name: string, opts: Opts = {}) {
     },
     set live(v: { busy: boolean; background: BackgroundTask[] } | null) {
       live = v;
+    },
+    set liveFor(v: string | null) {
+      liveFor = v;
     },
     get: async (id: string) => (await svc.list('p'))!.find((t) => t.id === id)!,
     /** Muda o card em disco (estado que o teste monta: dúvida, contestação, cartão pendente). */
@@ -413,5 +418,134 @@ describe('pacote do card (funções puras)', () => {
     expect(text).not.toContain('isto não deve aparecer');
     expect(text).toContain('texto com ˋˋˋ cerca');
     expect(text.endsWith(`${HEAD}\n\n${msg}`)).toBe(true);
+  });
+});
+
+// t-cfdaa7: o ajuste guardado (funcionário ocupado, projeto pausado) e a devolução da mescla abrem a rodada em conversa nova como a reprovação enviada na hora.
+// Só o ajuste PURO (`HeldMessage.round` / `mergeBounce`, um só): com aviso de outro funcionário, resposta de dúvida ou mais de um ajuste junto, segue a conversa de sempre.
+describe('ajuste guardado e devolução da mescla em conversa nova', () => {
+  const MERGE_HEAD = '## Devolução da mescla: o que fazer agora';
+  const MERGE_MSG = '[MyCo] Tarefa “Tela” (id t): a mescla automática falhou: conflito com o principal em app.txt. Resolva e entregue de novo.';
+
+  /** A entrega A (Ana) está em revisão; Ana começa a X; o Rui reprova A: o ajuste fica guardado (`reason`: ela está em X). Devolve o clube, a A e a conversa da X. */
+  async function heldRejection(name: string, engine: Engine = 'claude') {
+    const b = await club(name, { engine });
+    const a = await begin(b);
+    b.h.said.set(a.work, 'Fiz a tela com o card.');
+    await b.svc.onTurnDone(a.work);
+    const x = (await b.svc.create('p', { title: 'Outra', description: 'outra coisa', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
+    await b.svc.start('p', x.id);
+    const workX = (await b.get(x.id)).sessionId!;
+    const review = (await b.get(a.id)).review!.sessionId;
+    b.h.said.set(review, REJECT);
+    await b.svc.onTurnDone(review);
+    return { b, a, workX };
+  }
+  /** A Ana entrega a X: a vez dela passa ao ajuste guardado da A. */
+  const freeAna = async (b: Club, workX: string) => {
+    b.h.said.set(workX, 'Fiz a outra.');
+    await b.svc.onTurnDone(workX);
+    await b.svc.kickStaff('p', 'ana-1');
+  };
+
+  it.each(['claude', 'codex'] as const)('reprovação guardada (ficha no %s): vai em conversa nova com o pacote, sem a própria reprovação no histórico, e o card sai de revisão', async (engine) => {
+    const { b, a, workX } = await heldRejection(`guardada-${engine}`, engine);
+    const held = await b.get(a.id);
+    expect(held).toMatchObject({ status: 'review', sessionId: a.work, reworkRounds: 1 });
+    expect(held.held).toEqual([expect.objectContaining({ round: true, auto: true })]);
+    expect(anaSends(b)).toHaveLength(2);
+    expect(b.h.sentTo).toEqual([]);
+
+    await freeAna(b, workX);
+    const t = await b.get(a.id);
+    const fresh = anaSends(b).at(-1)!;
+    expect(anaSends(b)).toHaveLength(3);
+    expect(b.h.sentTo.filter((m) => m.session === a.work)).toEqual([]);
+    expect(t).toMatchObject({ status: 'doing', sessionId: fresh.session, held: [] });
+    expect(t.history.map((h) => h.note)).toContain(`reprovação 1: o ajuste abriu em conversa nova, com o pedido, as reprovações e o relatório da entrega; a anterior (${a.work}) foi retirada`);
+    expect(b.h.stopped).toContain(a.work);
+    expect(fresh.text).toContain('Esta é a rodada de ajuste desta tarefa depois de uma reprovação');
+    expect(fresh.text).toContain('Fiz a tela com o card.');
+    // A reprovação desta rodada já estava gravada no card: o pacote sai sem ela (vem inteira no fim), senão apareceria duas vezes.
+    expect(fresh.text).not.toContain('Reprovações anteriores deste card');
+    expect(fresh.text.slice(fresh.text.lastIndexOf(HEAD))).toContain('- [ ] R1 · a.ts:1');
+  });
+
+  it('o ajuste guardado com aviso de outro funcionário junto (ou mais de um ajuste) segue na conversa antiga', async () => {
+    const { b, a, workX } = await heldRejection('guardada-junto');
+    const t = await b.get(a.id);
+    await b.patch(a.id, { held: [...t.held!, { id: 'h-aviso', at: new Date(Date.now() + 1000).toISOString(), text: '[MyCo] Bia: o contrato da API mudou', reason: 'espera', auto: true }] });
+    await freeAna(b, workX);
+    expect(anaSends(b)).toHaveLength(2);
+    expect(b.h.sentTo).toHaveLength(1);
+    expect(b.h.sentTo[0]!.session).toBe(a.work);
+    expect(b.h.sentTo[0]!.text).toContain('- [ ] R1 · a.ts:1');
+    expect(b.h.sentTo[0]!.text).toContain('o contrato da API mudou');
+    expect((await b.get(a.id)).sessionId).toBe(a.work);
+  });
+
+  it('a mensagem guardada que não é de reprovação (sem a marca `round`) segue na conversa antiga', async () => {
+    const { b, a, workX } = await heldRejection('guardada-sem-marca');
+    await b.patch(a.id, { held: [{ id: 'h-aviso', at: new Date().toISOString(), text: '[MyCo] Bia: o contrato da API mudou', reason: 'espera', auto: true }] });
+    await freeAna(b, workX);
+    expect(anaSends(b)).toHaveLength(2);
+    expect(b.h.sentTo.map((m) => m.session)).toEqual([a.work]);
+  });
+
+  it('estado vivo na conversa antiga: o ajuste guardado vai a ela, com a nota do motivo', async () => {
+    const { b, a, workX } = await heldRejection('guardada-viva');
+    b.liveFor = a.work;
+    b.live = { busy: false, background: [{ id: 'bg', kind: 'shell', label: 'dev server' }] };
+    await freeAna(b, workX);
+    expect(anaSends(b)).toHaveLength(2);
+    expect(b.h.sentTo.map((m) => m.session)).toEqual([a.work]);
+    expect((await b.get(a.id)).history.map((h) => h.note)).toContain('ajuste da reprovação na conversa anterior (há agente ou comando em segundo plano)');
+  });
+
+  it('devolução da mescla guardada (mergeBounce): conversa nova com o cabeçalho da mescla, sem contar rodada de reprovação', async () => {
+    const { b, a, workX } = await heldRejection('mescla-guardada');
+    // Troca a reprovação guardada pela devolução da mescla (o card em revisão, sem reprovação gravada).
+    await b.patch(a.id, { rejections: [], reworkRounds: 0, held: [{ id: 'h-merge', at: new Date().toISOString(), text: MERGE_MSG, reason: 'espera', auto: true, mergeBounce: true }] });
+    await freeAna(b, workX);
+    const t = await b.get(a.id);
+    const fresh = anaSends(b).at(-1)!;
+    expect(anaSends(b)).toHaveLength(3);
+    expect(b.h.sentTo).toEqual([]);
+    expect(t).toMatchObject({ status: 'doing', sessionId: fresh.session, held: [] });
+    expect(t.history.map((h) => h.note)).toContain(`mescla: o ajuste abriu em conversa nova, com o pedido, as reprovações e o relatório da entrega; a anterior (${a.work}) foi retirada`);
+    expect(fresh.text).toContain('depois que a mescla da entrega falhou');
+    expect(fresh.text).not.toContain('depois de uma reprovação');
+    expect(fresh.text).toContain('Relatório da entrega que a mescla devolveu');
+    expect(fresh.text.endsWith(`${MERGE_HEAD}\n\n${MERGE_MSG}`)).toBe(true);
+  });
+
+  it('devolução da mescla na hora (sendBack): conversa nova; a devolução que não é da mescla (provas) segue na antiga', async () => {
+    const b = await club('mescla-na-hora');
+    const a = await begin(b);
+    b.h.said.set(a.work, 'Fiz a tela com o card.');
+    await b.svc.onTurnDone(a.work);
+    const sendBack = (task: Task, extra: object) =>
+      (b.svc as unknown as { sendBack: (p: string, t: Task, o: object) => Promise<void> }).sendBack('p', task, {
+        op: `teste ${a.id}`,
+        current: (t: Task) => t.status === 'review',
+        strip: (t: Task) => t,
+        instruction: 'a mescla automática falhou: conflito com o principal em app.txt.',
+        note: 'mescla automática falhou: conflito; devolvida ao responsável',
+        failNote: 'ajuste da mescla automática não foi enviado',
+        ...extra,
+      });
+    // Sem `mergeBounce` (ex.: as provas da entrega): a conversa de sempre.
+    await sendBack(await b.get(a.id), {});
+    expect(anaSends(b)).toHaveLength(1);
+    expect(b.h.sentTo.map((m) => m.session)).toEqual([a.work]);
+
+    await b.patch(a.id, { status: 'review' });
+    await sendBack(await b.get(a.id), { mergeBounce: true });
+    const t = await b.get(a.id);
+    const fresh = anaSends(b).at(-1)!;
+    expect(anaSends(b)).toHaveLength(2);
+    expect(t).toMatchObject({ status: 'doing', sessionId: fresh.session });
+    expect(fresh.text).toContain(MERGE_HEAD);
+    expect(fresh.text).toContain('conflito com o principal em app.txt');
   });
 });

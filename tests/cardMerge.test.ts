@@ -8,6 +8,7 @@ import { readBaseline } from '../server/proofBaseline';
 import { CI_MERGE_REASON } from '../server/taskCode';
 import { TaskService, readTasks } from '../server/tasks';
 import type { StaffProfile, Task } from '../shared/model';
+import { BLOCK } from './support/reviewText';
 import { removeTemp } from './support/tmp';
 
 // t-250de1 (etapa 2): a junção do card em worktree própria, com git e `npm test` de verdade (só as conversas são falsas). Dois cards no mesmo arquivo, o conflito que volta ao responsável, o principal
@@ -105,7 +106,7 @@ async function proj(name: string, opts: { policy?: 'auto'; vitest?: boolean; ci?
   const get = async (id: string) => (await readTasks(dir)).find((t) => t.id === id)!;
   /** O card começa (a worktree nasce do HEAD do principal de agora). */
   const start = async (staffId: string, title: string) => {
-    const t = (await svc.create('p', { title, staffId, reviewerId: 'rev-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, staffId, reviewerId: 'rev-1' }))!;
     await svc.start('p', t.id);
     return get(t.id);
   };
@@ -201,6 +202,44 @@ describe('dois cards em paralelo', () => {
     expect(git(worktree, 'rev-parse', 'HEAD')).toBe(had); // nenhum commit novo
     expect(git(worktree, 'show', 'HEAD:app.txt')).not.toContain('<<<<<<<');
     expect(git(worktree, 'diff', '--name-only', '--diff-filter=U')).toBe('app.txt'); // o conflito segue aberto, à espera de quem resolve
+  });
+
+  // t-9da820: o mesmo defeito da worktree do funcionário existia aqui (`markDelivery` é o mesmo): rodada 2 sem commit herdava o checkpoint da rodada 1, e `mergeCard` juntava o commit velho.
+  it('rodada 2 com o commit recusado (hook): o checkpoint da rodada 1 cai, a junção recusa e o card não vai a pronto', async () => {
+    const p = await proj('rodada2-sem-commit');
+    const a = await p.start('ana-1', 'A');
+    const ra = await p.deliver(a, { 'app.txt': body({ 1: 'do A, rodada 1' }) });
+    await until(async () => (await p.get(ra.id)).review?.sessionId);
+    const review = (await p.get(ra.id)).review!.sessionId;
+    p.texts.set(review, 'REPROVADO\n\n🔴 R1 · app.txt:1 — falta tratar o caso vazio\n  Como provar: ler app.txt' + BLOCK);
+    await p.svc.onTurnDone(review);
+    await until(async () => (await p.get(ra.id)).status === 'doing');
+
+    const hook = path.join(p.dir, '.git', 'hooks', 'pre-commit');
+    await fs.mkdir(path.dirname(hook), { recursive: true });
+    await fs.writeFile(hook, '#!/bin/sh\necho "bloqueado pelo hook do teste" >&2\nexit 1\n');
+    try {
+      await sleep(1100);
+      await fs.writeFile(path.join(ra.codeAt!.path!, 'app.txt'), body({ 1: 'do A, rodada 2 (sem commit)' }));
+      await p.svc.onTurnDone((await p.get(ra.id)).sessionId!);
+      await until(async () => {
+        const t = await p.get(ra.id);
+        return t.status === 'review' && t.history.some((h) => /deixou de valer/.test(h.note ?? ''));
+      });
+    } finally {
+      await fs.rm(hook, { force: true });
+    }
+    const second = await p.get(ra.id);
+    const before = git(p.dir, 'rev-parse', 'HEAD');
+    expect(second.checkpoint ?? null).toBeNull();
+    expect(second.checkpoints).toEqual([ra.checkpoint!.sha]);
+
+    await expect(p.svc.merge('p', ra.id, true, true)).rejects.toMatchObject({ code: 'no-delivery' });
+    await p.approveByOwner(ra.id).catch(() => null);
+    expect((await p.get(ra.id)).status).toBe('review'); // a aprovação do dono foi recusada: o card segue na revisão, não vai a pronto
+    expect(git(p.dir, 'rev-parse', 'HEAD')).toBe(before);
+    expect(await fs.readFile(path.join(p.dir, 'app.txt'), 'utf8')).toBe(body()); // nem o commit velho nem o trabalho novo entraram
+    expect(mainClean(p.dir)).toBe('');
   });
 
   it('o responsável resolve no próprio worktree e entrega de novo: junta com o que ele decidiu, sem forçar nada', async () => {

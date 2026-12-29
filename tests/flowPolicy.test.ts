@@ -82,7 +82,7 @@ async function project(name: string, opts: { git?: boolean; ana?: Partial<StaffP
     Object.assign(all.find((t) => t.id === id)!, fields);
     await fs.writeFile(file, JSON.stringify(all));
   };
-  const make = async (title: string, reviewerId: string | null = 'rev-1') => (await svc.create('p', { title, staffId: 'ana-1', reviewerId }))!;
+  const make = async (title: string, reviewerId: string | null = 'rev-1') => (await svc.create('p', { acceptance: '1. ok', title, staffId: 'ana-1', reviewerId }))!;
   /** Começa (conversa de trabalho s-N), entrega e, com revisor, a revisão abre sozinha (s-N+1). `fields`: o que a detecção de edição gravaria no card antes do fim do turno (`changedFiles`). */
   const deliver = async (id: string, session: string, fields?: Record<string, unknown>) => {
     if ((await get(id)).status === 'todo') await svc.start('p', id);

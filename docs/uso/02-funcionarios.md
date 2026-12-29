@@ -125,6 +125,10 @@ Salve com **Salvar ficha** (ou **Contratar**, ao criar). **Cancelar** fecha; no 
 
 **Worktree criada pelo terminal só dentro de `.claude/worktrees/`.** O terminal do funcionário (Bash e PowerShell, Claude e Codex) recusa `git worktree add` e `git worktree move` cujo destino fique fora de `<pasta do projeto>/.claude/worktrees/` (por exemplo `git worktree add ..\MyCo-teste`, que deixaria uma cópia solta ao lado do projeto, fora do controle do Club). A recusa aparece no chat com o lugar certo (`git worktree add .claude/worktrees/<nome>`). As cópias que o Club cria sozinho (a do card e a da ficha) já nascem ali.
 
+**Publicar no GitHub só pelo MCP do Club.** O terminal do funcionário (Bash e PowerShell, Claude e Codex) não faz `git push` (nem `send-pack`), nem `gh pr create`, `gh pr merge`, `gh release create`, `gh workflow run` ou `gh api` que escreve (`-X POST`, `PUT`, `PATCH`, `DELETE`, ou com campo `-f`/`-F`). Também não mostra o token (`gh auth token`, `gh auth status -t`). Push e PR saem pelo MCP `myco-git` (`git_push` e `git_pr_criar`), que tem a trava de `.github/`. Leitura passa: `gh run list`, `gh pr view`, `gh pr list`, `gh api` com GET. A recusa aparece no chat com o caminho certo (`push e PR só pelo MCP myco-git`).
+
+**Refs remotas são do Club.** Pelo terminal o funcionário não grava nas refs remotas do git (`git update-ref` e `git symbolic-ref` em `refs/remotes/`, `git branch -r` com apagar ou mover, `git fetch` que grava `refs/remotes/` a partir de outro remoto que não o `origin`), nem na configuração de remoto (`git remote set-url`, `add`, `rename`, `remove`, `set-head`, `git config remote.*` e `url.*`), nem edita `.git/packed-refs` ou `.git/refs/remotes`. A trava do MCP lê essas refs. Para atualizar, use `git fetch origin`.
+
 ### Servidores (SSH e FTP)
 
 Com conexões marcadas na ficha, o funcionário trabalha no servidor (por exemplo, uma VPS) sem ver a chave: quem roda o `ssh` é o Club. O cadastro das conexões fica em **Servidores**, no detalhe do projeto.
@@ -277,6 +281,7 @@ Deixa um funcionário de um projeto fazer uma pergunta a um funcionário de outr
 
 ## MCPs
 
+- **Git e GitHub**: commit, push, PR, release e tag saem só pelo MCP `myco-git` (ou pelo Club, com você). O terminal do funcionário não tem a credencial do GitHub: o `gh` não acha o login (o `gh` de leitura, como `gh run list`, não funciona ali), o `git credential` não devolve o token e o SSH do GitHub vira HTTPS sem chave. Se um comando tentar publicar ou pegar a credencial, o hook recusa e diz o motivo.
 - Em **Configurações** → **MCPs** (**Servidores MCP**), há só dois escopos, os mesmos das skills: **Global** (`~/.claude.json`: vale em todos os projetos e também no Claude Code fora do Claudio’s Club; os cadastrados pela tela guardam os segredos no cofre do sistema) e **Projeto** (`.mcp.json` do projeto escolhido: vai para o git, não ponha chave ali; o que estava no escopo local do Claude Code aparece aqui, com a marca **fora do git**, só deste computador). Na ficha, cada MCP marcado é guardado com o escopo (Global ou Projeto); com o mesmo nome nos dois, só um pode ser marcado (o do Projeto vale na conversa). MCP que já estava salvo só pelo nome é convertido: Projeto se existe lá, senão Global.
 - Tipos: **HTTP**, **SSE** e **Comando local**. Valores de variáveis e cabeçalhos nunca voltam para a tela; aparece "definido".
 - Botões: **+ MCP**, **Testar**, **Editar**, **Excluir**.

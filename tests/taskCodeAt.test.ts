@@ -54,7 +54,7 @@ async function flow(name: string, opts: { worktree: boolean; sync?: SyncWorktree
     sendTo: async (_p, sessionId) => sessionId,
     ...(opts.sync && { syncWorktree: opts.sync }),
   });
-  const make = async (title = 'Filtro de datas') => (await svc.create('p', { title, staffId: 'ana-1', reviewerId: 'rev-1' }))!;
+  const make = async (title = 'Filtro de datas') => (await svc.create('p', { acceptance: '1. ok', title, staffId: 'ana-1', reviewerId: 'rev-1' }))!;
   const card = async () => (await svc.list('p'))![0]!;
   /** O card mexeu em código em where (sem isso a entrega seria sem código, ver holdNoCode); entrega (conversa `work`), o Rui revisa (conversa `review`) e aprova. Por padrão, a primeira partida (s-1) e a revisão dela (s-2). */
   const approve = async (where: string, work = 's-1', review = 's-2') => {

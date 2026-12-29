@@ -377,7 +377,7 @@ describe.each<Engine>(['claude', 'codex'])('contestação da reprovação, revis
 describe('contestação: o que não muda e as bordas', () => {
   it('a primeira entrega sem código segue a regra "sem código" (não é contestação); nada de reprovação, nada de contestação', async () => {
     const b = await club('semcodigo');
-    const t = (await b.svc.create('p', { title: 'Análise', description: 'Diga', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
+    const t = (await b.svc.create('p', { acceptance: '1. ok', title: 'Análise', description: 'Diga', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
     await b.svc.start('p', t.id);
     const work = (await b.get(t.id)).sessionId!;
     b.h.said.set(work, 'Respondi.');

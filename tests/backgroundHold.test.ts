@@ -75,7 +75,7 @@ function live(b: Club, work: string, state: { busy?: boolean; background?: Backg
 
 /** A tarefa da Ana, pedida pela Giovana, começada: a conversa de trabalho está no turno. */
 async function comecar(b: Club, title = 'Mutações') {
-  const task = (await b.svc.create('p', { title, description: 'Rode as mutações', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
+  const task = (await b.svc.create('p', { acceptance: '1. ok', title, description: 'Rode as mutações', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
   await b.svc.start('p', task.id);
   const work = (await b.get(task.id)).sessionId!;
   live(b, work, { busy: true });
@@ -140,7 +140,7 @@ describe('(1) fim de turno com segundo plano pendente: não é entrega', () => {
   it('segue ocupando o funcionário: a próxima da fila dele não começa, e o tick não manda "continue"', async () => {
     const b = await club('pendente-ocupa');
     const { id, work } = await comecar(b);
-    const outro = (await b.svc.create('p', { title: 'Outra', description: 'x', staffId: 'ana-1', reviewerId: null }))!;
+    const outro = (await b.svc.create('p', { acceptance: '1. ok', title: 'Outra', description: 'x', staffId: 'ana-1', reviewerId: null }))!;
     await b.svc.start('p', outro.id);
     expect(await b.get(outro.id)).toMatchObject({ status: 'todo', sessionId: null });
     await fimDeTurno(b, work, STALE, [shell()]);
