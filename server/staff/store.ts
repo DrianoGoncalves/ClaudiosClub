@@ -145,6 +145,9 @@ const StaffInputObject = z.object({
   canHire: z.boolean().default(false),
   // "Pode versionar e fazer deploy": liga e encerra a pausa de versão pela API. Só você liga (tela); contratado por funcionário nasce sem (ver `StaffService.hire`).
   canRelease: z.boolean().default(false),
+  // "Pode publicar pelo terminal" (ver `StaffProfile.canPublish`): só você liga (tela); contratado por funcionário nasce sem.
+  // Sem `.default`: a ficha antiga e a que nunca teve a chave seguem sem o campo (ausente = desligado).
+  canPublish: z.boolean().optional(),
   playbook: z.enum(PLAYBOOKS).nullable().default(null),
   worktree: z.boolean().default(false),
   servers: z.array(z.string().regex(/^[\w.-]{1,60}$/, 'servidor inválido')).max(30).default([]),

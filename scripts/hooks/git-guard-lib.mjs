@@ -24,6 +24,12 @@
 // `credential-manager`), e o mesmo com hífen (`git-push`, `git-send-pack`, `git-subtree`… são `git <sub>`); e a variável que troca a credencial ou o SSH do git
 // ou do gh (GIT_SSH_COMMAND, GIT_ASKPASS, GIT_CONFIG_*, GH_TOKEN…) quando o comando roda git ou gh. O ambiente do agente já vem sem elas (server/auth.ts,
 // agentGitEnv): isto barra a tentativa de trazê-las de volta na linha.
+//
+// Chave "publicar pelo terminal" (t-f0c4af): a ficha que o dono marca (`canPublish`, só pela tela) roda o hook com `--publish` (`guard(ev, projeto, { publish: true })`).
+// A terceira regra então libera `git push origin <branch>` e `gh pr create` (e o gh de leitura, que já passava), e só eles. Continua barrado: push com force
+// (-f, --force*, +refspec), para main/master, apagar branch remoto (--delete, -d, :dst, --prune, --mirror), --all/--tags, remoto que não é o `origin`, push sem
+// branch explícito, `gh pr merge`, o gh que mostra o token e o que escreve; as outras regras não mudam. Mudança em `.github/` (workflow roda com os secrets) em relação a
+// refs/remotes/origin/main|master é do dono, como no MCP: sem base ou com falha do git, barra. `gh pr create` empurra o branch atual sozinho: mesmas checagens.
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
@@ -52,6 +58,9 @@ function denial(hit) {
   }
   if (hit.where === 'publish') {
     return `Barrado: ${what}: push e PR só pelo MCP myco-git (git_push / git_pr_criar). O terminal dos agentes não publica no GitHub nem mostra o token do gh.`;
+  }
+  if (hit.where === 'publishkey') {
+    return `Barrado: ${what}: ${hit.why}. A ficha tem a chave de publicar pelo terminal, mas só para branch de trabalho (git push origin <branch>) e gh pr create; o resto é do dono ou do MCP myco-git.`;
   }
   if (hit.where === 'remoteref') {
     return `Barrado: ${what}: as refs remotas e a configuração de remoto são do Claudio’s Club (a trava do MCP lê delas). Quem atualiza as refs é o Claudio’s Club: o terminal do agente não tem a credencial de rede, então o fetch de repositório privado não funciona aqui.`;
@@ -560,19 +569,135 @@ function apiWrites(args) {
   return method === undefined ? body : method !== 'GET';
 }
 
-/** O rótulo do `gh` que publica ou mostra o token, ou null. */
-function ghHit(args) {
+/** As palavras de posição de um `gh` (sem as opções e o valor das que o têm). */
+function ghPositional(args) {
   const pos = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (GH_VALUE.has(a)) i++;
     else if (!a.startsWith('-')) pos.push(a);
   }
+  return pos;
+}
+
+/** O rótulo do `gh` que publica ou mostra o token, ou null. */
+function ghHit(args) {
+  const pos = ghPositional(args);
   const [cmd, sub] = pos;
   if (cmd === undefined || cmd === 'help' || cmd === 'version') return null;
   if (cmd === 'api') return apiWrites(args) ? ghLabel(pos) : null;
   if (cmd === 'auth') return sub === 'status' && !args.some((a) => a === '-t' || a === '--show-token') ? null : ghLabel(pos);
   return GH_READ[cmd]?.includes(sub) ? null : ghLabel(pos);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Chave de publicar pelo terminal (`st.publish`): o que passa e o que segue barrado
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+const PROTECTED_BRANCH = /^(main|master)$/i;
+/** Opções do `git push` que a chave não libera: force, apagar, empurrar tudo ou tags, outro repositório e programa no remoto. */
+const PUSH_DENIED_LONG = ['force', 'force-with-lease', 'force-if-includes', 'delete', 'prune', 'mirror', 'all', 'tags', 'follow-tags', 'repo', 'receive-pack', 'exec'];
+const NO_FORCE = 'push com force não é liberado';
+const NO_DELETE = 'apagar branch remoto não é liberado';
+/** Texto que o hook não consegue resolver (variável, curinga, espaço) ou que é opção: não vale como nome de branch. */
+const UNSAFE_REF = /[$%`*?[\s]/;
+
+/** O branch atual (`HEAD`) da pasta do comando, ou null (HEAD solto, fora de repositório, git sem resposta). */
+function currentBranch(eff) {
+  const r = runGit(eff, ['symbolic-ref', '--short', '-q', 'HEAD']);
+  return r.error || r.status !== 0 ? null : String(r.stdout).trim() || null;
+}
+
+/** O motivo de a chave não liberar o push do `src` por mudar `.github/` em relação à base remota (origin/main ou origin/master), ou null. Falha do git ou sem base: barra. */
+function githubDirProblem(eff, src) {
+  let base;
+  for (const b of ['main', 'master']) {
+    const r = runGit(eff, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${b}^{commit}`]);
+    if (!r.error && r.status === 0) {
+      base = `refs/remotes/origin/${b}`;
+      break;
+    }
+  }
+  if (!base) return 'não achei origin/main nem origin/master para conferir se .github/ muda (o Claudio’s Club atualiza essas refs)';
+  const r = runGit(eff, ['diff', '--name-only', '--no-renames', `${base}...${src}`, '--', '.github']);
+  if (r.error || r.status !== 0) return 'não deu para conferir se .github/ muda';
+  return String(r.stdout).trim() ? 'o push muda .github/ (workflow roda com os secrets do repositório): mudança em .github/ é só do dono' : null;
+}
+
+/** O motivo de a chave não liberar este `git push`, ou null (é `git push origin <branch>` de um branch de trabalho, sem force nem apagar, sem mudar `.github/`). */
+function pushProblem(g, st) {
+  const eff = effective(g, st);
+  if (eff.dir === UNRESOLVED) return 'a pasta do comando não deu para resolver (variável ou curinga; use o caminho literal)';
+  const pos = [];
+  let literal = false;
+  for (let i = 0; i < g.rest.length; i++) {
+    const a = g.rest[i];
+    if (literal || !a.startsWith('-') || a === '-') pos.push(a);
+    else if (a === '--') literal = true;
+    else if (a.startsWith('--')) {
+      const denied = PUSH_DENIED_LONG.find((n) => longIs(a, n));
+      if (denied) return /force/.test(denied) ? NO_FORCE : /^(delete|prune|mirror)$/.test(denied) ? NO_DELETE : `a opção ${a.split('=')[0]} não é liberada`;
+      if (longIs(a, 'push-option') && !a.includes('=')) i++;
+    } else {
+      const { letters, next } = cluster(a, 'o');
+      if (letters.has('f')) return NO_FORCE;
+      if (letters.has('d')) return NO_DELETE;
+      if (next) i++;
+    }
+  }
+  const [remote, ...specs] = pos;
+  if (remote !== 'origin') return 'só o remoto "origin" é liberado (git push origin <branch>)';
+  if (!specs.length) return 'informe o branch: git push origin <branch>';
+  for (const spec of specs) {
+    if (spec.startsWith('+')) return NO_FORCE;
+    if (UNSAFE_REF.test(spec) || spec.startsWith('-')) return `o refspec "${spec.slice(0, 40)}" não deu para conferir (variável, curinga ou opção)`;
+    const at = spec.indexOf(':');
+    let src = at === -1 ? spec : spec.slice(0, at);
+    let dst = at === -1 ? spec : spec.slice(at + 1);
+    if (src === '') return NO_DELETE;
+    if (dst === '') return `o refspec "${spec.slice(0, 40)}" não tem destino`;
+    if (at === -1 && (spec === 'HEAD' || spec === '@')) {
+      src = 'HEAD';
+      dst = currentBranch(eff) ?? '';
+      if (!dst) return 'o branch atual não foi identificado (HEAD solto?): informe git push origin <branch>';
+    } else if (dst === 'HEAD' || dst === '@') return 'o destino HEAD não é liberado: informe o nome do branch';
+    else if (at === -1) src = `refs/heads/${src}`; // só branch local (tag e SHA não passam na conferência de `.github/`)
+    const name = dst.replace(/^refs\/heads\//, '').replace(/^heads\//, '');
+    if (name.startsWith('refs/')) return 'só branch (refs/heads/...) é liberado: tag e outras refs não';
+    if (PROTECTED_BRANCH.test(name)) return `push para ${name} é só do dono (abra uma PR)`;
+    const gh = githubDirProblem(eff, src);
+    if (gh) return gh;
+  }
+  return null;
+}
+
+/** O motivo de a chave não liberar este `gh pr create` (ele empurra o branch atual sozinho), ou null. */
+function prCreateProblem(args, st) {
+  if (st.dir === UNRESOLVED) return 'a pasta do comando não deu para resolver (variável ou curinga; use o caminho literal)';
+  let head;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--head' || a === '-H') head = args[++i] ?? '';
+    else if (a.startsWith('--head=')) head = a.slice('--head='.length);
+    else if (/^-H./.test(a)) head = a.slice(2);
+    else if (a === '-R' || a === '--repo' || a.startsWith('--repo=') || /^-R./.test(a)) return 'gh pr create em outro repositório (-R) não é liberado';
+  }
+  const eff = { dir: st.dir };
+  const branch = head === undefined ? currentBranch(eff) : head.replace(/^[^:]*:/, '');
+  if (!branch) return 'o branch atual não foi identificado (HEAD solto?): use --head <branch>';
+  if (UNSAFE_REF.test(branch) || branch.startsWith('-')) return `o branch "${branch.slice(0, 40)}" não deu para conferir (variável, curinga ou opção)`;
+  if (PROTECTED_BRANCH.test(branch)) return `PR a partir de ${branch} é só do dono (o gh empurraria o ${branch})`;
+  return githubDirProblem(eff, `refs/heads/${branch}`);
+}
+
+/** O `gh` do comando: `{ label, where }` se a chave não o libera (sem a chave, todo gh que escreve ou mostra o token), ou null. */
+function ghCheck(args, st) {
+  const label = ghHit(args);
+  if (!label) return null;
+  if (!st.publish) return { label, where: 'publish' };
+  const [cmd, sub] = ghPositional(args);
+  const why = cmd === 'pr' && sub === 'create' ? prCreateProblem(args, st) : 'com a chave só o gh de leitura e o gh pr create passam; merge, token e escrita são do dono';
+  return why ? { label, where: 'publishkey', why } : null;
 }
 
 function noteEnv(st, name, value) {
@@ -643,6 +768,13 @@ function gitCommand(args, st, depth) {
   if (g.sub === undefined) return null;
   // Publicar e refs remotas (terceira regra): vale em qualquer repositório, antes de onde o git cai (sem `where`, sem git extra).
   // `git subtree push` roda o `git push` como processo filho (o hook não o vê): barra pelo subcomando `push` na linha.
+  if (g.sub === 'push' && st.publish) {
+    // O que a quarta regra e a de refs remotas barram (`-c remote.origin.url=…`, `-c credential.helper=…`) vale antes de a chave liberar o push.
+    if (setsCredential(g.sub, g.rest, g.pre)) return { label: label(g.sub, g.rest), where: 'credential' };
+    if (writesRemote(g.sub, g.rest, g.pre)) return { label: label(g.sub, g.rest), where: 'remoteref' };
+    const why = pushProblem(g, st);
+    return why ? { label: label(g.sub, g.rest), where: 'publishkey', why } : null;
+  }
   if (g.sub === 'push' || g.sub === 'send-pack' || g.sub === 'receive-pack' || (g.sub === 'subtree' && g.rest.includes('push'))) return { label: label(g.sub, g.rest), where: 'publish' };
   if (isCredential(g.sub) || setsCredential(g.sub, g.rest, g.pre)) return { label: label(g.sub, g.rest), where: 'credential' };
   if (writesRemote(g.sub, g.rest, g.pre)) return { label: label(g.sub, g.rest), where: 'remoteref' };
@@ -771,10 +903,7 @@ function segment(words, prev, st, depth) {
     return null;
   }
   if (name === 'git') return gitCommand(args, st, depth);
-  if (name === 'gh') {
-    const hit = ghHit(args);
-    return hit ? { label: hit, where: 'publish' } : null;
-  }
+  if (name === 'gh') return ghCheck(args, st);
   if (START.has(name)) {
     const at = args.findIndex((a) => ['git', 'gh'].includes(nameOf(a)));
     if (at === -1) return null;
@@ -786,10 +915,7 @@ function segment(words, prev, st, depth) {
       else if (/^-(argumentlist|args|wait|nonewwindow|passthru|usenewenvironment|loadenvironment)$/i.test(a)) continue;
       else gitArgs.push(...a.split(','));
     }
-    if (nameOf(args[at]) === 'gh') {
-      const hit = ghHit(gitArgs);
-      return hit ? { label: hit, where: 'publish' } : null;
-    }
+    if (nameOf(args[at]) === 'gh') return ghCheck(gitArgs, st);
     return gitCommand(gitArgs, st, depth + 1);
   }
   let payload = payloadOf(name, args);
@@ -819,9 +945,9 @@ function scan(text, st, depth) {
 
 /**
  * Decide o evento de uma chamada de ferramenta (o JSON que o Claude Code e o Codex mandam no stdin). Devolve a resposta do hook (`deny`) ou null (não responde).
- * `projectPath`: a pasta do projeto, o checkout principal. Lança só em erro inesperado (quem chama responde deny).
+ * `projectPath`: a pasta do projeto, o checkout principal. `publish`: a ficha tem a chave de publicar pelo terminal (ver o topo). Lança só em erro inesperado (quem chama responde deny).
  */
-export function guard(ev, projectPath) {
+export function guard(ev, projectPath, { publish = false } = {}) {
   const tool = ev && typeof ev === 'object' ? ev.tool_name : undefined;
   // Sem nome de ferramenta, não dá para provar que não é Bash/PowerShell: bloqueia.
   if (typeof tool !== 'string') return out('deny', 'entrada da ferramenta sem nome: bloqueado por segurança.');
@@ -830,7 +956,7 @@ export function guard(ev, projectPath) {
   if (typeof command !== 'string') return out('deny', 'comando sem texto: bloqueado por segurança.');
   if (!MAY_BE_GIT.test(command)) return null;
   const dir = typeof ev.cwd === 'string' && ev.cwd !== '' ? ev.cwd : process.cwd();
-  const hit = scan(command, { dir, dirs: [], scopes: [], env: {}, project: projectOf(projectPath) }, 0);
+  const hit = scan(command, { dir, dirs: [], scopes: [], env: {}, project: projectOf(projectPath), publish }, 0);
   return hit ? out('deny', denial(hit)) : null;
 }
 
