@@ -1051,6 +1051,8 @@ export const api = {
   /** Cancelar: fecha sem entrega. `dependents`: o que fazer com quem espera (sem entrada, segue esperando e aparece na caixa). */
   cancelTask: (projectId: string, taskId: string, body: { reason?: string; dependents?: DepMap } = {}) =>
     post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/cancel`, body),
+  /** Concluir o card sem código (`Task.noCode`): vai a Finalizado com o motivo em `Task.resolution`. 400 sem motivo ou com mais de 500 caracteres; 409 se o card já não está marcado "sem código". */
+  closeNoCodeTask: (projectId: string, taskId: string, body: { reason: string }) => post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/close-no-code`, body),
   /** Decidir o plano que o card entregou (`Task.planWait`): aprovar (com nota opcional) ou recusar (com o motivo). 403 para quem não pediu o card; 409 se o plano já foi decidido. */
   decidePlan: (projectId: string, taskId: string, body: { decision: 'approve'; note?: string } | { decision: 'reject'; reason: string }) =>
     post<Task | null>(`/api/projects/${projectId}/tasks/${taskId}/plan`, body),

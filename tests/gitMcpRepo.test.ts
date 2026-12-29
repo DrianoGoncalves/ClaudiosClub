@@ -29,6 +29,14 @@ const ORIGIN = 'https://github.com/acme/demo.git';
 
 const CODEX_AUTO: GitPolicy = { engine: 'codex', access: 'free', autonomy: 'auto', review: false };
 
+/** O "GitHub" de verdade (um remoto local) de cada repositório com o origin do GitHub: a trava de .github/ lê a base e o head nele (ls-remote e fetch), não no `refs/remotes/origin/*` local. */
+const origins = new Map<string, string>();
+/** O que vai antes de ls-remote e fetch para o `ORIGIN` cair no remoto local de `dir`. */
+const toOrigin = (dir: string, args: string[]): string[] =>
+  (args[0] === 'ls-remote' || args[0] === 'fetch') && origins.has(dir) ? ['-c', `url.${fwd(origins.get(dir)!)}.insteadOf=${ORIGIN}`] : [];
+/** Publica `ref` como `refs/heads/<branch>` no remoto de `dir` (o dono conferiu e empurrou à mão). */
+const publish = (dir: string, branch: string, ref = 'HEAD') => git(dir, 'push', '-q', origins.get(dir)!, `${ref}:refs/heads/${branch}`);
+
 /** Repositório com a.ts, b.ts e c.ts commitados na `main` e o origin do GitHub (nunca alcançado: o push de teste é redirecionado a um remoto local). */
 async function repo(origin: string | null = ORIGIN) {
   const dir = path.join(root, `r${++seq}`);
@@ -42,9 +50,13 @@ async function repo(origin: string | null = ORIGIN) {
   git(dir, 'commit', '-q', '-m', 'base');
   if (origin) {
     git(dir, 'remote', 'add', 'origin', origin);
-    // Como num clone: o que o origin já tem é a main (referência da trava de .github/).
+    // Como num clone: o que o origin já tem é a main (o remoto de verdade, e o tracking local que dá o `origin/HEAD`).
     git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
     git(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+    if (origin === ORIGIN) {
+      origins.set(dir, await bare());
+      publish(dir, 'main');
+    }
   }
   return dir;
 }
@@ -77,7 +89,7 @@ async function server(dir: string, policy: GitPolicy | null = CODEX_AUTO, remote
       git: (cwd, args, opts) => {
         gitCalls.push(args);
         const redirect = args[0] === 'push' && remote ? ['-c', `url.${fwd(remote)}.pushInsteadOf=${ORIGIN}`] : [];
-        return safe.git(cwd, [...redirect, ...args], opts);
+        return safe.git(cwd, [...redirect, ...toOrigin(dir, args), ...args], opts);
       },
       gh: async (args, input) => {
         ghCalls.push({ args, input });
@@ -188,9 +200,11 @@ describe('hooks do git não rodam', () => {
     const s = await server(dir, CODEX_AUTO, remote);
     expect((await s.call('git_commit', { mensagem: 'pela ferramenta', caminhos: ['a.ts'] })).error).toBe(false);
     git(dir, 'checkout', '-q', '-b', 'myco/ana');
-    expect((await s.call('git_push', {})).error).toBe(false);
+    const push = await s.call('git_push', {});
+    expect(push.error, push.text).toBe(false);
     for (const m of markers) expect(existsSync(m), m).toBe(false);
-  });
+    // Quatro hooks, três commits e a conferência de .github/ no remoto (ls-remote): sob carga passa dos 60 s gerais; prazo próprio.
+  }, 180_000);
 });
 
 describe('o repositório da pasta de trabalho é o do projeto', () => {
@@ -558,7 +572,7 @@ describe('git_push: origin no GitHub, branch que não é main/master, nunca forc
     const runDir = path.join(root, `run${++seq}`);
     await fs.mkdir(path.join(runDir, 'nohooks'), { recursive: true });
     await writeGitPolicy(runDir, CODEX_AUTO);
-    const safe = createSafeTools({ hooksDir: path.join(runDir, 'nohooks') });
+    const safe = createSafeTools({ hooksDir: path.join(runDir, 'nohooks'), allowProtocols: 'file:https:ssh' });
     const waits: number[] = [];
     let tries = 0;
     let failure = 'fatal: unable to access: Could not resolve host: github.com';
@@ -569,7 +583,7 @@ describe('git_push: origin no GitHub, branch que não é main/master, nunca forc
       sleep: async (ms) => void waits.push(ms),
       tools: {
         git: async (cwd, args, opts) => {
-          if (args[0] !== 'push') return safe.git(cwd, args, opts);
+          if (args[0] !== 'push') return safe.git(cwd, [...toOrigin(dir, args), ...args], opts);
           tries++;
           throw new Error(failure);
         },
@@ -608,6 +622,7 @@ describe('git_pr_criar: argumentos fixos e a PR fica aberta', () => {
     const dir = await repo();
     git(dir, 'update-ref', 'refs/remotes/origin/develop', 'HEAD');
     git(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/develop');
+    publish(dir, 'develop');
     git(dir, 'branch', 'myco/ana');
     const s = await server(dir);
     await s.call('git_pr_criar', { titulo: 't', branch: 'myco/ana' });
@@ -624,8 +639,8 @@ describe('git_pr_criar: argumentos fixos e a PR fica aberta', () => {
     const runDir = path.join(root, `run${++seq}`);
     await writeGitPolicy(runDir, CODEX_AUTO);
     await fs.mkdir(path.join(runDir, 'nohooks'), { recursive: true });
-    const safe = createSafeTools({ hooksDir: path.join(runDir, 'nohooks') });
-    const mcp = createGitMcp({ projectPath: dir, root: dir, runDir, tools: { git: safe.git, gh: async () => Promise.reject(new Error('a pull request for branch "x" already exists')) } });
+    const safe = createSafeTools({ hooksDir: path.join(runDir, 'nohooks'), allowProtocols: 'file:https:ssh' });
+    const mcp = createGitMcp({ projectPath: dir, root: dir, runDir, tools: { git: (cwd, args, opts) => safe.git(cwd, [...toOrigin(dir, args), ...args], opts), gh: async () => Promise.reject(new Error('a pull request for branch "x" already exists')) } });
     const r = await mcp.callTool('git_pr_criar', { titulo: 't', branch: 'x' });
     expect(r.isError).toBe(true);
     expect(r.content[0]!.text).toContain('already exists');
@@ -647,10 +662,11 @@ describe('git_push e git_pr_criar: trava de .github/', () => {
     git(dir, 'add', '--', '.');
     git(dir, 'commit', '-q', '-m', 'x');
   }
-  /** Sem nenhuma referência do origin (nem a main nem o `origin/HEAD`): não há com o que comparar. */
+  /** Sem nenhuma referência do origin (nem a main no remoto nem o `origin/HEAD`): não há com o que comparar. */
   const forgetRemote = (dir: string) => {
     git(dir, 'symbolic-ref', '--delete', 'refs/remotes/origin/HEAD');
     git(dir, 'update-ref', '-d', 'refs/remotes/origin/main');
+    git(origins.get(dir)!, 'update-ref', '-d', 'refs/heads/main');
   };
 
   it('push: diff em .github/ é recusado e nada vai ao remoto', async () => {
@@ -692,7 +708,7 @@ describe('git_push e git_pr_criar: trava de .github/', () => {
     const dir = await repo();
     const remote = await bare();
     await commitOn(dir, { [WORKFLOW]: 'on: push\n' });
-    git(dir, 'update-ref', 'refs/remotes/origin/myco/ana', 'HEAD'); // o dono conferiu e empurrou à mão
+    publish(dir, 'myco/ana'); // o dono conferiu e empurrou à mão
     await commitOn(dir, { 'b.ts': 'export const v = 4;\n' });
     const s = await server(dir, CODEX_AUTO, remote);
     expect((await s.call('git_push', { branch: 'myco/ana' })).error).toBe(false);
@@ -718,14 +734,80 @@ describe('git_push e git_pr_criar: trava de .github/', () => {
   it('PR: o head do remoto com .github/ também é recusado, mesmo com o local limpo', async () => {
     const dir = await repo();
     await commitOn(dir, { [WORKFLOW]: 'on: push\n' });
-    git(dir, 'update-ref', 'refs/remotes/origin/myco/ana', 'HEAD');
+    publish(dir, 'myco/ana');
     git(dir, 'checkout', '-q', 'main');
     git(dir, 'update-ref', 'refs/heads/myco/ana', 'main'); // local = main; o que está empurrado é outra coisa
+    // O tracking local velho (ou forjado) diz que o GitHub tem a main: não vale, o head é lido no remoto.
+    git(dir, 'update-ref', 'refs/remotes/origin/myco/ana', 'main');
     const s = await server(dir);
     const r = await s.call('git_pr_criar', { titulo: 't', branch: 'myco/ana' });
     expect(r.error).toBe(true);
     expect(r.text).toContain(WORKFLOW);
     expect(s.ghCalls).toEqual([]);
+  });
+
+  // Quem tem shell no projeto forja o tracking com `git update-ref refs/remotes/origin/<b> <commit com .github/>`: o diff de três pontos saía vazio.
+  it('push: tracking local forjado com o commit do workflow não esvazia o diff (a base é lida no remoto)', async () => {
+    const dir = await repo();
+    const remote = await bare();
+    await commitOn(dir, { [WORKFLOW]: 'on: push\n', 'a.ts': 'export const v = 3;\n' });
+    git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git(dir, 'update-ref', 'refs/remotes/origin/myco/ana', 'HEAD');
+    const s = await server(dir, CODEX_AUTO, remote);
+    const r = await s.call('git_push', { branch: 'myco/ana' });
+    expect(r.error).toBe(true);
+    expect(r.text).toContain(WORKFLOW);
+    expect(s.pushes()).toEqual([]);
+    expect(git(remote, 'for-each-ref').trim()).toBe('');
+  });
+
+  it('PR: tracking local forjado da base não esvazia o diff', async () => {
+    const dir = await repo();
+    await commitOn(dir, { [WORKFLOW]: 'on: push\n' });
+    git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const s = await server(dir);
+    const r = await s.call('git_pr_criar', { titulo: 't', branch: 'myco/ana' });
+    expect(r.error).toBe(true);
+    expect(r.text).toContain(WORKFLOW);
+    expect(s.ghCalls).toEqual([]);
+  });
+
+  it('push e PR: remoto sem resposta é recusado (fail closed), mesmo com o tracking local completo', async () => {
+    const dir = await repo();
+    const remote = await bare();
+    await commitOn(dir, { 'a.ts': 'export const v = 3;\n' });
+    await fs.rm(origins.get(dir)!, { recursive: true, force: true });
+    const s = await server(dir, CODEX_AUTO, remote);
+    const push = await s.call('git_push', { branch: 'myco/ana' });
+    expect(push.error).toBe(true);
+    expect(push.text).toContain('não consegui consultar o remoto');
+    const pr = await s.call('git_pr_criar', { titulo: 't', branch: 'myco/ana' });
+    expect(pr.error).toBe(true);
+    expect(pr.text).toContain('não consegui consultar o remoto');
+    expect(s.pushes()).toEqual([]);
+    expect(s.ghCalls).toEqual([]);
+    expect(git(remote, 'for-each-ref').trim()).toBe('');
+  });
+
+  it('push: a base do remoto que este clone não tem é buscada por sha (fetch) antes de comparar', async () => {
+    const dir = await repo();
+    const remote = await bare();
+    // Outro clone avança a main do remoto; este clone nunca a buscou.
+    const other = path.join(root, `other${++seq}`);
+    execFileSync('git', ['clone', '-q', '-b', 'main', origins.get(dir)!, other]);
+    git(other, 'config', 'user.email', 'o@o');
+    git(other, 'config', 'user.name', 'o');
+    await write(other, 'o.ts', 'x\n');
+    git(other, 'add', '.');
+    git(other, 'commit', '-q', '-m', 'do outro');
+    git(other, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
+    const theirs = git(other, 'rev-parse', 'HEAD').trim();
+    await commitOn(dir, { 'src/novo.ts': 'export const v = 3;\n' });
+    expect(() => git(dir, 'cat-file', '-e', `${theirs}^{commit}`)).toThrow(); // o controle: o objeto não está aqui
+    const s = await server(dir, CODEX_AUTO, remote);
+    const r = await s.call('git_push', { branch: 'myco/ana' });
+    expect(r.error, r.text).toBe(false);
+    expect(s.gitCalls.some((a) => a[0] === 'fetch' && a.includes(theirs))).toBe(true);
   });
 
   it('PR: sem referência da base no remoto é recusado (fail closed)', async () => {
