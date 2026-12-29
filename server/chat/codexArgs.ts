@@ -339,8 +339,8 @@ export interface CodexHeavyGuard {
   lockDir: string;
   /** Quem segura a trava enquanto a conversa vive: o servidor do Claudio’s Club. O shell que abre o hook morre a cada chamada (provado: o ppid muda). */
   ownerPid: number;
-  /** O bloqueio do git que descarta trabalho não commitado no checkout principal: o git-guard.mjs (cópia, ao lado do git-guard-lib.mjs) e a pasta do projeto. Ausente = sem ele. */
-  git?: { hook: string; projectPath: string };
+  /** O bloqueio do git que descarta trabalho não commitado no checkout principal: o git-guard.mjs (cópia, ao lado do git-guard-lib.mjs) e a pasta do projeto. Ausente = sem ele. `publish`: a ficha tem a chave de publicar pelo terminal (o hook roda com `--publish`; ver `publishOf` em launch.ts). */
+  git?: { hook: string; projectPath: string; publish?: boolean };
   /** O remote-guard.mjs (a cópia): barra ssh e a gravação nos arquivos de política do ~/.myco. Ausente = sem ele. Sai junto com a fila (ver `codexHeavyArgs`). */
   remote?: { hook: string };
 }
@@ -404,7 +404,7 @@ export function codexHeavyArgs(g: CodexHeavyGuard | null | undefined, o: { accou
   const pre = [
     ...(remoteOk ? [group(`${exe} "${remote![0]}"`, CODEX_REMOTE_PRE_TIMEOUT_S)] : []),
     ...(heavyOk ? [group(run('pre'), CODEX_HEAVY_PRE_TIMEOUT_S)] : []),
-    ...(gitOk ? [group(`${exe} "${git![0]}" "${git![1]}"`, CODEX_GIT_PRE_TIMEOUT_S)] : []),
+    ...(gitOk ? [group(`${exe} "${git![0]}" "${git![1]}"${g.git?.publish ? ' --publish' : ''}`, CODEX_GIT_PRE_TIMEOUT_S)] : []),
   ];
   if (!pre.length) return [];
   return [

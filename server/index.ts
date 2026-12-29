@@ -59,7 +59,7 @@ import { AutoContinue } from './chat/autoContinue';
 import { WakeBody, WakeStreakError, watchWakeups } from './chat/wake';
 import { wakeOwnedBy } from './chat/wakeAccess';
 import { StaffSendLimitError, StaffSendRate, sendTargetKey } from './chat/sendRate';
-import { StaffBusyError, StaffError, StaffOpenTasksError, StaffService, StaffTeamExistsError } from './staff/service';
+import { StaffBusyError, StaffError, StaffForbiddenError,StaffOpenTasksError, StaffService, StaffTeamExistsError } from './staff/service';
 import { ProjectConfigConflict } from './staff/projectConfig';
 import { sweepFreelas } from './freelaSweep';
 import { CLUB_MCP_FILE, knownMcpNames, MCP_MIGRATION_FILE, McpError, mcpJsonWarnings } from './staff/mcp';
@@ -1639,6 +1639,12 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       if (!fromBrowser) throw new BadRequest('a ficha só é editada pelo Claudio’s Club');
       return staff.update(id!, staffId!, body);
     },
+  ],
+  // "Pode publicar pelo terminal": `{ enabled }`. Só pela tela (fora de `STAFF_POSTS`: o gate dá 400 ao token; o serviço dá 403 se `fromBrowser` faltar). Devolve a ficha (404 se não existe).
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/staff/${ID}/publish$`),
+    ({ params: [id, staffId], body, fromBrowser }) => staff.setPublish(id!, staffId!, fromBrowser, body),
   ],
   ['GET', new RegExp(`^/api/projects/${ID}/staff/${ID}/versions$`), ({ params: [id, staffId] }) => staff.versions(id!, staffId!)],
   // Uso por funcionário (server/staffUsage.ts): tokens e chamadas das conversas (Claude e Codex; o que o Codex não traz vem como ausente). Só leitura,
@@ -3646,6 +3652,7 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse) {
         if (err instanceof StaffOpenTasksError) return send(res, 409, { error: err.message, code: err.code, openTasks: err.openTasks });
         if (err instanceof StaffTeamExistsError) return send(res, 409, { error: err.message, code: err.code });
         if (err instanceof StaffBusyError) return send(res, 409, { error: err.message });
+        if (err instanceof StaffForbiddenError) return send(res, 403, { error: err.message });
         // Configuração do projeto: o projeto mudou desde a prévia (planHash): 409, nada gravado (server/staff/projectConfig.ts).
         if (err instanceof ProjectConfigConflict) return send(res, 409, { error: err.message, code: 'config-changed' });
         // Dúvida já respondida, ou pergunta que não está mais aberta na conversa: 409; quem não é o gestor: 403 (antes do TaskError, 400).

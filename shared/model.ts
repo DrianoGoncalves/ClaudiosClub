@@ -2853,6 +2853,12 @@ export interface StaffProfile {
    * opcional no tipo porque o client monta fichas sem ele.
    */
   canRelease?: boolean;
+  /**
+   * "Pode publicar pelo terminal": o terminal da conversa mantém a credencial do GitHub e o git-guard libera `git push origin <branch>` e `gh pr create` (sem force, sem main/master,
+   * sem mudar `.github/`, sem apagar branch remoto, sem `gh pr merge` nem token). Padrão desligado; só você liga, pela tela (rota `staff/:id/publish`); vale na próxima conversa.
+   * Só este projeto (não vai nas cópias). Na prática só no Claude: o terminal do Codex não tem rede. Ausente = desligado.
+   */
+  canPublish?: boolean;
   /** Roteiro de trabalho (orquestração); null = nenhum. */
   playbook: Playbook | null;
   /** Trabalha numa worktree git própria (escritores em paralelo sem pisar um no outro). */
