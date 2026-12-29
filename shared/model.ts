@@ -2227,6 +2227,8 @@ export interface HeldMessage {
   auto?: true;
   /** É a devolução da mescla automática (conflito ou teste vermelho, ver `bounceMerge` em server/tasks.ts): vale só para a aprovação que a pediu, e a aprovação seguinte do mesmo card a descarta. */
   mergeBounce?: true;
+  /** É o ajuste de uma reprovação (de revisor ou do dono, ver `reject` em server/tasks.ts): sozinho, ao ir na vez do funcionário, abre a rodada em conversa nova (`freshRound`) em vez de retomar a antiga. */
+  round?: true;
 }
 
 /** Pendência de uma tentativa que falhou e vai ser repetida (ver server/retryPolicy.ts): quantas já foram, a próxima, a primeira e o último erro. */

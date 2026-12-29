@@ -3021,18 +3021,18 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     back?: { message: string; off?: true },
     /** A conversa antiga se perdeu (ver `replaceLost`): o texto leva também o estado do card, e o git é lido na pasta onde o card escreve. */
     lost?: boolean,
-    /** A rodada de ajuste de uma reprovação (ver `freshRound`): o texto leva o pacote do card (`roundCardOf`) e as mensagens da conversa antiga que não são do Club; o git, idem `lost`. */
-    round?: boolean,
+    /** A rodada de ajuste de uma reprovação ('round') ou da devolução da mescla ('merge'), ver `freshRound`: o texto leva o pacote do card (`roundCardOf`) e as mensagens da conversa antiga que não são do Club; o git, idem `lost`. */
+    round?: 'round' | 'merge',
   ): Promise<string> {
     const old = oldConversationExtract(snap ?? { history: [], live: null });
     const place = lost || round ? await locateTaskCode(dir, task, !!profile.worktree).catch(() => null) : await locateCode(dir, profile.id, !!profile.worktree).catch(() => null);
     const git = await collectGit(place?.path ?? dir).catch(() => null);
     return buildHandoff({
       task: { id: task.id, title: task.title, description: task.description, goal: task.goal, acceptance: task.acceptance },
-      from: { engine: from, reason: round ? 'round' : lost ? 'lost' : back?.off ? 'engine-off' : back ? 'back' : 'limit', resetsAt: hit?.resetsAt ?? null },
+      from: { engine: from, reason: round ?? (lost ? 'lost' : back?.off ? 'engine-off' : back ? 'back' : 'limit'), resetsAt: hit?.resetsAt ?? null },
       to,
       ...(lost && { card: cardStateOf(task, place) }),
-      ...(round && { card: roundCardOf(task, place) }),
+      ...(round && { card: roundCardOf(task, place, round === 'merge') }),
       ...(back && { message: back.message }),
       userMessages: round ? roundMessages(old.userMessages) : old.userMessages,
       lastAssistantText: old.lastAssistantText,
@@ -3290,10 +3290,11 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
 
   /**
    * A rodada de ajuste (`msg`, a reprovação como o fluxo a monta) numa conversa NOVA, no motor da conversa de trabalho (o secundário, se a tarefa está nele), na pasta do card, com o pacote do card
-   * (`roundCardOf`) e `msg` inteira no fim. A tarefa passa para ela (`adoptWork`). `task` é o card ANTES de gravar esta reprovação. Null: segue na conversa de sempre (estado vivo, ver `roundHold`, ou a
+   * (`roundCardOf`) e `msg` inteira no fim. A tarefa passa para ela (`adoptWork`). `task` é o card ANTES de gravar esta reprovação (ver `beforeRejection`). Null: segue na conversa de sempre (estado vivo, ver `roundHold`, ou a
    * conversa nova não abriu: a nota vai para o histórico, uma vez). Dentro da vez do funcionário (`locked`). Lança `TaskConflictError` se a tarefa mudou durante a abertura.
+   * `kind`: 'merge' é a devolução da mescla (`HeldMessage.mergeBounce`): mesmo pacote, com cabeçalho e nota próprios (não é reprovação, não conta rodada).
    */
-  private async freshRound(projectId: string, task: Task, msg: string): Promise<{ sessionId: string; task: Task } | null> {
+  private async freshRound(projectId: string, task: Task, msg: string, kind: 'round' | 'merge' = 'round'): Promise<{ sessionId: string; task: Task } | null> {
     const old = task.sessionId;
     if (!task.staffId || !old) return null;
     const dir = await this.deps.projectPath(projectId);
@@ -3305,7 +3306,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const hold = this.roundHold(task, profile);
     if (hold) {
       // Só o estado vivo vai para o histórico: explica por que o ajuste não abriu conversa nova. Os outros são o caso de sempre.
-      if (hold.live) await noteOnce(`ajuste da reprovação na conversa anterior (${hold.why})`);
+      if (hold.live) await noteOnce(`ajuste ${kind === 'merge' ? 'da mescla' : 'da reprovação'} na conversa anterior (${hold.why})`);
       return null;
     }
     const from = workEngineOf(task, old, profile);
@@ -3315,7 +3316,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const to = override ? { engine: override.engine, model: override.model } : { engine: primaryEngine(profile), model: profile.model ?? profile.lastModel ?? 'o da ficha' };
     const wakeAt = await (this.deps.cancelContinue?.(old) ?? Promise.resolve(null)).catch(() => null);
     const snap = await (this.deps.snapshot?.(projectId, old) ?? Promise.resolve(null)).catch(() => null);
-    const handoff = await this.handoffText(projectId, dir, task, profile, from, to, null, snap, wakeAt ?? null, { message: msg }, false, true);
+    const handoff = await this.handoffText(projectId, dir, task, profile, from, to, null, snap, wakeAt ?? null, { message: msg }, false, kind);
     const spot = await locateTaskCode(dir, task, !!profile.worktree).catch(() => null);
     const place: Worktree | undefined = spot?.card ? { path: spot.path, branch: spot.branch ?? '' } : undefined;
     let sessionId: string;
@@ -3323,11 +3324,15 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       sessionId = await this.openWork(projectId, profile.id, handoff, override, place);
     } catch (err) {
       // Reiniciando não é falha da conversa nova: quem chamou manda à antiga e recebe o mesmo erro.
-      if (!(err instanceof ChatClosingError)) await noteOnce(`ajuste da reprovação em conversa nova não abriu (${(err as Error).message}); segue na anterior`);
+      if (!(err instanceof ChatClosingError)) await noteOnce(`ajuste ${kind === 'merge' ? 'da mescla' : 'da reprovação'} em conversa nova não abriu (${(err as Error).message}); segue na anterior`);
       return null;
     }
     if (override) this.deps.setOverride?.(sessionId, override);
-    return this.adoptWork(projectId, task, old, sessionId, profile, to.engine, `reprovação ${(task.reworkRounds ?? 0) + 1}: o ajuste abriu em conversa nova, com o pedido, as reprovações e o relatório da entrega; a anterior (${old}) foi retirada`, {});
+    const note =
+      kind === 'merge'
+        ? `mescla: o ajuste abriu em conversa nova, com o pedido, as reprovações e o relatório da entrega; a anterior (${old}) foi retirada`
+        : `reprovação ${(task.reworkRounds ?? 0) + 1}: o ajuste abriu em conversa nova, com o pedido, as reprovações e o relatório da entrega; a anterior (${old}) foi retirada`;
+    return this.adoptWork(projectId, task, old, sessionId, profile, to.engine, note, {});
   }
 
   /**
@@ -3355,7 +3360,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * na tarefa e vai quando ele ficar livre. Devolve o motivo, ou null se pode mandar já. `byOwner` (você, pelo navegador; nunca o corpo do pedido): guardada a
    * mensagem, a pergunta dele a esta conversa sai da caixa, como sairia se ela tivesse ido (ver `ChatManager.deliver`); a de outro funcionário não responde por você.
    */
-  async hold(sessionId: string, msg: { text: string; images?: string[]; origin?: string; ask?: HeldMessage['ask']; doubt?: true; byOwner?: true; auto?: true; mergeBounce?: true }): Promise<string | null> {
+  async hold(sessionId: string, msg: { text: string; images?: string[]; origin?: string; ask?: HeldMessage['ask']; doubt?: true; byOwner?: true; auto?: true; mergeBounce?: true; round?: true }): Promise<string | null> {
     const where = await this.where(sessionId);
     // Card automático: a conversa é direta, a sua mensagem não espera a vez de outra tarefa.
     if (!where || where.role !== 'work' || where.auto) return null;
@@ -3371,7 +3376,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (!busyWith && !pausedWait && !this.staffBusy(where.projectId, tasks, task.staffId, sessionId)) return null;
     const name = (await this.deps.readProfile(where.projectId, task.staffId))?.name ?? 'ele';
     const reason = pausedWait ? 'espera o projeto ser retomado' : busyWith ? `espera ${name} terminar “${busyWith.title}”` : `espera ${name} terminar a conversa em que está`;
-    const held: HeldMessage = { id: randomBytes(4).toString('hex'), at: new Date().toISOString(), text: msg.text, ...(msg.images?.length && { images: msg.images }), ...(msg.origin && { origin: msg.origin }), ...(msg.ask && { ask: msg.ask }), ...(msg.doubt && { doubt: true as const }), ...(msg.auto && { auto: true as const }), ...(msg.mergeBounce && { mergeBounce: true as const }), reason };
+    const held: HeldMessage = { id: randomBytes(4).toString('hex'), at: new Date().toISOString(), text: msg.text, ...(msg.images?.length && { images: msg.images }), ...(msg.origin && { origin: msg.origin }), ...(msg.ask && { ask: msg.ask }), ...(msg.doubt && { doubt: true as const }), ...(msg.auto && { auto: true as const }), ...(msg.mergeBounce && { mergeBounce: true as const }), ...(msg.round && { round: true as const }), reason };
     await this.change(where.projectId, task.id, (t) => noted({ ...t, held: [...(t.held ?? []), held] }, `ajuste guardado: ${reason}`));
     if (msg.byOwner) this.deps.dismissQuestion?.(sessionId);
     return reason;
@@ -4554,13 +4559,20 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const text = rest.map((m) => m.text).filter(Boolean).join('\n\n');
       const origin = rest.map((m) => m.origin).filter(Boolean).join('\n\n');
       let failed: unknown = null;
+      let opened: string | null = null;
       if (rest.length) {
         try {
           const images = rest.flatMap((m) => m.images ?? []);
           // Na conversa do secundário com o principal liberado, o ajuste vai numa conversa nova no principal (ver `backToPrimary`). Com a resposta a uma
           // pergunta já entregue à antiga, ela voltou a trabalhar: não se troca no meio do turno.
           const back = answered.length ? null : await this.backToPrimary(projectId, adjust, text, { images, origin: origin || undefined });
-          if (!back) await this.deps.sendTo(projectId, sid, staffId, text, images, origin || undefined);
+          // Só o ajuste puro de uma reprovação ou da devolução da mescla (um só, sem resposta de dúvida, aviso de outro funcionário nem imagem junto) abre a rodada em conversa nova, como no envio na hora
+          // (`sendAdjust`, `sendBack`). ponytail: dois ajustes juntos (ex.: reprovação e aviso) seguem na conversa antiga, quando valer juntar o pacote.
+          const only = rest.length === 1 && !answered.length && !images.length && !origin ? rest[0]! : null;
+          const kind = only?.round ? 'round' : only?.mergeBounce ? 'merge' : null;
+          const fresh = back || !kind ? null : await this.freshRound(projectId, kind === 'round' ? beforeRejection(adjust) : adjust, text, kind);
+          opened = fresh?.sessionId ?? null;
+          if (!back && !fresh) await this.deps.sendTo(projectId, sid, staffId, text, images, origin || undefined);
         } catch (err) {
           failed = err;
         }
@@ -4580,7 +4592,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       } else {
         const sent = new Set(held.map((m) => m.id));
         // O ajuste é a tentativa corrente da tarefa (ou abre uma, se ela não tinha nenhuma aberta).
-        const runId = await this.logStart(projectId, adjust, 'adjust');
+        const runId = await this.logStart(projectId, opened ? { ...adjust, sessionId: opened } : adjust, 'adjust');
         await this.change(projectId, adjust.id, (t) => {
           const next = { ...t, runId, held: (t.held ?? []).filter((m) => !sent.has(m.id)) };
           // A conversa voltou a trabalhar: o card em "a fazer" ou em Aguardar vai para fazendo, senão ela roda por fora do status (`occupant` não vê o
@@ -4589,6 +4601,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
           if (!t.autoCreated && waitsPlanIdle(t)) return moved(next, 'doing', 'auto', 'ajuste guardado enviado: o plano deixou de esperar a decisão');
           // O plano recusado volta a "planejando" (e não a "fazendo"): o plano ajustado chega de novo pelo cartão (`onPlan`), que só vale em "planejando".
           if (!t.autoCreated && t.status === 'todo' && held.some((m) => m.plan && !m.plan.allow)) return moved({ ...next, queuedAt: null, queuedForce: false, resourceWait: null, startRetry: undefined, unqueued: undefined }, 'planning', 'auto', 'recusa do plano enviada: o card volta a planejar, na mesma conversa');
+          // A conversa nova (`freshRound`) não passa por `onSent` (ainda não era a da tarefa quando recebeu a mensagem): a tarefa em revisão que o ajuste guardado devolve vai a fazendo aqui, como lá.
+          if (opened && !t.autoCreated && t.status === 'review') return moved(awaitsReply(t) ? next : { ...next, reopened: reopenedFrom(t) }, 'doing', 'auto', 'ajuste guardado enviado em conversa nova');
           if (t.autoCreated || (t.status !== 'todo' && t.status !== 'waiting')) return noted(next, 'ajuste guardado enviado');
           return moved({ ...next, queuedAt: null, queuedForce: false, resourceWait: null, startRetry: undefined, unqueued: undefined }, 'doing', 'auto', 'ajuste guardado enviado: a conversa voltou a trabalhar, a tarefa volta para fazendo');
         });
@@ -7156,7 +7170,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         return withRejection(hold || t.status === 'doing' ? noted(withOwner(t), note) : moved(withOwner(t), 'doing', 'auto', note), rejection);
       };
       // A reprovação é da revisão, não sua: com o projeto pausado ela fica guardada (`auto`) e a tarefa segue em revisão até ele ser retomado.
-      const reason = await this.hold(target, { text: msg, auto: true });
+      const reason = await this.hold(target, { text: msg, auto: true, round: true });
       if (reason) {
         await this.change(projectId, taskId, (t) => (rejectionKind(t, verdict) ? apply(t, true) : t));
         return;
@@ -7180,7 +7194,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (!(await this.backToPrimary(projectId, now, msg)) && !(await this.freshRound(projectId, now, msg))) await this.deps.sendTo(projectId, target, now.staffId!, msg, []);
     } catch (err) {
       const error = (err as Error).message;
-      const held: HeldMessage = { id: randomBytes(4).toString('hex'), at: new Date().toISOString(), text: msg, reason: `não foi enviado: ${error}` };
+      const held: HeldMessage = { id: randomBytes(4).toString('hex'), at: new Date().toISOString(), text: msg, reason: `não foi enviado: ${error}`, round: true };
       await this.change(projectId, now.id, (t) => {
         const back = t.status === 'doing' ? (wasDoing ? noted(t, `ajuste de ${from} não foi enviado: ${error}`) : moved(t, 'review', 'auto', `ajuste de ${from} não foi enviado: ${error}`)) : t;
         return { ...back, held: [...(back.held ?? []), held] };
@@ -7883,7 +7897,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (after?.status !== 'doing') return;
       try {
         if (!this.deps.sendTo) throw new TaskError('sem envio para a conversa de trabalho');
-        if (!(await this.backToPrimary(projectId, now, msg))) await this.deps.sendTo(projectId, target, staffId, msg, []);
+        // A devolução da mescla abre a rodada em conversa nova como a reprovação (`sendAdjust`); as outras devoluções do Club seguem na conversa de sempre.
+        if (!(await this.backToPrimary(projectId, now, msg)) && !(b.mergeBounce && (await this.freshRound(projectId, now, msg, 'merge')))) await this.deps.sendTo(projectId, target, staffId, msg, []);
       } catch (err) {
         // Não foi (limite de consumo, conversa fechada…): fica guardado e volta para revisão; o vigia manda depois (como na reprovação).
         const error = (err as Error).message;
@@ -9263,7 +9278,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       // O limite, a espera pelo dono e a aprovação pendente eram desta entrega, e a decisão agora é outra.
       const settled = (t: Task): Task => ({ ...t, capWait: undefined, ownerGate: undefined, autoMerge: undefined, mergeNotice: undefined, proofWait: undefined, reviewRetry: undefined });
       // Com o projeto pausado, ou o responsável em outra tarefa, o ajuste fica guardado (`auto`) e a tarefa segue em revisão até o envio, como a reprovação de um revisor.
-      if (await this.hold(target, { text: msg, auto: true })) {
+      if (await this.hold(target, { text: msg, auto: true, round: true })) {
         const kept = await this.change(projectId, taskId, (t) => (current(t) ? withRejection(noted(settled(t), note), rejection) : t));
         if (!mine(kept)) throw stale();
         return kept;
@@ -12876,6 +12891,9 @@ export function reworking(t: Task): Rejection | undefined {
   const last = t.rejections?.at(-1);
   return last && t.delivery && last.deliveryAt === t.delivery.at ? last : undefined;
 }
+
+/** O card como estava antes de a reprovação da entrega de agora ser gravada (ver `reworking`): o pacote da rodada em conversa nova (`freshRound`) sai sem ela, que vai inteira no fim, como mensagem. */
+const beforeRejection = (t: Task): Task => (reworking(t) ? { ...t, rejections: t.rejections!.slice(0, -1), reworkRounds: Math.max(0, (t.reworkRounds ?? 1) - 1) } : t);
 
 /** Desde quando vale o ajuste da reprovação `rej` (epoch ms): a hora dela, ou a do ajuste que o revisor reenviou ao manter um 🔴 contestado (`Rejection.contested`). */
 const roundSince = (rej: Rejection): number => Date.parse(rej.contested?.at ?? rej.at);
