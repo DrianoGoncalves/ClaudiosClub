@@ -128,7 +128,7 @@ describe('idempotência na criação', () => {
     expect(await b.list()).toHaveLength(1);
     expect(b.sent).toHaveLength(1); // não abriu outra conversa
     // Espaço e quebra de linha a mais no texto são o mesmo conteúdo (o servidor normaliza antes da impressão).
-    const spaced = await b.svc.create('p', { acceptance: '1. ok', ...body, title: '  Exportar CSV  ' }, 'gio-1');
+    const spaced = await b.svc.create('p', { ...body, title: '  Exportar CSV  ' }, 'gio-1');
     expect(spaced).toMatchObject({ id: first!.id, idempotentReplay: true });
   });
 
@@ -159,13 +159,13 @@ describe('idempotência na criação', () => {
       { start: true },
     ];
     for (const v of variants) {
-      const err = await b.attempt(b.svc.create('p', { acceptance: '1. ok', ...base, ...v }, 'gio-1'));
+      const err = await b.attempt(b.svc.create('p', { ...base, ...v }, 'gio-1'));
       expect(err, JSON.stringify(v)).toBeInstanceOf(TaskConflictError);
       expect((err as Error).message).toContain(t.id);
     }
     expect(b.raw()).toBe(before);
     // O mesmo pedido com espaço a mais no título segue sendo o mesmo (a impressão é do conteúdo já normalizado).
-    expect(await b.svc.create('p', { acceptance: '1. ok', ...base, title: ' Exportar CSV ' }, 'gio-1')).toMatchObject({ id: t.id, idempotentReplay: true });
+    expect(await b.svc.create('p', { ...base, title: ' Exportar CSV ' }, 'gio-1')).toMatchObject({ id: t.id, idempotentReplay: true });
   });
 
   it('a chave vale por solicitante: outro gestor (ou a tela) com a mesma chave cria a sua', async () => {

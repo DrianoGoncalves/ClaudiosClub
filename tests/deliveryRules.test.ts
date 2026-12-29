@@ -244,7 +244,7 @@ describe('o brief da tarefa (nos dois motores): começo, retomada na fila e hand
   async function handoff(name: string, engine: Engine, input: Record<string, unknown>, over: Partial<StaffProfile> = {}, edit?: (x: Record<string, any>) => void) {
     const to: Engine = engine === 'claude' ? 'codex' : 'claude';
     const c = await club(name, engine, { fallback: { engine: to, model: 'modelo-2' }, ...over });
-    const t = (await c.svc.create('p', { acceptance: '1. ok', ...OPEN_PLAN, ...input }))!;
+    const t = (await c.svc.create('p', { ...OPEN_PLAN, ...input }))!;
     await c.svc.start('p', t.id);
     if (edit) await c.edit(t.id, edit);
     await c.svc.onLimit({ sessionId: 's-1', engine, hit: { resetsAt: Date.now() + 2 * 3_600_000, window: 'five_hour' } });
