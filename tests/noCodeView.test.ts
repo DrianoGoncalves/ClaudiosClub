@@ -181,12 +181,13 @@ describe('concluir sem código', () => {
     expect(footerPlan(input(resolved())).secondary).not.toContain('closeNoCode');
   });
 
-  it('o painel leva o botão só com o ícone (nome no hover e no leitor de tela), neutro, sem o vermelho do cancelar', () => {
+  it('o painel leva o botão com ícone e rótulo visível “Concluir sem código” (dica no hover), neutro, sem o vermelho do cancelar', () => {
     const out = html(createElement(TasksBoard, { projectId: 'p-1', projectName: 'Projeto', staff: [], costs: null, onClose: noop, onOpenStaff: noop, onChanged: noop, initialTasks: [marked()], initialTaskId: 't-aaaaaa' }));
-    const btn = /<button[^>]*aria-label="Concluir sem código"[^>]*>/.exec(out)?.[0] ?? '';
+    const btn = /<button[^>]*title="Conclui o card como resolvido[^>]*>.*?<\/button>/.exec(out)?.[0] ?? '';
     expect(btn).toContain('btn-secondary');
-    expect(btn).toContain('btn-icon');
-    expect(btn).toContain('title="Conclui o card como resolvido');
+    expect(btn).toContain('btn-with-icon');
+    expect(btn).not.toContain('btn-icon');
+    expect(btn).toMatch(/<\/svg>Concluir sem código<\/button>$/);
     expect(btn).not.toContain('is-danger');
   });
 
@@ -248,7 +249,7 @@ describe('item da caixa', () => {
   });
 
   it('a frase diz card = código e as duas saídas, no idioma da tela; o "Decidir" que só abre o card sai (a caixa mostra Cancelar e Devolver)', () => {
-    expect(stuckText(stuck())).toBe('“Mapear as telas” terminou o turno sem editar código (card = código): cancele com motivo ou devolva ao responsável');
+    expect(stuckText(stuck())).toBe('“Mapear as telas” terminou o turno sem editar código (card = código): cancele com motivo, devolva ao responsável ou “Concluir sem código”');
     expect(alertAction(stuck())).toBeNull();
     // A parada comum em Aguardar segue com o "Decidir".
     expect(alertAction(stuck({ noCode: undefined }))?.action).toBe('decide');

@@ -1109,6 +1109,8 @@ export interface Task {
   capAccepted?: TaskCapAccepted;
   /** Quantas vezes quem pediu reabriu a tarefa no limite de revisões (cada uma dá UMA rodada a mais, ver `TaskService.decideCap`). Ausente = nenhuma. Só o servidor grava. */
   capReopens?: number;
+  /** A decisão que a devolução da mescla (conflito, testes) deixou para a entrega seguinte: se ela só junta o principal, a mescla volta com ela, sem nova revisão (ver `TaskMergeResume`). Só o servidor grava. */
+  mergeResume?: TaskMergeResume;
   /**
    * O revisor não respondeu no prazo (dúvida ao revisor ou revisão sem veredito) e quem pediu a tarefa encaminha: devolve ao revisor, pede a outro ou passa ao usuário. Quem pediu NÃO responde nem
    * aprova no lugar dele: a reprovação vale até um veredito válido. Ver `TaskReviewerWait` e server/reviewerWait.ts. Só o servidor grava.
@@ -1671,6 +1673,25 @@ export interface TaskCapAccepted {
   justification: string;
   /** Os 🔴 aceitos em aberto. */
   items: TaskCapItem[];
+}
+
+/**
+ * A decisão de uma entrega que a mescla automática devolveu ao responsável (`Task.mergeResume`): a aprovação do revisor, ou o trade-off que quem pediu aceitou no limite de revisões. A entrega seguinte que só
+ * resolve o conflito com o principal volta à mescla com esta decisão (sem revisão nem decisão de limite); com mudança de código além do conflito, o registro é descartado e vale o caminho de sempre.
+ */
+export interface TaskMergeResume {
+  /** Quando a mescla devolveu a entrega (ISO). */
+  at: string;
+  /** O commit da entrega decidida (`autoMerge.sha`): a entrega nova é comparada com ele. */
+  sha: string;
+  /** A revisão (conversa) e a entrega que decidiram (`autoMerge.verdict`). */
+  verdict: { sessionId: string; deliveryAt: string | null };
+  /** O nome de quem aprovou. */
+  by: string;
+  /** Quando a decisão foi tomada (ISO): a aprovação do revisor, ou o aceite no limite. */
+  decidedAt: string;
+  /** O aceite com trade-off no limite de revisões, quando foi ele que decidiu (a aprovação do revisor não o tem). */
+  capAccepted?: TaskCapAccepted;
 }
 
 /** O plano que espera decisão (`Task.planWait`). */

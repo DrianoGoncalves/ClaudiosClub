@@ -14,6 +14,11 @@
 // Não é barreira completa: string montada (`$g='git'; & $g reset --hard`), interpretador (python, node) e script escapam. É residual documentado
 // (ver o relatório da t-0ccbff): o hook pega a forma direta e as variantes óbvias (caminho até o git, `-C`, encadeamento, bash -c, cmd /c,
 // powershell -Command e -enc, env, xargs, Start-Process, alias do git).
+//
+// Terceira regra (t-4061e1), em qualquer repositório e antes de onde o git cai: publicar no GitHub é do MCP myco-git (trava de .github/).
+// Barra `git push` e `send-pack` em qualquer forma; `gh` que escreve ou mostra o token (lista de leitura, o resto barrado); e o que mexe nas refs
+// remotas ou na configuração de remoto (update-ref, symbolic-ref, branch -r com escrita, fetch que grava refs/remotes de outro remoto que não o origin,
+// remote set-head/add/set-url/rename/remove, config remote.*/url.* e `-c remote.*`), porque a trava do MCP lê essas refs.
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
@@ -39,6 +44,12 @@ function denial(hit) {
       : hit.why === 'error' ? 'não deu para conferir a raiz do repositório'
       : 'o destino fica fora de .claude/worktrees/ do repositório';
     return `Barrado: ${what}: ${why}. Worktree solta ao lado do projeto escapa do controle do Claudio’s Club. Crie dentro de ${dir} (ex.: git worktree add .claude/worktrees/<nome>, a partir da raiz).`;
+  }
+  if (hit.where === 'publish') {
+    return `Barrado: ${what}: push e PR só pelo MCP myco-git (git_push / git_pr_criar). O terminal dos agentes não publica no GitHub nem mostra o token do gh.`;
+  }
+  if (hit.where === 'remoteref') {
+    return `Barrado: ${what}: as refs remotas e a configuração de remoto são do Claudio’s Club (a trava do MCP lê delas). Para atualizar, use git fetch origin.`;
   }
   const risk = 'No checkout principal ele descarta o trabalho não commitado de outras conversas.';
   if (hit.where === 'unresolved') return `Barrado: ${what} numa pasta que não deu para resolver (variável ou curinga; use o caminho literal). ${risk} ${WAY}`;
@@ -149,7 +160,7 @@ const PS_COMMAND = /^-c(o(m(m(a(n(d)?)?)?)?)?)?$/i;
 const PS_ENCODED = /^-e(n(c(o(d(e(d(c(o(m(m(a(n(d)?)?)?)?)?)?)?)?)?)?)?)?)?$/i;
 const B64 = /^[A-Za-z0-9+/=]{16,}$/;
 /** Dá para o comando ser um PowerShell com texto codificado: sem isso e sem a palavra `git`, o hook nem lê o comando. */
-export const MAY_BE_GIT = /git|(?:^|\s)[-/]e[a-z]*\s+[A-Za-z0-9+/=]{16,}/i;
+export const MAY_BE_GIT = /git|\bgh\b|(?:^|\s)[-/]e[a-z]*\s+[A-Za-z0-9+/=]{16,}/i;
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Pasta e repositório
@@ -460,6 +471,73 @@ const BUILTIN = new Set([
 // O comando, segmento a segmento
 // ---------------------------------------------------------------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Publicar e mexer nas refs remotas (terceira regra): não depende de onde o git cai
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+const REMOTE_CONFIG = /^(remote|url)\./i;
+
+/** Escrita em refs/remotes, no HEAD remoto ou na configuração de remoto (`git remote`, `git config remote.*`, `-c remote.*`). */
+function writesRemote(sub, rest, pre) {
+  for (let i = 0; i < pre.length - 1; i++) if (pre[i] === '-c' && REMOTE_CONFIG.test(pre[i + 1])) return true;
+  if (sub === 'update-ref') return rest.includes('--stdin') || rest.some((a) => a.includes('refs/remotes'));
+  if (sub === 'symbolic-ref') return rest.some((a) => a.includes('refs/remotes'));
+  if (sub === 'remote') return ['set-head', 'add', 'set-url', 'rename', 'remove', 'rm'].includes(rest[0]);
+  if (sub === 'config') {
+    const keys = rest.filter((a) => !a.startsWith('-'));
+    const writeFlag = head(rest).some((a) => /^--(add|unset|unset-all|replace-all|rename-section|remove-section)/.test(a));
+    return keys.some((k) => REMOTE_CONFIG.test(k)) && (keys.length >= 2 || writeFlag);
+  }
+  if (sub === 'branch') {
+    const opts = head(rest);
+    const remotes = opts.some((a) => longIs(a, 'remotes') || (isCluster(a) && cluster(a, '').letters.has('r')));
+    const writes = opts.some((a) => (a.startsWith('--') ? ['delete', 'move', 'copy', 'force'].some((n) => longIs(a, n)) : isCluster(a) && /[dDmMcCf]/.test(a)));
+    return remotes && writes;
+  }
+  if (sub === 'fetch') {
+    // `git fetch . HEAD:refs/remotes/origin/x` grava uma ref remota a partir de um commit local: só o origin (o dado dele) pode gravar.
+    const pos = rest.filter((a) => !a.startsWith('-'));
+    return pos.slice(1).some((a) => a.includes(':refs/remotes/')) && pos[0] !== 'origin';
+  }
+  return false;
+}
+
+/** O rótulo curto de um `gh` (só os dois primeiros argumentos de posição: sem valor de flag, que pode ter segredo). */
+const ghLabel = (pos) => ['gh', ...pos.slice(0, 2)].join(' ').slice(0, 60);
+/** `gh` que escreve no GitHub ou mostra o token: lista de leitura (o que não está nela é barrado). */
+const GH_READ = { run: ['list', 'view', 'watch'], pr: ['list', 'view', 'status', 'diff', 'checks'], issue: ['list', 'view', 'status'], release: ['list', 'view'], repo: ['view'], workflow: ['list', 'view'] };
+const GH_VALUE = new Set(['-R', '--repo', '--hostname', '-X', '--method']);
+
+/** `gh api`: GET passa; sem método, com campo (`-f`, `-F`, `--field`, `--raw-field`, `--input`) o gh manda POST. */
+function apiWrites(args) {
+  let method;
+  let body = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '-X' || a === '--method') method = String(args[++i] ?? '').toUpperCase();
+    else if (/^-X./.test(a)) method = a.slice(2).toUpperCase();
+    else if (/^--method=/i.test(a)) method = a.slice('--method='.length).toUpperCase();
+    else if (/^-[fF]/.test(a)) body = true;
+    else if (/^--(field|raw-field|input)(=|$)/.test(a)) body = true;
+  }
+  return method === undefined ? body : method !== 'GET';
+}
+
+/** O rótulo do `gh` que publica ou mostra o token, ou null. */
+function ghHit(args) {
+  const pos = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (GH_VALUE.has(a)) i++;
+    else if (!a.startsWith('-')) pos.push(a);
+  }
+  const [cmd, sub] = pos;
+  if (cmd === undefined || cmd === 'help' || cmd === 'version') return null;
+  if (cmd === 'api') return apiWrites(args) ? ghLabel(pos) : null;
+  if (cmd === 'auth') return sub === 'status' && !args.some((a) => a === '-t' || a === '--show-token') ? null : ghLabel(pos);
+  return GH_READ[cmd]?.includes(sub) ? null : ghLabel(pos);
+}
+
 function noteEnv(st, name, value) {
   const n = name.toUpperCase();
   if (n === 'GIT_DIR' || n === 'GIT_WORK_TREE') st.env[n] = value;
@@ -521,6 +599,10 @@ const label = (sub, rest) => ['git', sub, ...rest.slice(0, 3)].join(' ').replace
 function gitCommand(args, st, depth) {
   const g = parseGit(args);
   if (g.sub === undefined) return null;
+  // Publicar e refs remotas (terceira regra): vale em qualquer repositório, antes de onde o git cai (sem `where`, sem git extra).
+  // `git subtree push` roda o `git push` como processo filho (o hook não o vê): barra pelo subcomando `push` na linha.
+  if (g.sub === 'push' || g.sub === 'send-pack' || (g.sub === 'subtree' && g.rest.includes('push'))) return { label: label(g.sub, g.rest), where: 'publish' };
+  if (writesRemote(g.sub, g.rest, g.pre)) return { label: label(g.sub, g.rest), where: 'remoteref' };
   if (g.sub === 'worktree') return checkWorktree(g, st, g.rest);
   const classify = CLASSIFY[g.sub];
   const verdict = classify ? classify(g.rest) : null;
@@ -637,8 +719,12 @@ function segment(words, prev, st, depth) {
     return null;
   }
   if (name === 'git') return gitCommand(args, st, depth);
+  if (name === 'gh') {
+    const hit = ghHit(args);
+    return hit ? { label: hit, where: 'publish' } : null;
+  }
   if (START.has(name)) {
-    const at = args.findIndex((a) => nameOf(a) === 'git');
+    const at = args.findIndex((a) => ['git', 'gh'].includes(nameOf(a)));
     if (at === -1) return null;
     const gitArgs = [];
     for (let k = at + 1; k < args.length; k++) {
@@ -647,6 +733,10 @@ function segment(words, prev, st, depth) {
       else if (/^-(windowstyle|verb)$/i.test(a)) k++;
       else if (/^-(argumentlist|args|wait|nonewwindow|passthru|usenewenvironment|loadenvironment)$/i.test(a)) continue;
       else gitArgs.push(...a.split(','));
+    }
+    if (nameOf(args[at]) === 'gh') {
+      const hit = ghHit(gitArgs);
+      return hit ? { label: hit, where: 'publish' } : null;
     }
     return gitCommand(gitArgs, st, depth + 1);
   }
