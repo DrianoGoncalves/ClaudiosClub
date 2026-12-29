@@ -3,9 +3,10 @@ import { isClosed } from '../shared/model';
 
 // Conversas que a retenção NUNCA arquiva, mesmo paradas além do prazo:
 // - a última de cada ficha (o cartão do funcionário precisa de uma sessão para aparecer; ver layout.ts);
-// - as ligadas a tarefa não concluída (a conversa da execução, a da revisão, a do deploy e a do gestor numa dúvida). Cancelada também
-//   protege: ela guarda o histórico e pode ser reaberta; só pronta ('done') solta.
-// - as com pendência na caixa (pergunta aberta ou permissão esperando você): ver `awaitingSessionIds`.
+// - as ligadas a tarefa aberta (a conversa da execução, a da revisão, a do deploy e a do gestor numa dúvida). Pronta e cancelada não
+//   protegem (decisão do Denzel: cancelada não é pendência); status desconhecido conta como aberto.
+// - as com pendência na caixa (pergunta aberta ou permissão esperando você): ver `awaitingSessionIds`. Um pedido de cancelamento
+//   ainda não decidido é tarefa aberta, então protege pela regra do card.
 
 /** As conversas ligadas a um card. */
 export function sessionIdsOf(t: Task): string[] {
@@ -22,11 +23,8 @@ export function retainedSessionIds(staff: ReadonlyArray<Pick<StaffProfile, 'sess
     const last = s.sessions.at(-1);
     if (last) keep.add(last.id);
   }
-  for (const t of tasks) {
-    // Status desconhecido conta como não concluída: só `done` solta a proteção.
-    if (t.status === 'done') continue;
-    for (const id of sessionIdsOf(t)) keep.add(id);
-  }
+  // Status desconhecido conta como aberto (`isClosed` só pega pronta e cancelada).
+  for (const id of openSessionIds(tasks)) keep.add(id);
   return keep;
 }
 

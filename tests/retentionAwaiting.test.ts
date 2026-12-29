@@ -57,7 +57,7 @@ describe('retenção: conversa com pendência não é apagada', () => {
   });
   afterAll(() => removeTemp(root));
 
-  it('velha ligada a card aberto e velha com pergunta ficam; velha sem pendência e velha de card pronto saem', async () => {
+  it('velha ligada a card aberto e velha com pergunta ficam; sem pendência, de card pronto e de card cancelado saem', async () => {
     const dir = path.join(root, 'caso');
     const claudeHome = path.join(dir, 'claude');
     const projectPath = path.join(dir, 'proj');
@@ -67,7 +67,7 @@ describe('retenção: conversa com pendência não é apagada', () => {
     await updateConfig({ archiveAfterDays: 7, deleteAfterDays: 30 }, configFile);
     await setRetentionDeleteEnabledAt('2026-11-01T00:00:00.000Z', configFile);
 
-    const ids = { card: uid(1), pergunta: uid(2), livre: uid(3), pronto: uid(4) };
+    const ids = { card: uid(1), pergunta: uid(2), livre: uid(3), pronto: uid(4), cancelado: uid(5) };
     const projectDir = path.join(claudeHome, 'projects', encodeProjectDir(path.resolve(projectPath)));
     await fs.mkdir(projectDir, { recursive: true });
     for (const id of Object.values(ids)) {
@@ -85,7 +85,7 @@ describe('retenção: conversa com pendência não é apagada', () => {
       now: () => NOW,
       projects: async () => [{ id: 'p1', path: projectPath, name: 'proj', exists: true } as unknown as Project],
       staffOf: async () => [],
-      tasksOf: async () => [task('t-fazendo', ids.card, 'doing'), task('t-pronto', ids.pronto, 'done')],
+      tasksOf: async () => [task('t-fazendo', ids.card, 'doing'), task('t-pronto', ids.pronto, 'done'), task('t-cancelado', ids.cancelado, 'cancelled')],
       liveSessions: async () => [],
       busy: async () => new Set(),
       awaiting: () => new Set([ids.pergunta]),
@@ -96,11 +96,12 @@ describe('retenção: conversa com pendência não é apagada', () => {
     const r = await runRetentionSweep(deps);
 
     expect(r.aborted).toBeUndefined();
-    expect(r.deleted.claude.sort()).toEqual([ids.livre, ids.pronto].sort());
+    expect(r.deleted.claude.sort()).toEqual([ids.livre, ids.pronto, ids.cancelado].sort());
     const exists = (id: string) => fs.access(path.join(projectDir, `${id}.jsonl`)).then(() => true, () => false);
     expect(await exists(ids.card)).toBe(true);
     expect(await exists(ids.pergunta)).toBe(true);
     expect(await exists(ids.livre)).toBe(false);
     expect(await exists(ids.pronto)).toBe(false);
+    expect(await exists(ids.cancelado)).toBe(false);
   });
 });
