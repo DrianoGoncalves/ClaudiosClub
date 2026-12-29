@@ -9,7 +9,8 @@ import { t } from '../i18n';
 import { RecommendationBadge, SuggestedAcceptance } from '../tasks/FollowUpFields';
 import { followUpHasMore } from '../tasks/followUp';
 import { fullText, hasFields, taskFinished } from '../tasks/followUpNotice';
-import { giveBackBody, giveBackHeldNote } from '../tasks/noCode';
+import { giveBackBody, giveBackHeldNote, noCodeOf } from '../tasks/noCode';
+import { NoCodeCloseDialog } from '../tasks/NoCodeCloseDialog';
 import { PLAN_PREVIEW_MAX, type PlanDecisionBody } from '../tasks/planDecision';
 import { PlanDecisionForm } from '../tasks/PlanDecisionForm';
 import { DoubtAnswer } from '../tasks/TaskDoubt';
@@ -130,6 +131,8 @@ export function InboxMenu({
   const [fixNote, setFixNote] = useState<({ id: string } & FixNote) | null>(null);
   /** Cancelar um cartão esquecido ou sem código: o mesmo diálogo do quadro (motivo e o que fazer com quem espera), nunca um clique solto. */
   const [closing, setClosing] = useState<{ item: InboxItem; task: Task; tasks: Task[] } | null>(null);
+  /** "Concluir sem código" do item de um card sem código: o diálogo do motivo, o mesmo do quadro. */
+  const [closingNoCode, setClosingNoCode] = useState<{ item: InboxItem; task: Task } | null>(null);
   /** O item da revisão parada com o seletor de "Delegar revisão" aberto. */
   const [delegating, setDelegating] = useState<string | null>(null);
   /** Quem recebeu a revisão pedida pelo atalho: o item some da lista, então a frase fica aqui, no menu, até fechar ou novo pedido. */
@@ -141,7 +144,7 @@ export function InboxMenu({
   // O follow-up pede a tarefa de origem (Finalizado?, o responsável dela, o texto inteiro) e o atalho "Delegar revisão" o estado da revisão (status, quem revisou):
   // lê o quadro dos projetos que têm um desses itens, só com o menu aberto.
   // O "Continuar" do aviso do teto de minutos pede a tarefa da conversa (quantas continuações sobram).
-  const fuWants = inbox.items.flatMap<TaskWantOf>((i) => {
+  const fuWants = inbox.items.flatMap((i): TaskWantOf[] => {
     const taskId = i.kind === 'followUp' && i.followUp ? i.followUp.taskId : stuckOf(i)?.humanAction === 'review' ? stuckOf(i)!.taskId : null;
     if (taskId) return [{ projectId: i.projectId, taskId }];
     return isMinutesCap(i) ? [{ projectId: i.projectId, session: i.sessionId }] : [];
@@ -154,6 +157,13 @@ export function InboxMenu({
       const task = tasks.find((x) => x.id === taskId);
       // Sumiu ou já fechou entre a leitura da caixa e o clique: `run` relê a caixa e o item se vai.
       if (task && !isClosed(task)) setClosing({ item, task, tasks });
+    });
+
+  /** Lê o card e abre o diálogo do motivo para concluí-lo sem código; já decidido ou devolvido (sem a marca), `run` relê a caixa e o item se vai. */
+  const askCloseNoCode = (item: InboxItem, taskId: string) =>
+    run(item, async () => {
+      const task = ((await api.tasks(item.projectId)) ?? []).find((x) => x.id === taskId);
+      if (task && noCodeOf(task)) setClosingNoCode({ item, task });
     });
 
   /** Devolve o card sem código ao responsável: uma mensagem na conversa de trabalho dele, que tira a marca; sem a conversa, o erro diz para cancelar. */
@@ -521,6 +531,9 @@ export function InboxMenu({
                         </details>
                       )}
                       <span className="inbox-dismiss">
+                        <button className="link small" title={t('tasks.noCodeCloseTitle')} disabled={busy === item.id} onClick={() => void askCloseNoCode(item, noCode.taskId)}>
+                          {t('tasks.noCodeClose')}
+                        </button>
                         <button className="link small" title={t('tasks.noCodeCancelTitle')} disabled={busy === item.id} onClick={() => void askCancel(item, noCode.taskId)}>
                           {t('tasks.noCodeCancel')}
                         </button>
@@ -630,6 +643,17 @@ export function InboxMenu({
             </label>
           )}
         </div>
+      )}
+      {closingNoCode && (
+        <NoCodeCloseDialog
+          key={closingNoCode.task.id}
+          task={closingNoCode.task}
+          onConfirm={async (reason) => {
+            await api.closeNoCodeTask(closingNoCode.item.projectId, closingNoCode.task.id, { reason });
+            await inbox.refresh();
+          }}
+          onClose={() => setClosingNoCode(null)}
+        />
       )}
       {closing && (
         <TaskCloseDialog
