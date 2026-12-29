@@ -168,7 +168,7 @@ describe('notas da entrega: gravadas no Task', () => {
       branchFor: async () => null,
       lastText: () => reply,
     });
-    const t = (await svc.create('p', { title: 'Botão', description: '', staffId: 'ana-1', reviewerId: null }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Botão', description: '', staffId: 'ana-1', reviewerId: null }))!;
     await svc.start('p', t.id);
     await svc.onTurnDone('sess-sg');
 
@@ -194,7 +194,7 @@ describe('notas da entrega: gravadas no Task', () => {
       branchFor: async () => null,
       lastText: () => reply,
     });
-    const t = (await svc.create('p', { title: 'Botão', description: '', staffId: 'ana-1', reviewerId: null }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Botão', description: '', staffId: 'ana-1', reviewerId: null }))!;
     await svc.start('p', t.id);
     await svc.onTurnDone('sess-longa');
 
@@ -222,7 +222,7 @@ describe('notas da entrega: gravadas no Task', () => {
       notify: async () => {},
       lastText: () => 'Pronto, sem arquivos novos.',
     });
-    const t = (await svc.create('p', { title: 'Ajuste', description: '', staffId: 'lu-1', reviewerId: null }, 'gio-1'))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Ajuste', description: '', staffId: 'lu-1', reviewerId: null }, 'gio-1'))!;
     await svc.start('p', t.id);
     await svc.onTurnDone('s-cg');
 

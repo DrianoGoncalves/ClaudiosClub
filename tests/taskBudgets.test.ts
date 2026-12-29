@@ -54,7 +54,7 @@ async function fixture(taskLimits: Partial<TaskLimits>) {
   const svc = build();
   await svc.setFlowPolicy('p', { taskLimits }, true);
   const get = async (id: string) => (await readTasks(dir)).find((t) => t.id === id)!;
-  const make = async () => (await svc.create('p', { title: 'Tarefa', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
+  const make = async () => (await svc.create('p', { acceptance: '1. ok', title: 'Tarefa', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
   const start = async () => (await svc.start('p', (await make()).id))!;
   const fail = async (id: string, label: string) => {
     const reason = `falhou: limite acumulado (${label})`;
@@ -83,7 +83,7 @@ describe('limites acumulados por tarefa', () => {
   it('conversas: a segunda abertura estaciona a tarefa, tira agendamentos e libera a fila', async () => {
     const f = await fixture({ conversations: 1 });
     const task = await f.start();
-    const next = (await f.svc.create('p', { title: 'Segunda', staffId: 'ana-1' }))!;
+    const next = (await f.svc.create('p', { acceptance: '1. ok', title: 'Segunda', staffId: 'ana-1' }))!;
     expect((await f.svc.start('p', next.id))?.queuedAt).toBeTruthy();
     await expect(f.svc.requestReview('p', task.id, 'rev-1')).rejects.toThrow('limite acumulado (conversas)');
     await f.fail(task.id, 'conversas');

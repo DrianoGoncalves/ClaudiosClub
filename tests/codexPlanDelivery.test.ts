@@ -80,7 +80,7 @@ async function club(dirName: string) {
   };
   /** O card do funcionário `staffId` começa e fica em planejando (a ficha não tem mais "só planeja": o card volta a esse estado depois de um plano recusado). */
   const plan = async (staffId: string, title = 'Analisar o painel') => {
-    const t = (await svc.create('p', { title, staffId }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, staffId }))!;
     await svc.start('p', t.id);
     await edit(t.id, (x) => {
       x.status = 'planning';
@@ -122,7 +122,7 @@ describe('ficha plan no Codex: o fim do turno em planejando entrega', () => {
   it('a fila dele anda: o card seguinte começa quando o que planejava vai para revisão', async () => {
     const b = await club('fila');
     const first = await b.plan('dan-1', 'Primeiro');
-    const second = (await b.svc.create('p', { title: 'Segundo', staffId: 'dan-1' }))!;
+    const second = (await b.svc.create('p', { acceptance: '1. ok', title: 'Segundo', staffId: 'dan-1' }))!;
     await b.svc.start('p', second.id);
     expect(await b.get(second.id)).toMatchObject({ status: 'todo', sessionId: null }); // espera a vez: o primeiro ocupa o funcionário
     await b.svc.onIdle(first.session, 'p', 'dan-1', 'turn', 'codex');

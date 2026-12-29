@@ -86,7 +86,7 @@ describe('limites da dúvida ao gestor', () => {
 describe('tarefas por projeto', () => {
   it('cria, começa numa conversa nova e anda sozinha: fazendo → revisão → fazendo', async () => {
     const { svc, sent, dir } = service('a');
-    const t = (await svc.create('p', { title: 'Botão de exportar', description: 'CSV na tela de relatórios', staffId: 'ana-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Botão de exportar', description: 'CSV na tela de relatórios', staffId: 'ana-1' }))!;
     expect(t).toMatchObject({ status: 'todo', staffId: 'ana-1', sessionId: null });
 
     const started = (await svc.start('p', t.id))!;
@@ -110,7 +110,7 @@ describe('tarefas por projeto', () => {
   it('arquiva do quadro só o Pronto parado há mais de 7 dias; mexer na tarefa tira do arquivo', async () => {
     const { svc, dir } = service('arq');
     const ids: string[] = [];
-    for (const title of ['d-velha', 'l-velha', 'd-nova', 'rev-velha', 'doing-velha']) ids.push((await svc.create('p', { title }))!.id);
+    for (const title of ['d-velha', 'l-velha', 'd-nova', 'rev-velha', 'doing-velha']) ids.push((await svc.create('p', { acceptance: '1. ok', title }))!.id);
     const day = 86_400_000;
     const ago = (d: number) => new Date(Date.now() - d * day).toISOString();
     const spec: Array<[string, number]> = [['done', 8], ['live', 8], ['done', 6.9], ['review', 30], ['doing', 30]];
@@ -138,7 +138,7 @@ describe('tarefas por projeto', () => {
 
   it('card em "planejando": o plano aprovado leva para fazendo; a ficha comum começa em fazendo', async () => {
     const { svc, dir } = service('b');
-    const t = (await svc.create('p', { title: 'Refatorar o login', staffId: 'ana-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Refatorar o login', staffId: 'ana-1' }))!;
     expect((await svc.start('p', t.id))!.status).toBe('doing');
     await putInPlanning(dir, t.id);
     await svc.onTurnDone('sess-1'); // terminou o turno com o plano pendente: continua planejando
@@ -166,7 +166,7 @@ describe('tarefas por projeto', () => {
       },
       branchFor: async () => null,
     });
-    const t = (await svc.create('p', { title: 'Exportar CSV', description: 'Na tela de relatórios', staffId: 'ana-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Exportar CSV', description: 'Na tela de relatórios', staffId: 'ana-1' }))!;
     await svc.start('p', t.id); // s-1
     await expect(svc.requestReview('p', t.id, 'ana-1')).rejects.toThrow(/outro funcionário/);
     const reviewed = (await svc.requestReview('p', t.id, 'rev-1'))!; // s-2
@@ -190,15 +190,15 @@ describe('tarefas por projeto', () => {
 
   it('valida, edita, move à mão e apaga; o índice sessão → tarefa sobrevive a um reinício', async () => {
     const { svc } = service('c');
-    await expect(svc.create('p', { title: ' ' })).rejects.toThrow(/título/);
-    await expect(svc.create('p', { title: 'x', staffId: 'ninguem' })).rejects.toThrow(/não encontrado/);
-    const t = (await svc.create('p', { title: 'Sem dono' }))!;
+    await expect(svc.create('p', { acceptance: '1. ok', title: ' ' })).rejects.toThrow(/título/);
+    await expect(svc.create('p', { acceptance: '1. ok', title: 'x', staffId: 'ninguem' })).rejects.toThrow(/não encontrado/);
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Sem dono' }))!;
     await expect(svc.start('p', t.id)).rejects.toThrow(/escolha quem/);
     await expect(svc.update('p', t.id, { pr: 'nao-e-link' })).rejects.toThrow(/link/);
     expect(await svc.update('p', t.id, { status: 'done', pr: 'https://github.com/x/y/pull/1' })).toMatchObject({ status: 'done', pr: 'https://github.com/x/y/pull/1' });
     expect(await svc.summary()).toEqual({});
 
-    const u = (await svc.create('p', { title: 'Outra', staffId: 'ana-1' }))!;
+    const u = (await svc.create('p', { acceptance: '1. ok', title: 'Outra', staffId: 'ana-1' }))!;
     await svc.start('p', u.id);
     const { svc: fresh } = service('c'); // "reiniciou": índice vazio, achado pelo disco
     await fresh.onTurnDone('sess-1');
@@ -231,9 +231,9 @@ describe('tarefa pedida por um gestor', () => {
       requesterSession: () => 's-gio',
       apiUrl: 'http://127.0.0.1:4848',
     });
-    const a = (await svc.create('p', { title: 'A', description: 'x', staffId: 'lu-1' }, 'gio-1'))!;
-    const b = (await svc.create('p', { title: 'B', description: 'x', staffId: 'cx-1' }, 'gio-1'))!;
-    const c = (await svc.create('p', { title: 'C', description: 'x', staffId: 'worker-2' }, 'ou-1', 's-ou'))!;
+    const a = (await svc.create('p', { acceptance: '1. ok', title: 'A', description: 'x', staffId: 'lu-1' }, 'gio-1'))!;
+    const b = (await svc.create('p', { acceptance: '1. ok', title: 'B', description: 'x', staffId: 'cx-1' }, 'gio-1'))!;
+    const c = (await svc.create('p', { acceptance: '1. ok', title: 'C', description: 'x', staffId: 'worker-2' }, 'ou-1', 's-ou'))!;
     await svc.start('p', a.id);
     await svc.start('p', b.id);
     await svc.start('p', c.id);
@@ -270,7 +270,7 @@ describe('tarefa pedida por um gestor', () => {
       requesterSession: () => 's-gio',
       apiUrl: 'http://127.0.0.1:4848',
     });
-    const b = (await svc.create('p', { title: 'B', description: 'x', staffId: 'cx-1' }, 'gio-1'))!;
+    const b = (await svc.create('p', { acceptance: '1. ok', title: 'B', description: 'x', staffId: 'cx-1' }, 'gio-1'))!;
     await svc.start('p', b.id);
 
     const caller = { staffId: 'cx-1', projectId: 'p', sessionId: 's-cx-1', engine: 'codex' as const, sandbox: true };
@@ -352,7 +352,7 @@ describe('tarefa pedida por um gestor', () => {
       notify: async (_p, staffId, text) => void notified.push({ staffId, text }),
       lastText: () => 'Troquei os tokens de cor do botão.',
     });
-    const t = (await svc.create('p', { title: 'Botão no DS', description: 'Usar os tokens novos', staffId: 'lu-1', reviewerId: null }, 'gio-1'))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Botão no DS', description: 'Usar os tokens novos', staffId: 'lu-1', reviewerId: null }, 'gio-1'))!;
     expect(t).toMatchObject({ requestedBy: 'gio-1', history: [{ by: 'auto', note: 'pedida por Giovana' }] });
     await svc.start('p', t.id);
     expect(sent[0]).toMatchObject({ staffId: 'lu-1', text: expect.stringContaining('Pedida por Giovana (Orquestradora)') });
@@ -385,7 +385,7 @@ describe('tarefa pedida por um gestor', () => {
       requesterSession: (_p, staffId) => (staffId === 'gio-1' ? 's-gio-pediu' : null),
       runTests: async (cwd, command) => (ran.push(`${cwd}|${command}`), { command, ok: true, output: '', exitCode: 0, ms: 4200, at: '2026-10-28T12:00:00Z' }),
     });
-    const t = (await svc.create('p', { title: 'Botão', description: '', staffId: 'lu-1', reviewerId: null }, 'gio-1'))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Botão', description: '', staffId: 'lu-1', reviewerId: null }, 'gio-1'))!;
     expect(t.requestedSession).toBe('s-gio-pediu');
     await svc.start('p', t.id);
     // O arquivo que ela alterou: as provas da entrega rodam os testes relacionados a ele (não a suíte inteira).
@@ -417,14 +417,14 @@ describe('tarefa pedida por um gestor', () => {
       branchFor: async () => null,
       requesterSession: () => 's-turno-outro',
     });
-    const body = { title: 'Botão', description: '', staffId: 'lu-1', reviewerId: null };
+    const body = { title: 'Botão', description: '', acceptance: '1. ok', staffId: 'lu-1', reviewerId: null };
     expect((await svc.create('p', body, 'gio-1', 's-do-token'))!.requestedSession).toBe('s-do-token');
     expect((await svc.create('p', body, 'gio-1'))!.requestedSession).toBe('s-turno-outro');
   });
 
   it('taskOfWork: só a conversa de trabalho de uma tarefa, e só neste projeto', async () => {
     const { svc } = service('tow');
-    const t = (await svc.create('p', { title: 'A', staffId: 'ana-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'A', staffId: 'ana-1' }))!;
     await svc.start('p', t.id); // sess-1
     expect((await svc.taskOfWork('p', 'sess-1'))?.id).toBe(t.id);
     expect(await svc.taskOfWork('p', 'outra-conversa')).toBeNull();
@@ -448,9 +448,9 @@ describe('meta e critério de aceite', () => {
 
   it('limites: meta até 300 e aceite até 2000; em branco vira vazio', async () => {
     const { svc } = service('meta-limite');
-    await expect(svc.create('p', { title: 'A', goal: 'x'.repeat(301), staffId: 'ana-1' })).rejects.toThrow('meta longa demais');
+    await expect(svc.create('p', { acceptance: '1. ok', title: 'A', goal: 'x'.repeat(301), staffId: 'ana-1' })).rejects.toThrow('meta longa demais');
     await expect(svc.create('p', { title: 'A', acceptance: 'x'.repeat(2001), staffId: 'ana-1' })).rejects.toThrow('critério de aceite longo demais');
-    expect(await svc.create('p', { title: 'A', goal: '   ', staffId: 'ana-1' })).toMatchObject({ goal: null });
+    expect(await svc.create('p', { acceptance: '1. ok', title: 'A', goal: '   ', staffId: 'ana-1' })).toMatchObject({ goal: null });
   });
 });
 
@@ -483,7 +483,7 @@ describe('registro de execuções (task-runs.jsonl)', () => {
       await svc.onIdle(session, 'p', 'ana-1');
       await svc.onTurnDone(session);
     };
-    const make = async (title: string) => (await svc.create('p', { title, staffId: 'ana-1' }))!;
+    const make = async (title: string) => (await svc.create('p', { acceptance: '1. ok', title, staffId: 'ana-1' }))!;
     const task = async (id: string) => (await svc.list('p'))!.find((t) => t.id === id)!;
     return { dir, svc, working, finish, make, task };
   }
@@ -574,7 +574,7 @@ describe('fila por funcionário', () => {
       await svc.onIdle(session, 'p', 'ana-1');
       await svc.onTurnDone(session);
     };
-    const make = async (title: string) => (await svc.create('p', { title, staffId: 'ana-1' }))!;
+    const make = async (title: string) => (await svc.create('p', { acceptance: '1. ok', title, staffId: 'ana-1' }))!;
     return { svc, sent, delivered, working, finish, make };
   }
 
@@ -689,8 +689,8 @@ describe('conversa da tarefa que morreu no meio do turno', () => {
       ...(awaitingLimit && { awaitingLimit }),
       ...(restartCut && { restartCut }),
     });
-    const a = (await svc.create('p', { title: 'A', staffId: 'ana-1' }))!;
-    const b = (await svc.create('p', { title: 'B', staffId: 'ana-1' }))!;
+    const a = (await svc.create('p', { acceptance: '1. ok', title: 'A', staffId: 'ana-1' }))!;
+    const b = (await svc.create('p', { acceptance: '1. ok', title: 'B', staffId: 'ana-1' }))!;
     await svc.start('p', a.id); // s-1
     await svc.start('p', b.id); // fila
     const later = (min: number) => new Date(Date.now() + min * 60_000);
@@ -769,7 +769,7 @@ describe('conversa da tarefa que morreu no meio do turno', () => {
       isWorking: (p, s, except) => chats.staffWorking(p, s, except),
       sendTo: (p, sid, s, text, images) => chats.send(p, sid, s, text, 'next', images),
     });
-    const a = (await svc.create('p', { title: 'A', staffId: 'ana-1' }))!;
+    const a = (await svc.create('p', { acceptance: '1. ok', title: 'A', staffId: 'ana-1' }))!;
     await svc.start('p', a.id);
     const status = async () => (await svc!.list('p'))!.find((t) => t.id === a.id)!.status;
 
@@ -850,7 +850,7 @@ describe('conversa da tarefa que morreu no meio do turno', () => {
       lastText: () => 'Fiz metade do formulário.',
       runTests: async (_cwd, command) => (ran.push(command), { command, ok: true, output: '', ms: 1, at: '2026-11-04T12:00:00Z' }),
     });
-    const a = (await svc.create('p', { title: 'Formulário', staffId: 'ana-1', reviewerId: 'rev-1' }, 'gio-1'))!;
+    const a = (await svc.create('p', { acceptance: '1. ok', title: 'Formulário', staffId: 'ana-1', reviewerId: 'rev-1' }, 'gio-1'))!;
     await svc.start('p', a.id); // s-1
     const later = (min: number) => new Date(Date.now() + min * 60_000);
     working.delete('s-1');
@@ -933,7 +933,7 @@ describe('limite de uso no meio da tarefa', () => {
           return limit.waiting;
         }),
     });
-    const make = async (title: string, reviewerId: string | null = null) => (await svc.create('p', { title, staffId: 'lu-1', reviewerId }, 'gio-1'))!;
+    const make = async (title: string, reviewerId: string | null = null) => (await svc.create('p', { acceptance: '1. ok', title, staffId: 'lu-1', reviewerId }, 'gio-1'))!;
     const status = async () => (await svc.list('p'))!.map((t) => [t.title, t.status]);
     return { svc, notified, reviewed, sent, limit, make, status };
   }
@@ -985,7 +985,7 @@ describe('limite de uso no meio da tarefa', () => {
 
   it('sem a dependência, ou com erro ao perguntar: entrega como antes', async () => {
     const plain = service('limite-4');
-    const t = (await plain.svc.create('p', { title: 'A', staffId: 'ana-1' }))!;
+    const t = (await plain.svc.create('p', { acceptance: '1. ok', title: 'A', staffId: 'ana-1' }))!;
     await plain.svc.start('p', t.id);
     await plain.svc.onTurnDone('sess-1');
     expect((await plain.svc.list('p'))![0]!.status).toBe('review');
@@ -1043,7 +1043,7 @@ describe('revisão automática', () => {
         return sessionId;
       },
     });
-    const make = async (title: string, reviewerId: string | null = 'rev-1') => (await svc.create('p', { title, staffId: 'ana-1', reviewerId }))!;
+    const make = async (title: string, reviewerId: string | null = 'rev-1') => (await svc.create('p', { acceptance: '1. ok', title, staffId: 'ana-1', reviewerId }))!;
     const current = async () => (await svc.list('p'))![0]!;
     return { svc, dir, sent, delivered, texts, make, current };
   }
@@ -1151,8 +1151,8 @@ describe('revisão automática', () => {
 
   it('revisor: outro funcionário do projeto, que não é quem faz a tarefa, nem na troca', async () => {
     const { svc, make } = reviewFlow('auto-val');
-    await expect(svc.create('p', { title: 'x', staffId: 'ana-1', reviewerId: 'ana-1' })).rejects.toThrow(/outro funcionário/);
-    await expect(svc.create('p', { title: 'x', staffId: 'ana-1', reviewerId: 'ninguem' })).rejects.toThrow(/revisor não encontrado/);
+    await expect(svc.create('p', { acceptance: '1. ok', title: 'x', staffId: 'ana-1', reviewerId: 'ana-1' })).rejects.toThrow(/outro funcionário/);
+    await expect(svc.create('p', { acceptance: '1. ok', title: 'x', staffId: 'ana-1', reviewerId: 'ninguem' })).rejects.toThrow(/revisor não encontrado/);
     const t = await make('y');
     await expect(svc.update('p', t.id, { staffId: 'rev-1' })).rejects.toThrow(/outro funcionário/);
     await expect(svc.update('p', t.id, { reviewerId: 'ana-1' })).rejects.toThrow(/outro funcionário/);
@@ -1203,7 +1203,7 @@ describe('revisão automática', () => {
 
   it('pedido à mão com assign numa tarefa sem executor: não quebra, e a reprovação fica com você', async () => {
     const { svc, texts, current } = reviewFlow('manual-noexec');
-    const t = (await svc.create('p', { title: 'Sem executor' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Sem executor' }))!;
     expect(await svc.requestReview('p', t.id, 'rev-1', false, { assign: true })).toMatchObject({ status: 'review', reviewerId: 'rev-1' });
     texts.set('s-1', 'REPROVADO\n\n- 🔴 x' + BLOCK);
     await svc.onTurnDone('s-1');
@@ -1248,7 +1248,7 @@ describe('limite de consumo ao começar', () => {
 
   it('start com o consumo no limite: não lança, fica na fila com queuedAt e sem conversa', async () => {
     const { svc, task } = capped('stop-1');
-    const t = (await svc.create('p', { title: 'Relatório', staffId: 'ana-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Relatório', staffId: 'ana-1' }))!;
     const got = (await svc.start('p', t.id, true))!;
     expect(got).toMatchObject({ status: 'todo', sessionId: null, queuedAt: expect.any(String), queuedForce: true });
     expect(got.history.at(-1)?.note).toBe(`${STOP}; na fila de Ana, começa quando o consumo baixar`);
@@ -1257,7 +1257,7 @@ describe('limite de consumo ao começar', () => {
 
   it('depois que o consumo baixa, o tick começa a tarefa da fila', async () => {
     const { svc, state, task } = capped('stop-2');
-    const t = (await svc.create('p', { title: 'Relatório', staffId: 'ana-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Relatório', staffId: 'ana-1' }))!;
     await svc.start('p', t.id);
     await svc.tick(); // ainda no limite: segue na fila
     expect(await task(t.id)).toMatchObject({ status: 'todo', sessionId: null });
@@ -1268,7 +1268,7 @@ describe('limite de consumo ao começar', () => {
 
   it('o tick repete a recusa sem duplicar a nota no histórico', async () => {
     const { svc, task } = capped('stop-3');
-    const t = (await svc.create('p', { title: 'Relatório', staffId: 'ana-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Relatório', staffId: 'ana-1' }))!;
     await svc.start('p', t.id);
     await svc.tick();
     const once = (await task(t.id)).history.length;
@@ -1304,7 +1304,7 @@ describe('reinício: a fila não perde a vez', () => {
 
   it('começar com o servidor fechando: fica na fila, sem falha, e o tick do boot começa', async () => {
     const { svc, state, task } = closingSvc('closing-1');
-    const t = (await svc.create('p', { title: 'Relatório', staffId: 'ana-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Relatório', staffId: 'ana-1' }))!;
     const got = (await svc.start('p', t.id))!;
     expect(got).toMatchObject({ status: 'todo', sessionId: null, queuedAt: expect.any(String) });
     expect(got.history.at(-1)?.note).toBe(CLOSING_NOTE);
@@ -1328,7 +1328,7 @@ describe('reinício: a fila não perde a vez', () => {
       branchFor: async () => null,
       closing: () => state.closing,
     });
-    const t = (await svc.create('p', { title: 'Relatório', staffId: 'ana-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Relatório', staffId: 'ana-1' }))!;
     await svc.start('p', t.id);
     const task = async () => (await svc.list('p'))!.find((x) => x.id === t.id)!;
     state.closing = true; // o turno termina durante o build
@@ -1374,7 +1374,7 @@ describe('gate de recursos na fila', () => {
 
   it('bloqueada: fica na fila com o motivo; a nota entra uma vez, mesmo com ticks seguidos', async () => {
     const { svc, state, task } = gated('gate-1');
-    const t = (await svc.create('p', { title: 'Relatório', staffId: 'ana-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Relatório', staffId: 'ana-1' }))!;
     await svc.start('p', t.id); // Ana ocupada: entra na fila
     state.busy = false;
     await svc.tick();
@@ -1392,7 +1392,7 @@ describe('gate de recursos na fila', () => {
 
   it('liberada: começa, tira o motivo e devolve a reserva', async () => {
     const { svc, state, task } = gated('gate-2');
-    const t = (await svc.create('p', { title: 'Relatório', staffId: 'ana-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Relatório', staffId: 'ana-1' }))!;
     await svc.start('p', t.id);
     state.busy = false;
     await svc.tick();
@@ -1405,7 +1405,7 @@ describe('gate de recursos na fila', () => {
 
   it('erro ao começar: a reserva volta mesmo assim, e a tarefa segue na fila', async () => {
     const { svc, state, task } = gated('gate-3');
-    const t = (await svc.create('p', { title: 'Relatório', staffId: 'ana-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Relatório', staffId: 'ana-1' }))!;
     await svc.start('p', t.id);
     state.busy = false;
     state.free = true;
@@ -1419,7 +1419,7 @@ describe('gate de recursos na fila', () => {
 
   it('começar à mão ignora o gate, e tira o motivo que a fila tinha', async () => {
     const { svc, state, task } = gated('gate-4');
-    const t = (await svc.create('p', { title: 'Relatório', staffId: 'ana-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Relatório', staffId: 'ana-1' }))!;
     await svc.start('p', t.id);
     state.busy = false;
     await svc.tick(); // segurada pelo gate
@@ -1464,10 +1464,10 @@ describe('quadro: Aguardar', () => {
 
   it('criar sem começar (start false) vai para Aguardar, que conta como aberta; começar leva para fazendo', async () => {
     const { svc, sent } = parked('aguardar-1');
-    const w = (await svc.create('p', { title: 'Espera', staffId: 'ana-1', start: false }))!;
+    const w = (await svc.create('p', { acceptance: '1. ok', title: 'Espera', staffId: 'ana-1', start: false }))!;
     expect(w).toMatchObject({ status: 'waiting', sessionId: null });
     expect(w.history).toMatchObject([{ status: 'waiting' }]);
-    expect((await svc.create('p', { title: 'Com start', staffId: 'ana-1' }))!.status).toBe('todo');
+    expect((await svc.create('p', { acceptance: '1. ok', title: 'Com start', staffId: 'ana-1' }))!.status).toBe('todo');
     expect(await svc.summary()).toMatchObject({ p: { open: 2, review: 0 } });
 
     expect(await svc.start('p', w.id)).toMatchObject({ status: 'doing', sessionId: 's-1' });
@@ -1477,9 +1477,9 @@ describe('quadro: Aguardar', () => {
   it('a fila nunca pega Aguardar: quando a da frente entrega, a próxima da fila começa e a de Aguardar fica', async () => {
     const { svc, sent, finish } = parked('aguardar-2');
     const [a, w, b] = [
-      (await svc.create('p', { title: 'A', staffId: 'ana-1' }))!,
-      (await svc.create('p', { title: 'W', staffId: 'ana-1', start: false }))!,
-      (await svc.create('p', { title: 'B', staffId: 'ana-1' }))!,
+      (await svc.create('p', { acceptance: '1. ok', title: 'A', staffId: 'ana-1' }))!,
+      (await svc.create('p', { acceptance: '1. ok', title: 'W', staffId: 'ana-1', start: false }))!,
+      (await svc.create('p', { acceptance: '1. ok', title: 'B', staffId: 'ana-1' }))!,
     ];
     await svc.start('p', a.id); // s-1
     await svc.start('p', b.id); // fila
@@ -1499,9 +1499,9 @@ describe('quadro: Aguardar', () => {
   it('começar uma de Aguardar com ele ocupado põe na fila como A fazer; mover para Aguardar tira da fila', async () => {
     const { svc, sent, finish } = parked('aguardar-3');
     const [a, w, b] = [
-      (await svc.create('p', { title: 'A', staffId: 'ana-1' }))!,
-      (await svc.create('p', { title: 'W', staffId: 'ana-1', start: false }))!,
-      (await svc.create('p', { title: 'B', staffId: 'ana-1' }))!,
+      (await svc.create('p', { acceptance: '1. ok', title: 'A', staffId: 'ana-1' }))!,
+      (await svc.create('p', { acceptance: '1. ok', title: 'W', staffId: 'ana-1', start: false }))!,
+      (await svc.create('p', { acceptance: '1. ok', title: 'B', staffId: 'ana-1' }))!,
     ];
     await svc.start('p', a.id); // s-1
     await svc.start('p', b.id); // fila
@@ -1520,7 +1520,7 @@ describe('quadro: Aguardar', () => {
 
   it('Aguardar não arquiva: só Pronto parado há mais de 7 dias sai do quadro', async () => {
     const { svc, tasksFile } = parked('aguardar-4');
-    await svc.create('p', { title: 'W', staffId: 'ana-1', start: false });
+    await svc.create('p', { acceptance: '1. ok', title: 'W', staffId: 'ana-1', start: false });
     const raw = JSON.parse(await fs.readFile(tasksFile, 'utf8')) as Array<Record<string, unknown>>;
     raw[0]!.updatedAt = new Date(Date.now() - 30 * 86_400_000).toISOString();
     await fs.writeFile(tasksFile, JSON.stringify(raw));
@@ -1542,7 +1542,7 @@ describe('quadro: Aguardar', () => {
 
   it('motivo: opcional, no máximo 200 caracteres, sem espaço nas bordas; sai junto com a coluna', async () => {
     const { svc } = parked('aguardar-6');
-    const w = (await svc.create('p', { title: 'W', staffId: 'ana-1', start: false }))!;
+    const w = (await svc.create('p', { acceptance: '1. ok', title: 'W', staffId: 'ana-1', start: false }))!;
     expect(await svc.update('p', w.id, { waitReason: '  Esperando o cliente  ' })).toMatchObject({ status: 'waiting', waitReason: 'Esperando o cliente' });
     await expect(svc.update('p', w.id, { waitReason: 'x'.repeat(201) })).rejects.toThrow(/máx. 200/);
     expect(await svc.update('p', w.id, { waitReason: '' })).toMatchObject({ waitReason: null });
@@ -1552,14 +1552,14 @@ describe('quadro: Aguardar', () => {
 
   it('apagar o responsável: a tarefa em Aguardar continua em Aguardar, só solta o responsável', async () => {
     const { svc } = parked('aguardar-7');
-    await svc.create('p', { title: 'W', staffId: 'ana-1', start: false });
+    await svc.create('p', { acceptance: '1. ok', title: 'W', staffId: 'ana-1', start: false });
     expect(await svc.releaseStaff('p', 'ana-1')).toBe(1);
     expect((await svc.list('p'))![0]).toMatchObject({ status: 'waiting', staffId: null });
   });
 
   it('Aguardar → a fazer com responsável livre: começa na hora (fazendo, com conversa)', async () => {
     const { svc, sent } = parked('aguardar-8');
-    const w = (await svc.create('p', { title: 'Agora', staffId: 'ana-1', start: false }))!;
+    const w = (await svc.create('p', { acceptance: '1. ok', title: 'Agora', staffId: 'ana-1', start: false }))!;
     expect(await svc.update('p', w.id, { status: 'todo' })).toMatchObject({ status: 'doing', sessionId: 's-1' });
     expect(sent).toHaveLength(1);
     expect(sent[0]).toContain('[Tarefa "Agora"]');
@@ -1568,8 +1568,8 @@ describe('quadro: Aguardar', () => {
   it('a fazer com responsável ocupado: entra na fila dele e começa quando ele termina', async () => {
     const { svc, sent, finish } = parked('aguardar-9');
     const [a, w] = [
-      (await svc.create('p', { title: 'A', staffId: 'ana-1' }))!,
-      (await svc.create('p', { title: 'W', staffId: 'ana-1', start: false }))!,
+      (await svc.create('p', { acceptance: '1. ok', title: 'A', staffId: 'ana-1' }))!,
+      (await svc.create('p', { acceptance: '1. ok', title: 'W', staffId: 'ana-1', start: false }))!,
     ];
     await svc.start('p', a.id); // s-1
     expect(await svc.update('p', w.id, { status: 'todo' })).toMatchObject({ status: 'todo', queuedAt: expect.any(String) });
@@ -1582,7 +1582,7 @@ describe('quadro: Aguardar', () => {
 
   it('a fazer sem responsável: fica em a fazer, sem fila e sem conversa', async () => {
     const { svc, sent } = parked('aguardar-10');
-    const w = (await svc.create('p', { title: 'Solta', start: false }))!;
+    const w = (await svc.create('p', { acceptance: '1. ok', title: 'Solta', start: false }))!;
     expect(await svc.update('p', w.id, { status: 'todo' })).toMatchObject({ status: 'todo', staffId: null, sessionId: null });
     expect((await svc.list('p'))![0]!.queuedAt ?? null).toBeNull();
     expect(sent).toHaveLength(0);
@@ -1590,7 +1590,7 @@ describe('quadro: Aguardar', () => {
 
   it('revisão → a fazer (cartão com conversa): não manda nem enfileira, e a mudança não lança', async () => {
     const { svc, sent, finish } = parked('aguardar-11');
-    const a = (await svc.create('p', { title: 'A', staffId: 'ana-1' }))!;
+    const a = (await svc.create('p', { acceptance: '1. ok', title: 'A', staffId: 'ana-1' }))!;
     await svc.start('p', a.id); // s-1
     await finish('s-1');
     expect((await svc.list('p'))!.find((t) => t.id === a.id)).toMatchObject({ status: 'review', sessionId: 's-1' });
@@ -1619,8 +1619,8 @@ describe('quadro: Aguardar', () => {
       isWorking: (_p, staffId) => [...busyBy.values()].includes(staffId),
     });
     const [a, w] = [
-      (await svc.create('p', { title: 'A', staffId: 'ana-1' }))!,
-      (await svc.create('p', { title: 'W', staffId: 'ana-1', start: false }))!,
+      (await svc.create('p', { acceptance: '1. ok', title: 'A', staffId: 'ana-1' }))!,
+      (await svc.create('p', { acceptance: '1. ok', title: 'W', staffId: 'ana-1', start: false }))!,
     ];
     await svc.start('p', a.id); // Ana, s-1
     expect(await svc.update('p', w.id, { status: 'todo' })).toMatchObject({ status: 'todo', staffId: 'ana-1', queuedAt: expect.any(String) });
@@ -1632,7 +1632,7 @@ describe('quadro: Aguardar', () => {
 
   it('{ queued: false } junto de Aguardar → a fazer: fica em a fazer, fora da fila, sem começar', async () => {
     const { svc, sent } = parked('aguardar-12');
-    const w = (await svc.create('p', { title: 'W', staffId: 'ana-1', start: false }))!;
+    const w = (await svc.create('p', { acceptance: '1. ok', title: 'W', staffId: 'ana-1', start: false }))!;
     expect(await svc.update('p', w.id, { status: 'todo', queued: false })).toMatchObject({ status: 'todo', staffId: 'ana-1' });
     expect((await svc.list('p'))![0]!.queuedAt ?? null).toBeNull();
     expect(sent).toHaveLength(0);
@@ -1671,18 +1671,18 @@ describe('gestor como revisor (tarefa que ele passou)', () => {
       runTests: async (_c, command) => ({ command, ok: true, output: '', ms: 2000, at: '2026-11-09T12:00:00Z' }),
       sendTo: async (_p, sessionId) => sessionId,
     });
-    const make = async (title: string) => (await svc.create('p', { title, staffId: 'lu-1' }, 'gio-1'))!;
+    const make = async (title: string) => (await svc.create('p', { acceptance: '1. ok', title, staffId: 'lu-1' }, 'gio-1'))!;
     const current = async () => (await svc.list('p'))![0]!;
     return { svc, sent, notified, texts, make, current };
   }
 
   it('create: sem reviewerId no pedido, o gestor revisa; reviewerId mandado (null inclusive) vale; gestor = executor não revisa', async () => {
     const { svc } = await selfFlow('self-create');
-    expect(await svc.create('p', { title: 'A', staffId: 'lu-1' }, 'gio-1')).toMatchObject({ reviewerId: 'gio-1' });
-    expect(await svc.create('p', { title: 'B', staffId: 'lu-1', reviewerId: null }, 'gio-1')).toMatchObject({ reviewerId: null });
-    expect(await svc.create('p', { title: 'C', staffId: 'lu-1', reviewerId: 'rev-1' }, 'gio-1')).toMatchObject({ reviewerId: 'rev-1' });
-    expect(await svc.create('p', { title: 'D', staffId: 'gio-1' }, 'gio-1')).toMatchObject({ reviewerId: null });
-    expect(await svc.create('p', { title: 'E', staffId: 'lu-1' })).toMatchObject({ reviewerId: null });
+    expect(await svc.create('p', { acceptance: '1. ok', title: 'A', staffId: 'lu-1' }, 'gio-1')).toMatchObject({ reviewerId: 'gio-1' });
+    expect(await svc.create('p', { acceptance: '1. ok', title: 'B', staffId: 'lu-1', reviewerId: null }, 'gio-1')).toMatchObject({ reviewerId: null });
+    expect(await svc.create('p', { acceptance: '1. ok', title: 'C', staffId: 'lu-1', reviewerId: 'rev-1' }, 'gio-1')).toMatchObject({ reviewerId: 'rev-1' });
+    expect(await svc.create('p', { acceptance: '1. ok', title: 'D', staffId: 'gio-1' }, 'gio-1')).toMatchObject({ reviewerId: null });
+    expect(await svc.create('p', { acceptance: '1. ok', title: 'E', staffId: 'lu-1' })).toMatchObject({ reviewerId: null });
   });
 
   it('na entrega não avisa o gestor; a revisão vai para a conversa nova dele, com os testes já rodados', async () => {
@@ -1814,8 +1814,8 @@ describe('gestor como revisor (tarefa que ele passou)', () => {
 
     it('quem pediu é o usuário (sem gestor): nada muda, nem aviso nem marca', async () => {
       const f = await selfFlow('self-usuario');
-      const a = (await f.svc.create('p', { title: 'A', staffId: 'lu-1', reviewerId: 'rev-1' }))!;
-      await f.svc.create('p', { title: 'B', staffId: 'lu-1', reviewerId: 'rev-1' });
+      const a = (await f.svc.create('p', { acceptance: '1. ok', title: 'A', staffId: 'lu-1', reviewerId: 'rev-1' }))!;
+      await f.svc.create('p', { acceptance: '1. ok', title: 'B', staffId: 'lu-1', reviewerId: 'rev-1' });
       await f.svc.start('p', a.id);
       await f.svc.onTurnDone('s-1'); // revisão do Rui (s-2)
       f.texts.set('s-2', 'APROVADO\n\nok');
@@ -1868,7 +1868,7 @@ describe('gestor como revisor (tarefa que ele passou)', () => {
 
   it('revisor diferente do gestor: a entrega avisa o gestor como antes, e a revisão vai para o revisor', async () => {
     const { svc, sent, notified } = await selfFlow('self-outro');
-    const t = (await svc.create('p', { title: 'Lista', staffId: 'lu-1', reviewerId: 'rev-1' }, 'gio-1'))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Lista', staffId: 'lu-1', reviewerId: 'rev-1' }, 'gio-1'))!;
     await svc.start('p', t.id);
     await svc.onTurnDone('s-1');
     expect(notified).toEqual([{ staffId: 'gio-1', sessionId: 's-gio', text: expect.stringContaining('Luana entregou a tarefa “Lista”') }]);
@@ -1933,8 +1933,8 @@ describe('recusar o plano pelo Claudio’s Club', () => {
 
   it('recusa: vai para Aguardar sem executar, o gestor é avisado, a fila anda quando a conversa termina o turno', async () => {
     const { svc, chats, procs, notified, settle, task, planning } = rejectHarness('rejeita-1');
-    const a = (await svc.create('p', { title: 'A', description: 'refazer o login', staffId: 'ana-1' }, 'gio-1'))!;
-    const b = (await svc.create('p', { title: 'B', staffId: 'ana-1' }))!;
+    const a = (await svc.create('p', { acceptance: '1. ok', title: 'A', description: 'refazer o login', staffId: 'ana-1' }, 'gio-1'))!;
+    const b = (await svc.create('p', { acceptance: '1. ok', title: 'B', staffId: 'ana-1' }))!;
     await planning(a.id);
     expect(await task(a.id)).toMatchObject({ status: 'planning', sessionId: 's-1' });
     await svc.start('p', b.id); // fila: A ocupa o funcionário enquanto planeja
@@ -1968,7 +1968,7 @@ describe('recusar o plano pelo Claudio’s Club', () => {
 
   it('sem plano pendente, recusar é negar normal: a mensagem digitada vai, nada muda na tarefa', async () => {
     const { svc, chats, procs, rejected, settle, task, planning } = rejectHarness('rejeita-2');
-    const t = (await svc.create('p', { title: 'C', staffId: 'ana-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'C', staffId: 'ana-1' }))!;
     await planning(t.id); // s-1, planejando
     procs[0]!.emit({ type: 'control_request', request_id: 'r1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'ls' } } });
     await settle();
@@ -1982,7 +1982,7 @@ describe('recusar o plano pelo Claudio’s Club', () => {
 
   it('pedido de permissão que não é de plano, recusado com reject, não chama a recusa de plano', async () => {
     const { svc, chats, procs, rejected, settle, task, planning } = rejectHarness('rejeita-3');
-    const t = (await svc.create('p', { title: 'D', staffId: 'ana-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'D', staffId: 'ana-1' }))!;
     await planning(t.id); // s-1
     procs[0]!.emit({ type: 'control_request', request_id: 'r9', request: { subtype: 'can_use_tool', tool_name: 'Edit', input: {} } });
     await settle();
@@ -2003,7 +2003,7 @@ describe('recusar o plano pelo Claudio’s Club', () => {
       branchFor: async () => null,
       notify: async (_p, _s, text) => void notified.push(text),
     });
-    const t = (await svc.create('p', { title: 'E', staffId: 'ana-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'E', staffId: 'ana-1' }))!;
     await svc.start('p', t.id); // doing
     await svc.onPlanRejected('sess-1');
     expect((await svc.list('p'))![0]).toMatchObject({ status: 'doing' });
@@ -2054,7 +2054,7 @@ describe('dúvida da tarefa ao gestor', () => {
       apiUrl: 'http://127.0.0.1:4848',
       sandboxApiUrl: 'http://127.0.0.2:4848',
     });
-    const t = (await svc.create('p', { title: 'Relatório', description: 'Exportar CSV', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Relatório', description: 'Exportar CSV', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
     await svc.start('p', t.id);
     const task = async () => (await svc.list('p'))![0]!;
     return { svc, sent, delivered, asks, answeredAsks, lastTexts, working, gestor, task };
@@ -2311,7 +2311,7 @@ describe('conversas da tarefa (sessions) e retrabalho (reworkRounds)', () => {
       readLimit: async (engine) => (opts.limit === engine ? { resetsAt: Date.now() + 120 * 60_000, window: 'five_hour' } : null),
     });
     const make = async (title: string, reviewerId: string | null = 'rev-1', requestedBy?: string) =>
-      (await svc.create('p', { title, staffId: 'ana-1', reviewerId }, requestedBy ?? null, requestedBy ? 'gio-s' : undefined))!;
+      (await svc.create('p', { acceptance: '1. ok', title, staffId: 'ana-1', reviewerId }, requestedBy ?? null, requestedBy ? 'gio-s' : undefined))!;
     const current = async () => (await svc.list('p'))![0]!;
     const sessions = async () => ((await current()).sessions ?? []).map(({ id, role, staffId, engine }) => ({ id, role, staffId, engine }));
     return { svc, texts, make, current, sessions };
@@ -2447,7 +2447,7 @@ describe('dependências entre tarefas (bloqueada por)', () => {
       await svc.onIdle(session, 'p', 'ana-1');
       await svc.onTurnDone(session);
     };
-    const make = async (title: string, blockedBy?: string[]) => (await svc.create('p', { title, staffId: 'ana-1', ...(blockedBy && { blockedBy }) }))!;
+    const make = async (title: string, blockedBy?: string[]) => (await svc.create('p', { acceptance: '1. ok', title, staffId: 'ana-1', ...(blockedBy && { blockedBy }) }))!;
     const list = async () => (await svc.list('p'))!;
     const titled = async () => Object.fromEntries((await list()).map((t) => [t.title, t]));
     return { svc, sent, finish, make, list, titled, gate: () => gate };
@@ -2460,7 +2460,7 @@ describe('dependências entre tarefas (bloqueada por)', () => {
     await expect(svc.update('p', a.id, { blockedBy: [b.id] })).rejects.toThrow(/ciclo de dependências/);
     await expect(svc.update('p', a.id, { blockedBy: [a.id] })).rejects.toThrow(/não pode depender dela mesma/);
     await expect(make('C', ['t-nope1'])).rejects.toThrow(/não encontrada neste projeto/);
-    await expect(svc.create('p', { title: 'D', staffId: 'ana-1', blockedBy: ['t-a', 't-a'] })).rejects.toThrow(/mais de uma vez/);
+    await expect(svc.create('p', { acceptance: '1. ok', title: 'D', staffId: 'ana-1', blockedBy: ['t-a', 't-a'] })).rejects.toThrow(/mais de uma vez/);
     expect((await list()).map((t) => [t.title, t.blockedBy])).toEqual([
       ['A', undefined],
       ['B', [a.id]],
@@ -2556,7 +2556,7 @@ describe('dependências: aviso ao gestor de quem espera e caixa "blocked"', () =
       },
     });
     const make = async (title: string, o: { reviewerId?: string; blockedBy?: string[]; by?: string } = {}) =>
-      (await svc.create('p', { title, staffId: 'ana-1', ...(o.reviewerId && { reviewerId: o.reviewerId }), ...(o.blockedBy && { blockedBy: o.blockedBy }) }, o.by ?? null))!;
+      (await svc.create('p', { acceptance: '1. ok', title, staffId: 'ana-1', ...(o.reviewerId && { reviewerId: o.reviewerId }), ...(o.blockedBy && { blockedBy: o.blockedBy }) }, o.by ?? null))!;
     const list = async () => (await svc.list('p'))!;
     const byTitle = async (title: string) => (await list()).find((t) => t.title === title)!;
     // Para o que NÃO deve acontecer: o aviso não tem await (de propósito), então dá um tempo antes de conferir a ausência.
@@ -2810,7 +2810,7 @@ describe('rotina de tarefa (mode task)', () => {
 
   it('ele ocupado: a tarefa da rotina na fila começa com trigger routine (não queue) quando ele fica livre', async () => {
     const { dir, svc, finish, fire, task } = routineService('rot-6');
-    const busy = (await svc.create('p', { title: 'Outra', staffId: 'ana-1' }))!;
+    const busy = (await svc.create('p', { acceptance: '1. ok', title: 'Outra', staffId: 'ana-1' }))!;
     await svc.start('p', busy.id); // s-1: Ana ocupada
     const made = await fire('r1', 'M1'); // na fila
     expect(await task(made.task.id)).toMatchObject({ status: 'todo', queuedAt: expect.any(String) });

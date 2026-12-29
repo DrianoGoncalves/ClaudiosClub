@@ -137,7 +137,7 @@ async function proj(name: string, opts: { policy?: Policy; tests?: boolean; vite
   /** O funcionário faz um card na worktree dele: escreve `files` e entrega; a revisão do Rui abre sozinha. */
   const deliver = async (staffId: string, title: string, files: Record<string, string>, afterStart?: () => Promise<void>) => {
     if (!wts.has(staffId)) wts.set(staffId, (await ensureWorktree(dir, staffId)).path);
-    const t = (await svc.create('p', { title, staffId, reviewerId: 'rev-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, staffId, reviewerId: 'rev-1' }))!;
     await svc.start('p', t.id); // o começo do card avança a worktree ao HEAD do principal (ver `syncWorktree`)
     // A prova de "sem código" (`codeTouchedSince`) compara o mtime do arquivo com a hora do início: sem folga, o arquivo escrito poucos ms depois cai "antes" pela granularidade do relógio de arquivo no Windows.
     await sleep(1100);
@@ -759,7 +759,7 @@ describe('mescla automática na aprovação', () => {
     const p = await proj('sujo-dono', { policy: 'auto' });
     const a = await p.deliver('ana-1', 'Tarefa A', { 'a.txt': 'do A\n', 'b.txt': 'do A\n' });
     // Um card aberto de outra pessoa que edita `a.txt` direto no projeto (o caso dos docs em revisão); `b.txt` é do dono, sem card.
-    const other = (await p.svc.create('p', { title: 'Docs do Belchior', staffId: 'bia-1' }))!;
+    const other = (await p.svc.create('p', { acceptance: '1. ok', title: 'Docs do Belchior', staffId: 'bia-1' }))!;
     await p.patch(other.id, { changedFiles: ['a.txt'] });
     await fs.writeFile(path.join(p.dir, 'a.txt'), 'do Belchior\n');
     await fs.writeFile(path.join(p.dir, 'b.txt'), 'do dono\n');
@@ -793,11 +793,11 @@ describe('mescla automática na aprovação', () => {
     // O próprio card que espera lista o arquivo no changedFiles (a worktree dele) e não é dono.
     await p.patch(a.id, { changedFiles: ['a.txt'] });
     // Um card com worktree de card (`codeAt.card`) tem o arquivo só na cópia dele.
-    const copy = (await p.svc.create('p', { title: 'Card em cópia', staffId: 'gio-1' }))!;
+    const copy = (await p.svc.create('p', { acceptance: '1. ok', title: 'Card em cópia', staffId: 'gio-1' }))!;
     await p.patch(copy.id, { changedFiles: ['a.txt'], codeAt: { where: 'worktree', branch: 'myco-card/x', card: true } });
     // Um card da Bia, com worktree própria na ficha (a pasta existe), também só mexeu na cópia dela.
     await ensureWorktree(p.dir, 'bia-1');
-    const own = (await p.svc.create('p', { title: 'Card da worktree da Bia', staffId: 'bia-1' }))!;
+    const own = (await p.svc.create('p', { acceptance: '1. ok', title: 'Card da worktree da Bia', staffId: 'bia-1' }))!;
     await p.patch(own.id, { changedFiles: ['a.txt'] });
     await fs.writeFile(path.join(p.dir, 'a.txt'), 'edição solta\n');
     const before = p.head();

@@ -74,7 +74,7 @@ async function project(name: string, opts: Opts = {}) {
   const file = path.join(dir, '.myco', 'tasks.json');
   /** Cria a tarefa e grava o que a detecção de edição (`noteTaskEdit`) gravaria. */
   const task = async (title: string, patch: Record<string, unknown> = {}) => {
-    const t = (await svc.create('p', { title, description: `Pedido de ${title}`, staffId: 'ana-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, description: `Pedido de ${title}`, staffId: 'ana-1' }))!;
     const all = JSON.parse(await fs.readFile(file, 'utf8')) as Array<Record<string, any>>;
     Object.assign(all.find((x) => x.id === t.id)!, patch);
     await fs.writeFile(file, JSON.stringify(all));
@@ -482,7 +482,7 @@ describe('commit automático: quando não commita', () => {
       apiUrl: 'http://127.0.0.1:4848',
     });
     await svc.setBoardCommit('p', { autoCommit: true }, true);
-    const t = (await svc.create('p', { title: 'Sem git', description: '', staffId: null }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Sem git', description: '', staffId: null }))!;
     const tasksFile = path.join(dir, '.myco', 'tasks.json');
     const all = JSON.parse(await fs.readFile(tasksFile, 'utf8')) as Array<Record<string, unknown>>;
     await fs.writeFile(tasksFile, JSON.stringify(all.map((x) => ({ ...x, changedFiles: ['a.ts'] }))));

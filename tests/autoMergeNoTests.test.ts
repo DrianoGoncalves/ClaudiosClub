@@ -114,7 +114,7 @@ async function proj(name: string, opts: { ci?: boolean } = {}) {
   git(dir, 'commit', '-qm', 'início', '--allow-empty');
   /** O card entregue e aprovado pelo Rui, sem conferir o desfecho: com a conclusão por IA ligada (`on`), a aprovação já decide se pede a mescla. */
   const deliver = async (staffId: string, title: string, files: Record<string, string>) => {
-    const t = (await svc.create('p', { title, staffId, reviewerId: 'rev-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, staffId, reviewerId: 'rev-1' }))!;
     await svc.start('p', t.id);
     const card = await get(t.id);
     await sleep(1100); // a prova de "sem código" compara o mtime com a hora do início

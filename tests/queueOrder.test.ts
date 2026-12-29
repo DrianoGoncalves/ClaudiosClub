@@ -64,7 +64,7 @@ async function club(dirName: string) {
   /** Cria o card (pedido por `by`; null = pelo usuário) e o põe na fila de quem faz. */
   const add = async (title: string, by: string | null = 'gio-1', staff = 'ana-1', session?: string, extra: Record<string, unknown> = {}) => {
     // Sem revisor automático: a entrega pelo arquivo (`deliver`) não abre conversa de revisão no meio do teste.
-    const t = (await svc.create('p', { title, staffId: staff, reviewerId: null, ...extra }, by, session))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, staffId: staff, reviewerId: null, ...extra }, by, session))!;
     await svc.start('p', t.id);
     ids[title] = t.id;
     return t.id;
@@ -361,7 +361,7 @@ describe('ordem da fila: o que o takeNext faz com a posição', () => {
   it('card bloqueado no topo é pulado, e começa quando a dependência fica pronta', async () => {
     const b = await club('bloqueada');
     // A dependência fica em Aguardar (nunca começa sozinha); B entra na fila e passa a depender dela por fora.
-    const base = (await b.svc.create('p', { title: 'Base', staffId: 'bia-1', start: false, reviewerId: null }, 'gio-1'))!.id;
+    const base = (await b.svc.create('p', { acceptance: '1. ok', title: 'Base', staffId: 'bia-1', start: false, reviewerId: null }, 'gio-1'))!.id;
     await b.add('A');
     await b.add('B');
     await b.add('C');

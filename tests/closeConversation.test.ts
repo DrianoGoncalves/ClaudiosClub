@@ -529,7 +529,7 @@ async function wired(dirName: string) {
   const get = async (id: string) => (await svc.list('p'))!.find((t) => t.id === id)!;
   /** Uma tarefa da Ana, começada: a conversa de trabalho abre e o turno roda. */
   const task = async (title: string) => {
-    const t = (await svc.create('p', { title, description: 'Exportar CSV', staffId: 'ana-1', reviewerId: null }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, description: 'Exportar CSV', staffId: 'ana-1', reviewerId: null }))!;
     await svc.start('p', t.id);
     return { id: t.id, work: (await get(t.id)).sessionId! };
   };
@@ -565,7 +565,7 @@ describe('a tarefa da conversa fechada', () => {
   it('a fila do funcionário anda: a próxima tarefa dele começa quando a conversa fechada sai', async () => {
     const w = await wired('w-fila');
     const a = await w.task('Relatório');
-    const b = (await w.svc.create('p', { title: 'Próxima', staffId: 'ana-1', reviewerId: null }))!;
+    const b = (await w.svc.create('p', { acceptance: '1. ok', title: 'Próxima', staffId: 'ana-1', reviewerId: null }))!;
     await w.svc.start('p', b.id);
     expect(await w.get(b.id)).toMatchObject({ status: 'todo' }); // espera a vez da Ana
     await w.m.close(a.work, { confirm: true });

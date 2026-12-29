@@ -69,7 +69,7 @@ async function club(dirName: string) {
   };
   /** O card como a t-2f3ff3 ficou: em "a fazer", sem fila, com a conversa s-1 (que já trabalhou) e o que o `extra` disser. */
   const stuck = async (title: string, extra: Record<string, unknown> = {}) => {
-    const t = (await svc.create('p', { title, staffId: 'ana-1', description: 'Revise a tela.' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, staffId: 'ana-1', description: 'Revise a tela.' }))!;
     await svc.start('p', t.id); // abre a conversa s-1
     await edit(t.id, (x) => {
       x.status = 'todo';
@@ -197,7 +197,7 @@ describe('card em a fazer com conversa morta volta sozinho', () => {
 
   it('dependência pendente: não entra na fila nem retoma', async () => {
     const b = await club('bloqueado');
-    const base = (await b.svc.create('p', { title: 'Base', staffId: 'ana-1', start: false }))!;
+    const base = (await b.svc.create('p', { acceptance: '1. ok', title: 'Base', staffId: 'ana-1', start: false }))!;
     const id = await b.stuck('Depende', { blockedBy: [base.id] });
     await b.svc.tick();
     expect(b.state.sentTo).toEqual([]);

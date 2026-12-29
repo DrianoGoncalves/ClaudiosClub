@@ -62,7 +62,7 @@ function flow(dirName: string, engine: 'claude' | 'codex', extra: Partial<Record
   const tasksFile = path.join(dir, '.myco', 'tasks.json');
   /** Tarefa comum começada: devolve o id e a conversa de trabalho dela. */
   const doing = async (staffId: string, title: string) => {
-    const t = (await svc.create('p', { title, description: title, staffId }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, description: title, staffId }))!;
     const started = (await svc.start('p', t.id))!;
     return { id: t.id, session: started.sessionId! };
   };

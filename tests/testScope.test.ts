@@ -293,7 +293,7 @@ describe('a mescla do card', () => {
     if (declare === 'sim') await svc.setFlowPolicy('p', { testScope: { suiteInCi: true, cap: 20, hubFanout: 5 } }, true);
     const get = async (id: string) => (await readTasks(dir)).find((t) => t.id === id)!;
     const merge = async (files: Record<string, string>): Promise<Task> => {
-      const created = (await svc.create('p', { title: 'A', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
+      const created = (await svc.create('p', { acceptance: '1. ok', title: 'A', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
       await svc.start('p', created.id);
       const card = await get(created.id);
       await sleep(1100);

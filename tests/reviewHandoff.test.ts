@@ -138,7 +138,7 @@ describe('revisão delegada a tarefa parada no limite de revisões', () => {
 
   it('fora do limite nada muda: as rodadas seguem e a troca não zera nem anota', async () => {
     const b = await board('fora');
-    const t = (await b.svc.create('p', { title: 'Tela', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
+    const t = (await b.svc.create('p', { acceptance: '1. ok', title: 'Tela', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
     await b.svc.start('p', t.id);
     const work = (await b.get(t.id)).sessionId!;
     await b.svc.onTurnDone(work); // rodada 1 do Rui, em curso

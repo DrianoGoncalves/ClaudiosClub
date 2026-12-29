@@ -242,6 +242,14 @@ const NO_PLAN_TEXT = '(o responsável terminou o turno sem escrever o plano)';
 const PLAN_FIRST_LINE =
   'Esta tarefa pede o plano primeiro: nesta rodada NÃO edite arquivos. Termine o turno com o plano escrito (o que vai mudar, os arquivos, os riscos e os testes que vai rodar). O Claudio’s Club o leva a quem pediu, que aprova ou recusa: aprovado, você segue neste mesmo card e implementa; recusado, você recebe o motivo e ajusta o plano.';
 
+/** O limite do critério de aceite (`TaskInput.acceptance`). */
+const ACCEPTANCE_MAX = 2000;
+/** O que o responsável lê, no card sem critério de pronto (ver `forcePlan`): o plano termina com o critério que ele propõe, e quem aprova o plano o grava no card. */
+const CRITERION_LINE =
+  'Esta tarefa não tem critério de pronto: termine o plano com o bloco "Critério de pronto proposto:" (essa linha, sozinha, e depois dela os itens numerados). Cada item checável, com a prova que quem faz consegue rodar ou ver, proporcional ao risco (ajuste pequeno cabe em uma linha), sem pedir tsc nem os testes que o Claudio’s Club já anexa à entrega; o que depende do dono (login, deploy, produção, conta real) marcado como "Conferência do dono". Máximo 2000 caracteres. Ao aprovar o plano, o critério passa a ser o do card; plano sem o bloco não é aprovado.';
+/** Por que a aprovação do plano de um card sem critério é recusada quando o plano não traz o bloco do critério (ver `proposedCriterion`). */
+const NO_CRITERION_IN_PLAN = 'o card não tem critério de pronto e o plano não traz o bloco "Critério de pronto proposto:" (linha sozinha, seguida de itens numerados): recuse o plano pedindo o critério';
+
 /** Dependências: ids de tarefas do projeto, sem repetir. Existência e ciclo são conferidos ao gravar (ver checkBlockedBy). */
 const BlockedBy = z
   .array(z.string().regex(SAFE_ID, 'dependência com id inválido'))
@@ -355,11 +363,11 @@ export const FollowUpBody = z.object({
     .regex(SAFE_ID, 'staffId: id de funcionário inválido')
     .nullish()
     .transform((v) => v ?? undefined),
-  /** O critério de pronto sugerido (mesmo limite do card; com as quebras de linha). Sem ele, o card nasce sem critério e não começa (ver `NO_CRITERION_WHY`). */
+  /** O critério de pronto sugerido (mesmo limite do card; com as quebras de linha). Sem ele, o card começa pelo plano, que propõe o critério (ver `forcePlan`). */
   acceptance: TaskInput.shape.acceptance,
 });
 
-/** O motivo em Aguardar de um card de follow-up sem critério de pronto (o card não começa até alguém preencher). O dono preenche em Editar, no detalhe do card. */
+/** Legado: o motivo em Aguardar com que os cards de follow-up sem critério foram gravados antes do plano propor o critério. Já não é gravado; esses cards seguem ao serem movidos a A fazer (ver `forcePlan`). */
 export const NO_CRITERION_WHY = 'não começou: sem critério de pronto (o follow-up não trouxe um); em Editar, no card, escreva o critério e mova o card para A fazer';
 
 /**
@@ -1234,7 +1242,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const initial: TaskStatus = input.start ? 'todo' : 'waiting';
     // A entrega volta para a conversa em que o gestor pediu (a que está no turno agora, chamando a
     // API), e não para a mais recente dele, que pode ser outro assunto.
-    const task: Task = {
+    const task: Task = forcePlan({
       ...(manager && { requestedBy: manager.id, requestedSession: requestedSession ?? this.deps.requesterSession?.(projectId, manager.id) ?? null }),
       // Quem a pediu e a deixou parada em Aguardar a move para "a fazer" depois (ver `moveFrom`). Pelo dono (sem `manager`) ou pelo sistema, não há marca.
       ...(manager && !input.start && { parkedBy: manager.id }),
@@ -1256,7 +1264,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       createdAt: now,
       updatedAt: now,
       history: [{ at: now, status: initial, by: manager ? 'auto' : 'you', ...(manager && { note: `pedida por ${manager.name}` }) }],
-    };
+    });
     const seen: { replay?: Task; warnings?: TaskCreateWarning[]; stored?: Task } = {};
     const ok = await this.mutate(projectId, (tasks) => {
       // Outro pedido com a mesma chave gravou enquanto este esperava a vez: vale a tarefa dele.
@@ -1954,7 +1962,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * (`resolution: 'card'`, `cardId`), gravados juntos num único `mutate` (nada de card sem o follow-up resolvido, nem o contrário). Quem pode: o usuário, pela tela (`fromBrowser`), ou o gestor
    * que pediu a tarefa de origem, com o token da conversa dele (como em `resolveFollowUp`: 403 para o autor que não pediu e para o resto); o gestor só passa o card a quem reporta a
    * ele e fica como `requestedBy` e revisor dele (como no POST de tarefa). A descrição leva o achado e o id do follow-up e da tarefa de origem (a linha de origem é sempre do
-   * servidor). O card nasce em Aguardar; com `start: true` entra na fila do responsável como no POST de tarefa (falha ao começar vira `startError`, e o card segue gravado).
+   * servidor). Sem critério de pronto, o card começa pelo plano (`planFirst`), e o plano propõe o critério. O card nasce em Aguardar; com `start: true` entra na fila do responsável como no POST de tarefa (falha ao começar vira `startError`, e o card segue gravado).
    *
    * Idempotente: o follow-up é a chave. Repetir depois de virar card (por esta rota, ou pelo `resolve` com `cardId` de uma tarefa que existe) devolve o mesmo card com
    * `idempotentReplay`, sem criar nem começar nada (o corpo do segundo pedido é ignorado); dois pedidos juntos criam um card só (a conferência é a da gravação). Descartado, ou
@@ -1975,11 +1983,10 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (manager && owner && !owner.reportsTo.includes(manager.id)) throw new TaskForbiddenError('só dá para passar a tarefa a quem reporta a você (mande "staffId" de alguém da sua equipe)');
     const now = new Date().toISOString();
     const origin = `Origem: follow-up \`${current.id}\` da tarefa \`${first.id}\` (“${titleOf(first)}”).`;
-    // O critério: o do corpo (vazio = nenhum), senão o que o follow-up sugeriu. Sem ele o card nasce em Aguardar e não começa (ver `startJob`).
+    // O critério: o do corpo (vazio = nenhum), senão o que o follow-up sugeriu. Sem ele o card começa pelo plano, que propõe o critério (ver `forcePlan`).
     const acceptance = input.acceptance !== undefined ? input.acceptance : (current.acceptance ?? null);
-    const noCriterion = acceptance ? null : NO_CRITERION_WHY;
-    const initial: TaskStatus = input.start && !noCriterion ? 'todo' : 'waiting';
-    const card: Task = {
+    const initial: TaskStatus = input.start ? 'todo' : 'waiting';
+    const card: Task = forcePlan({
       ...(manager && { requestedBy: manager.id, requestedSession: caller?.sessionId ?? this.deps.requesterSession?.(projectId, manager.id) ?? null }),
       // Decidido pelo gestor que pediu o card de origem e parado por ele (`start: false`): ele o move depois. Decidido pelo dono (tela) não tem `requestedBy` nem marca.
       ...(manager && !input.start && { parkedBy: manager.id }),
@@ -1988,7 +1995,6 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       description: `${(input.description ?? current.text).slice(0, 8000 - origin.length - 2)}\n\n${origin}`,
       goal: null,
       acceptance,
-      ...(noCriterion && { waitReason: noCriterion }),
       followUp: { taskId: first.id, followUpId: current.id },
       status: initial,
       staffId,
@@ -2001,7 +2007,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       createdAt: now,
       updatedAt: now,
       history: [{ at: now, status: initial, by: manager ? 'auto' : 'you', note: `do follow-up ${current.id} da tarefa ${first.id}${manager ? `, pedida por ${manager.name}` : ''}` }],
-    };
+    });
     const deciderName = manager?.name ?? 'você';
     const seen: { replay?: FollowUp; decided?: FollowUp } = {};
     const ok = await this.mutate(projectId, (tasks) => {
@@ -2021,7 +2027,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (!ok) return null;
     if (seen.replay) return this.followUpCardReplay(projectId, taskId, seen.replay);
     let startError: string | undefined;
-    if (input.start && !noCriterion) {
+    if (input.start) {
       try {
         await this.start(projectId, card.id, false, { deadlineMs: START_DEADLINE_MS });
       } catch (err) {
@@ -2556,8 +2562,6 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (now?.sessionId) return now;
       if (isTaskBudgetReason(now?.waitReason)) return now ?? null;
       if (await this.checkTaskBudget(projectId, taskId)) return (await this.fresh(projectId, taskId)) ?? null;
-      // Card de follow-up sem critério de pronto: não começa (Aguardar, com o motivo), nem entra na fila.
-      if (!(now ?? task).acceptance && (now ?? task).followUp) return this.holdForWorktree(projectId, taskId, NO_CRITERION_WHY);
       // Bloqueada: entra na fila com o motivo, sem erro. Começa sozinha quando as dependências ficarem prontas (ver wakeDependents).
       const open = blockers(now ?? task, fresh);
       // O motivo (quem falta) não fica gravado: a caixa e o quadro o calculam na leitura (ver blockers e stuckDependencies).
@@ -2651,11 +2655,11 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   private async startNow(projectId: string, taskId: string, profile: StaffProfile, force: boolean, sw?: Switch, run?: RunStart, timer?: StageTimer): Promise<Task | null> {
     timer?.stage('leitura');
     const dir = await this.deps.projectPath(projectId);
-    const task = dir ? (await readTasks(dir)).find((t) => t.id === taskId) : undefined;
+    const read = dir ? (await readTasks(dir)).find((t) => t.id === taskId) : undefined;
     // Com troca combinada (no meio do turno), a conversa antiga ainda é a da tarefa até a nova abrir.
-    if (!dir || !task || (task.sessionId && !sw) || task.status === 'cancelled') return null;
-    // Card de follow-up sem critério de pronto: não começa, por nenhum caminho (começar, fila, arrastar). Ver `startJob`.
-    if (!task.acceptance && task.followUp) return this.holdForWorktree(projectId, taskId, NO_CRITERION_WHY);
+    if (!dir || !read || (read.sessionId && !sw) || read.status === 'cancelled') return null;
+    // Card sem critério de pronto (o de antes desta regra, ou com `planFirst: false` editado): começa pelo plano, e o plano propõe o critério. Gravado antes de abrir a conversa (ver `forcePlan`).
+    const task = forcePlan(read) !== read ? ((await this.change(projectId, taskId, forcePlan)) ?? read) : read;
     // Sem troca combinada: o limite do motor da ficha agora decide (começa, troca para o secundário, ou espera na fila).
     timer?.stage('plano');
     const plan = sw ? {} : await this.startPlan(projectId, task, profile);
@@ -2680,6 +2684,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         task.acceptance && `Critério de aceite: ${task.acceptance}`,
         baseText,
         planLineOf(task),
+        criterionLineOf(task),
         this.cancelLine(projectId, task, s?.override.engine ?? profile.engine ?? 'claude', profile),
         ...BRIEF_RULES,
       ]
@@ -3021,25 +3026,25 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     back?: { message: string; off?: true },
     /** A conversa antiga se perdeu (ver `replaceLost`): o texto leva também o estado do card, e o git é lido na pasta onde o card escreve. */
     lost?: boolean,
-    /** A rodada de ajuste de uma reprovação (ver `freshRound`): o texto leva o pacote do card (`roundCardOf`) e as mensagens da conversa antiga que não são do Club; o git, idem `lost`. */
-    round?: boolean,
+    /** A rodada de ajuste de uma reprovação ('round') ou da devolução da mescla ('merge'), ver `freshRound`: o texto leva o pacote do card (`roundCardOf`) e as mensagens da conversa antiga que não são do Club; o git, idem `lost`. */
+    round?: 'round' | 'merge',
   ): Promise<string> {
     const old = oldConversationExtract(snap ?? { history: [], live: null });
     const place = lost || round ? await locateTaskCode(dir, task, !!profile.worktree).catch(() => null) : await locateCode(dir, profile.id, !!profile.worktree).catch(() => null);
     const git = await collectGit(place?.path ?? dir).catch(() => null);
     return buildHandoff({
       task: { id: task.id, title: task.title, description: task.description, goal: task.goal, acceptance: task.acceptance },
-      from: { engine: from, reason: round ? 'round' : lost ? 'lost' : back?.off ? 'engine-off' : back ? 'back' : 'limit', resetsAt: hit?.resetsAt ?? null },
+      from: { engine: from, reason: round ?? (lost ? 'lost' : back?.off ? 'engine-off' : back ? 'back' : 'limit'), resetsAt: hit?.resetsAt ?? null },
       to,
       ...(lost && { card: cardStateOf(task, place) }),
-      ...(round && { card: roundCardOf(task, place) }),
+      ...(round && { card: roundCardOf(task, place, round === 'merge') }),
       ...(back && { message: back.message }),
       userMessages: round ? roundMessages(old.userMessages) : old.userMessages,
       lastAssistantText: old.lastAssistantText,
       git,
       // Com `/` também no Windows: a instrução vai para o modelo, que lê o caminho como texto.
       memoryPath: path.posix.join('.myco', 'staff', `${profile.id}.memory.md`),
-      closing: [...(await this.requesterLines(projectId, task)), planLineOf(task), this.cancelLine(projectId, task, to.engine, profile), ...BRIEF_RULES].filter(Boolean),
+      closing: [...(await this.requesterLines(projectId, task)), planLineOf(task), criterionLineOf(task), this.cancelLine(projectId, task, to.engine, profile), ...BRIEF_RULES].filter(Boolean),
       notes: wakeAt ? [`havia um despertador agendado para ${atHour(wakeAt)}: reagende se ainda fizer sentido.`] : [],
     });
   }
@@ -3289,10 +3294,11 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
 
   /**
    * A rodada de ajuste (`msg`, a reprovação como o fluxo a monta) numa conversa NOVA, no motor da conversa de trabalho (o secundário, se a tarefa está nele), na pasta do card, com o pacote do card
-   * (`roundCardOf`) e `msg` inteira no fim. A tarefa passa para ela (`adoptWork`). `task` é o card ANTES de gravar esta reprovação. Null: segue na conversa de sempre (estado vivo, ver `roundHold`, ou a
+   * (`roundCardOf`) e `msg` inteira no fim. A tarefa passa para ela (`adoptWork`). `task` é o card ANTES de gravar esta reprovação (ver `beforeRejection`). Null: segue na conversa de sempre (estado vivo, ver `roundHold`, ou a
    * conversa nova não abriu: a nota vai para o histórico, uma vez). Dentro da vez do funcionário (`locked`). Lança `TaskConflictError` se a tarefa mudou durante a abertura.
+   * `kind`: 'merge' é a devolução da mescla (`HeldMessage.mergeBounce`): mesmo pacote, com cabeçalho e nota próprios (não é reprovação, não conta rodada).
    */
-  private async freshRound(projectId: string, task: Task, msg: string): Promise<{ sessionId: string; task: Task } | null> {
+  private async freshRound(projectId: string, task: Task, msg: string, kind: 'round' | 'merge' = 'round'): Promise<{ sessionId: string; task: Task } | null> {
     const old = task.sessionId;
     if (!task.staffId || !old) return null;
     const dir = await this.deps.projectPath(projectId);
@@ -3304,7 +3310,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const hold = this.roundHold(task);
     if (hold) {
       // Só o estado vivo vai para o histórico: explica por que o ajuste não abriu conversa nova. Os outros são o caso de sempre.
-      if (hold.live) await noteOnce(`ajuste da reprovação na conversa anterior (${hold.why})`);
+      if (hold.live) await noteOnce(`ajuste ${kind === 'merge' ? 'da mescla' : 'da reprovação'} na conversa anterior (${hold.why})`);
       return null;
     }
     const from = workEngineOf(task, old, profile);
@@ -3314,7 +3320,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const to = override ? { engine: override.engine, model: override.model } : { engine: primaryEngine(profile), model: profile.model ?? profile.lastModel ?? 'o da ficha' };
     const wakeAt = await (this.deps.cancelContinue?.(old) ?? Promise.resolve(null)).catch(() => null);
     const snap = await (this.deps.snapshot?.(projectId, old) ?? Promise.resolve(null)).catch(() => null);
-    const handoff = await this.handoffText(projectId, dir, task, profile, from, to, null, snap, wakeAt ?? null, { message: msg }, false, true);
+    const handoff = await this.handoffText(projectId, dir, task, profile, from, to, null, snap, wakeAt ?? null, { message: msg }, false, kind);
     const spot = await locateTaskCode(dir, task, !!profile.worktree).catch(() => null);
     const place: Worktree | undefined = spot?.card ? { path: spot.path, branch: spot.branch ?? '' } : undefined;
     let sessionId: string;
@@ -3322,11 +3328,15 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       sessionId = await this.openWork(projectId, profile.id, handoff, override, place);
     } catch (err) {
       // Reiniciando não é falha da conversa nova: quem chamou manda à antiga e recebe o mesmo erro.
-      if (!(err instanceof ChatClosingError)) await noteOnce(`ajuste da reprovação em conversa nova não abriu (${(err as Error).message}); segue na anterior`);
+      if (!(err instanceof ChatClosingError)) await noteOnce(`ajuste ${kind === 'merge' ? 'da mescla' : 'da reprovação'} em conversa nova não abriu (${(err as Error).message}); segue na anterior`);
       return null;
     }
     if (override) this.deps.setOverride?.(sessionId, override);
-    return this.adoptWork(projectId, task, old, sessionId, profile, to.engine, `reprovação ${(task.reworkRounds ?? 0) + 1}: o ajuste abriu em conversa nova, com o pedido, as reprovações e o relatório da entrega; a anterior (${old}) foi retirada`, {});
+    const note =
+      kind === 'merge'
+        ? `mescla: o ajuste abriu em conversa nova, com o pedido, as reprovações e o relatório da entrega; a anterior (${old}) foi retirada`
+        : `reprovação ${(task.reworkRounds ?? 0) + 1}: o ajuste abriu em conversa nova, com o pedido, as reprovações e o relatório da entrega; a anterior (${old}) foi retirada`;
+    return this.adoptWork(projectId, task, old, sessionId, profile, to.engine, note, {});
   }
 
   /**
@@ -3354,7 +3364,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * na tarefa e vai quando ele ficar livre. Devolve o motivo, ou null se pode mandar já. `byOwner` (você, pelo navegador; nunca o corpo do pedido): guardada a
    * mensagem, a pergunta dele a esta conversa sai da caixa, como sairia se ela tivesse ido (ver `ChatManager.deliver`); a de outro funcionário não responde por você.
    */
-  async hold(sessionId: string, msg: { text: string; images?: string[]; origin?: string; ask?: HeldMessage['ask']; doubt?: true; byOwner?: true; auto?: true; mergeBounce?: true }): Promise<string | null> {
+  async hold(sessionId: string, msg: { text: string; images?: string[]; origin?: string; ask?: HeldMessage['ask']; doubt?: true; byOwner?: true; auto?: true; mergeBounce?: true; round?: true }): Promise<string | null> {
     const where = await this.where(sessionId);
     // Card automático: a conversa é direta, a sua mensagem não espera a vez de outra tarefa.
     if (!where || where.role !== 'work' || where.auto) return null;
@@ -3370,7 +3380,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (!busyWith && !pausedWait && !this.staffBusy(where.projectId, tasks, task.staffId, sessionId)) return null;
     const name = (await this.deps.readProfile(where.projectId, task.staffId))?.name ?? 'ele';
     const reason = pausedWait ? 'espera o projeto ser retomado' : busyWith ? `espera ${name} terminar “${busyWith.title}”` : `espera ${name} terminar a conversa em que está`;
-    const held: HeldMessage = { id: randomBytes(4).toString('hex'), at: new Date().toISOString(), text: msg.text, ...(msg.images?.length && { images: msg.images }), ...(msg.origin && { origin: msg.origin }), ...(msg.ask && { ask: msg.ask }), ...(msg.doubt && { doubt: true as const }), ...(msg.auto && { auto: true as const }), ...(msg.mergeBounce && { mergeBounce: true as const }), reason };
+    const held: HeldMessage = { id: randomBytes(4).toString('hex'), at: new Date().toISOString(), text: msg.text, ...(msg.images?.length && { images: msg.images }), ...(msg.origin && { origin: msg.origin }), ...(msg.ask && { ask: msg.ask }), ...(msg.doubt && { doubt: true as const }), ...(msg.auto && { auto: true as const }), ...(msg.mergeBounce && { mergeBounce: true as const }), ...(msg.round && { round: true as const }), reason };
     await this.change(where.projectId, task.id, (t) => noted({ ...t, held: [...(t.held ?? []), held] }, `ajuste guardado: ${reason}`));
     if (msg.byOwner) this.deps.dismissQuestion?.(sessionId);
     return reason;
@@ -4553,13 +4563,20 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       const text = rest.map((m) => m.text).filter(Boolean).join('\n\n');
       const origin = rest.map((m) => m.origin).filter(Boolean).join('\n\n');
       let failed: unknown = null;
+      let opened: string | null = null;
       if (rest.length) {
         try {
           const images = rest.flatMap((m) => m.images ?? []);
           // Na conversa do secundário com o principal liberado, o ajuste vai numa conversa nova no principal (ver `backToPrimary`). Com a resposta a uma
           // pergunta já entregue à antiga, ela voltou a trabalhar: não se troca no meio do turno.
           const back = answered.length ? null : await this.backToPrimary(projectId, adjust, text, { images, origin: origin || undefined });
-          if (!back) await this.deps.sendTo(projectId, sid, staffId, text, images, origin || undefined);
+          // Só o ajuste puro de uma reprovação ou da devolução da mescla (um só, sem resposta de dúvida, aviso de outro funcionário nem imagem junto) abre a rodada em conversa nova, como no envio na hora
+          // (`sendAdjust`, `sendBack`). ponytail: dois ajustes juntos (ex.: reprovação e aviso) seguem na conversa antiga, quando valer juntar o pacote.
+          const only = rest.length === 1 && !answered.length && !images.length && !origin ? rest[0]! : null;
+          const kind = only?.round ? 'round' : only?.mergeBounce ? 'merge' : null;
+          const fresh = back || !kind ? null : await this.freshRound(projectId, kind === 'round' ? beforeRejection(adjust) : adjust, text, kind);
+          opened = fresh?.sessionId ?? null;
+          if (!back && !fresh) await this.deps.sendTo(projectId, sid, staffId, text, images, origin || undefined);
         } catch (err) {
           failed = err;
         }
@@ -4579,7 +4596,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       } else {
         const sent = new Set(held.map((m) => m.id));
         // O ajuste é a tentativa corrente da tarefa (ou abre uma, se ela não tinha nenhuma aberta).
-        const runId = await this.logStart(projectId, adjust, 'adjust');
+        const runId = await this.logStart(projectId, opened ? { ...adjust, sessionId: opened } : adjust, 'adjust');
         await this.change(projectId, adjust.id, (t) => {
           const next = { ...t, runId, held: (t.held ?? []).filter((m) => !sent.has(m.id)) };
           // A conversa voltou a trabalhar: o card em "a fazer" ou em Aguardar vai para fazendo, senão ela roda por fora do status (`occupant` não vê o
@@ -4588,6 +4605,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
           if (!t.autoCreated && waitsPlanIdle(t)) return moved(next, 'doing', 'auto', 'ajuste guardado enviado: o plano deixou de esperar a decisão');
           // O plano recusado volta a "planejando" (e não a "fazendo"): o plano ajustado chega de novo pelo cartão (`onPlan`), que só vale em "planejando".
           if (!t.autoCreated && t.status === 'todo' && held.some((m) => m.plan && !m.plan.allow)) return moved({ ...next, queuedAt: null, queuedForce: false, resourceWait: null, startRetry: undefined, unqueued: undefined }, 'planning', 'auto', 'recusa do plano enviada: o card volta a planejar, na mesma conversa');
+          // A conversa nova (`freshRound`) não passa por `onSent` (ainda não era a da tarefa quando recebeu a mensagem): a tarefa em revisão que o ajuste guardado devolve vai a fazendo aqui, como lá.
+          if (opened && !t.autoCreated && t.status === 'review') return moved(awaitsReply(t) ? next : { ...next, reopened: reopenedFrom(t) }, 'doing', 'auto', 'ajuste guardado enviado em conversa nova');
           if (t.autoCreated || (t.status !== 'todo' && t.status !== 'waiting')) return noted(next, 'ajuste guardado enviado');
           return moved({ ...next, queuedAt: null, queuedForce: false, resourceWait: null, startRetry: undefined, unqueued: undefined }, 'doing', 'auto', 'ajuste guardado enviado: a conversa voltou a trabalhar, a tarefa volta para fazendo');
         });
@@ -4715,6 +4734,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         task.goal && `Meta: ${task.goal}`,
         task.acceptance && `Critério de aceite: ${task.acceptance}`,
         planLineOf(task),
+        criterionLineOf(task),
         this.cancelLine(projectId, task, engine, profile),
         ...BRIEF_RULES,
       ]
@@ -7154,7 +7174,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         return withRejection(hold || t.status === 'doing' ? noted(withOwner(t), note) : moved(withOwner(t), 'doing', 'auto', note), rejection);
       };
       // A reprovação é da revisão, não sua: com o projeto pausado ela fica guardada (`auto`) e a tarefa segue em revisão até ele ser retomado.
-      const reason = await this.hold(target, { text: msg, auto: true });
+      const reason = await this.hold(target, { text: msg, auto: true, round: true });
       if (reason) {
         await this.change(projectId, taskId, (t) => (rejectionKind(t, verdict) ? apply(t, true) : t));
         return;
@@ -7178,7 +7198,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (!(await this.backToPrimary(projectId, now, msg)) && !(await this.freshRound(projectId, now, msg))) await this.deps.sendTo(projectId, target, now.staffId!, msg, []);
     } catch (err) {
       const error = (err as Error).message;
-      const held: HeldMessage = { id: randomBytes(4).toString('hex'), at: new Date().toISOString(), text: msg, reason: `não foi enviado: ${error}` };
+      const held: HeldMessage = { id: randomBytes(4).toString('hex'), at: new Date().toISOString(), text: msg, reason: `não foi enviado: ${error}`, round: true };
       await this.change(projectId, now.id, (t) => {
         const back = t.status === 'doing' ? (wasDoing ? noted(t, `ajuste de ${from} não foi enviado: ${error}`) : moved(t, 'review', 'auto', `ajuste de ${from} não foi enviado: ${error}`)) : t;
         return { ...back, held: [...(back.held ?? []), held] };
@@ -7881,7 +7901,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       if (after?.status !== 'doing') return;
       try {
         if (!this.deps.sendTo) throw new TaskError('sem envio para a conversa de trabalho');
-        if (!(await this.backToPrimary(projectId, now, msg))) await this.deps.sendTo(projectId, target, staffId, msg, []);
+        // A devolução da mescla abre a rodada em conversa nova como a reprovação (`sendAdjust`); as outras devoluções do Club seguem na conversa de sempre.
+        if (!(await this.backToPrimary(projectId, now, msg)) && !(b.mergeBounce && (await this.freshRound(projectId, now, msg, 'merge')))) await this.deps.sendTo(projectId, target, staffId, msg, []);
       } catch (err) {
         // Não foi (limite de consumo, conversa fechada…): fica guardado e volta para revisão; o vigia manda depois (como na reprovação).
         const error = (err as Error).message;
@@ -9254,7 +9275,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       // O limite, a espera pelo dono e a aprovação pendente eram desta entrega, e a decisão agora é outra.
       const settled = (t: Task): Task => ({ ...t, capWait: undefined, ownerGate: undefined, autoMerge: undefined, mergeNotice: undefined, proofWait: undefined, reviewRetry: undefined });
       // Com o projeto pausado, ou o responsável em outra tarefa, o ajuste fica guardado (`auto`) e a tarefa segue em revisão até o envio, como a reprovação de um revisor.
-      if (await this.hold(target, { text: msg, auto: true })) {
+      if (await this.hold(target, { text: msg, auto: true, round: true })) {
         const kept = await this.change(projectId, taskId, (t) => (current(t) ? withRejection(noted(settled(t), note), rejection) : t));
         if (!mine(kept)) throw stale();
         return kept;
@@ -9374,6 +9395,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       `${name} entregou o PLANO da tarefa e a política de fluxo do projeto manda a IA decidir: a decisão é sua. Plano não é entrega (ainda não há código): avalie se ele cumpre o pedido e o critério de aceite, com escopo e riscos razoáveis, antes de ${name} editar qualquer arquivo.`,
       t.description && `O que foi pedido:\n${t.description}`,
       t.acceptance && `Critério de aceite (o plano precisa cobri-lo):\n${t.acceptance}`,
+      !t.acceptance && 'O card não tem critério de pronto: o plano precisa terminar com o bloco "Critério de pronto proposto:" (linha sozinha, seguida de itens numerados e checáveis). Aprovar grava esse critério no card; sem o bloco, REPROVE e peça o critério.',
       dir && (await hasGuide(dir)) ? 'Leia `SPEC.md`: plano que contrariar o guia é motivo para reprovar.' : '',
       untrustedMarked(`O plano de ${name}`, 'DO PLANO', plan),
       'Responda com APROVADO ou REPROVADO na primeira linha, exatamente assim. REPROVADO só se o plano não cumprir o pedido ou o critério de aceite, contrariar o guia ou tiver um risco que bloqueia: então liste os ajustes (o que mudar no plano e por quê), um por item. Só detalhes é APROVADO, com as observações depois. Não escreva código nem edite arquivos: só decida.',
@@ -9417,13 +9439,17 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     }
     const decider = (await this.deps.readProfile(projectId, ai.staffId).catch(() => null))?.name ?? 'quem decide';
     const who = `${decider} (IA)`;
+    // Card sem critério e plano sem critério aproveitável: a aprovação seria recusada (409, engolido abaixo e o plano ficaria preso até escalar); vira reprovação, com o motivo ao responsável.
+    const noCriterion = !t.acceptance ? proposedCriterion(n.text) : null;
+    const missing = noCriterion && 'why' in noCriterion ? noCriterion.why : null;
     try {
-      if (verdict === 'approved') await this.settlePlan(projectId, t, { decision: 'approve' }, who);
+      if (verdict === 'approved' && !missing) await this.settlePlan(projectId, t, { decision: 'approve' }, who);
       else {
         // Os ajustes são o que vem depois da primeira linha (o texto da decisão, não o do responsável).
         const lines = (answer ?? '').split(/\r?\n/);
         const first = lines.findIndex((l) => l.trim());
-        const reason = lines.slice(first + 1).join('\n').trim().slice(0, PLAN_NOTE_MAX) || 'a IA reprovou o plano sem listar os ajustes: releia o pedido e o critério de aceite e refaça o plano';
+        const listed = verdict === 'approved' ? '' : lines.slice(first + 1).join('\n').trim().slice(0, PLAN_NOTE_MAX);
+        const reason = missing ? `${missing}${listed ? `\n\n${listed}` : ''}`.slice(0, PLAN_NOTE_MAX) : listed || 'a IA reprovou o plano sem listar os ajustes: releia o pedido e o critério de aceite e refaça o plano';
         await this.settlePlan(projectId, t, { decision: 'reject', reason }, who);
         await this.change(projectId, taskId, (x) => ({ ...x, aiPlanRounds: (x.aiPlanRounds ?? 0) + 1 }));
       }
@@ -9488,11 +9514,14 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     return [
       `[MyCo] ${name} entregou o PLANO da tarefa “${titleOf(t)}” (id \`${t.id}\`), que pedia plano primeiro. Plano não é entrega: o card ficou em Planejando, esperando a sua decisão (não foi para revisão, não conta rodada nem reprovação) e ${name} segue com ele, sem editar nada até você decidir.`,
       untrustedMarked(`O plano de ${name}`, 'DO PLANO', plan),
+      !t.acceptance && 'O card não tem critério de pronto: ao aprovar, o bloco "Critério de pronto proposto:" que fecha o plano passa a ser o critério do card (confira-o). Plano sem o bloco não é aprovado (409): recuse pedindo o critério.',
       'Você decide:',
       `- Aprovar (ele segue neste mesmo card e implementa; o plano fica gravado no card): \`${post(`tasks/${t.id}/plan`, '{"decision": "approve"}')}\`. Para acrescentar uma observação à implementação, mande também "note": "<texto>".`,
       `- Recusar (volta a ele, com o motivo, para ajustar o plano): \`${post(`tasks/${t.id}/plan`, '{"decision": "reject", "reason": "<o que ajustar no plano>"}')}\`.`,
       'Uma mensagem sua na conversa da tarefa também o devolve a ele, mas só a aprovação acima grava o plano no card.',
-    ].join('\n\n');
+    ]
+      .filter(Boolean)
+      .join('\n\n');
   }
 
   /**
@@ -9546,6 +9575,8 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const taskId = first.id;
     const approve = input.decision === 'approve';
     const since = first.planWait!.since;
+    // Card sem critério: aprovar grava o que o plano propõe; sem critério aproveitável a aprovação é recusada aqui, antes de gravar ou de responder o cartão (409, o card segue esperando o plano).
+    const criterion = approve ? criterionOf(first) : undefined;
     // O plano veio pelo cartão ExitPlanMode (`planWait.card`) e ele segue pendente na conversa: a decisão é a resposta dele (a conversa viva continua nela mesma). Sem o cartão (o processo caiu), vai como mensagem, abaixo.
     if (first.planWait!.card && first.sessionId && this.deps.hasPlanCard?.(first.sessionId, first.planWait!.card)) return this.decidePlanCard(projectId, first, approve, input, who);
     if (!first.staffId) throw new TaskConflictError('a tarefa não está esperando decisão de plano (em Planejando, com o plano entregue): leia de novo');
@@ -9583,10 +9614,10 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
           const holder = slot && (writeHolder(all, slot.ownCopy, slot.committing, t.id) ?? (starting && starting !== t.id ? all.find((x) => x.id === starting) : undefined));
           if (holder) {
             const reason = slotReason(holder);
-            return { ...toQueue({ ...t, plan: t.planWait!.text, planApproved: approvalOf(t.planWait!.text, who), planWait: undefined }, reason, `plano aprovado por ${who}; ${reason}: o card espera na fila e implementa quando a vaga ficar livre`), resourceWait: { reason, since: at, holder: holder.id } };
+            return { ...toQueue({ ...t, ...approvedPlan(t, who, criterion), planWait: undefined }, reason, `plano aprovado por ${who}; ${reason}: o card espera na fila e implementa quando a vaga ficar livre`), resourceWait: { reason, since: at, holder: holder.id } };
           }
-          if (busy) return toQueue({ ...t, plan: t.planWait!.text, planApproved: approvalOf(t.planWait!.text, who), planWait: undefined }, busyReason, `plano aprovado por ${who}; ${busyReason}: o card espera na fila e implementa na vez dele`);
-          return moved({ ...t, plan: t.planWait!.text, planApproved: approvalOf(t.planWait!.text, who), planWait: undefined }, 'doing', 'auto', `plano aprovado por ${who}`);
+          if (busy) return toQueue({ ...t, ...approvedPlan(t, who, criterion), planWait: undefined }, busyReason, `plano aprovado por ${who}; ${busyReason}: o card espera na fila e implementa na vez dele`);
+          return moved({ ...t, ...approvedPlan(t, who, criterion), planWait: undefined }, 'doing', 'auto', `plano aprovado por ${who}`);
         }),
       { op: `plano ${taskId}`, refused: 'a decisão do plano NÃO foi gravada', deadlineMs: this.lockDeadline() },
     ).catch(async (err) => {
@@ -9616,6 +9647,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const sessionId = first.sessionId!;
     const card = first.planWait!.card!;
     const since = first.planWait!.since;
+    const criterion = approve ? criterionOf(first) : undefined;
     const profile = await this.deps.readProfile(projectId, staffId).catch(() => null);
     const stale = () => new TaskConflictError('o plano já foi decidido ou o card mudou: leia de novo');
     const again = first.planWait!.ai ? 'o plano é decidido de novo' : 'quem pediu decide outra vez';
@@ -9647,7 +9679,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
               heldOf(planMessage(t.title, approve, who, { reason: input.reason }, again), { requestId: card, allow: answer.allow, ...(answer.executeAs && { executeAs: answer.executeAs }), ...(answer.message && { message: answer.message }) }),
               ...(approve && input.note ? [heldOf([`[Tarefa "${t.title}"]`, `Observação de ${who} ao aprovar o plano: ${input.note}`].join('\n\n'))] : []),
             ];
-            const base = { ...(approve ? { ...t, plan: t.planWait!.text, planApproved: approvalOf(t.planWait!.text, who) } : t), planWait: undefined, queuedAt: at, queuedForce: false, unqueued: undefined, held: [...(t.held ?? []), ...held] };
+            const base = { ...(approve ? { ...t, ...approvedPlan(t, who, criterion) } : t), planWait: undefined, queuedAt: at, queuedForce: false, unqueued: undefined, held: [...(t.held ?? []), ...held] };
             const note = `plano ${approve ? 'aprovado' : 'recusado'} por ${who}${approve ? '' : `: ${untrustedLine(input.reason, 200)}`}; ${why}: o card espera na fila e ${approve ? 'implementa' : 'ajusta o plano'} na vez dele`;
             return moved(holder ? { ...base, resourceWait: { reason: why, since: at, holder: holder.id } } : base, 'todo', 'auto', note);
           });
@@ -9659,7 +9691,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
           // A resposta ao cartão já pode ter movido o card (`onPlanApproved`): só o que ainda espera esta decisão muda.
           if (!waitsPlan(t) || t.planWait!.since !== since) return t;
           return approve
-            ? moved({ ...t, plan: t.planWait!.text, planApproved: approvalOf(t.planWait!.text, who), planWait: undefined }, 'doing', 'auto', `plano aprovado por ${who}`)
+            ? moved({ ...t, ...approvedPlan(t, who, criterion), planWait: undefined }, 'doing', 'auto', `plano aprovado por ${who}`)
             : noted({ ...t, planWait: undefined }, `plano recusado por ${who}: ${untrustedLine(input.reason, 200)}`);
         });
       },
@@ -11658,6 +11690,50 @@ export function wantsPlan(t: Pick<Task, 'planFirst' | 'description' | 'goal'>): 
 /** A linha que abre o card de plano primeiro para quem o faz (ver `PLAN_FIRST_LINE`); vazia se não vale: com o plano aprovado não há mais o que planejar. */
 const planLineOf = (t: Task): string => (!t.plan && wantsPlan(t) ? PLAN_FIRST_LINE : '');
 
+/** A linha que pede o critério proposto no plano (ver `CRITERION_LINE`): só no card sem critério e sem plano, e vale para qualquer ficha (a "só planeja" também entrega o plano pelo cartão). */
+const criterionLineOf = (t: Task): string => (!t.acceptance && !t.plan && wantsPlan(t) ? CRITERION_LINE : '');
+
+/** O marcador do critério proposto, na última parte do plano (ver `CRITERION_LINE` e `proposedCriterion`): sem acento nem maiúscula, com ou sem markdown e dois-pontos. */
+const CRITERION_MARK = /^[\s#>*_`-]*criterio de pronto proposto[\s*_`]*:?[\s*_`]*$/;
+
+/**
+ * Card sem critério de pronto que ainda não começou (sem conversa, sem plano, nem automático nem de rotina): começa pelo plano, e o plano propõe o critério. O critério ausente
+ * prevalece sobre `planFirst: false`. Quem já tem conversa segue como estava (o fluxo dele não muda no meio).
+ */
+const forcePlan = (t: Task): Task => (!t.acceptance && !t.plan && !t.sessionId && !t.autoCreated && !t.routineId && t.planFirst !== true ? { ...t, planFirst: true } : t);
+
+/**
+ * O critério de pronto que o plano propõe: o que vem depois da última linha `Critério de pronto proposto:`. Aproveitável com ao menos 1 item numerado e até 2000 caracteres (o limite do
+ * `acceptance`); o que passa disso não é cortado (critério cortado engana), o plano volta com o motivo.
+ */
+export function proposedCriterion(planText: string): { criterion: string } | { why: string } {
+  const lines = planText.split(/\r?\n/);
+  let at = -1;
+  lines.forEach((l, i) => {
+    if (CRITERION_MARK.test(flat(l))) at = i;
+  });
+  const criterion = at < 0 ? '' : lines.slice(at + 1).join('\n').trim();
+  if (at < 0) return { why: NO_CRITERION_IN_PLAN };
+  if (!/^\s*\d+[.)]\s*\S/m.test(criterion)) return { why: 'o plano traz "Critério de pronto proposto:", mas sem itens numerados e checáveis depois dele' };
+  if (criterion.length > ACCEPTANCE_MAX) return { why: `o critério proposto passa de ${ACCEPTANCE_MAX} caracteres: encurte (itens objetivos, só a prova de cada um)` };
+  return { criterion };
+}
+
+/** O critério que a aprovação do plano de `t` grava: nenhum se o card já tem critério; senão o que o plano propõe, e sem critério aproveitável a aprovação é recusada (409, com o motivo). */
+function criterionOf(t: Task): string | undefined {
+  if (t.acceptance) return undefined;
+  const found = proposedCriterion(t.planWait!.text);
+  if ('why' in found) throw new TaskConflictError(`o plano não pode ser aprovado: ${found.why}`);
+  return found.criterion;
+}
+
+/** Os campos que a aprovação grava: o plano, a versão aprovada e, no card sem critério, o critério que o plano propôs (um critério escrito enquanto o plano esperava não é trocado). */
+const approvedPlan = (t: Task, who: string, criterion?: string): Pick<Task, 'plan' | 'planApproved' | 'acceptance'> => ({
+  plan: t.planWait!.text,
+  planApproved: approvalOf(t.planWait!.text, who),
+  acceptance: t.acceptance || criterion || null,
+});
+
 /** As subtarefas de `t` (as de `parentTaskId` igual ao id dele) que seguem abertas, isto é, nem prontas nem canceladas: a cancelada conta como fechada. */
 const openSubtasks = (t: Task, all: Task[]): Task[] => all.filter((s) => s.parentTaskId === t.id && !isClosed(s));
 
@@ -12867,6 +12943,9 @@ export function reworking(t: Task): Rejection | undefined {
   const last = t.rejections?.at(-1);
   return last && t.delivery && last.deliveryAt === t.delivery.at ? last : undefined;
 }
+
+/** O card como estava antes de a reprovação da entrega de agora ser gravada (ver `reworking`): o pacote da rodada em conversa nova (`freshRound`) sai sem ela, que vai inteira no fim, como mensagem. */
+const beforeRejection = (t: Task): Task => (reworking(t) ? { ...t, rejections: t.rejections!.slice(0, -1), reworkRounds: Math.max(0, (t.reworkRounds ?? 1) - 1) } : t);
 
 /** Desde quando vale o ajuste da reprovação `rej` (epoch ms): a hora dela, ou a do ajuste que o revisor reenviou ao manter um 🔴 contestado (`Rejection.contested`). */
 const roundSince = (rej: Rejection): number => Date.parse(rej.contested?.at ?? rej.at);

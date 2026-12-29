@@ -163,7 +163,7 @@ async function club(name: string, opts: Opts = {}) {
     fn(all.find((t) => t.id === id)!);
     await fs.writeFile(file, JSON.stringify(all));
   };
-  const add = async (title: string, extra: Record<string, unknown> = {}, p = 'p') => (await svc.create(p, { title, staffId: 'ana-1', ...extra }))!;
+  const add = async (title: string, extra: Record<string, unknown> = {}, p = 'p') => (await svc.create(p, { acceptance: '1. ok', title, staffId: 'ana-1', ...extra }))!;
   /** O turno da conversa de trabalho acabou (o fim de turno de cada motor). */
   const turnEnds = async (session: string, p = 'p') => {
     h.busy[`${p}:ana-1`] = false;
@@ -447,7 +447,7 @@ describe('o que não é automático segue valendo com o projeto pausado', () => 
     await c.turnEnds(started.sessionId!);
 
     // Gestor pela API (createAndStart sem byOwner): grava e fica na fila.
-    const viaApi = (await c.svc.createAndStart('p', { title: 'Pela API', staffId: 'ana-1' }, 'gio-1', undefined, { start: true }))!;
+    const viaApi = (await c.svc.createAndStart('p', { acceptance: '1. ok', title: 'Pela API', staffId: 'ana-1' }, 'gio-1', undefined, { start: true }))!;
     expect(viaApi).toMatchObject({ status: 'todo', sessionId: null, queuedAt: expect.any(String) });
     // O dono arrasta um cartão de Aguardar para A fazer: o cartão anda, mas só entra na fila.
     const parked = await c.add('Arrastada', { start: false });

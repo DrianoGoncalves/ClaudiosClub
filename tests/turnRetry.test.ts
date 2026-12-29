@@ -767,7 +767,7 @@ describe('o card quando a conversa cai com agent ou comando em segundo plano', (
     });
     ref.svc = svc;
     const make = async () => {
-      const t = (await svc.create('p', { title: 'Codex agents', staffId: 'ana', reviewerId: null }))!;
+      const t = (await svc.create('p', { acceptance: '1. ok', title: 'Codex agents', staffId: 'ana', reviewerId: null }))!;
       await svc.start('p', t.id);
       return t.id;
     };
@@ -1632,7 +1632,7 @@ function board(dirName: string, state: { awaiting: boolean; cap: TurnCapHit | nu
     retryOf: async () => (state.retry ?? null) as never,
   });
   const make = async () => {
-    const t = (await svc.create('p', { title: 'Relatório', staffId: 'ana-1', reviewerId: null }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title: 'Relatório', staffId: 'ana-1', reviewerId: null }))!;
     await svc.start('p', t.id);
     return { id: t.id, work: (await svc.list('p'))!.find((x) => x.id === t.id)!.sessionId! };
   };
@@ -1713,7 +1713,7 @@ describe('retomada manual pelo dono: o orçamento e o aviso de parada recomeçam
     const p = await h.start();
     await exhaust(h, p);
     const b = wire(h);
-    const t = (await b.svc.create('p', { title: 'Relatório', staffId: 'ana-1', reviewerId: null }))!;
+    const t = (await b.svc.create('p', { acceptance: '1. ok', title: 'Relatório', staffId: 'ana-1', reviewerId: null }))!;
     await b.svc.start('p', t.id);
     await b.svc.onTurnDone('s1'); // o fim de turno lê o aviso guardado: Aguardar, com a nota das 3 tentativas
     expect(await b.get(t.id)).toMatchObject({ status: 'waiting', waitReason: expect.stringContaining('3 tentativas') });
@@ -1743,7 +1743,7 @@ describe('retomada manual pelo dono: o orçamento e o aviso de parada recomeçam
     const p = await h.start();
     await exhaust(h, p);
     const b = wire(h);
-    const t = (await b.svc.create('p', { title: 'Relatório', staffId: 'ana-1', reviewerId: null }))!;
+    const t = (await b.svc.create('p', { acceptance: '1. ok', title: 'Relatório', staffId: 'ana-1', reviewerId: null }))!;
     await b.svc.start('p', t.id);
     await b.svc.onTurnDone('s1');
     await b.svc.update('p', t.id, { status: 'todo' });

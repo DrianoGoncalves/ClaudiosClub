@@ -95,7 +95,7 @@ async function proj(name: string) {
   };
   /** O card entregue (o checkpoint commita `files` na worktree do card) e aprovado pelo Rui: fica em Revisão esperando a mescla, sem `autoMerge`. */
   const approved = async (staffId: string, title: string, files: Record<string, string>) => {
-    const t = (await svc.create('p', { title, staffId, reviewerId: 'rev-1' }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, staffId, reviewerId: 'rev-1' }))!;
     await svc.start('p', t.id);
     const card = await get(t.id);
     await sleep(1100); // a prova de "sem código" compara o mtime com a hora do início

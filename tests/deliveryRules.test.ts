@@ -223,7 +223,7 @@ describe('o brief da tarefa (nos dois motores): começo, retomada na fila e hand
 
   it.each(ENGINES)('retomada na fila (o card voltou para "a fazer"), %s: o mesmo fim', async (engine) => {
     const c = await club(`retomada-${engine}`, engine);
-    const t = (await c.svc.create('p', { title: 'Refazer', description: 'Refaça a tela.', staffId: 'ana-1' }))!;
+    const t = (await c.svc.create('p', { acceptance: '1. ok', title: 'Refazer', description: 'Refaça a tela.', staffId: 'ana-1' }))!;
     await c.svc.start('p', t.id);
     await c.edit(t.id, (x) => {
       x.status = 'todo';

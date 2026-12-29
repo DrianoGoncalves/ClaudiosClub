@@ -63,7 +63,7 @@ async function club(dirName: string) {
   const get = async (id: string) => (await list()).find((t) => t.id === id)!;
   /** O card como a t-f89dcd o deixa: começou (conversa s-N), a conversa morreu no meio de `git push`, a vez dele o levou para Aguardar. */
   const parked = async (title: string, staffId = 'ana-1', extra: Record<string, unknown> = {}) => {
-    const t = (await svc.create('p', { title, staffId, description: 'Revise a tela.', ...extra }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, staffId, description: 'Revise a tela.', ...extra }))!;
     await svc.start('p', t.id); // abre a conversa
     const file = path.join(dir, '.myco', 'tasks.json');
     const all = JSON.parse(await fs.readFile(file, 'utf8')) as Array<Record<string, any>>;
@@ -155,7 +155,7 @@ describe('sem o dono pela tela, a checagem segue valendo', () => {
 
   it('o dono leva um card SEM conversa para a fazer: não há corte a confirmar, nada é marcado', async () => {
     const b = await club('sem-conversa');
-    const t = (await b.svc.create('p', { title: 'Nova', staffId: 'ana-1', start: false }))!;
+    const t = (await b.svc.create('p', { acceptance: '1. ok', title: 'Nova', staffId: 'ana-1', start: false }))!;
     await b.svc.update('p', t.id, { status: 'waiting' }, true);
     const out = await b.svc.update('p', t.id, { status: 'todo' }, true);
     expect(out!.cutAck).toBeUndefined();
@@ -194,7 +194,7 @@ describe('o que a ciência do dono não muda', () => {
 
   it('a dependência pendente segue: a retomada espera quem bloqueia', async () => {
     const b = await club('bloqueio');
-    const base = (await b.svc.create('p', { title: 'Base', staffId: 'cris-1', start: false }))!;
+    const base = (await b.svc.create('p', { acceptance: '1. ok', title: 'Base', staffId: 'cris-1', start: false }))!;
     const id = await b.parked('Corte');
     await b.svc.update('p', id, { blockedBy: [base.id] }, true);
     await b.svc.update('p', id, { status: 'todo' }, true);
