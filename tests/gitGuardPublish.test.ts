@@ -190,6 +190,52 @@ describe('R1: a linha não religa o helper de credencial nem liga o trace do git
   });
 });
 
+// f-775f74 (smoke do Tupac em 29/12): o helper volta por include.path (arquivo com [credential]), por alias gravado com credencial ou include,
+// e por `git config --edit`. Cada negativo tem um positivo perto (leitura de config e -c de outra chave passam).
+describe('f-775f74: include, alias com credencial e config --edit não religam o helper', () => {
+  const RELIGA = [
+    'git -c include.path=/tmp/cred.cfg ls-remote https://github.com/x/y', 'git --config-env=include.path=X status', 'git --config-env include.path=X status',
+    'git -c includeIf.gitdir:/x/.path=/tmp/cred.cfg status', 'git config include.path /tmp/cred.cfg', 'git config --global include.path /tmp/cred.cfg',
+    'git config --global includeIf.gitdir:/x/.path /tmp/cred.cfg', 'git config --unset include.path', 'git config --add include.path /tmp/cred.cfg',
+    'git config --edit', 'git config -e', 'git config --global --edit', 'git config -le',
+    'git config alias.lr "-c credential.helper=manager ls-remote"', 'git config --global alias.lr "-c credential.helper=manager ls-remote"',
+    'git config alias.lr "-c include.path=/tmp/cred.cfg ls-remote"', 'git config --global alias.lr "config --global include.path /tmp/x"',
+    '$env:X=1; git config --global alias.lr "-c credential.helper=manager ls-remote"',
+  ];
+
+  it.each(RELIGA)('%s: deny, nas duas ferramentas', (command) => {
+    for (const tool of TOOLS) {
+      expect(decision(command, tool), `${tool}: ${command}`).toBe('deny');
+      expect(reason(command, tool)).toMatch(/^\[MyCo\] Barrado: "git /);
+    }
+  });
+
+  it('o que lê config ou grava alias sem credencial passa: --get, --list, -c de outra chave, alias comum', () => {
+    for (const command of [
+      'git config --get include.path', 'git config --get-all includeIf.gitdir:/x/.path', 'git config --list', 'git config -l', 'git config --get alias.lr',
+      'git config alias.st status', 'git config --global alias.st "status -s"', 'git -c user.name=x status', 'git config --global user.name x',
+    ]) {
+      expect(verdict(command), command).toBeNull();
+    }
+  });
+
+  it('alias já gravado (antes desta regra) com credencial: o git lr e o git -c alias.zz= passam pelo mesmo teste', () => {
+    const repo = mkdtempSync(path.join(os.tmpdir(), 'alias-cred-guard-'));
+    try {
+      execFileSync('git', ['init', '-q', repo]);
+      execFileSync('git', ['-C', repo, 'config', 'alias.lr', '-c credential.helper=manager ls-remote']);
+      execFileSync('git', ['-C', repo, 'config', 'alias.st', 'status']);
+      for (const tool of TOOLS) {
+        expect(decision('git lr origin HEAD', tool, repo), `${tool} lr`).toBe('deny');
+        expect(decision('git -c alias.zz="config --global include.path /x" zz', tool, repo), `${tool} zz`).toBe('deny');
+        expect(verdict('git st', tool, repo), `${tool} st`).toBeNull();
+      }
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('o hook rodado como o Claude e o Codex o chamam: a mesma recusa, com o evento de cada um', () => {
   const run = (event: unknown) => spawnSync(process.execPath, [hook], { input: JSON.stringify(event), encoding: 'utf8', windowsHide: true });
 
