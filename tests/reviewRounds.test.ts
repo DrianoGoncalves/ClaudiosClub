@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { TaskService } from '../server/tasks';
 import type { StaffProfile } from '../shared/model';
 import { removeTemp } from './support/tmp';
@@ -36,6 +36,8 @@ async function board(dirName: string, reviewerEngine: 'claude' | 'codex') {
     said: new Map<string, string>(),
     /** Enquanto houver, a abertura da conversa de revisão espera (os testes da entrega, ou o processo subindo). */
     gate: null as Promise<void> | null,
+    /** Chamado quando o pedido de revisão chega à abertura da conversa e fica preso no `gate`: a entrega já está gravada e a tarefa em "revisão". */
+    held: null as (() => void) | null,
     n: 0,
   };
   const svc = new TaskService({
@@ -43,7 +45,10 @@ async function board(dirName: string, reviewerEngine: 'claude' | 'codex') {
     projectIds: async () => ['p'],
     readProfile: async (_p, id) => people[id] ?? null,
     send: async (_p, staffId, text, _force, _override, reviewOnly) => {
-      if (reviewOnly && h.gate) await h.gate;
+      if (reviewOnly && h.gate) {
+        h.held?.();
+        await h.gate;
+      }
       const session = `${staffId}-${++h.n}`;
       h.sent.push({ staffId, session, text, reviewOnly });
       return session;
@@ -81,6 +86,19 @@ async function round1(b: Board) {
   return { id: t.id, work, review: (await b.get(t.id)).review!.sessionId };
 }
 
+/**
+ * A Ana entrega de novo e o pedido da rodada nova fica preso no `gate`. Devolve quando ele chegou lá (evento, sem prazo): a entrega nova já está gravada e a tarefa em "revisão",
+ * com a revisão da rodada anterior `superseded`. A entrega manda a tarefa para "revisão" numa gravação e guarda `delivery` em outra: esperar só pela coluna lê a entrega velha.
+ */
+async function deliverHeld(b: Board, work: string, gate: Promise<void>) {
+  b.h.gate = gate;
+  const held = new Promise<void>((resolve) => (b.h.held = resolve));
+  const delivering = b.svc.onTurnDone(work);
+  // Se a entrega acabar sem pedir a revisão, não há o que esperar: segue e os `expect` do teste mostram o estado real, em vez de pendurar até o teto do teste.
+  await Promise.race([held, delivering.then(() => {}, () => {})]);
+  return { delivering }; // em caixa: devolver a promessa direto faria o `await` esperar a entrega acabar (o portão ainda está fechado)
+}
+
 /** O Rui reprova a 1ª rodada, com a conversa dele ainda aberta, e a Ana volta a trabalhar. */
 async function reprovada(b: Board, id: string, review: string) {
   b.h.said.set(review, 'REPROVADO\n🔴 a.ts:1 quebrou' + BLOCK);
@@ -101,9 +119,8 @@ describe.each(['claude', 'codex'] as const)('rodada nova de revisão, revisor no
 
     // A Ana entrega de novo; o pedido da rodada 2 demora a sair (testes da entrega, conversa subindo).
     let open!: () => void;
-    b.h.gate = new Promise<void>((resolve) => (open = resolve));
-    const delivering = b.svc.onTurnDone(work);
-    await vi.waitFor(async () => expect(await b.get(id)).toMatchObject({ status: 'review', review: { sessionId: first, superseded: true } }), { timeout: 8_000 });
+    const { delivering } = await deliverHeld(b, work, new Promise<void>((resolve) => (open = resolve)));
+    expect(await b.get(id)).toMatchObject({ status: 'review', review: { sessionId: first, superseded: true } });
 
     // Nessa janela: o turno da conversa velha lê a última resposta dela (o REPROVADO antigo) e a cobrança vencida roda no tick.
     await b.svc.onTurnDone(first);
@@ -173,9 +190,8 @@ describe.each(['claude', 'codex'] as const)('rodada nova de revisão, revisor no
     const old = await round1(d);
     await reprovada(d, old.id, old.review);
     await d.edit(old.id, (t) => Object.assign(t.review, { verdict: null, reaskAt: new Date(Date.now() - MIN).toISOString() }));
-    d.h.gate = new Promise<void>(() => {}); // o pedido da rodada 2 não sai nesta janela
-    void d.svc.onTurnDone(old.work);
-    await vi.waitFor(async () => expect(await d.get(old.id)).toMatchObject({ status: 'review', review: { sessionId: old.review, superseded: true } }), { timeout: 8_000 });
+    await deliverHeld(d, old.work, new Promise<void>(() => {})); // o pedido da rodada 2 não sai nesta janela
+    expect(await d.get(old.id)).toMatchObject({ status: 'review', review: { sessionId: old.review, superseded: true } });
     const staleBefore = reviews(d).length;
     await d.svc.tick(later(15));
     expect(reviews(d)).toHaveLength(staleBefore);
@@ -186,17 +202,8 @@ describe.each(['claude', 'codex'] as const)('rodada nova de revisão, revisor no
     const b = await board(`legado-${engine}`, engine);
     const { id, work, review: first } = await round1(b);
     await reprovada(b, id, first);
-    b.h.gate = new Promise<void>(() => {});
-    void b.svc.onTurnDone(work);
-    // A entrega nova grava `superseded` e só depois a hora dela (`delivery.at`): espera as duas, senão sob carga a leitura cai na janela entre elas.
-    await vi.waitFor(
-      async () => {
-        const t = await b.get(id);
-        expect(t).toMatchObject({ status: 'review', review: { superseded: true } });
-        expect(Date.parse(t.delivery!.at)).toBeGreaterThan(Date.parse(t.review!.at));
-      },
-      { timeout: 8_000 },
-    );
+    await deliverHeld(b, work, new Promise<void>(() => {}));
+    expect(await b.get(id)).toMatchObject({ status: 'review', review: { superseded: true } });
     // Como estava gravada antes da marca existir: sem `superseded`, só a entrega mais nova que o pedido.
     await b.edit(id, (t) => delete t.review.superseded);
     const before = await b.get(id);
