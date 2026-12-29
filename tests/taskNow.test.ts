@@ -127,6 +127,7 @@ const TABLE: Case[] = [
   ['merge-wait-red: espera o principal ficar verde', () => approved({ autoMerge: autoMerge({ wait: { why: 'main-red', detail: 'x', since: at(-8) } }) }), none, 'merge-wait-red', { next: { event: 'main-green' } }],
   ['merge-retry: nova tentativa com teto', () => approved({ autoMerge: autoMerge({ retry: { attempts: 2, firstAt: at(-9), nextAt: at(6) } }) }), none, 'merge-retry', { since: at(-9), next: { at: at(6) }, round: { n: 2, max: AUTO_MERGE_MAX_TRIES } }],
   ['merging: tocando o principal', () => approved({ autoMerge: autoMerge({ merging: at(-2) }) }), none, 'merging', { actor: 'system', since: at(-2), next: null }],
+  ['merge-wait-machine: o `merging` espera a vez na fila da máquina, com quem segura (t-37668a)', () => approved({ id: 't-mw', autoMerge: autoMerge({ merging: at(-20) }) }), none, 'merge-wait-machine', { actor: 'system', since: at(-18), holder: 'testes de myco-card-t-zzz', next: { event: 'heavy-queue' } }, { mergeWaits: new Map([['t-mw', { since: at(-18), holder: 'testes de myco-card-t-zzz' }]]) }],
   ['merge-stopped: só o dono segue', () => approved({ autoMerge: autoMerge({ stopped: { detail: 'sem commit', at: at(-3) } }) }), none, 'merge-stopped', { actor: 'owner', since: at(-3), next: { event: 'owner-decision' } }],
   // ---- Finalizado
   ['done-unmerged: pronta, o código ainda está na worktree', () => card({ status: 'done', history: hist([-9, 'done']), codeAt: { where: 'worktree', branch: 'myco/x' }, checkpoint: { sha: 'abc', at: at(-20) } }), none, 'done-unmerged', { actor: 'owner', since: at(-9) }],

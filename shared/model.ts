@@ -2136,7 +2136,7 @@ export const TASK_NOW_CODES = [
   // Fazendo e planejando
   'planning', 'plan-wait', 'working', 'adjusting', 'question-pending', 'question-open', 'question-escalated', 'contest', 'permission-wait', 'retry', 'background-wait', 'awaiting-subtasks', 'no-code',
   // Revisão
-  'delivering', 'heavy-wait', 'proof-wait', 'reviewing', 'review-retry', 'review-lost', 'cap-wait', 'owner-gate', 'merge-queued', 'merge-wait-card', 'merge-wait-dirty', 'merge-wait-red', 'merge-retry', 'merging', 'merge-stopped',
+  'delivering', 'heavy-wait', 'proof-wait', 'reviewing', 'review-retry', 'review-lost', 'cap-wait', 'owner-gate', 'merge-queued', 'merge-wait-card', 'merge-wait-dirty', 'merge-wait-red', 'merge-retry', 'merge-wait-machine', 'merging', 'merge-stopped',
   // Finalizado
   'done-unmerged', 'merged-restart', 'live', 'done',
   // Marcas (só em `also`)

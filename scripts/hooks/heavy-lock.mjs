@@ -21,8 +21,10 @@ export const RANK = Object.freeze({ merge: 0, proof: 1, terminal: 2 });
 const UNREADABLE_MS = 5_000;
 /** O pedido negado no teto guarda a vez este tempo: a mesma conversa, pedindo o mesmo comando de novo, volta com a vez de quando chegou (ponytail: 2 min de vaga parada no pior caso, quando a conversa não repete; a fila nunca fica presa além disso). */
 export const REPEAT_MS = 120_000;
-/** Pedido que espera isto (2 prazos do hook, 13 min cada) sobe para a classe 0 (a da mescla): dentro dela, a ordem é a de chegada, então quem envelheceu passa à frente das chegadas novas. */
+/** Pedido que espera isto (2 prazos do hook, 13 min cada) sobe para a classe 0 (a da mescla): dentro dela, a mescla de origem vem primeiro (ver `order`) e o resto segue a ordem de chegada. */
 export const AGING_MS = 2 * 13 * 60_000;
+/** Pedido que espera isto (4 × `AGING_MS`) sobe para a classe -1, à frente até da mescla: é o teto de espera de prova e terminal, que a mescla de origem à frente das envelhecidas não pode furar. */
+export const STARVED_MS = 4 * AGING_MS;
 /** A reserva de uma prova que espera o teto de repetições (`reserve`) vale este tempo sem renovação: o tick a renova; quem não a usa, some sozinha. ponytail: 5 min sem renovar, depende de o tick rodar sempre; a espera de um card que o tick não alcança some antes da vez. */
 export const RESERVE_MS = 5 * 60_000;
 
@@ -284,12 +286,22 @@ async function repeatOf(dir, me, at, alive) {
   return { since, files };
 }
 
-/** A classe de um registro agora: quem espera `AGING_MS` vira a 0 (a da mescla). */
+/** A classe de um registro agora: quem espera `AGING_MS` vira a 0 (a da mescla), e quem espera `STARVED_MS`, a -1. */
 // A reserva (`rec.reserve`) nunca envelhece: quem envelhece é espera de pedido, e a reserva só barra o terminal (ver `blocker`).
-const rankAt = (rec, at) => (!rec.reserve && Number(rec.rank) > 0 && at - Number(rec.since) >= AGING_MS ? 0 : Number(rec.rank));
+const rankAt = (rec, at) => {
+  if (rec.reserve || !(Number(rec.rank) > 0)) return Number(rec.rank);
+  const waited = at - Number(rec.since);
+  return waited >= STARVED_MS ? -1 : waited >= AGING_MS ? 0 : Number(rec.rank);
+};
 
-/** Ordem da fila: menor classe (`rankAt`), depois quem chegou antes (`since`), e a chave como último desempate. Negativo: `a` vem antes de `b`. */
-const order = (a, b, at) => rankAt(a, at) - rankAt(b, at) || Number(a.since) - Number(b.since) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+/** A mescla de origem (rank 0 gravado), não a que subiu de classe por envelhecer. */
+const nativeMerge = (rec) => (Number(rec.rank) === RANK.merge ? 0 : 1);
+
+/**
+ * Ordem da fila: menor classe (`rankAt`), na classe 0 a mescla de origem antes das envelhecidas (prova que volta leva o `since` de quando chegou e passaria a mescla nova: t-37668a), depois quem chegou antes
+ * (`since`), e a chave como último desempate. Negativo: `a` vem antes de `b`.
+ */
+const order = (a, b, at) => rankAt(a, at) - rankAt(b, at) || nativeMerge(a) - nativeMerge(b) || Number(a.since) - Number(b.since) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 
 /**
  * Quem está na frente de `me` na fila e ainda espera (null: `me` é o primeiro). Espera de processo morto (ou negada sem repetir a tempo) é tirada aqui; arquivo ilegível (gravação em curso) não conta.

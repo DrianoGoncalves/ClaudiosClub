@@ -14,7 +14,7 @@ import { blockers, capAcceptedHere, enteredReview, liveReview, markedNoCode, occ
  */
 export const NOW_PRIORITY: readonly TaskNowCode[] = [
   'question-escalated', 'cap-wait', 'merge-stopped', 'owner-gate', 'no-code', 'plan-wait', 'engine-stop', 'wait-cut', 'impasse', 'review-lost', 'permission-wait', 'done-unmerged', 'merged-restart', 'blocked-cancelled', 'blocked-merge', 'waiting',
-  'paused', 'usage-limit', 'fallback-blocked', 'blocked', 'question-pending', 'question-open', 'contest', 'proof-wait', 'review-retry', 'merge-wait-card', 'merge-wait-dirty', 'merge-wait-red', 'merge-retry', 'resource-wait', 'start-retry', 'held', 'merge-bounced', 'background-wait', 'awaiting-subtasks', 'retry',
+  'paused', 'usage-limit', 'fallback-blocked', 'blocked', 'question-pending', 'question-open', 'contest', 'proof-wait', 'review-retry', 'merge-wait-card', 'merge-wait-dirty', 'merge-wait-red', 'merge-retry', 'merge-wait-machine', 'resource-wait', 'start-retry', 'held', 'merge-bounced', 'background-wait', 'awaiting-subtasks', 'retry',
   'merging', 'heavy-wait', 'delivering', 'reviewing', 'merge-queued', 'adjusting', 'working', 'planning', 'queued', 'idle', 'live', 'done',
   'cancel-pending', 'cap-accepted',
 ];
@@ -31,6 +31,8 @@ export interface NowInputs {
   tasks: Task[];
   /** As entregas em processamento (só em memória), com a fase em que cada uma está. */
   deliveries: Array<{ taskId: string; staffId: string; phase: DeliveryPhase; since: string; startedAt: string; holder?: string; holderSince?: string }>;
+  /** A mescla (por card) que espera a vez na fila de validação da máquina agora: só em memória (`TaskService.mergeWaits`). Sem a entrada, `merging` é a tentativa rodando. */
+  mergeWaits?: Map<string, { since: string; holder?: string; holderSince?: string }>;
   /** A trava de consumo que barra a partida de um funcionário: o card que seria o próximo e quando ela acaba. Só quem tem fila esperando e nada em andamento. */
   usage: Map<string, { taskId: string; resetsAt: string | null }>;
   /** O marco do código que o servidor tem no ar (ms), se o projeto é o próprio Club; null nos outros projetos. */
@@ -255,7 +257,10 @@ function reviewState(t: Task, c: NowCtx, add: Add): void {
 function mergeState(t: Task, c: NowCtx, add: Add): void {
   const am = t.autoMerge;
   if (!am || am.stopped) return;
-  if (am.merging) return add('merging', 'system', iso(am.merging), null);
+  if (am.merging) {
+    const w = c.mergeWaits?.get(t.id);
+    return w ? add('merge-wait-machine', 'system', iso(w.since), ev('heavy-queue'), { ...(w.holder && { holder: w.holder }) }) : add('merging', 'system', iso(am.merging), null);
+  }
   const w = am.wait;
   if (w?.why === 'open-card') return add('merge-wait-card', 'system', iso(w.since), ev('card-approved'));
   if (w?.why === 'main-dirty') return add('merge-wait-dirty', 'system', iso(w.since), ev('main-clean'));

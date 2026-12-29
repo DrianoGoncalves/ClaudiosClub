@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { TaskCode, TaskCodeFile, TestReduction, TestRun } from '../shared/model';
 import { cleanEnv } from './auth';
 import type { HolderInfo } from '../scripts/hooks/heavy-lock.mjs';
-import { HEAVY_HELD_ENV, HEAVY_RANK, withHeavyLock, type HeavyRunOpts, type HeavyWaitFn } from './heavyQueue';
+import { HEAVY_HELD_ENV, HEAVY_RANK, HeavyAbortedError, withHeavyLock, type HeavyRunOpts, type HeavyWaitFn } from './heavyQueue';
 import { recordSuite } from './proofBaseline';
 import { forgetRun, killRunTree, recordRun } from './testRuns';
 import { runGit, worktreeFor } from './staff/worktree';
@@ -28,8 +28,9 @@ export class CodeError extends Error {
      * em andamento (do dono): passa sozinho quando ele commita, guarda ou conclui. `conflict`: conflito (os arquivos em `files`; a mescla foi desfeita).
      * `tests-failed`: os testes ficaram vermelhos com a mescla (a saída em `tests`; a mescla foi desfeita).
      * `main-red`: os testes que falharam com a mescla falham também no principal sem o card (os arquivos em `files`, e `red` com o último commit que tocou cada um): a falha não é do card.
+     * `queue-wait`: a mescla esperou a fila de validação da máquina além do teto (`MERGE_QUEUE_WAIT_MS`), ou a tentativa passou do prazo e foi abortada (`MERGING_STALE_MS`): nada foi mesclado e não é falha do card (volta como nova tentativa).
      */
-    readonly code: 'no-tests' | 'tests-timeout' | 'no-delivery' | 'main-dirty' | 'conflict' | 'tests-failed' | 'main-red' | null = null,
+    readonly code: 'no-tests' | 'tests-timeout' | 'no-delivery' | 'main-dirty' | 'conflict' | 'tests-failed' | 'main-red' | 'queue-wait' | null = null,
     readonly tests: TestRun | null = null,
     readonly files: string[] = [],
     readonly red: MainRed | null = null,
@@ -186,7 +187,7 @@ export async function mergeCode(
   projectPath: string,
   place: CodePlace,
   title: string,
-  opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number; ci?: boolean; scope?: ScopeConfig | null; exec?: TestExec; taskId?: string; info?: HolderInfo } = {},
+  opts: { skipTests?: boolean; upTo?: string | null; wholeBranch?: boolean; testTimeoutMs?: number; ci?: boolean; scope?: ScopeConfig | null; exec?: TestExec; taskId?: string; info?: HolderInfo } & QueueOpts = {},
 ): Promise<MergeResult> {
   if (place.where !== 'worktree' || !place.branch) throw new CodeError('só dá para mesclar o trabalho de uma worktree');
   if (place.card) return mergeCard(projectPath, place, title, opts);
@@ -240,7 +241,11 @@ export async function mergeCode(
   if (test) {
     // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
     const headBefore = (await git(projectPath, ['rev-parse', '--verify', 'HEAD']).catch(() => '')).trim();
-    const ran = await runMergeTests(projectPath, test, { timeoutMs: opts.testTimeoutMs, exec: opts.exec, info: opts.info, ...(headBefore && { base: { projectDir: projectPath, sha: headBefore } }) });
+    // Qualquer exceção desfaz o `merge --no-commit` (a espera da fila cortada pelo prazo, ver `queue-wait`): senão o principal ficaria em `MERGE_HEAD` e a próxima tentativa esperaria o "dono" para sempre.
+    const ran = await runMergeTests(projectPath, test, { timeoutMs: opts.testTimeoutMs, exec: opts.exec, info: opts.info, ...queueOpts(opts), ...(headBefore && { base: { projectDir: projectPath, sha: headBefore } }) }).catch(async (err: unknown) => {
+      await git(projectPath, ['merge', '--abort']).catch(() => {});
+      throw err;
+    });
     tests = ran.run;
     flaky = ran.flaky;
     console.log(`[mescla] ${place.branch}: testes em ${Math.round(tests.ms / 1000)} s de execução (a espera pela vez não entra)`);
@@ -491,7 +496,7 @@ async function mergeCard(
   projectPath: string,
   place: CodePlace,
   title: string,
-  opts: { skipTests?: boolean; upTo?: string | null; testTimeoutMs?: number; ci?: boolean; scope?: ScopeConfig | null; exec?: TestExec; taskId?: string; info?: HolderInfo },
+  opts: { skipTests?: boolean; upTo?: string | null; testTimeoutMs?: number; ci?: boolean; scope?: ScopeConfig | null; exec?: TestExec; taskId?: string; info?: HolderInfo } & QueueOpts,
 ): Promise<MergeResult> {
   const branch = place.branch!;
   const end = await validEnd(place, opts.upTo);
@@ -551,7 +556,7 @@ async function mergeCard(
       // Na fila pesada como a suíte, mesmo escopado: um arquivo muito importado faz o `related` rodar quase tudo.
       let mainRed: string[] | undefined;
       // O tsc antes dos testes diretos: vermelho ou cortado no tempo, a mescla para aqui (como teste vermelho), com a saída dele.
-      const types = 'tsc' in scope && scope.tsc ? await runMergeTests(place.path, scope.tsc, { timeoutMs: opts.testTimeoutMs, exec: opts.exec, retry: false }) : null;
+      const types = 'tsc' in scope && scope.tsc ? await runMergeTests(place.path, scope.tsc, { timeoutMs: opts.testTimeoutMs, exec: opts.exec, retry: false, info: opts.info, ...queueOpts(opts) }) : null;
       if (types && !types.run.ok) tests = types.run;
       else if ('ci' in scope) tests = null;
       else {
@@ -566,7 +571,7 @@ async function mergeCard(
           console.log(`[mescla] ${place.branch}: testes reaproveitados da execução ${found.hit.id.slice(0, 8)} (${found.hit.source}, árvore ${found.hit.tree.slice(0, 12)})`);
           if (scope.reduced) tests = { ...tests, reduced: { ...scope.reduced, ran: tests.files ?? scope.reduced.ran } };
         } else {
-          const ran = await runMergeTests(place.path, command, { timeoutMs: opts.testTimeoutMs, exec: opts.exec, retry: !retried, info: opts.info, base: { projectDir: projectPath, sha: mainHead } });
+          const ran = await runMergeTests(place.path, command, { timeoutMs: opts.testTimeoutMs, exec: opts.exec, retry: !retried, info: opts.info, ...queueOpts(opts), base: { projectDir: projectPath, sha: mainHead } });
           tests = { ...ran.run, notReusedWhy: found ? found.miss : 'a árvore testada ou o ambiente não puderam ser conferidos (worktree com mudança sem commit, sem git ou dependências ilegíveis)' };
           retried ||= ran.retried;
           mainRed = ran.mainRed;
@@ -901,6 +906,31 @@ export function runTests(
 /** A prioridade da mescla de card aprovado na fila (antes da prova da entrega, antes do terminal). */
 const MERGE_RUN: HeavyRunOpts = { rank: HEAVY_RANK.merge };
 
+/**
+ * O teto da espera da mescla pela fila de validação da máquina. 45 min: o titular da trava pode ser uma prova que roda até `TEST_TIMEOUT_MS` (30 min), e a mescla que já é a próxima não pode vencer logo antes de pegar a vez.
+ * Antes não havia teto (23/12: `merging` gravado por 2 h 38 min sem progresso, com a fila do projeto parada atrás dela).
+ */
+export const MERGE_QUEUE_WAIT_MS = 45 * 60_000;
+
+/**
+ * Quanto uma marca `autoMerge.merging` pode ficar sem desfecho: o teto da fila + o tempo-limite dos testes da mescla + 15 min de folga (hoje, 90 min). Derivado dos dois prazos: se um mudar, o corte acompanha e nunca fica
+ * menor que a soma. Passou disso, a tentativa é abortada e a mescla volta como nova tentativa (ver `TaskService.sweepStaleMerging`).
+ */
+export const MERGING_STALE_MS = MERGE_QUEUE_WAIT_MS + TEST_TIMEOUT_MS + 15 * 60_000;
+
+/** O que a mescla passa à fila da máquina: o teto da espera (padrão `MERGE_QUEUE_WAIT_MS`), o aborto da tentativa e o aviso de quando ela espera a vez (ver `HeavyWaitFn`). */
+export type QueueOpts = { queueWaitMaxMs?: number; signal?: AbortSignal; onWait?: HeavyWaitFn };
+
+const queueOpts = (o: QueueOpts) => ({ waitMaxMs: o.queueWaitMaxMs ?? MERGE_QUEUE_WAIT_MS, signal: o.signal, onWait: o.onWait });
+
+const queueWait = (cause: 'queue' | 'attempt', limitMs: number): CodeError =>
+  new CodeError(
+    cause === 'queue'
+      ? `a mescla esperou ${formatLimit(limitMs)} a fila de validação da máquina sem pegar a vez: nada foi mesclado (não é falha do card), tenta de novo`
+      : `a tentativa de mescla passou do prazo de ${formatLimit(MERGING_STALE_MS)} sem terminar: foi abortada, nada foi mesclado (não é falha do card), tenta de novo`,
+    'queue-wait',
+  );
+
 /** Encadeamento de shell fora das aspas (`&&`, `||`, `;`, `|`, `&`, quebra de linha, substituição): o comando faz mais de uma coisa. */
 const SHELL_CHAIN = /[&|;`\r\n]|\$\(/;
 const outsideQuotes = (s: string) => s.replace(/"[^"]*"|'[^']*'/g, '""');
@@ -960,12 +990,13 @@ export const testExec =
 export async function runMergeTests(
   dir: string,
   command: string,
-  o: { timeoutMs?: number; exec?: TestExec; retry?: boolean; graceMs?: number; base?: { projectDir: string; sha: string }; info?: HolderInfo } = {},
+  o: { timeoutMs?: number; exec?: TestExec; retry?: boolean; graceMs?: number; base?: { projectDir: string; sha: string }; info?: HolderInfo; waitMaxMs?: number; signal?: AbortSignal; onWait?: HeavyWaitFn } = {},
 ): Promise<{ run: TestRun; flaky: string[]; retried: boolean; files?: number; mainRed?: string[] }> {
   const timeoutMs = o.timeoutMs ?? TEST_TIMEOUT_MS;
   const exec = o.exec ?? testExec(o.graceMs);
   const queuedAt = Date.now();
   let waitMs = 0;
+  // `waitMaxMs`/`signal`: a espera cortada vira `queue-wait` (a mescla volta como nova tentativa), e a rodada abortada no meio pelo prazo da tentativa também; nunca "testes vermelhos".
   const res = await withHeavyLock(
     'npm test',
     async (held, signal) => {
@@ -993,8 +1024,12 @@ export async function runMergeTests(
       }
       return { run: first, flaky: [], retried, files: first.files, ...(mainRed && { mainRed }) };
     },
-    { label: `testes de ${path.basename(dir)}`, leaseMs: timeoutMs + 2 * ISOLATED_TIMEOUT_MS + ADD_TIMEOUT_MS + LEASE_MARGIN_MS, ...MERGE_RUN, info: o.info },
-  );
+    { label: `testes de ${path.basename(dir)}`, leaseMs: timeoutMs + 2 * ISOLATED_TIMEOUT_MS + ADD_TIMEOUT_MS + LEASE_MARGIN_MS, ...MERGE_RUN, info: o.info, waitMaxMs: o.waitMaxMs, signal: o.signal, onWait: o.onWait },
+  ).catch((err: unknown) => {
+    if (err instanceof HeavyAbortedError) throw queueWait(o.signal?.aborted ? 'attempt' : 'queue', o.waitMaxMs ?? MERGE_QUEUE_WAIT_MS);
+    throw err;
+  });
+  if (o.signal?.aborted && !res.run.ok) throw queueWait('attempt', o.waitMaxMs ?? MERGE_QUEUE_WAIT_MS);
   // A espera da vez (a fila de validação pesada) vai na rodada: é a medida da mescla (`TestRun.waitMs`).
   return { ...res, run: { ...res.run, waitMs } };
 }
