@@ -33,7 +33,6 @@ const LABEL: Record<Engine, string> = { claude: 'Claude', codex: 'Codex' };
 interface Opts {
   /** O motor da ficha (o principal). O secundário é o outro. */
   engine?: Engine;
-  autonomy?: StaffProfile['autonomy'];
   /** Limite agora de cada motor (padrão: sem limite). Mutável: o teste muda no meio. */
   limits?: Partial<Record<Engine, LimitHit | null | 'unknown'>>;
   /** Linha de parada da empresa por motor (padrão: nenhuma). */
@@ -73,7 +72,7 @@ async function club(name: string, tasks: Array<Partial<Task> & { id: string }>, 
   }));
   const file = path.join(dir, '.myco', 'tasks.json');
   await fs.writeFile(file, JSON.stringify(full));
-  const ana = { id: 'ana-1', name: 'Ana', autonomy: opts.autonomy ?? 'acceptEdits', worktree: false, engine: primary, model: 'modelo-pri', fallback: { engine: secondary, model: 'modelo-sec' } } as unknown as StaffProfile;
+  const ana = { id: 'ana-1', name: 'Ana', autonomy: 'acceptEdits', worktree: false, engine: primary, model: 'modelo-pri', fallback: { engine: secondary, model: 'modelo-sec' } } as unknown as StaffProfile;
   const rui = { id: 'rui-1', name: 'Rui', autonomy: 'acceptEdits', worktree: false } as unknown as StaffProfile;
   const limits = opts.limits ?? {};
   const sent: unknown[][] = []; // conversa nova (deps.send)
@@ -221,13 +220,6 @@ describe('volta ao motor principal: ajuste guardado (fila do funcionário)', () 
     await d.svc.kickStaff('p', 'ana-1');
     expect(d.sent).toHaveLength(0);
     expect(d.sentTo).toHaveLength(1);
-  });
-
-  it('ficha de plano fora de "planejando" (o plano já foi aprovado): fica, porque a conversa nova abriria em modo plano', async () => {
-    const c = await club('ajuste-plano', [{ id: 't', held: [held('x')] }], { autonomy: 'plan' });
-    await c.svc.kickStaff('p', 'ana-1');
-    expect(c.sent).toHaveLength(0);
-    expect(c.sentTo).toHaveLength(1);
   });
 
   it('tarefa sem troca: nada muda (nenhuma leitura de limite, o ajuste vai à conversa de sempre)', async () => {

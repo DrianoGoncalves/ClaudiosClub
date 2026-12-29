@@ -288,12 +288,7 @@ describe('estado vivo: a conversa de trabalho é retomada, como sempre', () => {
     expect(anaSends(h.b)).toHaveLength(1);
   });
 
-  it('ficha em modo plano, ou sem a leitura do estado vivo (o servidor de antes): a conversa de sempre, sem nota', async () => {
-    const plan = await rejected('vivo-plano', {}, async (b) => {
-      b.people['ana-1']!.autonomy = 'plan';
-    });
-    const p = await resumed(plan.b, plan.id, plan.work);
-    expect(p.history.map((h) => h.note).filter((n) => n && NOTE.test(n))).toEqual([]);
+  it('sem a leitura do estado vivo (o servidor de antes): a conversa de sempre, sem nota', async () => {
     const absent = await rejected('vivo-sem-dep', { noLive: true });
     const t = await resumed(absent.b, absent.id, absent.work);
     expect(t.history.map((h) => h.note).filter((n) => n && NOTE.test(n))).toEqual([]);

@@ -599,10 +599,15 @@ describe.each<Engine>(['claude', 'codex'])('o card cujo turno terminou em erro d
     expect((await b.get(id)).engineStop).toBeUndefined();
   });
 
-  it('card que planeja (ficha `plan`): o erro do motor também o para em Aguardar (no Codex o fim do turno de planejando seria a entrega)', async () => {
+  it('card em planejando: o erro do motor também o para em Aguardar (no Codex o fim do turno de planejando seria a entrega)', async () => {
     const b = await club(`plano-${engine}`, { engine });
-    b.people['ana-1'] = profile('ana-1', 'Ana', { engine, reportsTo: ['gio-1'], autonomy: 'plan' });
     const { id, work } = await b.begin();
+    const file = path.join(b.dir, '.myco', 'tasks.json');
+    const all = JSON.parse(await fs.readFile(file, 'utf8')) as Array<Record<string, any>>;
+    const mine = all.find((x) => x.id === id)!;
+    mine.status = 'planning';
+    mine.history.at(-1).status = 'planning';
+    await fs.writeFile(file, JSON.stringify(all, null, 2));
     expect((await b.get(id)).status).toBe('planning');
     b.h.stop = authStop(engine);
     await b.endTurn(work);

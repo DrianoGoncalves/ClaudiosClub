@@ -6,9 +6,10 @@ import { TaskService } from '../server/tasks';
 import type { StaffProfile } from '../shared/model';
 import { removeTemp } from './support/tmp';
 
-// Ficha `plan` no Codex (t-930086, follow-up f-527cf3 da t-218ac6): "planejando" só sai pelo cartão de plano do chat, que o Codex não tem, e a entrega do fim do
+// Card em "planejando" no Codex (t-930086, follow-up f-527cf3 da t-218ac6): "planejando" só sai pelo cartão de plano do chat, que o Codex não tem, e a entrega do fim do
 // turno só partia de "fazendo": o card ficava em planejando para sempre, sem entrega nem revisão, e segurava a fila (caso t-17e624). Agora, no Codex, o fim
-// do turno em planejando entrega como em fazendo. No Claude nada muda: planejando segue até o plano ser aprovado.
+// do turno em planejando entrega como em fazendo. No Claude nada muda: planejando segue até o plano ser aprovado. A ficha "só planeja" saiu; o card chega a
+// planejando por um plano recusado (ou card antigo), simulado aqui pelo estado gravado.
 
 let root: string;
 beforeAll(async () => {
@@ -20,8 +21,8 @@ const MIN = 60_000;
 const later = (min: number) => new Date(Date.now() + min * MIN);
 
 const people: Record<string, StaffProfile> = {
-  'dan-1': { id: 'dan-1', name: 'Daniel', role: 'Analista', autonomy: 'plan', engine: 'codex', worktree: false } as StaffProfile,
-  'cla-1': { id: 'cla-1', name: 'Cláudia', role: 'Analista', autonomy: 'plan', engine: 'claude', worktree: false } as StaffProfile,
+  'dan-1': { id: 'dan-1', name: 'Daniel', role: 'Analista', autonomy: 'manual', engine: 'codex', worktree: false } as StaffProfile,
+  'cla-1': { id: 'cla-1', name: 'Cláudia', role: 'Analista', autonomy: 'manual', engine: 'claude', worktree: false } as StaffProfile,
   'dav-1': { id: 'dav-1', name: 'Davi', role: 'Revisor do quadro', autonomy: 'manual', engine: 'claude', worktree: false } as StaffProfile,
 };
 
@@ -77,10 +78,14 @@ async function club(dirName: string) {
     fn(all.find((t) => t.id === id)!);
     await fs.writeFile(file, JSON.stringify(all));
   };
-  /** O card do funcionário `staffId` começa (em planejando, pela ficha `plan`). */
+  /** O card do funcionário `staffId` começa e fica em planejando (a ficha não tem mais "só planeja": o card volta a esse estado depois de um plano recusado). */
   const plan = async (staffId: string, title = 'Analisar o painel') => {
     const t = (await svc.create('p', { acceptance: '1. ok', title, staffId }))!;
     await svc.start('p', t.id);
+    await edit(t.id, (x) => {
+      x.status = 'planning';
+      x.history.at(-1).status = 'planning';
+    });
     const started = await get(t.id);
     expect(started).toMatchObject({ status: 'planning' });
     return { id: t.id, session: started.sessionId! };
@@ -121,7 +126,7 @@ describe('ficha plan no Codex: o fim do turno em planejando entrega', () => {
     await b.svc.start('p', second.id);
     expect(await b.get(second.id)).toMatchObject({ status: 'todo', sessionId: null }); // espera a vez: o primeiro ocupa o funcionário
     await b.svc.onIdle(first.session, 'p', 'dan-1', 'turn', 'codex');
-    await vi.waitFor(async () => expect(await b.get(second.id)).toMatchObject({ status: 'planning', sessionId: expect.any(String) }));
+    await vi.waitFor(async () => expect(await b.get(second.id)).toMatchObject({ status: 'doing', sessionId: expect.any(String) }));
   });
 
   it('Codex como secundário (ficha do Claude, conversa de trabalho no Codex): entrega; Claude no secundário de ficha Codex, não', async () => {

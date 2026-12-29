@@ -97,12 +97,6 @@ const RANK: Record<Autonomy, number> = { manual: 0, plan: 1, acceptEdits: 1, aut
 /** O menor dos dois: a autonomia da conversa nunca passa do teto (a da ficha). Empate (plan/acceptEdits): o candidato. */
 export const atMostAutonomy = (candidate: Autonomy, ceiling: Autonomy): Autonomy => (RANK[candidate] <= RANK[ceiling] ? candidate : ceiling);
 
-/**
- * O modo que a tarefa executa depois do plano aprovado: a ficha de plano executa em "aceitar edições", as outras no próprio
- * modo. É o mesmo mapeamento do "Aprovar e executar" do cartão de plano (client/src/chat/ChatView.tsx).
- */
-export const executeAutonomyOf = (ficha: Autonomy): Autonomy => (ficha === 'plan' ? 'acceptEdits' : ficha);
-
 /** O outro motor (o secundário, para quem está no principal). */
 export const otherEngine = (e: Engine): Engine => (e === 'claude' ? 'codex' : 'claude');
 

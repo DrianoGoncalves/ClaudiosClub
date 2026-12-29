@@ -47,11 +47,12 @@ async function club(dirName: string, opts: { engine?: Engine } = {}) {
     'gio-1': profile('gio-1', 'Gio', { role: 'Orquestrador', engine }),
     'ana-1': profile('ana-1', 'Ana', { engine, reportsTo: ['gio-1'] }),
     'rui-1': profile('rui-1', 'Rui', { engine }),
-    'pla-1': profile('pla-1', 'Pla', { engine: 'codex', autonomy: 'plan', reportsTo: ['gio-1'] }),
-    // Ficha "só planeja" no Claude: o plano vem pelo cartão ExitPlanMode da conversa (`TaskService.onPlan`).
-    'cla-1': profile('cla-1', 'Cla', { engine: 'claude', autonomy: 'plan', reportsTo: ['gio-1'] }),
-    'cla-2': profile('cla-2', 'Clo', { engine: 'claude', autonomy: 'plan', reportsTo: ['gio-1'] }),
+    'pla-1': profile('pla-1', 'Pla', { engine: 'codex', reportsTo: ['gio-1'] }),
+    // Card em "planejando" no Claude: o plano vem pelo cartão ExitPlanMode da conversa (`TaskService.onPlan`). A ficha "só planeja" saiu: `begin` põe o card deles em "planejando" pelo estado gravado.
+    'cla-1': profile('cla-1', 'Cla', { engine: 'claude', reportsTo: ['gio-1'] }),
+    'cla-2': profile('cla-2', 'Clo', { engine: 'claude', reportsTo: ['gio-1'] }),
   };
+  const PLANNING = new Set(['pla-1', 'cla-1', 'cla-2']);
   const h = {
     sent: [] as Array<{ staffId: string; text: string; reviewOnly: boolean | undefined }>,
     delivered: [] as Array<{ sessionId: string; text: string }>,
@@ -106,6 +107,14 @@ async function club(dirName: string, opts: { engine?: Engine } = {}) {
     const body = { title: 'Exportar CSV', description: 'Faça a exportação', acceptance: '1. ok', staffId, ...(by === null && { reviewerId: null }), ...extra };
     const t = (await svc.create('p', body, by, by ? 'gio-s' : undefined))!;
     await svc.start('p', t.id);
+    if (PLANNING.has(staffId)) {
+      const file = path.join(dir, '.myco', 'tasks.json');
+      const all = JSON.parse(await fs.readFile(file, 'utf8')) as Array<Record<string, any>>;
+      const mine = all.find((x) => x.id === t.id)!;
+      mine.status = 'planning';
+      mine.history.at(-1).status = 'planning';
+      await fs.writeFile(file, JSON.stringify(all, null, 2));
+    }
     return { id: t.id, work: (await get(t.id)).sessionId! };
   };
   /** O turno da conversa acaba, com a última mensagem `text`. */
@@ -701,7 +710,7 @@ describe('plano pelo cartão ExitPlanMode da conversa (ficha plan, Claude)', () 
     expect(t.planWait!.card).toBeUndefined();
     expect(t.history.at(-1)!.note).toContain('o cartão do plano não está mais pendente');
     // Sem o cartão, ele é parado como o plano do fim de turno: a fila segue andando.
-    expect((await b.get(next.id)).sessionId).toBeTruthy(); // ficha `plan`: o card começa em "planejando"
+    expect((await b.get(next.id)).sessionId).toBeTruthy();
     // Aprovado agora (com a outra no lugar): volta à fila com a aprovação guardada, como o plano entregue no fim do turno.
     const out = await b.svc.decidePlan('p', id, b.as('gio-1', 'gio-s'), false, { decision: 'approve' });
     expect(b.h.answered).toEqual([]);
@@ -943,7 +952,7 @@ describe('o que não muda', () => {
     expect(t.status).toBe('doing');
   });
 
-  it('ficha "só planeja" (autonomia plan) segue como antes: no Codex o fim do turno em planejando entrega (codexPlanDelivery); nada de plano pendente por aqui', async () => {
+  it('card em "planejando" no Codex segue como antes: o fim do turno entrega (codexPlanDelivery); nada de plano pendente por aqui', async () => {
     const b = await club('so-planeja');
     const { id, work } = await b.begin({ planFirst: true, reviewerId: null }, 'gio-1', 'pla-1');
     expect((await b.get(id)).status).toBe('planning');
@@ -956,16 +965,14 @@ describe('o que não muda', () => {
 });
 
 describe('a abertura do card e a API de tarefa', () => {
-  it('o card de plano primeiro abre com a regra do plano (os dois motores); o comum e o da ficha "só planeja" não a levam', async () => {
+  it('o card de plano primeiro abre com a regra do plano (os dois motores); o comum não a leva', async () => {
     for (const engine of ['claude', 'codex'] as const) {
       const b = await club(`abertura-${engine}`, { engine });
       await b.begin({ planFirst: true, title: 'Com plano' });
       await b.begin({ title: 'Comum' }, 'gio-1', 'rui-1');
-      await b.begin({ planFirst: true, title: 'Só planeja', reviewerId: null }, 'gio-1', 'pla-1');
       const text = (title: string) => b.h.sent.find((s) => s.text.includes(`[Tarefa "${title}"]`))!.text;
       expect(text('Com plano')).toContain('Esta tarefa pede o plano primeiro: nesta rodada NÃO edite arquivos');
       expect(text('Comum')).not.toContain('pede o plano primeiro');
-      expect(text('Só planeja')).not.toContain('pede o plano primeiro');
     }
   });
 
