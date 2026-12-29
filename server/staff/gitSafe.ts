@@ -66,7 +66,8 @@ const LOCAL_OK: RegExp[] = [
   /^core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|symlinks|autocrlf|eol|safecrlf|precomposeunicode|longpaths)$/,
   /^extensions\.worktreeconfig$/,
   /^remote\..+\.(url|fetch|pushurl)$/,
-  /^branch\..+\.(remote|merge|rebase|pushremote|description|vscode-merge-base|gh-merge-base)$/,
+  /^remote\..+\.gh-resolved$/,
+  /^branch\..+\.(remote|merge|rebase|pushremote|description|vscode-merge-base|github-pr-owner-number|gh-merge-base)$/,
   /^user\.(name|email|signingkey)$/,
   /^submodule\..+\.(url|active|branch)$/,
 ];
