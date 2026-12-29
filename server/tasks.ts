@@ -51,7 +51,7 @@ import { recordFlaky } from './flakyTests';
 import { scopeConfigOf, themeOf } from './testScope';
 import { baseNote, baseWarning, syncWorktree, type SyncWorktree } from './worktreeBase';
 import { addOffCopy, hasOtherCopy, inspectOther, offCopyLines } from './offCopy';
-import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, executeAutonomyOf, limitReading, limitOfStop, offEngineFallback, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
+import { ENGINE_LABEL, atHour, atMostAutonomy, autonomyOfMode, limitReading, limitOfStop, offEngineFallback, otherEngine, overrideOfFallback, shouldFallback, type OtherEngineReading } from './taskFallback';
 import { UsageStopError } from './usageStop';
 import { AUTO_MERGE_MAX_TRIES, AUTO_MERGE_TIMEOUT_MAX_TRIES, BACKGROUND_WAIT_MS, ESCALATE_AFTER_MS, HELD_MAX_FAILS, OUTCOME_HOLD_MAX_MS, PERMISSION_STUCK_MS, PROOF_MAX_TRIES, PermanentError, REASK_AFTER_MS, REVIEW_WAIT_MS, failedRetry, isTransient, nextRetry, queuedRetry, retryDue } from './retryPolicy';
 import { BLOCKERS_FORMAT, BLOCKERS_MAX, CONTEST_FORMAT, REJECTIONS_MAX, REPLY_MAX, citedIds, contestItems, demotedLine, doubtIsAboutRejection, fitReviewText, keptContestIds, lockNotice, lockOf, nextBlockerId, ownerItemsOf, parseBlockers, parseContestAnswer, priorBlockers, splitBlockers, type ParsedBlock, type SplitBlockers } from './reviewBlockers';
@@ -2724,7 +2724,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         task.goal && `Meta: ${task.goal}`,
         task.acceptance && `Critério de aceite: ${task.acceptance}`,
         baseText,
-        planLineOf(task, profile),
+        planLineOf(task),
         criterionLineOf(task),
         this.cancelLine(projectId, task, s?.override.engine ?? profile.engine ?? 'claude', profile),
         ...BRIEF_RULES,
@@ -2794,7 +2794,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     timer?.stage('gravar');
     return this.change(projectId, taskId, (t) => {
       // A troca no meio do turno não muda a fase: a tarefa segue em "fazendo" ou "planejando", como estava.
-      const next: TaskStatus = sw ? t.status : profile.autonomy === 'plan' ? 'planning' : 'doing';
+      const next: TaskStatus = sw ? t.status : 'doing';
       // A conversa que abriu entra no histórico da tarefa (partida e troca de motor, que também passam aqui).
       const engine: Engine = s?.override.engine ?? (profile.engine === 'codex' ? 'codex' : 'claude');
       const started = withSession(
@@ -3085,7 +3085,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       git,
       // Com `/` também no Windows: a instrução vai para o modelo, que lê o caminho como texto.
       memoryPath: path.posix.join('.myco', 'staff', `${profile.id}.memory.md`),
-      closing: [...(await this.requesterLines(projectId, task)), planLineOf(task, profile), criterionLineOf(task), this.cancelLine(projectId, task, to.engine, profile), ...BRIEF_RULES].filter(Boolean),
+      closing: [...(await this.requesterLines(projectId, task)), planLineOf(task), criterionLineOf(task), this.cancelLine(projectId, task, to.engine, profile), ...BRIEF_RULES].filter(Boolean),
       notes: wakeAt ? [`havia um despertador agendado para ${atHour(wakeAt)}: reagende se ainda fizer sentido.`] : [],
     });
   }
@@ -3099,14 +3099,14 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    * A tarefa no secundário pode voltar ao principal agora? Só se a troca já terminou (a conversa é a do secundário, não a antiga de uma troca em curso),
    * a tarefa não é card automático nem está encerrada, a conversa não está num turno (nunca se troca no meio dele) e a mesma régua da troca
    * (`readingOf`: o limite do provedor e a linha de parada da empresa) diz que não há limite. Sem leitura ('unknown'), fica no secundário, como a ida
-   * também não troca às cegas. Ficha `plan` só volta em "planejando": a conversa nova abre no modo da ficha (plano), e fora dessa fase o plano já foi aprovado.
+   * também não troca às cegas.
    * Erro ao conferir: não volta (a retomada segue na conversa de sempre).
    */
   private async primaryReady(projectId: string, task: Task, profile: StaffProfile): Promise<boolean> {
     const fb = task.fallback;
     if (!fb || !task.sessionId || task.autoCreated || isClosed(task) || fb.fromSession === task.sessionId) return false;
     const primary = primaryEngine(profile);
-    if (fb.engine === primary || (profile.autonomy === 'plan' && task.status !== 'planning')) return false;
+    if (fb.engine === primary) return false;
     if (this.deps.isSessionWorking?.(task.sessionId)) return false;
     // Principal Codex com o Codex ainda desligado (troca `engine-off`, ou por limite e o Codex desligado depois): não há para onde voltar, e tentar só gerava nota a cada retomada.
     if (primary === 'codex' && this.deps.codexOn && !(await this.deps.codexOn().catch(() => true))) return false;
@@ -3315,14 +3315,13 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   /**
    * Por que a conversa de trabalho NÃO pode ser trocada na rodada de ajuste (há estado vivo nela, ou a conversa nova não serviria), ou null se pode. Estado vivo: turno em andamento, agente ou comando
    * em segundo plano (os dois motores, ver `liveWork`), dúvida sem resposta, contestação aberta, resposta guardada a um cartão pendente. Alteração sem commit NÃO conta: a pasta do card segue a mesma, e o
-   * pacote leva o `git status`. Ficha em modo plano também fica na antiga: a conversa nova abre no modo da ficha (sem poder editar), como em `primaryReady`.
+   * pacote leva o `git status`.
    */
-  private roundHold(task: Task, profile: StaffProfile): { why: string; live: boolean } | null {
+  private roundHold(task: Task): { why: string; live: boolean } | null {
     const sid = task.sessionId;
     const no = (why: string, live = false) => ({ why, live });
     if (!sid) return no('sem conversa de trabalho');
     if (task.autoCreated || isClosed(task)) return no('card automático ou encerrado');
-    if (profile.autonomy === 'plan') return no('a ficha está em modo plano: a conversa nova abriria sem poder editar');
     // Sem como ler o estado vivo (o servidor de antes), não se troca: na dúvida, a conversa de sempre. Conversa fechada (`liveWork` null) não tem processo nem segundo plano.
     if (!this.deps.liveWork) return no('sem leitura do estado vivo da conversa');
     if (this.deps.isSessionWorking?.(sid)) return no('a conversa está em turno', true);
@@ -3349,7 +3348,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     // Codex desligado (ficha do Codex com secundário Claude) e a tarefa ainda nele: a conversa nova abriria no Codex, que não abre. Quem trocou para o Claude foi `backToPrimary`, antes; se ele não trocou, segue na de sempre.
     if (!task.fallback && (await this.codexOffFor(profile))) return null;
     const noteOnce = (note: string) => this.change(projectId, task.id, (t) => (t.history.at(-1)?.note === note ? t : noted(t, note))).catch(() => {});
-    const hold = this.roundHold(task, profile);
+    const hold = this.roundHold(task);
     if (hold) {
       // Só o estado vivo vai para o histórico: explica por que o ajuste não abriu conversa nova. Os outros são o caso de sempre.
       if (hold.live) await noteOnce(`ajuste ${kind === 'merge' ? 'da mescla' : 'da reprovação'} na conversa anterior (${hold.why})`);
@@ -4775,7 +4774,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         task.description,
         task.goal && `Meta: ${task.goal}`,
         task.acceptance && `Critério de aceite: ${task.acceptance}`,
-        planLineOf(task, profile),
+        planLineOf(task),
         criterionLineOf(task),
         this.cancelLine(projectId, task, engine, profile),
         ...BRIEF_RULES,
@@ -4787,10 +4786,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const runId = await this.logStart(projectId, task, 'resume');
     return this.change(projectId, task.id, (t) => {
       if (t.status !== 'todo' || t.sessionId !== sessionId) return t;
-      const next: TaskStatus = profile.autonomy === 'plan' && !t.plan ? 'planning' : 'doing';
       const how = back ? (lost ? `retomada na fila, em conversa nova (a anterior se perdeu), com ${profile.name}` : off ? `retomada na fila, em conversa nova no motor secundário (o Codex está desligado), com ${profile.name}` : `retomada na fila, em conversa nova no motor principal, com ${profile.name}`) : `retomada na fila, na conversa que ela já tinha, com ${profile.name}`;
       const said = task.capGuide ? `${how}; continuação pedida por você (${task.capContinues ?? 1}/${TURN_CONTINUE_MAX}) depois do teto de minutos, com a mensagem guiada` : how;
-      return moved({ ...t, queuedAt: null, queuedForce: false, resourceWait: null, startRetry: undefined, unqueued: undefined, cutAck: undefined, capGuide: undefined, runId }, next, 'auto', task.cutAck ? `${said}; você tinha confirmado a retomada, sem a checagem de ação cortada` : said);
+      return moved({ ...t, queuedAt: null, queuedForce: false, resourceWait: null, startRetry: undefined, unqueued: undefined, cutAck: undefined, capGuide: undefined, runId }, 'doing', 'auto', task.cutAck ? `${said}; você tinha confirmado a retomada, sem a checagem de ação cortada` : said);
     });
   }
 
@@ -5134,7 +5132,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
       ...offCopyLines(task, dir).map((l) => `Aviso do Club: ${l}`),
       task.external && externalNote(task),
       // Entrega que o Club não conseguiu provar vazia (ver `holdNoCode`): vai para revisão, mas com a marca. Vale para Claude e Codex (nenhum vê a edição por shell).
-      !task.changedFiles?.length && profile?.autonomy !== 'plan' && NO_EDIT_MARK,
+      !task.changedFiles?.length && NO_EDIT_MARK,
       !scoped && code && 'Esta tarefa não tem lista de arquivos (edição só por shell não é detectada): o diff é o do projeto inteiro e pode trazer mudanças de outras tarefas. Avalie só o que for da tarefa.',
     ]
       .filter(Boolean)
@@ -5387,7 +5385,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     const hash = planHash(text);
     if (first.status === 'doing' && first.plan && first.planApproved?.hash === hash) {
       const profile = await this.deps.readProfile(projectId, first.staffId!).catch(() => null);
-      return !!this.deps.answerPlan?.(sessionId, requestId, { allow: true, executeAs: executeAutonomyOf(profile?.autonomy ?? 'plan') });
+      return !!this.deps.answerPlan?.(sessionId, requestId, { allow: true, executeAs: profile?.autonomy ?? 'acceptEdits' });
     }
     const at = new Date().toISOString();
     let taken = false;
@@ -5906,7 +5904,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
    */
   private async takeSlot(projectId: string, task: Task, profile: StaffProfile | null): Promise<{ holder: Task } | { release: () => void }> {
     const none = { release: () => {} };
-    if (!profile || profile.worktree || task.autoCreated || startsPlanning(task, profile)) return none;
+    if (!profile || profile.worktree || task.autoCreated || startsPlanning(task)) return none;
     const dir = await this.deps.projectPath(projectId);
     if (!dir || !(await readBoardWriter(dir)).singleWriter) return none;
     // Com a worktree por card ligada e possível, o card vai escrever na cópia dele: a vaga do principal não se aplica.
@@ -8991,14 +8989,11 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
   /**
    * Plano primeiro: o card pede o plano antes da edição (`Task.planFirst`, ou a descrição o pede: ver `wantsPlan`) e o turno terminou sem nenhuma edição (`changedFiles` vazio). O que o responsável
    * entregou é o plano, e plano não é entrega: o card NÃO vai para revisão (sem pedido de revisão, sem rodada, sem reprovação, sem commit). Vai para "planejando" com o plano pendente de quem
-   * pediu (`Task.planWait`) e NÃO prende o funcionário (`parked`: a fila dele anda; o cartão de plano da ficha `plan`, com o processo vivo esperando, é o que segue ocupando). Quem pediu decide:
+   * pediu (`Task.planWait`) e NÃO prende o funcionário (`parked`: a fila dele anda; o cartão de plano da conversa, com o processo vivo esperando, é o que segue ocupando). Quem pediu decide:
    * aprovar (o card segue em "fazendo", no mesmo card, na vez dele) ou recusar com o motivo (volta ao responsável); ver `decidePlan`. O aviso vai ao gestor, na conversa em que pediu (`deliverPlanWait`: o tick refaz; perdido em 30 min, ou sem gestor, vai ao usuário), ou direto ao usuário (item
    * 'stuck' da caixa, ver `ownAlerts`).
    *
-   * Só a ficha que edita (autonomia diferente de "só planeja"): a ficha `plan` tem o plano pelo cartão de plano da conversa (Claude) ou, no Codex, o fim do turno que entrega (ver `endsInDelivery`).
-   * Exceção: com o portão 'ai' da política de fluxo, o fim do turno de "planejando" no Codex (ficha `plan`, card que pede plano primeiro) também é o plano, decidido pela IA: sem isso o plano seguiria
-   * como entrega, com `plan: null`, e quem pediu teria de aprovar à mão ("plano aprovado, implemente" na conversa). Card que não pede plano (análise de uma ficha `plan`) segue entregando.
-   * Só "fazendo" (ou o "planejando" acima), sem plano já aprovado (`plan`): depois da aprovação o fim de turno volta ao fluxo de sempre (entrega, ou "sem código"). Devolve true se o card ficou esperando (agora ou já estava).
+   * Só "fazendo", sem plano já aprovado (`plan`): depois da aprovação o fim de turno volta ao fluxo de sempre (entrega, ou "sem código"). Devolve true se o card ficou esperando (agora ou já estava).
    * Com o portão 'ai' o plano vai a quem decide pela IA (`planDecider`) e, sem ninguém, ao dono (item na caixa): nunca é aprovado sozinho.
    */
   private async holdPlan(projectId: string, task: Task, sessionId: string): Promise<boolean> {
@@ -9006,13 +9001,9 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
     if (!staffId || task.autoCreated || task.plan || task.changedFiles?.length) return false;
     // O segundo aviso do mesmo fim de turno (o vigia e o processo): o plano já está esperando.
     if (waitsPlan(task)) return true;
-    if ((task.status !== 'doing' && task.status !== 'planning') || !wantsPlan(task)) return false;
-    const profile = await this.deps.readProfile(projectId, staffId);
-    if (!profile) return false;
+    if (task.status !== 'doing' || !wantsPlan(task)) return false;
+    if (!(await this.deps.readProfile(projectId, staffId))) return false;
     const ai = (await this.flowOf(projectId)).plan === 'ai';
-    if (task.status === 'planning') {
-      if (!ai || profile.autonomy !== 'plan' || (await this.workEngine(projectId, task, sessionId)) !== 'codex') return false;
-    } else if (profile.autonomy === 'plan') return false;
     const decider = ai ? await this.planDecider(projectId, task) : null;
     const manager = !ai && task.requestedBy ? await this.deps.readProfile(projectId, task.requestedBy) : null;
     const text = (this.deps.lastText?.(sessionId) ?? '').trim().slice(0, PLAN_TEXT_MAX) || NO_PLAN_TEXT;
@@ -9715,7 +9706,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         const now = await this.fresh(projectId, first.id);
         if (!now || !waitsPlan(now) || now.planWait!.since !== since || now.planWait!.card !== card || !this.deps.hasPlanCard?.(sessionId, card)) throw stale();
         const answer = approve
-          ? { allow: true, executeAs: executeAs ?? executeAutonomyOf(profile?.autonomy ?? 'plan') }
+          ? { allow: true, executeAs: executeAs ?? profile?.autonomy ?? 'acceptEdits' }
           : { allow: false, message: `O plano foi recusado por ${who}. Motivo: ${input.reason}\n\nAjuste o plano e apresente-o de novo: ${again}. Ainda sem editar arquivos.` };
         // Enquanto o plano esperava, a fila dele andou (ver `parked`): responder o cartão reanima o processo parado nele, e com outro card ocupando o funcionário (ou a vaga de escrita) seriam dois
         // trabalhando. A resposta fica guardada no card (`HeldMessage.plan`), que volta à fila e a envia na vez dele (ver `takeNextFrom`), no mesmo cartão e na mesma conversa.
@@ -10072,7 +10063,7 @@ etryProofs) ainda em andamento: levam minutos (fila da máquina), então o tick 
         ? `[MyCo] A conversa de ${name} na tarefa “${titleOf(task)}” (id ${task.id}) parou duas vezes sem terminar (o Claudio’s Club reiniciou no meio); ela foi para revisão e a fila dele andou. A entrega pode estar incompleta: confira e, se faltar algo, peça na conversa da tarefa.`
         : `[MyCo] ${name} entregou a tarefa “${titleOf(task)}” (id ${task.id}, agora em revisão no quadro).`,
       // Entrega sem edição detectada que o Club não pôde provar vazia: o gestor sabe que a revisão vai conferir se há alguma (ver `NO_EDIT_MARK`).
-      !interrupted && !task.changedFiles?.length && who?.autonomy !== 'plan' && NO_EDIT_MARK,
+      !interrupted && !task.changedFiles?.length && NO_EDIT_MARK,
       said || `${name} não deixou resumo: veja a conversa da tarefa.`,
       tests,
       untrustedMarked('Critério de aceite (confira contra ele)', 'DO CRITÉRIO DE ACEITE', task.acceptance),
@@ -11231,7 +11222,7 @@ function secondaryOverride(profile: StaffProfile, status: TaskStatus): EngineOve
   const sec = profile.fallback;
   if (!sec) return null;
   const claudeDoCodex = sec.engine === 'claude' && profile.engine === 'codex';
-  const mode = status === 'planning' ? 'plan' : claudeDoCodex ? 'acceptEdits' : executeAutonomyOf(profile.autonomy);
+  const mode = status === 'planning' ? 'plan' : claudeDoCodex ? 'acceptEdits' : profile.autonomy;
   return { ...overrideOfFallback(sec), autonomy: atMostAutonomy(mode, profile.autonomy) };
 }
 
@@ -11743,8 +11734,8 @@ export function wantsPlan(t: Pick<Task, 'planFirst' | 'description' | 'goal'>): 
   return PLAN_ASKED.some((re) => re.test(text)) && !PLAN_WAIVED.some((re) => re.test(text));
 }
 
-/** A linha que abre o card de plano primeiro para quem o faz (ver `PLAN_FIRST_LINE`); vazia se não vale: a ficha "só planeja" já tem o plano pelo cartão da conversa, e com o plano aprovado não há mais o que planejar. */
-const planLineOf = (t: Task, profile: Pick<StaffProfile, 'autonomy'>): string => (!t.plan && profile.autonomy !== 'plan' && wantsPlan(t) ? PLAN_FIRST_LINE : '');
+/** A linha que abre o card de plano primeiro para quem o faz (ver `PLAN_FIRST_LINE`); vazia se não vale: com o plano aprovado não há mais o que planejar. */
+const planLineOf = (t: Task): string => (!t.plan && wantsPlan(t) ? PLAN_FIRST_LINE : '');
 
 /** A linha que pede o critério proposto no plano (ver `CRITERION_LINE`): só no card sem critério e sem plano, e vale para qualquer ficha (a "só planeja" também entrega o plano pelo cartão). */
 const criterionLineOf = (t: Task): string => (!t.acceptance && !t.plan && wantsPlan(t) ? CRITERION_LINE : '');
@@ -11966,13 +11957,13 @@ interface Photo {
 const SLOT_STATUS: Partial<Record<TaskStatus, string>> = { doing: 'fazendo', review: 'em revisão', waiting: 'em Aguardar', done: 'pronto, o commit automático ainda roda' };
 
 /**
- * O card só planeja, não edita: a ficha "só planeja" (`planning`), ou plano primeiro (ver `wantsPlan`) sem plano aprovado nem edição. Não ocupa a vaga de escrita. Em revisão nunca vale: o que foi
+ * O card só planeja, não edita: em "planejando", ou plano primeiro (ver `wantsPlan`) sem plano aprovado nem edição. Não ocupa a vaga de escrita. Em revisão nunca vale: o que foi
  * editado por shell não entra em `changedFiles`, e quem chegou à revisão já entregou código.
  */
 const planPhase = (t: Task): boolean => t.status !== 'review' && (t.status === 'planning' || (!t.plan && !t.changedFiles?.length && wantsPlan(t)));
 
-/** A tarefa que vai começar (ou voltar a trabalhar) com esta ficha só planeja agora? Então não precisa da vaga de escrita. */
-const startsPlanning = (t: Task, profile: Pick<StaffProfile, 'autonomy'>): boolean => !t.plan && !t.changedFiles?.length && (profile.autonomy === 'plan' || wantsPlan(t));
+/** A tarefa que vai começar (ou voltar a trabalhar) só planeja agora (plano primeiro)? Então não precisa da vaga de escrita. */
+const startsPlanning = (t: Task): boolean => !t.plan && !t.changedFiles?.length && wantsPlan(t);
 
 /** Desde quando o card está no status de agora (o `at` da última entrada dele no histórico). */
 const holdingSince = (t: Task): string => [...t.history].reverse().find((h) => h.status === t.status)?.at ?? t.updatedAt;
