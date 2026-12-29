@@ -63,6 +63,30 @@ export interface GitHubCiClient {
   repoPrivate?(owner: string, repo: string, token: string | null): Promise<boolean>;
 }
 
+/** A conta do token (o `gh` do dono): plano e escopos (`null` = o GitHub não mandou o cabeçalho, token de grão fino). */
+export interface GitHubViewer {
+  login: string;
+  plan: string | null;
+  scopes: string[] | null;
+}
+
+/** Uma linha do relatório de uso: `discountAmount` é o que a cota inclusa cobriu, `netAmount` o que foi cobrado (USD). */
+export interface UsageItem {
+  product: string;
+  sku: string;
+  discountAmount: number;
+  netAmount: number;
+}
+
+/** Cobrança do GitHub Actions da conta (ver server/actionsMeter.ts). Só leitura; o token vai só à API. */
+export interface GitHubBillingClient {
+  viewer(token: string): Promise<GitHubViewer>;
+  /** Plataforma antiga: minutos usados e incluídos no ciclo atual. `null` = a resposta não tem esse formato. */
+  actionsBillingLegacy(owner: string, token: string): Promise<{ totalMinutes: number; includedMinutes: number; paidMinutes: number } | null>;
+  /** Relatório de uso (plataforma nova) do mês: as linhas do relatório, com o desconto (cota inclusa, em USD) e o valor líquido cobrado. */
+  usageItems(owner: string, token: string, year: number, month: number): Promise<UsageItem[]>;
+}
+
 /** Uma execução de workflow, como o Club a lê. */
 export interface WorkflowRun {
   id: number;
@@ -126,7 +150,7 @@ export function gitBlobSha(bytes: Buffer): string {
   return createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 }
 
-export function createGitHubClient(deps: GitHubDeps = {}): GitHubClient & GitHubCiClient & GitHubActionsClient {
+export function createGitHubClient(deps: GitHubDeps = {}): GitHubClient & GitHubCiClient & GitHubActionsClient & GitHubBillingClient {
   const doFetch: typeof fetch = deps.fetch ?? ((input, init) => fetch(input, init));
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const random = deps.random ?? Math.random;
@@ -417,7 +441,68 @@ export function createGitHubClient(deps: GitHubDeps = {}): GitHubClient & GitHub
     }
   }
 
-  return { resolveRef, tree, blob, checkRuns, pull, annotations, repoPrivate, dispatchWorkflow, workflowRuns, workflowRun, commitExists };
+  async function viewer(token: string): Promise<GitHubViewer> {
+    const res = await get(`${API}/user`, true, 'application/vnd.github+json', token);
+    const b = (await bodyOf(res)) as { login?: unknown; plan?: { name?: unknown } | null } | null;
+    if (typeof b?.login !== 'string') throw new GitHubError('resposta do GitHub ilegível');
+    const scopes = res.headers.get('x-oauth-scopes');
+    return {
+      login: b.login,
+      plan: typeof b.plan?.name === 'string' ? b.plan.name : null,
+      scopes: scopes === null ? null : scopes.split(',').map((s) => s.trim()).filter(Boolean),
+    };
+  }
+
+  async function actionsBillingLegacy(owner: string, token: string) {
+    if (!OWNER.test(owner)) throw new GitHubError('pedido inválido ao GitHub');
+    const b = (await json(`${API}/users/${owner}/settings/billing/actions`, 'application/vnd.github+json', token)) as Record<string, unknown> | null;
+    const total = b?.total_minutes_used;
+    const included = b?.included_minutes;
+    if (typeof total !== 'number' || typeof included !== 'number' || included <= 0) return null;
+    const paid = typeof b?.total_paid_minutes_used === 'number' ? b.total_paid_minutes_used : 0;
+    return { totalMinutes: total, includedMinutes: included, paidMinutes: paid };
+  }
+
+  // ponytail: uma página só; a doc lida não diz o limite de linhas do relatório mensal. Quando passar disso, paginar.
+  async function usageItems(owner: string, token: string, year: number, month: number): Promise<UsageItem[]> {
+    if (!OWNER.test(owner) || !Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) throw new GitHubError('pedido inválido ao GitHub');
+    const b = (await json(`${API}/users/${owner}/settings/billing/usage?year=${year}&month=${month}`, 'application/vnd.github+json', token)) as { usageItems?: unknown } | null;
+    if (!Array.isArray(b?.usageItems)) throw new GitHubError('resposta do GitHub ilegível');
+    return b.usageItems.map((x) => {
+      const r = x as Record<string, unknown>;
+      return {
+        product: typeof r.product === 'string' ? r.product : '',
+        sku: typeof r.sku === 'string' ? r.sku : '',
+        discountAmount: typeof r.discountAmount === 'number' ? r.discountAmount : 0,
+        netAmount: typeof r.netAmount === 'number' ? r.netAmount : 0,
+      };
+    });
+  }
+
+  return {
+    resolveRef,
+    tree,
+    blob,
+    checkRuns,
+    pull,
+    annotations,
+    repoPrivate,
+    dispatchWorkflow,
+    workflowRuns,
+    workflowRun,
+    commitExists,
+    viewer,
+    actionsBillingLegacy,
+    usageItems,
+  };
+}
+
+async function bodyOf(res: Response): Promise<unknown> {
+  try {
+    return JSON.parse(await res.text());
+  } catch {
+    throw new GitHubError('resposta do GitHub ilegível');
+  }
 }
 
 interface RefEntry {
@@ -433,6 +518,8 @@ export const github: GitHubClient = defaultClient;
 export const githubCi: GitHubCiClient = defaultClient;
 /** O mesmo cliente, para o deploy como código. */
 export const githubActions: GitHubActionsClient = defaultClient;
+/** O mesmo cliente, para o medidor de minutos do Actions (ver server/actionsMeter.ts). */
+export const githubBilling: GitHubBillingClient = defaultClient;
 
 const rateLimited = (ms: number) => new GitHubRateLimited(new Date(ms).toISOString());
 
