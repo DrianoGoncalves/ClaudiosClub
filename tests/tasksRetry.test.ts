@@ -122,7 +122,7 @@ type Board = Awaited<ReturnType<typeof board>>;
 
 /** Tarefa da Ana pedida pela Giovana (sem revisor), já começada. */
 async function pedida(b: Board) {
-  const t = (await b.svc.create('p', { title: 'Relatório', description: 'Exportar CSV', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
+  const t = (await b.svc.create('p', { acceptance: '1. ok', title: 'Relatório', description: 'Exportar CSV', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
   await b.svc.start('p', t.id);
   return (await b.get(t.id)).id;
 }
@@ -137,7 +137,7 @@ async function doubt(b: Board, id: string, text = 'DÚVIDA: posso apagar a tabel
 
 /** Tarefa da Ana com revisor `rev-1` marcado (sem gestor), entregue: a revisão automática começa (ou falha, se `failSend`). */
 async function entregue(b: Board) {
-  const t = (await b.svc.create('p', { title: 'Tela', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
+  const t = (await b.svc.create('p', { acceptance: '1. ok', title: 'Tela', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
   await b.svc.start('p', t.id);
   const work = (await b.get(t.id)).sessionId!;
   await b.svc.onTurnDone(work);
@@ -845,8 +845,8 @@ describe('aviso a quem pediu: retenção e envio que falha', () => {
   /** A (pronta, aviso próprio) e X (outra do mesmo gestor, aberta). */
   async function duas(dirName: string, x: Record<string, unknown>) {
     const b = await board(dirName);
-    const a = (await b.svc.create('p', { title: 'A', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
-    const other = (await b.svc.create('p', { title: 'X', staffId: 'lu-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
+    const a = (await b.svc.create('p', { acceptance: '1. ok', title: 'A', staffId: 'ana-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
+    const other = (await b.svc.create('p', { acceptance: '1. ok', title: 'X', staffId: 'lu-1', reviewerId: null }, 'gio-1', 'gio-s'))!;
     await b.edit((all) => {
       Object.assign(all.find((t) => t.id === a.id)!, { status: 'done' });
       Object.assign(all.find((t) => t.id === other.id)!, x);
@@ -1007,7 +1007,7 @@ describe('regra única de "parado" (stuckState)', () => {
 describe('ler o arquivo de tarefas de quem não tem os campos novos', () => {
   it('uma tarefa gravada antes desta versão segue sem parar nem mudar', async () => {
     const b = await board('r-legado');
-    const t = (await b.svc.create('p', { title: 'Antiga', staffId: 'ana-1' }))!;
+    const t = (await b.svc.create('p', { acceptance: '1. ok', title: 'Antiga', staffId: 'ana-1' }))!;
     const all = await readTasks(b.dir);
     expect(all).toHaveLength(1);
     expect(stuckState(all[0]!)).toBeNull();

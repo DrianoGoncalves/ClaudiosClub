@@ -95,7 +95,7 @@ async function club(dirName: string, opts: { engines?: Record<string, Engine> } 
     return r.ok ? r.caller : null;
   };
   /** Cria o card de `staffId` (pedido por Gio, sem revisor: a revisão é sua, pela tela) e o começa pela fila/API. A conversa de trabalho é null se o card ficou esperando. */
-  const create = async (staffId: string, title: string, extra: Record<string, unknown> = {}) => (await svc.create('p', { title, description: 'Faça.', staffId, reviewerId: null, ...extra }, 'gio-1', 'gio-s'))!.id;
+  const create = async (staffId: string, title: string, extra: Record<string, unknown> = {}) => (await svc.create('p', { acceptance: '1. ok', title, description: 'Faça.', staffId, reviewerId: null, ...extra }, 'gio-1', 'gio-s'))!.id;
   const begin = async (staffId: string, title: string, extra: Record<string, unknown> = {}, s: TaskService = svc) => {
     const id = await create(staffId, title, extra);
     await s.start('p', id);

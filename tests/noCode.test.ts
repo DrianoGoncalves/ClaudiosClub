@@ -80,7 +80,7 @@ async function club(dirName: string, opts: { engine?: Engine; repo?: boolean } =
   };
   /** O card de Ana, pedido por `by` (null = o dono pela tela), já começado; devolve a conversa de trabalho. */
   const begin = async (title = 'Exportar CSV', by: string | null = 'gio-1', staffId = 'ana-1') => {
-    const t = (await svc.create('p', { title, description: 'Faça a exportação', staffId, reviewerId: null }, by, by ? 'gio-s' : undefined))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, description: 'Faça a exportação', staffId, reviewerId: null }, by, by ? 'gio-s' : undefined))!;
     await svc.start('p', t.id);
     return { id: t.id, work: (await get(t.id)).sessionId! };
   };
@@ -194,10 +194,10 @@ describe('só a prova de ausência trava', () => {
   it('card que delegou subtarefa não é marcado: o código está nelas', async () => {
     const b = await club('subtarefa');
     // O card de Gio (orquestrador), pedido por Ana; Gio delega a ela pelo token da conversa de trabalho dele.
-    const card = (await b.svc.create('p', { title: 'Orquestrar', description: 'Delegue', staffId: 'gio-1', reviewerId: null }, 'ana-1', 'ana-s'))!;
+    const card = (await b.svc.create('p', { acceptance: '1. ok', title: 'Orquestrar', description: 'Delegue', staffId: 'gio-1', reviewerId: null }, 'ana-1', 'ana-s'))!;
     await b.svc.start('p', card.id);
     const work = (await b.get(card.id)).sessionId!;
-    const sub = (await b.svc.create('p', { title: 'Parte A', description: 'x', staffId: 'ana-1', reviewerId: null }, 'gio-1', work))!;
+    const sub = (await b.svc.create('p', { acceptance: '1. ok', title: 'Parte A', description: 'x', staffId: 'ana-1', reviewerId: null }, 'gio-1', work))!;
     b.h.texts[work] = 'Delegado.';
     await b.svc.onTurnDone(work);
     expect((await b.get(card.id)).awaitingSubtasks).toBeDefined();
@@ -349,7 +349,7 @@ describe('o que acontece com o card marcado', () => {
 describe('criar card não é bloqueado', () => {
   it('a criação segue igual: a trava é só no fim do turno', async () => {
     const b = await club('criar');
-    const t = await b.svc.create('p', { title: 'Só uma pergunta', description: 'Como está o deploy?', staffId: 'ana-1', start: false, reviewerId: null }, 'gio-1');
+    const t = await b.svc.create('p', { acceptance: '1. ok', title: 'Só uma pergunta', description: 'Como está o deploy?', staffId: 'ana-1', start: false, reviewerId: null }, 'gio-1');
     expect(t).toMatchObject({ status: 'waiting', title: 'Só uma pergunta' });
   });
 });

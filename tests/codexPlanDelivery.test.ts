@@ -79,7 +79,7 @@ async function club(dirName: string) {
   };
   /** O card do funcionário `staffId` começa (em planejando, pela ficha `plan`). */
   const plan = async (staffId: string, title = 'Analisar o painel') => {
-    const t = (await svc.create('p', { title, staffId }))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, staffId }))!;
     await svc.start('p', t.id);
     const started = await get(t.id);
     expect(started).toMatchObject({ status: 'planning' });
@@ -117,7 +117,7 @@ describe('ficha plan no Codex: o fim do turno em planejando entrega', () => {
   it('a fila dele anda: o card seguinte começa quando o que planejava vai para revisão', async () => {
     const b = await club('fila');
     const first = await b.plan('dan-1', 'Primeiro');
-    const second = (await b.svc.create('p', { title: 'Segundo', staffId: 'dan-1' }))!;
+    const second = (await b.svc.create('p', { acceptance: '1. ok', title: 'Segundo', staffId: 'dan-1' }))!;
     await b.svc.start('p', second.id);
     expect(await b.get(second.id)).toMatchObject({ status: 'todo', sessionId: null }); // espera a vez: o primeiro ocupa o funcionário
     await b.svc.onIdle(first.session, 'p', 'dan-1', 'turn', 'codex');

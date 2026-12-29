@@ -235,7 +235,7 @@ describe('veredito gravado e não aplicado', () => {
 
   it('o turno ainda aplicando o veredito (gravado, decisão em curso) não leva uma segunda decisão da varredura', async () => {
     const b = await board();
-    const t = (await b.svc.create('p', { title: 'Tela', description: 'Mostrar o card', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
+    const t = (await b.svc.create('p', { acceptance: '1. ok', title: 'Tela', description: 'Mostrar o card', staffId: 'ana-1', reviewerId: 'rev-1' }))!;
     await b.svc.start('p', t.id);
     await b.svc.onTurnDone((await b.get(t.id)).sessionId!);
     const review = (await b.get(t.id)).review!.sessionId;
@@ -256,7 +256,7 @@ describe('veredito gravado e não aplicado', () => {
     const b = await board();
     b.h.reviewer = 'ger-1';
     // O gestor que pediu revisa: o desfecho "foi para pronto" vai para a conversa dele (`selfReview`), e é esse aviso que não pode sair em dobro.
-    const t = (await b.svc.create('p', { title: 'Tela', description: 'Mostrar o card', staffId: 'ana-1', reviewerId: 'ger-1' }))!;
+    const t = (await b.svc.create('p', { acceptance: '1. ok', title: 'Tela', description: 'Mostrar o card', staffId: 'ana-1', reviewerId: 'ger-1' }))!;
     await b.edit(t.id, (x) => Object.assign(x, { requestedBy: 'ger-1', requestedSession: 'ger-pediu' }));
     await b.svc.start('p', t.id);
     await b.svc.onTurnDone((await b.get(t.id)).sessionId!);
@@ -303,7 +303,7 @@ describe('veredito gravado e não aplicado', () => {
 
   it('veredito só anotado (revisor do quadro, sem revisor marcado na tarefa) não move o card, como sempre', async () => {
     const b = await board();
-    const t = (await b.svc.create('p', { title: 'Tela', description: 'Mostrar o card', staffId: 'ana-1', reviewerId: null }))!;
+    const t = (await b.svc.create('p', { acceptance: '1. ok', title: 'Tela', description: 'Mostrar o card', staffId: 'ana-1', reviewerId: null }))!;
     await b.svc.start('p', t.id);
     await b.svc.onTurnDone((await b.get(t.id)).sessionId!);
     await b.svc.requestReview('p', t.id, 'rev-1');

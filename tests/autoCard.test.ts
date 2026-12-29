@@ -133,7 +133,7 @@ describe('card automático: o que não abre', () => {
 
   it('conversa de tarefa (execução ou revisão) não gera card: o card é o da tarefa', async () => {
     const f = flow('b2');
-    const t = (await f.svc.create('p', { title: 'Tabela', staffId: 'ana-1', reviewerId: 'rui-1' }))!;
+    const t = (await f.svc.create('p', { acceptance: '1. ok', title: 'Tabela', staffId: 'ana-1', reviewerId: 'rui-1' }))!;
     await f.svc.start('p', t.id); // s-1: a conversa de trabalho
     await f.edit('s-1', [f.file('tabela.ts')]);
     await f.svc.onTurnDone('s-1'); // entregou: o Rui revisa (s-2)
@@ -249,7 +249,7 @@ describe('card automático: a conversa continua direta', () => {
     expect(await f.svc.isTaskSession('s-ana')).toBe(false);
     expect(await f.svc.isTaskConversation('s-ana')).toBe(false);
     // Uma tarefa de verdade para a mesma Ana começa na hora: o card automático não é "outra tarefa em andamento".
-    const t = (await f.svc.create('p', { title: 'Tarefa de verdade', staffId: 'ana-1' }))!;
+    const t = (await f.svc.create('p', { acceptance: '1. ok', title: 'Tarefa de verdade', staffId: 'ana-1' }))!;
     const started = (await f.svc.start('p', t.id))!;
     expect(started.status).toBe('doing');
     expect(started.queuedAt ?? null).toBeNull();
@@ -271,7 +271,7 @@ describe('revisão do quadro: quem revisa uma tarefa que chega em revisão', () 
   async function delivered(dir: string, opts: { board?: object | null; reviewerId?: string | null; executor?: string }) {
     const f = flow(dir);
     if (opts.board) await f.board(opts.board);
-    const t = (await f.svc.create('p', { title: 'Tabela', staffId: opts.executor ?? 'ana-1', reviewerId: opts.reviewerId ?? null }))!;
+    const t = (await f.svc.create('p', { acceptance: '1. ok', title: 'Tabela', staffId: opts.executor ?? 'ana-1', reviewerId: opts.reviewerId ?? null }))!;
     const session = (await f.svc.start('p', t.id))!.sessionId!;
     await f.svc.onTurnDone(session);
     return { ...f, task: async () => (await f.all())[0]!, session };
@@ -315,7 +315,7 @@ describe('revisão do quadro: quem revisa uma tarefa que chega em revisão', () 
     const broken = flow('g7');
     await fs.mkdir(path.join(broken.dir, '.myco'), { recursive: true });
     await fs.writeFile(path.join(broken.dir, '.myco', 'board.json'), '{nao é json');
-    const t = (await broken.svc.create('p', { title: 'X', staffId: 'ana-1' }))!;
+    const t = (await broken.svc.create('p', { acceptance: '1. ok', title: 'X', staffId: 'ana-1' }))!;
     await broken.svc.onTurnDone((await broken.svc.start('p', t.id))!.sessionId!);
     expect(broken.sent.map((s) => s.staffId)).toEqual(['ana-1']);
   });

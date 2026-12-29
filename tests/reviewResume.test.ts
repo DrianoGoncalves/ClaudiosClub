@@ -1,4 +1,4 @@
-﻿import { promises as fs } from 'node:fs';
+import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -73,7 +73,7 @@ type Board = Awaited<ReturnType<typeof board>>;
 
 /** A Ana entrega a tarefa (com `rev-1` marcado, ou sem revisor); o pedido de revisão sai junto. */
 async function entregue(b: Board, reviewerId: string | null = 'rev-1') {
-  const t = (await b.svc.create('p', { title: 'Tela', staffId: 'ana-1', reviewerId }))!;
+  const t = (await b.svc.create('p', { acceptance: '1. ok', title: 'Tela', staffId: 'ana-1', reviewerId }))!;
   await b.svc.start('p', t.id);
   await b.svc.onTurnDone((await b.get(t.id)).sessionId!);
   return t.id;
@@ -260,7 +260,7 @@ describe('revisão automática perdida em reinício', () => {
     const running = new Promise<TestRun>((resolve) => (release = resolve));
     let started = 0; // os testes da entrega mesmo (a prova chamou o `runTests`), não uma prova "indisponível" que já liberou o pedido
     const b = await board('r-testes', { withTests: true, runTests: () => (started++, running) });
-    const t = (await b.svc.create('p', { title: 'Tela', staffId: 'ana-1' }, 'gio-1', 'gio-s'))!; // pedida pela Giovana: ela é a revisora
+    const t = (await b.svc.create('p', { acceptance: '1. ok', title: 'Tela', staffId: 'ana-1' }, 'gio-1', 'gio-s'))!; // pedida pela Giovana: ela é a revisora
     await b.svc.start('p', t.id);
     await b.edit((x) => (x.changedFiles = ['src.ts']));
     const delivered = b.svc.onTurnDone((await b.get(t.id)).sessionId!);
@@ -285,7 +285,7 @@ describe('revisão automática perdida em reinício', () => {
 
   it('os testes guardados de uma entrega anterior não vão ao revisor como se fossem desta', async () => {
     const b = await board('r-testes-velhos');
-    const t = (await b.svc.create('p', { title: 'Tela', staffId: 'ana-1' }, 'gio-1', 'gio-s'))!;
+    const t = (await b.svc.create('p', { acceptance: '1. ok', title: 'Tela', staffId: 'ana-1' }, 'gio-1', 'gio-s'))!;
     await b.svc.start('p', t.id);
     await b.svc.onTurnDone((await b.get(t.id)).sessionId!);
     await b.edit((x) => {

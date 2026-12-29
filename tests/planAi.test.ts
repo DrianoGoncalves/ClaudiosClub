@@ -100,7 +100,7 @@ async function club(dirName: string, opts: Opts = {}) {
   const get = async (id: string) => (await list()).find((t) => t.id === id)!;
   /** O card de `staffId` pedido por `by` (null = o dono pela tela), já começado; devolve a conversa de trabalho. */
   const begin = async (extra: Record<string, unknown> = {}, by: string | null = 'gio-1', staffId = 'ana-1') => {
-    const body = { title: 'Exportar CSV', description: 'Faça a exportação', staffId, reviewerId: null, ...extra };
+    const body = { title: 'Exportar CSV', description: 'Faça a exportação', acceptance: '1. ok', staffId, reviewerId: null, ...extra };
     const t = (await svc.create('p', body, by, by ? 'gio-s' : undefined))!;
     await svc.start('p', t.id);
     return { id: t.id, work: (await get(t.id)).sessionId! };

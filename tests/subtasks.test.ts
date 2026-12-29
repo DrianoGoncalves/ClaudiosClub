@@ -65,7 +65,7 @@ type Club = Awaited<ReturnType<typeof club>>;
 
 /** O card da Giovana (pedido por Ana, que o revisa pelo aviso), comeÃ§ado: a conversa de trabalho dele trabalha. */
 async function orquestrar(b: Club, title = 'Orquestrar') {
-  const card = (await b.svc.create('p', { title, description: 'Divida e delegue', staffId: 'gio-1', reviewerId: null }, 'ana-1', 'ana-s'))!;
+  const card = (await b.svc.create('p', { acceptance: '1. ok', title, description: 'Divida e delegue', staffId: 'gio-1', reviewerId: null }, 'ana-1', 'ana-s'))!;
   await b.svc.start('p', card.id);
   const work = (await b.get(card.id)).sessionId!;
   b.h.working.add(work);
@@ -74,7 +74,7 @@ async function orquestrar(b: Club, title = 'Orquestrar') {
 
 /** A Giovana delega Ã  Ana, pelo token da conversa `session` (a de trabalho do card, por padrÃ£o). */
 async function delegar(b: Club, session: string, title = 'Parte A') {
-  return (await b.svc.create('p', { title, description: 'FaÃ§a a sua parte', staffId: 'ana-1', reviewerId: null }, 'gio-1', session))!;
+  return (await b.svc.create('p', { acceptance: '1. ok', title, description: 'FaÃ§a a sua parte', staffId: 'ana-1', reviewerId: null }, 'gio-1', session))!;
 }
 
 /** O turno da conversa acaba, com a Ãºltima mensagem `text`. */
@@ -105,7 +105,7 @@ describe.each<Engine>(['claude', 'codex'])('(1) o vÃ­nculo na criaÃ§Ã£o: %
     expect(outra.parentTaskId).toBeUndefined();
     // Sem token (compatibilidade): a conversa "que estÃ¡ no turno" nÃ£o vale como a do token, mesmo sendo a de trabalho do card.
     b.h.turn = work;
-    const semToken = (await b.svc.create('p', { title: 'Sem token', description: 'x', staffId: 'ana-1', reviewerId: null }, 'gio-1'))!;
+    const semToken = (await b.svc.create('p', { acceptance: '1. ok', title: 'Sem token', description: 'x', staffId: 'ana-1', reviewerId: null }, 'gio-1'))!;
     expect(semToken.parentTaskId).toBeUndefined();
     expect((await b.get(card)).subtasks).toBeUndefined();
   });
@@ -114,7 +114,7 @@ describe.each<Engine>(['claude', 'codex'])('(1) o vÃ­nculo na criaÃ§Ã£o: %
     const b = await club(`vinculo-alheio-${engine}`, { engine });
     const mine = await orquestrar(b);
     // O card da Ana, com a conversa dela: a Giovana nÃ£o pode pendurar tarefa nele sÃ³ por conhecer o id da sessÃ£o.
-    const hers = (await b.svc.create('p', { title: 'Da Ana', description: 'x', staffId: 'ana-1', reviewerId: null }))!;
+    const hers = (await b.svc.create('p', { acceptance: '1. ok', title: 'Da Ana', description: 'x', staffId: 'ana-1', reviewerId: null }))!;
     await b.svc.start('p', hers.id);
     const anaWork = (await b.get(hers.id)).sessionId!;
     const sub = await delegar(b, anaWork);
@@ -139,7 +139,7 @@ describe.each<Engine>(['claude', 'codex'])('(1) o vÃ­nculo na criaÃ§Ã£o: %
   it('o corpo nÃ£o escolhe o vÃ­nculo (parentTaskId do pedido Ã© descartado)', async () => {
     const b = await club(`vinculo-corpo-${engine}`, { engine });
     const { card } = await orquestrar(b);
-    const sub = (await b.svc.create('p', { title: 'Forjada', description: 'x', staffId: 'ana-1', reviewerId: null, parentTaskId: card }, 'gio-1', 'gio-outra'))!;
+    const sub = (await b.svc.create('p', { acceptance: '1. ok', title: 'Forjada', description: 'x', staffId: 'ana-1', reviewerId: null, parentTaskId: card }, 'gio-1', 'gio-outra'))!;
     expect(sub.parentTaskId).toBeUndefined();
     expect((await b.get(sub.id)).parentTaskId).toBeUndefined();
   });
@@ -150,7 +150,7 @@ describe.each<Engine>(['claude', 'codex'])('(2) fim de turno com subtarefa abert
     const b = await club(`espera-${engine}`, { engine });
     const { card, work } = await orquestrar(b);
     const sub = await delegar(b, work);
-    const outro = (await b.svc.create('p', { title: 'Outro card', description: 'x', staffId: 'gio-1', reviewerId: null }))!;
+    const outro = (await b.svc.create('p', { acceptance: '1. ok', title: 'Outro card', description: 'x', staffId: 'gio-1', reviewerId: null }))!;
     await b.svc.start('p', outro.id);
     // Com o turno rodando o card ocupa a Giovana: o outro espera na fila.
     expect(await b.get(outro.id)).toMatchObject({ status: 'todo', sessionId: null });
@@ -208,7 +208,7 @@ describe.each<Engine>(['claude', 'codex'])('(2) fim de turno com subtarefa abert
     expect((await b.get(card)).awaitingSubtasks).toBeUndefined();
     // Voltou a ocupar: a que entrar na fila agora espera.
     b.h.working.add(work);
-    const outro = (await b.svc.create('p', { title: 'Depois', description: 'x', staffId: 'gio-1', reviewerId: null }))!;
+    const outro = (await b.svc.create('p', { acceptance: '1. ok', title: 'Depois', description: 'x', staffId: 'gio-1', reviewerId: null }))!;
     await b.svc.start('p', outro.id);
     expect(await b.get(outro.id)).toMatchObject({ status: 'todo', sessionId: null });
   });

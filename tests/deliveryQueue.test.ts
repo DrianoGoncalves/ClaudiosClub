@@ -135,7 +135,7 @@ async function club(dirName: string, opts: { repo?: boolean; engine?: Engine } =
   };
   /** O card de Ana, pedido por Gio (revisor `rui-1`), já começado (ou na fila, se ela está ocupada); devolve o id e a conversa de trabalho (vazia se ficou na fila). */
   const begin = async (title: string) => {
-    const t = (await svc.create('p', { title, description: 'Faça.', staffId: 'ana-1', reviewerId: 'rui-1' }, 'gio-1', 'gio-s'))!;
+    const t = (await svc.create('p', { acceptance: '1. ok', title, description: 'Faça.', staffId: 'ana-1', reviewerId: 'rui-1' }, 'gio-1', 'gio-s'))!;
     await svc.start('p', t.id);
     if (!opts.repo) await edit(t.id, (x) => (x.changedFiles = ['src/feature.ts']));
     return { id: t.id, work: (await get(t.id)).sessionId! };
