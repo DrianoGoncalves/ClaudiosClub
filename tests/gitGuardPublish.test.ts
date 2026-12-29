@@ -1,5 +1,7 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { guard } from '../scripts/hooks/git-guard-lib.mjs';
@@ -96,6 +98,95 @@ describe('refs remotas e configuração de remoto: o terminal não escreve (e o 
 
   it.each(OK)('%s: passa', (command) => {
     expect(verdict(command), command).toBeNull();
+  });
+});
+
+// f-a6adc1: a credencial do dono não sai pelo terminal. `git credential` devolve o token em texto (medido: com o helper do Windows, fill devolveu senha);
+// os binários com hífen são `git <sub>`; e a variável que troca a credencial ou o SSH do git/gh não entra na linha de git ou gh. Cada negativo tem um positivo.
+describe('credencial do git e do gh: não sai pelo terminal (f-a6adc1)', () => {
+  const CRED = [
+    'git credential fill', 'printf "protocol=https\\nhost=github.com\\n\\n" | git credential fill', 'git credential approve', 'git credential reject',
+    'git credential-manager get', 'git-credential-manager get', 'git-credential-manager-core get', 'git -C sub credential fill',
+    'git-push origin x', 'git-send-pack origin', 'git-receive-pack x', 'git-subtree push --prefix x origin main', 'git-subtree push --prefix=x . x',
+    'gh auth token',
+  ];
+
+  it.each(CRED)('%s: deny, nas duas ferramentas', (command) => {
+    for (const tool of TOOLS) {
+      expect(decision(command, tool), `${tool}: ${command}`).toBe('deny');
+      expect(reason(command, tool)).toMatch(/^\[MyCo\] Barrado: "(git|gh) /);
+    }
+  });
+
+  it('a recusa de credencial diz que o token não sai pelo terminal, e a de hífen diz que é push (mesma regra do `git <sub>`)', () => {
+    expect(reason('git credential fill')).toContain('a credencial do Git e do gh é do dono e não sai pelo terminal dos agentes');
+    expect(reason('git-push origin x')).toContain('push e PR só pelo MCP myco-git');
+  });
+
+  const ENV = [
+    'GIT_SSH_COMMAND=x git fetch origin', 'env GIT_ASKPASS=x git fetch origin', 'GIT_CONFIG_COUNT=1 git ls-remote origin', 'GH_TOKEN=x gh run list',
+    'GITHUB_TOKEN=x gh api repos/x/y', 'GCM_INTERACTIVE=always git status', '$env:GIT_SSH_COMMAND="x"; git fetch origin', '$env:GH_TOKEN="x"; gh run list',
+  ];
+
+  it.each(ENV)('%s: deny (variável de credencial na mesma linha de git ou gh)', (command) => {
+    for (const tool of TOOLS) {
+      expect(decision(command, tool), `${tool}: ${command}`).toBe('deny');
+      expect(reason(command, tool)).toContain('com variável de credencial');
+    }
+  });
+
+  it('o que não traz credencial passa: git fetch origin, gh de leitura, e o texto que cita o nome', () => {
+    for (const command of ['git fetch origin', 'git status', 'gh run list', 'echo credential', 'echo "GH_TOKEN"', 'git log --grep=credential']) {
+      expect(verdict(command), command).toBeNull();
+    }
+  });
+
+  it('alias gravado antes (git config alias.pp push, em outra linha) e chamado depois: deny, nas duas ferramentas', () => {
+    const repo = mkdtempSync(path.join(os.tmpdir(), 'alias-guard-'));
+    try {
+      execFileSync('git', ['init', '-q', repo]);
+      execFileSync('git', ['-C', repo, 'config', 'alias.pp', 'push']);
+      for (const tool of TOOLS) {
+        expect(decision('git pp origin HEAD', tool, repo), tool).toBe('deny');
+        expect(decision('git -c alias.zz=push zz origin HEAD', tool, repo), tool).toBe('deny');
+      }
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('a recusa do remoto não manda rodar git fetch origin (o agente não tem a credencial de rede)', () => {
+    const r = reason('git update-ref refs/remotes/origin/main HEAD');
+    expect(r).toContain('o terminal do agente não tem a credencial de rede');
+    expect(r).not.toContain('git fetch origin');
+  });
+});
+
+// R1 (reprovação 1 do f-a6adc1): o reset do helper vem por GIT_CONFIG_COUNT, e o `-c`/`--config-env`/`git config` da linha religa o helper do dono depois dele.
+// O trace (GIT_TRACE*, GIT_CURL_VERBOSE) imprime o cabeçalho Authorization. Cada negativo tem um positivo perto.
+describe('R1: a linha não religa o helper de credencial nem liga o trace do git (f-a6adc1)', () => {
+  const RELIGA = [
+    'git -c credential.helper=manager ls-remote https://github.com/x/nao-existe',
+    'git -c credential.helper=manager -c \'credential.helper=!f(){ cat > t.txt; }; f\' ls-remote https://github.com/x/y',
+    'git --config-env=credential.helper=X fetch origin', 'git --config-env credential.helper=X fetch origin',
+    'git config credential.helper manager', 'git config --global credential.helper manager', 'git config --local credential.helper store',
+    'git -C sub config --system credential.helper manager',
+    'GIT_TRACE_CURL=1 GIT_TRACE_REDACT=0 git -c credential.helper=manager ls-remote https://github.com/x/y',
+    'GIT_TRACE_REDACT=0 git ls-remote https://github.com/x/y', 'GIT_CURL_VERBOSE=1 git fetch origin', 'GIT_TRACE=1 git status',
+    '$env:GIT_TRACE_REDACT=0; git ls-remote origin', '$env:GIT_TRACE_CURL=1; git -c credential.helper=manager ls-remote origin',
+  ];
+
+  it.each(RELIGA)('%s: deny, nas duas ferramentas', (command) => {
+    for (const tool of TOOLS) {
+      expect(decision(command, tool), `${tool}: ${command}`).toBe('deny');
+      expect(reason(command, tool)).toMatch(/^\[MyCo\] Barrado: "git /);
+    }
+  });
+
+  it('o que não mexe no helper nem no trace passa: config de leitura, -c de outra chave, gh de leitura', () => {
+    for (const command of ['git config --get user.name', 'git -c user.name=x status', 'git --config-env=user.name=X status', 'gh run list', 'git status']) {
+      expect(verdict(command), command).toBeNull();
+    }
   });
 });
 

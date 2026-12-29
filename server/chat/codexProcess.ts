@@ -6,7 +6,7 @@ import type { ChatAttachment, SendPriority } from '../../shared/model';
 import { CODEX_CONTEXT_WINDOW } from '../adapters/claude/pricing';
 import { resolveCodexCommand, type CodexEnvStatus } from '../codexEnv';
 import { pickCodexSubstitute, type CodexModelInfo } from '../codexModels';
-import { cleanEnv, withoutChromeToken, withoutMycoToken } from '../auth';
+import { agentGitEnv, cleanEnv, withoutChromeToken, withoutMycoToken } from '../auth';
 import { buildCodexArgs, CHROME_TOKEN_ENV, CodexBlockedError, codexModelOrNull, instructionsInArgv, promptWithInstructions, sandboxFor, type CodexAgentRole, type CodexConsultPolicy, type CodexExtraMcp, type CodexHeavyGuard, type CodexMcpServer, type CodexSecrets } from './codexArgs';
 import { codexEditedFiles, codexToolCommand, codexToolFile } from './codeEdits';
 import { codexDeclinedTool, codexRolloutDenial, sandboxDenied } from './denied';
@@ -461,7 +461,7 @@ export class CodexProcess extends ChatProcess {
     // O mesmo ambiente do Claude (MYCO_SESSION_ID e MYCO_TOKEN para o despertador e as tarefas por curl), sem as variáveis CLAUDE*/ANTHROPIC*, e
     // MYCO_URL: o endereço do Claudio’s Club que a sandbox alcança. O token é o mesmo em todas as execuções da conversa (uma por mensagem).
     const env = {
-      ...withoutChromeToken(withoutMycoToken(cleanEnv())),
+      ...agentGitEnv(withoutChromeToken(withoutMycoToken(cleanEnv()))),
       // O token da extensão só vai com o MCP do Chrome que o leva pelo nome (env_vars); o shell não o recebe (ver codexShellEnvArgs).
       ...(o.chromeToken && o.chromeMcp?.envVars?.includes(CHROME_TOKEN_ENV) && { [CHROME_TOKEN_ENV]: o.chromeToken }),
       MYCO_SESSION_ID: o.sessionId,

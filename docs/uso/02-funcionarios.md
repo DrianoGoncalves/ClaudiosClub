@@ -281,6 +281,7 @@ Deixa um funcionário de um projeto fazer uma pergunta a um funcionário de outr
 
 ## MCPs
 
+- **Git e GitHub**: commit, push, PR, release e tag saem só pelo MCP `myco-git` (ou pelo Club, com você). O terminal do funcionário não tem a credencial do GitHub: o `gh` não acha o login (o `gh` de leitura, como `gh run list`, não funciona ali), o `git credential` não devolve o token e o SSH do GitHub vira HTTPS sem chave. Se um comando tentar publicar ou pegar a credencial, o hook recusa e diz o motivo.
 - Em **Configurações** → **MCPs** (**Servidores MCP**), há só dois escopos, os mesmos das skills: **Global** (`~/.claude.json`: vale em todos os projetos e também no Claude Code fora do Claudio’s Club; os cadastrados pela tela guardam os segredos no cofre do sistema) e **Projeto** (`.mcp.json` do projeto escolhido: vai para o git, não ponha chave ali; o que estava no escopo local do Claude Code aparece aqui, com a marca **fora do git**, só deste computador). Na ficha, cada MCP marcado é guardado com o escopo (Global ou Projeto); com o mesmo nome nos dois, só um pode ser marcado (o do Projeto vale na conversa). MCP que já estava salvo só pelo nome é convertido: Projeto se existe lá, senão Global.
 - Tipos: **HTTP**, **SSE** e **Comando local**. Valores de variáveis e cabeçalhos nunca voltam para a tela; aparece "definido".
 - Botões: **+ MCP**, **Testar**, **Editar**, **Excluir**.
