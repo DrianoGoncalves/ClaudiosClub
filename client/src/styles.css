@@ -2379,9 +2379,8 @@ a.usage:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink-blue) 40
 .extra-repo-path, .extra-repo-origin { display: inline-flex; align-items: center; gap: 6px; }
 .extra-repo-desc { color: var(--ink); }
 .extra-repo-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; }
-.extra-repo-form .guide-path-input:nth-child(2) { grid-column: 1; }
+.extra-repo-form .guide-path-input:first-child { grid-column: 1 / -1; }
 .btn-secondary.extra-repo-icon-btn, .btn-primary.extra-repo-icon-btn { flex: none; width: var(--btn-h); height: var(--btn-h); padding: 0; display: inline-grid; place-items: center; }
-@media (min-width: 641px) { .extra-repo-form { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; } }
 .ok { color: var(--ink-green); }
 
 /* ---- MCPs (Configurações › MCPs): grupos por origem, pares chave/valor ---- */
