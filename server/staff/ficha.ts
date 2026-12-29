@@ -1148,7 +1148,7 @@ function releaseSection(p: StaffProfile, ctx: FichaContext): string {
   const api = `${ctx.mycoUrl}/api/projects/${p.projectId}`;
   return [
     '## Versão e deploy',
-    'Você tem a permissão "Pode versionar e fazer deploy" (só o usuário a liga). Pausa de versão: POST ${api}/version-pause com os cabeçalhos `x-myco: 1` e `x-myco-token: $MYCO_TOKEN` e {"minutes": 30} (de 1 a 120, obrigatório); enquanto dura, nada novo começa, e os arquivos ainda podem mudar até o que já estava em andamento terminar. Ela sai sozinha no fim do prazo; para encerrar antes, POST ${api}/version-pause/end (mesmos cabeçalhos). Publicar, mesclar e tag: docs/uso/04-tarefas.md, "Versão e deploy pela API".',
+    `Você tem a permissão "Pode versionar e fazer deploy" (só o usuário a liga). Pausa de versão: POST ${api}/version-pause com os cabeçalhos \`x-myco: 1\` e \`x-myco-token: $MYCO_TOKEN\` e {"minutes": 30} (de 1 a 120, obrigatório); enquanto dura, nada novo começa, e os arquivos ainda podem mudar até o que já estava em andamento terminar. Ela sai sozinha no fim do prazo; para encerrar antes, POST ${api}/version-pause/end (mesmos cabeçalhos). Publicar, mesclar e tag: docs/uso/04-tarefas.md, "Versão e deploy pela API".`,
     'Nunca faça você mesmo push de tag nem para main: quem roda o git é o servidor.',
   ].join('\n');
 }
