@@ -136,7 +136,7 @@ import { CiService } from './ciStatus';
 import { ActionsMeter, enablesMeter } from './actionsMeter';
 import { CiPusher, withCiState } from './ciPush';
 import { GithubCiInput, GithubCiSettings, testarLocalOf } from './githubCiSetting';
-import { ProjectRepoError, ProjectRepos, ReposInput } from './projectRepos';
+import { declareRepos, ProjectRepoDenied, ProjectRepoError, ProjectRepos } from './projectRepos';
 import { pushAllowed, resolveCiMode, type CiModeDeps } from './ciMode';
 import { DeployError, DeployService } from './deploy';
 import { parsePrUrl, type CiMode, type GithubCiView } from '../shared/ci';
@@ -446,7 +446,7 @@ const codexPolicy = new CodexPasswordPolicy();
 const consultLinks = new ConsultLinks(path.join(MYCO_HOME, 'consult', 'links.json'));
 const consultStore = new ConsultStore(path.join(MYCO_HOME, 'consult', 'records.json'));
 /** Os repositórios git extras de cada projeto, declarados pelo dono (ver server/projectRepos.ts): em `~/.myco`, fora do projeto; só a rota `repos`, pela tela, os muda. */
-const projectRepos = new ProjectRepos(path.join(MYCO_HOME, 'project-repos.json'));
+const projectRepos = new ProjectRepos(path.join(MYCO_HOME, 'project-repos.json'), undefined, undefined, (projectId, repos) => chats.reposChanged(projectId, repos));
 const staff: StaffService = new StaffService(adapter, {
   runDir: path.join(MYCO_HOME, 'run'),
   repos: (projectId) => projectRepos.list(projectId),
@@ -2202,14 +2202,10 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
     'POST',
     new RegExp(`^/api/projects/${ID}/repos$`),
     async ({ params: [id], body, fromBrowser }) => {
-      if (!fromBrowser) throw new Forbidden('só pelo Claudio’s Club: declarar um repositório libera o push nele com as credenciais do dono');
-      const b = parse(ReposInput, body);
-      const dir = await projectPathOf(id!);
-      if (!dir) throw new BadRequest('projeto não encontrado');
       try {
-        return { repos: await projectRepos.set(id!, dir, b) };
+        return { repos: await declareRepos(projectRepos, { fromBrowser, projectId: id!, dir: fromBrowser ? await projectPathOf(id!) : null, body }) };
       } catch (err) {
-        throw err instanceof ProjectRepoError ? new BadRequest(err.message) : err;
+        throw err instanceof ProjectRepoDenied ? new Forbidden(err.message) : err instanceof ProjectRepoError ? new BadRequest(err.message) : err;
       }
     },
   ],
