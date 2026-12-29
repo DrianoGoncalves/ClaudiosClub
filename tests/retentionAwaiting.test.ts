@@ -46,7 +46,8 @@ describe('pendência da caixa, card aberto e arquivamento à mão', () => {
       { sessions: ['a', 'staff:ana', 'x'], conversations: { a: '2026-11-01T00:00:00.000Z', c: '2026-11-01T00:00:00.000Z', d: '2026-11-01T00:00:00.000Z' } },
       new Set(['a', 'c', 'staff:ana']),
     );
-    expect(back).toEqual({ sessions: ['a'], conversations: ['c'] });
+    // `a` está nas duas listas (sessions e conversations): cada uma volta por conta própria.
+    expect(back).toEqual({ sessions: ['a'], conversations: ['a', 'c'] });
   });
 });
 
