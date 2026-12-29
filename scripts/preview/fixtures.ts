@@ -212,7 +212,11 @@ export const config = {
   maxTurnTools: 0,
   maxTurnMinutes: 0,
   aiTitles: false,
+  actionsMeter: true,
 } as unknown as AppConfig;
+
+/** O medidor de minutos do GitHub Actions (GET /api/actions-meter): 92% da cota, no alerta (>= 90%). */
+export const actionsMeter = { state: 'ok', percent: 92, used: 2208, included: 2400, unit: 'min', note: null, readAt: '2026-12-29T10:00:00.000Z' };
 
 export const taskSummary = { open: 4, review: 1, progress: { points: 3, max: 7 } };
 export const server = { daemon: false, paired: true, pid: 0, port: 0, startedAt: ago(60), working: { busy: 0, background: 0 }, pendingRestart: false };

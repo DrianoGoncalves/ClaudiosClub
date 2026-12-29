@@ -648,6 +648,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <li><a href="#itens-config">Itens mais usados</a></li>
         <li><a href="#codex">Codex</a></li>
         <li><a href="#chrome-token">Chrome do GPT: token da extensão</a></li>
+        <li><a href="#minutos-actions">Minutos do GitHub Actions</a></li>
         <li><a href="#claude">Claude</a></li>
         <li><a href="#extensao-chrome">Extensão do Chrome</a></li>
         <li><a href="#atualizar">Atualizar o Club</a></li>
@@ -3179,6 +3180,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         <tr><td data-label="Item">Usar o Codex (GPT)</td><td data-label="Grupo">Geral (avançado)</td><td data-label="O que faz">Liga o Codex. Ao ligar, o Club instala o Codex CLI se ele faltar. Gasta a cota do seu ChatGPT.</td></tr>
         <tr><td data-label="Item">Modelo do GPT</td><td data-label="Grupo">Geral (avançado)</td><td data-label="O que faz">Modelo do Codex usado nas perguntas ao GPT. <b class="ui">Padrão do Codex</b> deixa o Codex escolher. Só aparece com o Codex ligado.</td></tr>
         <tr><td data-label="Item">Token da extensão (sem clicar em Permitir)</td><td data-label="Grupo">Geral (avançado)</td><td data-label="O que faz">Logo abaixo de <b class="ui">Permitir que o GPT use meu Chrome</b>. Campo de senha só de escrita para o token da extensão Playwright MCP Bridge; com ele o GPT conecta ao seu Chrome sem o <b class="ui">Permitir</b>. Veja o risco em <a href="#chrome-token">Chrome do GPT: token da extensão</a>.</td></tr>
+        <tr><td data-label="Item">Avisar quando os minutos do GitHub Actions estiverem acabando</td><td data-label="Grupo">Consumo (avançado)</td><td data-label="O que faz">Desligado por padrão. Ligado, mostra em % no quadro e no painel do projeto quanto da cota do mês já foi usada. Ligar pede ao <code>gh</code> a permissão <code>user</code>. Veja <a href="#minutos-actions">Minutos do GitHub Actions</a>.</td></tr>
         <tr><td data-label="Item">Atualizações</td><td data-label="Grupo">Geral</td><td data-label="O que faz">Mostra a versão e tem <b class="ui">Procurar agora</b>. Veja <a href="#atualizar">Atualizar o Club</a>.</td></tr>
         <tr><td data-label="Item">Servidor</td><td data-label="Grupo">Geral</td><td data-label="O que faz"><b class="ui">Reiniciar</b> e <b class="ui">Parar o Clube dos Claudios</b>. Ao parar, as conversas abertas fecham e as rotinas param até o servidor voltar.</td></tr>
         <tr><td data-label="Item">Parar ao fechar a aba</td><td data-label="Grupo">Geral</td><td data-label="O que faz">Desligado por padrão. Ligado, o servidor para sozinho cerca de 30 segundos depois que a última aba do Claudio’s Club fechar (F5 não para), como o botão <b class="ui">Parar</b>.</td></tr>
@@ -3239,6 +3241,33 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     </ul>
     <p>O campo é <b>só de escrita</b>: depois de salvo, o valor fica no cofre do Club e <b>nunca volta para a tela</b> (nem no campo, nem na página). Só o navegador do Club salva ou apaga o token; funcionário não consegue.</p>
     <div class="note warn"><svg class="i ico"><use href="#i-alert"/></svg><div><p><b>Risco aceito.</b> O token dá <b>controle do Chrome sem o Permitir</b>, e <b>qualquer programa rodando com o mesmo usuário do Windows consegue ler o token</b> do ambiente dos processos do Club durante a conversa. Quem não aceitar isso deixa o campo <b>vazio</b>.</p></div></div>
+  </article>
+
+  <article class="blk" id="minutos-actions">
+    <h3>Minutos do GitHub Actions</h3>
+    <p>O CI de um repositório <b>privado</b> gasta uma cota de minutos por mês na conta do GitHub. Quando ela acaba, o CI para de rodar (ou passa a ser cobrado). Este aviso mostra, em %, quanto da cota já foi usado.</p>
+    <ol class="steps">
+      <li>
+        <p class="st">Em <b class="ui">Configurações</b> → <b class="ui">Consumo</b> (avançado), ligue <b class="ui">Avisar quando os minutos do GitHub Actions estiverem acabando</b>. Vem <b>desligado</b> e, desligado, o Club não consulta nem pede nada ao GitHub.</p>
+      </li>
+      <li>
+        <p class="st">Ligar pede ao <code>gh</code> (o GitHub CLI desta máquina) a permissão <b><code>user</code></b>: é a que deixa ler a cobrança da conta. Se ela já estiver lá, não pede de novo.</p>
+      </li>
+      <li>
+        <p class="st">Se faltar, o item mostra o passo de autorização: um <b>código</b> (<code>XXXX-XXXX</code>), o link da página do GitHub para digitar o código e, de reserva, o comando <code>gh auth refresh -h github.com -s user</code> com o ícone <b class="ui">Copiar comando</b>. Confirme no GitHub; a tela atualiza sozinha.</p>
+      </li>
+    </ol>
+    <p>O <b>selo</b> aparece no <b>painel do projeto</b> (ao lado das etiquetas, como <b class="ui">CLAUDE.md</b>) e no <b>cabeçalho do quadro de tarefas</b>. É só um ícone com o %; a frase completa aparece ao passar o mouse:</p>
+    <ul class="gests">
+      <li><h4><span class="tag">Nada</span></h4><p>Opção desligada, ou ligada mas sem número para mostrar (por exemplo, nenhum projeto com repositório privado).</p></li>
+      <li><h4><span class="tag good">Medidor cinza com %</span></h4><p>Menos de 75% da cota.</p></li>
+      <li><h4><span class="tag warn">Medidor laranja com %</span></h4><p><b>Atenção</b>, a partir de 75%.</p></li>
+      <li><h4><span class="tag bad">Medidor vermelho, em negrito</span></h4><p><b>Alerta</b>, a partir de 90%. Em 100% a cota acabou e o que passar disso é cobrado.</p></li>
+      <li><h4><span class="tag warn">Cadeado tracejado</span></h4><p>Falta autorizar o <code>gh</code> (permissão <code>user</code>). O passo está nas Configurações.</p></li>
+      <li><h4><span class="tag">Triângulo tracejado cinza</span></h4><p>Sem permissão: por exemplo, os repositórios privados são de uma organização, e o medidor só lê a conta pessoal.</p></li>
+      <li><h4><span class="tag bad">Triângulo tracejado vermelho</span></h4><p>Erro de leitura (por exemplo, o <code>gh</code> desta máquina não está logado). O motivo vem na dica.</p></li>
+    </ul>
+    <p>O número é da <b>conta</b>, não de um projeto: é o mesmo em todos os selos. O Club não vai ao GitHub quando você abre a tela; ele lê por trás, no máximo de 3 em 3 horas, e a tela só relê o que ele já guardou. Ele também manda um aviso do projeto, uma vez por mês e por faixa (75%, 90% e 100%). O token do <code>gh</code> fica só no servidor: nunca vai para a tela.</p>
   </article>
 
   <article class="blk" id="claude">

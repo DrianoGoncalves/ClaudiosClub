@@ -23,6 +23,7 @@ export function route(method: string, path: string): { status: number; body: unk
     '/api/roles': fx.roles,
     '/api/config': fx.config,
     '/api/config/chrome-token': { configured: false },
+    '/api/actions-meter': fx.actionsMeter,
     '/api/server': fx.server,
     '/api/system': fx.system,
     '/api/usage': fx.usage,
