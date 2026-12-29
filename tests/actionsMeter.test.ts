@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ChildProcess } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { ActionsMeter, INCLUDED_USD, SCOPE_COMMAND, type MeterProject } from '../server/actionsMeter';
+import { ActionsMeter, enablesMeter, INCLUDED_USD, SCOPE_COMMAND, type MeterProject } from '../server/actionsMeter';
 import { createGitHubClient, GitHubError, type GitHubBillingClient, type GitHubViewer } from '../server/adapters/github/client';
 import { readConfig } from '../server/config';
 
@@ -33,13 +33,21 @@ const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 async function waitUntil(cond: () => boolean): Promise<void> {
   for (let i = 0; i < 200 && !cond(); i++) await new Promise((r) => setTimeout(r, 5));
 }
+/** Espera a gravação do estado com a leitura de `checkedAt` (a leitura acabou). */
+async function saved(file: string, checkedAt: number): Promise<void> {
+  for (let i = 0; i < 200; i++) {
+    const s = JSON.parse(await fs.readFile(file, 'utf8').catch(() => '{}')) as { checkedAt?: number };
+    if (s.checkedAt === checkedAt) return;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
 
 interface Opts {
   on?: boolean;
   viewer?: GitHubViewer | null;
-  legacy?: { totalMinutes: number; includedMinutes: number; paidMinutes: number } | null | 'http404' | 'http403';
-  usage?: Array<{ product: string; sku: string; discountAmount: number; netAmount: number }>;
-  projects?: MeterProject[];
+  legacy?: { totalMinutes: number; includedMinutes: number; paidMinutes: number } | null | 'http404' | 'http410' | 'http403';
+  usage?: Array<{ product: string; sku: string; repositoryName?: string | null; discountAmount: number; netAmount: number }>;
+  projects?: Array<Omit<MeterProject, 'repo'> & { repo?: string | null }>;
   notifyFails?: boolean;
   child?: Fake;
 }
@@ -49,11 +57,11 @@ function make(o: Opts = {}) {
   const spawn = vi.fn((_args: string[]) => (o.child ?? fakeChild()) as unknown as ChildProcess);
   const viewer = vi.fn(async (): Promise<GitHubViewer> => (o.viewer === undefined ? { login: 'ada', plan: 'pro', scopes: ['user'] } : o.viewer!));
   const legacy = vi.fn(async () => {
-    if (o.legacy === 'http404') throw new GitHubError('não achei', 404);
+    if (o.legacy === 'http404' || o.legacy === 'http410') throw new GitHubError('o endpoint não existe', o.legacy === 'http404' ? 404 : 410);
     if (o.legacy === 'http403') throw new GitHubError('recusou', 403);
     return o.legacy === undefined ? null : o.legacy;
   });
-  const usage = vi.fn(async () => o.usage ?? []);
+  const usage = vi.fn(async () => (o.usage ?? []).map((r) => ({ repositoryName: null, ...r })));
   const client: GitHubBillingClient = { viewer, actionsBillingLegacy: legacy, usageItems: usage };
   let t = T0;
   let failNext = !!o.notifyFails;
@@ -62,7 +70,7 @@ function make(o: Opts = {}) {
     enabled: async () => o.on ?? true,
     client,
     token: async () => TOKEN,
-    projects: async () => o.projects ?? [{ id: 'app', owner: 'ada', isPrivate: true }],
+    projects: async () => (o.projects ?? [{ id: 'app', owner: 'ada', isPrivate: true }]).map((p) => ({ ...p, repo: p.repo ?? p.id })),
     notify: async (projectId, text) => {
       if (failNext) {
         failNext = false;
@@ -110,7 +118,8 @@ describe('escopo user (gh auth refresh, uma vez)', () => {
     const r = make({ viewer: { login: 'ada', plan: 'pro', scopes: [] }, child });
     await r.m.onEnable();
     child.stderr.emit('data', Buffer.from('! First copy your one-time code: ABCD-1234\nOpen this URL to continue: https://github.com/login/device\n'));
-    expect(await r.m.view()).toEqual({ state: 'falta-autorizar', command: SCOPE_COMMAND, code: 'ABCD-1234', url: 'https://github.com/login/device' });
+    expect(await r.m.view(true)).toEqual({ state: 'falta-autorizar', command: SCOPE_COMMAND, code: 'ABCD-1234', url: 'https://github.com/login/device' });
+    expect(await r.m.view(false)).toEqual({ state: 'falta-autorizar', command: SCOPE_COMMAND, code: null, url: null });
     await r.m.onEnable();
     expect(r.spawn).toHaveBeenCalledTimes(1);
     child.emit('close', 1);
@@ -324,9 +333,11 @@ describe('adaptador de cobrança do GitHub', () => {
 
   it('relatório novo: as linhas com desconto e valor líquido', async () => {
     const { c, calls } = adapter(() =>
-      json({ usageItems: [{ product: 'actions', sku: 'actions_linux', quantity: 10, discountAmount: 0.06, netAmount: 0, grossAmount: 0.06 }] }),
+      json({ usageItems: [{ product: 'actions', sku: 'actions_linux', repositoryName: 'ada/app', quantity: 10, discountAmount: 0.06, netAmount: 0, grossAmount: 0.06 }] }),
     );
-    expect(await c.usageItems('ada', TOKEN, 2026, 12)).toEqual([{ product: 'actions', sku: 'actions_linux', discountAmount: 0.06, netAmount: 0 }]);
+    expect(await c.usageItems('ada', TOKEN, 2026, 12)).toEqual([
+      { product: 'actions', sku: 'actions_linux', repositoryName: 'ada/app', discountAmount: 0.06, netAmount: 0 },
+    ]);
     expect(calls[0]).toContain('/users/ada/settings/billing/usage?year=2026&month=12');
   });
 
@@ -338,5 +349,186 @@ describe('adaptador de cobrança do GitHub', () => {
     const before = calls.length;
     await expect(c.viewer(TOKEN)).rejects.toThrow('o GitHub está falhando');
     expect(calls.length).toBe(before);
+  });
+});
+
+describe('regras de cobrança (cota de minutos, legado, escopos)', () => {
+  const PRO = INCLUDED_USD.pro!;
+
+  it('linha de armazenamento (actions_storage) fica fora do %', async () => {
+    const r = make({
+      legacy: 'http404',
+      usage: [
+        { product: 'actions', sku: 'actions_linux', discountAmount: 9, netAmount: 0 },
+        { product: 'actions', sku: 'actions_storage', discountAmount: 9, netAmount: 0 },
+      ],
+    });
+    await r.m.refresh();
+    expect(await r.m.view()).toMatchObject({ state: 'ok', used: 9, percent: Math.round((9 / PRO) * 100) });
+  });
+
+  it('linha de repositório público fica fora do %', async () => {
+    const r = make({
+      legacy: 'http404',
+      projects: [{ id: 'app', owner: 'ada', isPrivate: true, repo: 'app' }],
+      usage: [
+        { product: 'actions', sku: 'actions_linux', repositoryName: 'ada/app', discountAmount: 9, netAmount: 0 },
+        { product: 'actions', sku: 'actions_linux', repositoryName: 'ada/lib', discountAmount: 9, netAmount: 0 },
+      ],
+    });
+    await r.m.refresh();
+    expect(await r.m.view()).toMatchObject({ state: 'ok', used: 9, percent: Math.round((9 / PRO) * 100) });
+  });
+
+  it.each(['http404', 'http410'] as const)('endpoint legado respondendo %s cai no relatório novo, sem ficar preso em erro', async (legacy) => {
+    const r = make({ legacy, usage: [{ product: 'actions', sku: 'actions_linux', discountAmount: 9, netAmount: 0 }] });
+    await r.m.refresh();
+    expect(await r.m.view()).toMatchObject({ state: 'ok', percent: Math.round((9 / PRO) * 100), unit: 'USD' });
+  });
+
+  it('token com escopos null (sem cabeçalho) não dispara gh auth refresh', async () => {
+    const r = make({ viewer: { login: 'ada', plan: 'pro', scopes: null }, legacy: { totalMinutes: 1, includedMinutes: 10, paidMinutes: 0 } });
+    await r.m.onEnable();
+    expect(r.spawn).not.toHaveBeenCalled();
+    expect(await r.m.view()).toMatchObject({ state: 'ok', percent: 10 });
+  });
+
+  it('falta-autorizar relê o escopo antes das 3 h (no máximo a cada minuto) e sai do estado quando o escopo aparece', async () => {
+    const r = make({ viewer: { login: 'ada', plan: 'pro', scopes: [] } });
+    const file = path.join(dir, `meter-${n}.json`);
+    await r.m.refresh();
+    expect(await r.m.view()).toMatchObject({ state: 'falta-autorizar' });
+    r.advance(59_000);
+    await r.m.view();
+    await flush();
+    expect(r.viewer).toHaveBeenCalledTimes(1);
+    r.advance(1_000);
+    await r.m.view();
+    await waitUntil(() => r.viewer.mock.calls.length === 2);
+    await saved(file, T0 + 60_000);
+    r.advance(30_000);
+    await r.m.view();
+    await flush();
+    expect(r.viewer).toHaveBeenCalledTimes(2);
+    r.viewer.mockResolvedValue({ login: 'ada', plan: 'pro', scopes: ['user'] });
+    r.advance(30_000);
+    await r.m.view();
+    await waitUntil(() => r.viewer.mock.calls.length === 3);
+    await saved(file, T0 + 120_000);
+    expect(await r.m.view()).toMatchObject({ state: 'ok' });
+  });
+});
+
+describe('relógio de fundo e passagem de ligar', () => {
+  const H3 = 3 * 60 * 60_000;
+  const legacy = { totalMinutes: 1, includedMinutes: 10, paidMinutes: 0 };
+
+  it('ligada: relê 3 h depois, sem nenhum GET da tela', async () => {
+    const r = make({ legacy });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      r.m.start();
+      vi.advanceTimersByTime(H3 - 1);
+      await flush();
+      expect(r.legacy).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      await waitUntil(() => r.legacy.mock.calls.length > 0);
+      expect(r.legacy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('desligada: nenhuma leitura periódica', async () => {
+    const r = make({ on: false, legacy });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      r.m.start();
+      vi.advanceTimersByTime(5 * H3);
+      await flush();
+      expect(r.viewer).not.toHaveBeenCalled();
+      expect(r.legacy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('só a passagem de desligado para ligado pede o escopo', () => {
+    expect(enablesMeter(false, { actionsMeter: true })).toBe(true);
+    expect(enablesMeter(true, { actionsMeter: true })).toBe(false);
+    expect(enablesMeter(true, { actionsMeter: false })).toBe(false);
+    expect(enablesMeter(false, {})).toBe(false);
+  });
+
+  // ponytail: a rota fica em server/index.ts, que não sobe num teste; confere-se o texto da ligação, como faz tests/callers.test.ts.
+  it('a rota de config usa a passagem, e a de leitura repassa o navegador', async () => {
+    const index = await fs.readFile(path.resolve('server', 'index.ts'), 'utf8');
+    expect(index).toContain('if (enablesMeter(wasOn, patch.data))');
+    expect(index).toContain('actionsMeter.response(fromBrowser)');
+  });
+});
+
+describe('projetos de repositório privado na resposta (o selo só aparece neles)', () => {
+  const mixed: Array<{ id: string; owner: string; isPrivate: boolean | null }> = [
+    { id: 'zeta', owner: 'ada', isPrivate: true },
+    { id: 'aberto', owner: 'ada', isPrivate: false },
+    { id: 'incerto', owner: 'ada', isPrivate: null },
+    { id: 'alfa', owner: 'ada', isPrivate: true },
+  ];
+
+  it('lista só os privados (ordenados); público e privacidade desconhecida ficam de fora', async () => {
+    const r = make({ projects: mixed });
+    await r.m.refresh();
+    expect(await r.m.response()).toMatchObject({ state: 'ok', privateProjectIds: ['alfa', 'zeta'] });
+  });
+
+  it('a lista vale também com o escopo faltando e com erro de leitura (o selo de aviso precisa saber quem é privado)', async () => {
+    const auth = make({ projects: mixed, viewer: { login: 'ada', plan: 'pro', scopes: [] } });
+    await auth.m.refresh();
+    expect(await auth.m.response()).toMatchObject({ state: 'falta-autorizar', privateProjectIds: ['alfa', 'zeta'] });
+    const off = make({ projects: mixed, viewer: null });
+    await off.m.refresh();
+    expect(await off.m.response()).toMatchObject({ state: 'erro', privateProjectIds: ['alfa', 'zeta'] });
+  });
+
+  it('só público: lista vazia; desligado: lista vazia e nenhuma leitura', async () => {
+    const pub = make({ projects: [{ id: 'lib', owner: 'ada', isPrivate: false }] });
+    await pub.m.refresh();
+    expect(await pub.m.response()).toMatchObject({ state: 'ok', percent: null, privateProjectIds: [] });
+    const off = make({ on: false, projects: mixed });
+    expect(await off.m.response()).toEqual({ state: 'desligado', privateProjectIds: [] });
+    expect(off.viewer).not.toHaveBeenCalled();
+  });
+
+  it('a leitura da tela não chama o GitHub nem a lista de projetos: só o que está guardado', async () => {
+    const calls = { projects: 0 };
+    const r = make({ projects: mixed });
+    const inner = (r.m as unknown as { deps: { projects: () => Promise<unknown> } }).deps;
+    const original = inner.projects;
+    inner.projects = async () => (calls.projects++, original());
+    await r.m.refresh();
+    const afterRead = { projects: calls.projects, viewer: r.viewer.mock.calls.length };
+    await r.m.response();
+    await r.m.response();
+    expect(calls.projects).toBe(afterRead.projects);
+    expect(r.viewer.mock.calls.length).toBe(afterRead.viewer);
+  });
+
+  it('a lista fica guardada: outro processo com o mesmo arquivo a devolve sem reler', async () => {
+    const r = make({ projects: mixed });
+    await r.m.refresh();
+    const file = (r.m as unknown as { deps: { stateFile: string } }).deps.stateFile;
+    const again = make({ projects: [] });
+    (again.m as unknown as { deps: { stateFile: string } }).deps.stateFile = file;
+    expect(await again.m.response()).toMatchObject({ privateProjectIds: ['alfa', 'zeta'] });
+  });
+
+  it('estado guardado antes da lista (sem privateIds): relê por trás para preencher, em vez de esconder o selo por 3 h', async () => {
+    const r = make({ projects: mixed });
+    const file = (r.m as unknown as { deps: { stateFile: string } }).deps.stateFile;
+    await fs.writeFile(file, JSON.stringify({ v: 1, cycle: '2026-12', sent: [], checkedAt: T0, last: { state: 'ok', percent: 50, used: 1, included: 2, unit: 'min', note: null, readAt: null } }));
+    expect(await r.m.response()).toMatchObject({ state: 'ok', percent: 50 });
+    await r.m.refresh();
+    expect(await r.m.response()).toMatchObject({ privateProjectIds: ['alfa', 'zeta'] });
   });
 });

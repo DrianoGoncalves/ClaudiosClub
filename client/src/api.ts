@@ -1,6 +1,7 @@
 import { showAlert } from './lib/dialogStore';
 import { noteOffline, noteOnline, offlineMessageKey } from './serverStatus';
 import type { StagingView } from './office/remoteRules';
+import type { MeterResponse } from './actionsMeter/meterRules';
 import type {
   AccountUsage,
   AnyConnection,
@@ -715,6 +716,8 @@ export const api = {
   chromeToken: () => get<{ configured: boolean }>('/api/config/chrome-token'),
   saveChromeToken: (token: string) => post<{ configured: true; vaultWarning?: string }>('/api/config/chrome-token', { token }),
   removeChromeToken: () => post<{ configured: false }>('/api/config/chrome-token/delete'),
+  /** Medidor de minutos do GitHub Actions: só o estado guardado pelo servidor (a ida ao GitHub roda por trás, no máximo de 3 em 3 h). */
+  actionsMeter: () => get<MeterResponse>('/api/actions-meter'),
   /** Prévia da exclusão da retenção: o que seria apagado agora (só lê). Só a API; a tela não é desta etapa. */
   retentionPreview: () => get<RetentionPreview>('/api/retention/preview'),
   /** Liga a exclusão. Só o navegador liga (agentes recebem erro). Exige dias para apagar > 0. */
@@ -745,6 +748,8 @@ export const api = {
     codexBrowser?: boolean;
     /** "Bloquear o Claudio’s Club no navegador dos funcionários" (só o tipo; ver AppConfig). */
     clubGuard?: boolean;
+    /** Medidor de minutos do GitHub Actions (padrão desligado); ligar pede ao gh o escopo `user` (ver server/actionsMeter.ts). */
+    actionsMeter?: boolean;
     /** Dias parado até o Freela (conversa sem ficha) ser arquivado sozinho; 0 = nunca. */
     freelaArchiveDays?: number;
     /** Retenção: dias sem atividade até a conversa sair da lista (0 = desligado). Só o tipo; a tela não é desta etapa. */
