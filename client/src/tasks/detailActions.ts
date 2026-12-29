@@ -54,6 +54,7 @@ export type FooterAction =
   | 'goPermission'
   | 'goCard'
   | 'giveBack'
+  | 'closeNoCode'
   | 'delegate'
   | 'openChat'
   | 'unqueue'
@@ -108,6 +109,8 @@ export function footerPlan({ task, asks, queuePos, canOpenPermission, hasChat, p
   else if (hasChat && !isClosed(task)) primary = 'openChat';
 
   const secondary: FooterAction[] = [];
+  // Card sem código: concluir é a saída ao lado de "Devolver", e vale também quando quem decide é o gestor (o dono pode decidir por ele).
+  if (noCodeOf(task)) secondary.push('closeNoCode');
   // "Reprovar" fica sempre ao lado do "Aprovar": logo antes dele quando é a primária, logo depois quando desceu para as secundárias. Vale também com o limite de revisões atingido.
   if (canApprove && primary !== 'approve') secondary.push('approve', 'reject');
   if (canStart && primary !== 'start') secondary.push('start');
