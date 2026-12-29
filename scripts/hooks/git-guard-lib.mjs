@@ -484,6 +484,17 @@ const BUILTIN = new Set([
 // ---------------------------------------------------------------------------------------------------------------------------------
 
 const REMOTE_CONFIG = /^(remote|url)\./i;
+const CRED_KEY = /^credential(\.|=|$)/i;
+
+/** `-c`, `--config-env` ou `git config` que põe `credential.*` (o helper): o reset do ambiente do agente não vale depois dessa linha (R1). */
+function setsCredential(sub, rest, pre) {
+  for (let i = 0; i < pre.length; i++) {
+    const a = pre[i];
+    if ((a === '-c' || a === '--config-env') && CRED_KEY.test(pre[i + 1] ?? '')) return true;
+    if (a.startsWith('--config-env=') && CRED_KEY.test(a.slice('--config-env='.length))) return true;
+  }
+  return sub === 'config' && rest.some((a) => !a.startsWith('-') && CRED_KEY.test(a));
+}
 
 /** Escrita em refs/remotes, no HEAD remoto ou na configuração de remoto (`git remote`, `git config remote.*`, `-c remote.*`). */
 function writesRemote(sub, rest, pre) {
@@ -604,8 +615,8 @@ function inlineAlias(pre, sub) {
 }
 
 const label = (sub, rest) => ['git', sub, ...rest.slice(0, 3)].join(' ').replace(/[\r\n]+/g, ' ').slice(0, 60);
-/** Variáveis que levam a credencial ou trocam o SSH/config do git e do gh (quarta regra). */
-const CRED_ENV = /^(GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|GH_CONFIG_DIR|GIT_ASKPASS|SSH_ASKPASS|GIT_SSH|GIT_SSH_COMMAND|GIT_CONFIG.*|GIT_CREDENTIAL.*|GCM_.*)$/i;
+/** Variáveis que levam a credencial, trocam o SSH/config do git e do gh (quarta regra) ou imprimem o cabeçalho com o token (GIT_TRACE*, GIT_CURL_VERBOSE: R1). */
+const CRED_ENV = /^(GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|GH_CONFIG_DIR|GIT_ASKPASS|SSH_ASKPASS|GIT_SSH|GIT_SSH_COMMAND|GIT_CONFIG.*|GIT_CREDENTIAL.*|GIT_TRACE.*|GIT_CURL_VERBOSE|GCM_.*)$/i;
 /** `credential`, `credential fill`, `credential-manager`… (o git chama o helper dele pelo nome). */
 const isCredential = (sub) => sub === 'credential' || sub.startsWith('credential-');
 
@@ -615,7 +626,7 @@ function gitCommand(args, st, depth) {
   // Publicar e refs remotas (terceira regra): vale em qualquer repositório, antes de onde o git cai (sem `where`, sem git extra).
   // `git subtree push` roda o `git push` como processo filho (o hook não o vê): barra pelo subcomando `push` na linha.
   if (g.sub === 'push' || g.sub === 'send-pack' || g.sub === 'receive-pack' || (g.sub === 'subtree' && g.rest.includes('push'))) return { label: label(g.sub, g.rest), where: 'publish' };
-  if (isCredential(g.sub)) return { label: label(g.sub, g.rest), where: 'credential' };
+  if (isCredential(g.sub) || setsCredential(g.sub, g.rest, g.pre)) return { label: label(g.sub, g.rest), where: 'credential' };
   if (writesRemote(g.sub, g.rest, g.pre)) return { label: label(g.sub, g.rest), where: 'remoteref' };
   if (g.sub === 'worktree') return checkWorktree(g, st, g.rest);
   const classify = CLASSIFY[g.sub];

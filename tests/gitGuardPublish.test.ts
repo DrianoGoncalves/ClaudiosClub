@@ -162,6 +162,34 @@ describe('credencial do git e do gh: não sai pelo terminal (f-a6adc1)', () => {
   });
 });
 
+// R1 (reprovação 1 do f-a6adc1): o reset do helper vem por GIT_CONFIG_COUNT, e o `-c`/`--config-env`/`git config` da linha religa o helper do dono depois dele.
+// O trace (GIT_TRACE*, GIT_CURL_VERBOSE) imprime o cabeçalho Authorization. Cada negativo tem um positivo perto.
+describe('R1: a linha não religa o helper de credencial nem liga o trace do git (f-a6adc1)', () => {
+  const RELIGA = [
+    'git -c credential.helper=manager ls-remote https://github.com/x/nao-existe',
+    'git -c credential.helper=manager -c \'credential.helper=!f(){ cat > t.txt; }; f\' ls-remote https://github.com/x/y',
+    'git --config-env=credential.helper=X fetch origin', 'git --config-env credential.helper=X fetch origin',
+    'git config credential.helper manager', 'git config --global credential.helper manager', 'git config --local credential.helper store',
+    'git -C sub config --system credential.helper manager',
+    'GIT_TRACE_CURL=1 GIT_TRACE_REDACT=0 git -c credential.helper=manager ls-remote https://github.com/x/y',
+    'GIT_TRACE_REDACT=0 git ls-remote https://github.com/x/y', 'GIT_CURL_VERBOSE=1 git fetch origin', 'GIT_TRACE=1 git status',
+    '$env:GIT_TRACE_REDACT=0; git ls-remote origin', '$env:GIT_TRACE_CURL=1; git -c credential.helper=manager ls-remote origin',
+  ];
+
+  it.each(RELIGA)('%s: deny, nas duas ferramentas', (command) => {
+    for (const tool of TOOLS) {
+      expect(decision(command, tool), `${tool}: ${command}`).toBe('deny');
+      expect(reason(command, tool)).toMatch(/^\[MyCo\] Barrado: "git /);
+    }
+  });
+
+  it('o que não mexe no helper nem no trace passa: config de leitura, -c de outra chave, gh de leitura', () => {
+    for (const command of ['git config --get user.name', 'git -c user.name=x status', 'git --config-env=user.name=X status', 'gh run list', 'git status']) {
+      expect(verdict(command), command).toBeNull();
+    }
+  });
+});
+
 describe('o hook rodado como o Claude e o Codex o chamam: a mesma recusa, com o evento de cada um', () => {
   const run = (event: unknown) => spawnSync(process.execPath, [hook], { input: JSON.stringify(event), encoding: 'utf8', windowsHide: true });
 
