@@ -155,6 +155,17 @@ Cuidados:
 - **Uma chave por projeto.** A chave é um arquivo seu, não do projeto: a mesma chave cadastrada em mais de um projeto dá o mesmo acesso nos dois (mesma conta, mesmas permissões), e trocar ou revogar essa chave afeta os dois.
 - Para só diagnosticar, deixe **Permitir comandos de escrita** desmarcado.
 
+### Como o funcionário trabalha no servidor
+
+1. Diagnostique só lendo: status dos serviços, logs recentes, disco, memória, certificados, atualizações pendentes.
+2. Proponha a mudança em poucas linhas: o que, por quê, o risco e como desfazer.
+3. Só com o ok do usuário: faça backup do que vai mudar (arquivo `.bak` com data, ou dump do banco), aplique uma mudança por vez e confira (serviço de pé, site respondendo, log sem erro).
+4. Registre na memória um runbook curto: data, servidor, o que mudou, como desfazer. Nada de segredos.
+
+Sem conexão na ficha, ssh, scp, sftp e rsync ficam bloqueados no terminal, e liberar no settings do Claude Code não resolve: peça ao usuário para marcar a conexão na ficha e abrir uma conversa nova.
+
+Nunca, sem pedir antes: reiniciar o servidor ou serviços de produção, mudar firewall, porta ou configuração do SSH, criar ou remover usuários, mudar permissões em massa; `rm -rf` fora de pasta temporária, apagar bancos ou backups, `apt upgrade` de tudo em produção.
+
 ### Pessoa em mais de um projeto
 
 Quando a mesma pessoa tem ficha em outros projetos (cópia da empresa ou **Ligar a outra ficha**), a ficha ganha:
@@ -279,6 +290,12 @@ Deixa um funcionário de um projeto fazer uma pergunta a um funcionário de outr
 - Em **⋯** (ações da pessoa): **Ligar a outra ficha**, **Arquivar** ou **Desarquivar** por projeto, **Separar deste projeto** (se estiver em mais de um) e **Excluir**.
 - Ao arquivar funcionário ou projeto, as conversas paradas fecham seus processos; as que estão trabalhando continuam abertas e a tela avisa.
 - **Excluir** apaga ficha, memória, foto e histórico de vez. Se houver tarefas abertas, o sistema avisa e elas ficam sem responsável.
+
+### Pela API (contratar e encerrar)
+
+Quem tem permissão para contratar (o orquestrador, por padrão) usa `POST .../staff` com `x-myco: 1`, `x-myco-token` e um JSON com `name`, `firstTask`, `reportsTo: ["<seu id>"]`, `launch: true` e `roleId` (cargo pronto). Sem `roleId`, mande `role`, `mission` e `autonomy` (manual, acceptEdits ou auto). `mcps` é a lista de nomes de MCP: sem ela, ele nasce sem nenhum, e só pode ter os que você tem. A resposta traz o id (`profile.id`) e a conversa (`launch.sessionId`). Mensagem a ele: `POST .../chat/send` com `sessionId`, `staffId` e `text`.
+
+Temporário: quando o trabalho dele terminar, `POST .../staff/<id>/done` com `note` e `requestedBy`; ele sai do quadro (nada é apagado). Parado por 3 dias, sai sozinho. Só o usuário efetiva. Ninguém recebe mais autonomia do que quem contrata.
 
 ## MCPs
 

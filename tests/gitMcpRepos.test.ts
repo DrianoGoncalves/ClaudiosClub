@@ -2,7 +2,9 @@ import { execFileSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { createGitMcp, readGitPolicy, TOOLS, writeGitPolicy, type GitPolicy, type PolicyRepo } from '../server/staff/gitMcp';
+import { ChatManager } from '../server/chat/manager';
+import { declareRepos, ProjectRepos } from '../server/projectRepos';
+import { createGitMcp, readGitPolicy, TOOLS, updateGitPolicyAutonomy, updateGitPolicyRepos, writeGitPolicy, type GitPolicy, type PolicyRepo } from '../server/staff/gitMcp';
 import { createSafeTools } from '../server/staff/gitSafe';
 import { tempDirs } from './support/tmp';
 
@@ -190,6 +192,50 @@ describe('myco-git com `repo`: o repositório declarado', () => {
     expect(r.error).toBe(true);
     expect(r.text).toMatch(/não é permitido agora/);
     expect(s.pushes()).toEqual([]);
+  });
+});
+
+describe('o dono tira o repo com a conversa aberta (t-a8212c)', () => {
+  it('declarar e tirar pela rota: a conversa já aberta (política gerada) recusa o git_push no extra sem reabrir; pôr de volta libera; outro projeto não é tocado', async () => {
+    const f = await fixture();
+    const s = await server(f); // política da abertura: o app declarado
+    const outroRun = path.join(f.base, 'run-outro');
+    await writeGitPolicy(outroRun, AUTO);
+    const m = new ChatManager({ transcriptsDir: f.base, usageFile: path.join(f.base, 'usage.json'), runDir: f.base, listLive: async () => [], resolve: async () => null });
+    const open = (m as unknown as { chats: Map<string, { projectId: string }> }).chats;
+    open.set(path.basename(s.runDir), { projectId: 'p' });
+    open.set('run-outro', { projectId: 'outro' });
+    const repos = new ProjectRepos(path.join(f.base, 'project-repos.json'), createSafeTools({ hooksDir: path.join(f.base, 'nohooks') }).git, () => {}, (id, list) => m.reposChanged(id, list));
+    const declare = (list: Array<{ path: string }>) => declareRepos(repos, { fromBrowser: true, projectId: 'p', dir: f.proj, body: { repos: list } });
+
+    await declare([{ path: REL }]);
+    const before = await s.call('git_push', { extra: 'app', branch: 'feat/x' });
+    expect(before, before.text).toMatchObject({ error: false }); // controle: declarado, publica
+    expect(s.pushes()).toHaveLength(1);
+
+    await declare([]); // o dono tira o repo
+    const after = await s.call('git_push', { extra: 'app', branch: 'feat/y' });
+    expect(after.error).toBe(true);
+    expect(after.text).toMatch(/não está declarado/);
+    expect(s.pushes()).toHaveLength(1); // nenhum push novo
+    expect(git(f.bare, 'branch', '--list', 'feat/y')).toBe('');
+    expect(await readGitPolicy(s.runDir)).toEqual({ engine: 'claude', access: 'free', autonomy: 'auto', review: false });
+    expect((await readGitPolicy(outroRun))!.repos).toEqual([DECLARED]); // conversa de outro projeto
+
+    await declare([{ path: REL }]); // pôr de volta
+    expect((await readGitPolicy(s.runDir))!.repos).toMatchObject([{ id: 'app', rel: REL, origin: 'acme/app' }]);
+    expect((await s.call('git_push', { extra: 'app', branch: 'feat/y' })).error).toBe(false);
+  });
+
+  it('a retirada não perde a troca de autonomia que chega junto (política lida e regravada em fila)', async () => {
+    const f = await fixture();
+    const s = await server(f);
+    await Promise.all([updateGitPolicyAutonomy(s.runDir, 'plan'), updateGitPolicyRepos(s.runDir, []), updateGitPolicyAutonomy(s.runDir, 'manual')]);
+    expect(await readGitPolicy(s.runDir)).toEqual({ engine: 'claude', access: 'free', autonomy: 'manual', review: false });
+    await Promise.all([updateGitPolicyRepos(s.runDir, [DECLARED]), updateGitPolicyAutonomy(s.runDir, 'auto')]);
+    expect(await readGitPolicy(s.runDir)).toMatchObject({ autonomy: 'auto', repos: [DECLARED] });
+    await updateGitPolicyRepos(path.join(f.base, 'sem-politica'), []); // conversa sem o MCP de git: nada, e não cria arquivo
+    await expect(fs.access(path.join(f.base, 'sem-politica', 'git-policy.json'))).rejects.toThrow();
   });
 });
 

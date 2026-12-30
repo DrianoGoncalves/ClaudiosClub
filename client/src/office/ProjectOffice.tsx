@@ -4,6 +4,7 @@ import type { AnyConnection, AppConfig, ConnectionProtocol, FtpConnection, FtpCo
 import { api, isPairingError } from '../api';
 import { t } from '../i18n';
 import { askConfirm } from '../lib/dialogStore';
+import { ExtraRepos } from './ExtraRepos';
 import { ProtocolBadge } from './ProtocolBadge';
 import { RemoteExec } from './RemoteExec';
 import { VaultWarning } from './VaultWarning';
@@ -44,6 +45,7 @@ export function ProjectOffice({ projectId, config, onConfig }: { projectId: stri
         </section>
       )}
       <GithubCi projectId={projectId} />
+      <ExtraRepos projectId={projectId} />
       <Connections projectId={projectId} />
       <RemoteExec projectId={projectId} />
     </>

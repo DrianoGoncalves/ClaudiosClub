@@ -27,7 +27,7 @@ import type {
 } from '../../shared/model';
 import { writeAtomic } from '../staff/store';
 import type { Worktree } from '../staff/worktree';
-import { updateGitPolicyAutonomy } from '../staff/gitMcp';
+import { updateGitPolicyAutonomy, updateGitPolicyRepos } from '../staff/gitMcp';
 import { codexHistoryOf } from '../adapters/codex/rollout';
 import { isProjectDir } from '../adapters/claude/paths';
 import { MAX_ITEMS, readHistory, TAIL_BYTES } from './history';
@@ -1111,6 +1111,15 @@ export class ChatManager {
   private gitMode(sessionId: string, mode: string): void {
     const autonomy = (Object.keys(CLI_MODE) as Autonomy[]).find((a) => CLI_MODE[a] === mode);
     if (autonomy) void updateGitPolicyAutonomy(path.join(this.runDir, sessionId), autonomy).catch(() => {});
+  }
+
+  /** O dono mudou os repos extras do projeto: a política do myco-git de cada conversa aberta dele passa à lista nova (o MCP a relê a cada chamada; quem saiu da lista deixa de publicar sem reabrir a conversa). */
+  async reposChanged(projectId: string, repos: Array<{ id: string; path: string; origin: string }>): Promise<void> {
+    const policy = repos.map((r) => ({ id: r.id, rel: r.path, origin: r.origin }));
+    const open = [...this.chats.entries()].filter(([, c]) => c.projectId === projectId);
+    const results = await Promise.allSettled(open.map(([sessionId]) => updateGitPolicyRepos(path.join(this.runDir, sessionId), policy)));
+    const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 
   /**

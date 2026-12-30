@@ -99,10 +99,30 @@ export async function writeGitPolicy(runDir: string, policy: GitPolicy): Promise
   await writeAtomic(path.join(runDir, GIT_POLICY_FILE), JSON.stringify(policy));
 }
 
+/** Ler-e-regravar a política em fila: a troca de autonomia e a de repos não se atropelam (uma perderia a outra, e perder a retirada de um repo o deixa publicável). */
+let policyQueue: Promise<unknown> = Promise.resolve();
+const queued = <T>(fn: () => Promise<T>): Promise<T> => {
+  const run = policyQueue.then(fn);
+  policyQueue = run.catch(() => {});
+  return run;
+};
+
 /** A autonomia mudou numa conversa aberta: o MCP confere a nova já na próxima chamada. Sem política (a conversa não tem o MCP de git), nada. */
-export async function updateGitPolicyAutonomy(runDir: string, autonomy: Autonomy): Promise<void> {
-  const p = await readGitPolicy(runDir);
-  if (p && p.autonomy !== autonomy) await writeGitPolicy(runDir, { ...p, autonomy });
+export function updateGitPolicyAutonomy(runDir: string, autonomy: Autonomy): Promise<void> {
+  return queued(async () => {
+    const p = await readGitPolicy(runDir);
+    if (p && p.autonomy !== autonomy) await writeGitPolicy(runDir, { ...p, autonomy });
+  });
+}
+
+/** O dono mudou a lista de repos extras do projeto: a conversa aberta passa a valer só para a lista nova já na próxima chamada (quem saiu da lista deixa de publicar). Sem política, nada. */
+export function updateGitPolicyRepos(runDir: string, repos: PolicyRepo[]): Promise<void> {
+  return queued(async () => {
+    const p = await readGitPolicy(runDir);
+    if (!p) return;
+    const { repos: _old, ...rest } = p;
+    await writeGitPolicy(runDir, { ...rest, ...(repos.length && { repos }) });
+  });
 }
 
 export type GitLevel = 'read' | 'commit' | 'all';

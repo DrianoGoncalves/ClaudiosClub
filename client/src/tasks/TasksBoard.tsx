@@ -72,6 +72,8 @@ import { primaryNoteText } from './primaryReturn';
 import { dropAfter, dropPosition, orderMoves, orderNoteText, queuePosOf, queueSize, stepOfKey, type OrderBody, type OrderMoves } from './queueOrder';
 import { TaskRuns } from './TaskRuns';
 import { askConfirm } from '../lib/dialogStore';
+import type { ProjectRepo } from '../office/extraRepoRules';
+import { RepoField } from './RepoField';
 import { Skeleton } from '../lib/Skeleton';
 import { cardTone } from '../inbox/alertTone';
 import { NeedsYouBadge } from '../inbox/NeedsYouBadge';
@@ -195,6 +197,19 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
   const [tasks, setTasks] = useState<Task[] | null>(initialTasks ?? null);
   const [selected, setSelected] = useState<string | null>(initialTaskId);
   const [adding, setAdding] = useState(false);
+  // Os repos extras do projeto, lidos ao abrir o criar card (sem lista ou erro de leitura: sem seletor, o card é só da raiz).
+  const [repos, setRepos] = useState<ProjectRepo[]>([]);
+  useEffect(() => {
+    if (!adding) return;
+    let live = true;
+    api.projectRepos(projectId).then(
+      (r) => live && setRepos(r.repos),
+      () => live && setRepos([]),
+    );
+    return () => {
+      live = false;
+    };
+  }, [adding, projectId]);
   const [error, setError] = useState<string | null>(null);
   /** O que acabou de ser salvo ("detail:<id>" no detalhe, "wait:<id>" no motivo do cartão em Aguardar): mostra "Salvo" por 2,5 s. */
   const [saved, setSaved] = useState<string | null>(null);
@@ -677,6 +692,7 @@ export function TasksBoard({ projectId, projectName, staff, costs, onClose, onOp
           <TaskForm
             staff={byHierarchy(staff)}
             tasks={tasks ?? []}
+            repos={repos}
             onCancel={() => setAdding(false)}
             onSave={async (input, andStart) => {
               setError(null);
@@ -988,14 +1004,17 @@ function GoalFields({
 function TaskForm({
   staff,
   tasks,
+  repos,
   onSave,
   onCancel,
 }: {
   staff: StaffProfile[];
   /** As outras tarefas do projeto (para marcar "Bloqueada por"). */
   tasks: Task[];
+  /** Os repositórios extras que o dono declarou; vazio = sem seletor "Repositório". */
+  repos: ProjectRepo[];
   onSave: (
-    input: { title: string; description: string; staffId: string | null; reviewerId: string | null; goal?: string; acceptance?: string; blockedBy?: string[] },
+    input: { title: string; description: string; staffId: string | null; reviewerId: string | null; goal?: string; acceptance?: string; blockedBy?: string[]; repo?: string },
     andStart: boolean,
   ) => Promise<void>;
   onCancel: () => void;
@@ -1007,6 +1026,7 @@ function TaskForm({
   const [goal, setGoal] = useState('');
   const [acceptance, setAcceptance] = useState('');
   const [blockedBy, setBlockedBy] = useState<string[]>([]);
+  const [repo, setRepo] = useState('');
   const [busy, setBusy] = useState(false);
   const submit = async (andStart: boolean) => {
     if (!title.trim()) return;
@@ -1020,6 +1040,7 @@ function TaskForm({
         ...(goal.trim() && { goal: goal.trim() }),
         ...(acceptance.trim() && { acceptance: acceptance.trim() }),
         ...(blockedBy.length && { blockedBy }),
+        ...(repo && { repo }),
       },
       andStart,
     );
@@ -1060,6 +1081,7 @@ function TaskForm({
         </select>
       </label>
       <ReviewerField staff={staff} ownerId={staffId || null} value={reviewerId} onChange={setReviewerId} />
+      <RepoField repos={repos} value={repo} onChange={setRepo} />
       {/* Opcionais, recolhidos: o formulário curto basta para a maioria das tarefas. */}
       <details className="collapse task-form-more">
         <summary>{t('tasks.formMore')}</summary>

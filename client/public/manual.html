@@ -1533,6 +1533,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       </figure>
     </div>
     <div class="note stop"><svg class="i ico"><use href="#i-trash"/></svg><div><p><b class="ui">Excluir</b> apaga ficha, memória, foto e histórico <b>de vez</b>. Se houver tarefas abertas, o sistema avisa e elas ficam sem responsável.</p></div></div>
+    <p><b>Pela API (quem contrata):</b> <code>POST …/staff</code> com <code>name</code>, <code>firstTask</code>, <code>reportsTo</code>, <code>launch: true</code> e <code>roleId</code>. Temporário: <code>…/staff/&lt;id&gt;/done</code> encerra quando o trabalho termina; parado por 3 dias, sai sozinho.</p>
   </article>
 
   <article class="blk" id="mcps">
@@ -1904,6 +1905,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       </figure>
     </div>
     <p>Para ver e cancelar os despertadores do projeto, use <a href="#agendamentos">Agendamentos</a>.</p>
+    <p><b>Pela API (funcionário):</b> <code>POST …/chat/$MYCO_SESSION_ID/wake</code> com <code>{"seconds": de 10 a 86400, "text"}</code>; um por conversa (agendar de novo troca o anterior). Cancelar: <code>…/wake/cancel</code>, sem corpo.</p>
   </article>
 
   <article class="blk" id="retomada">
@@ -2151,6 +2153,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
         </div>
       </figure>
     </div>
+    <div class="note"><svg class="i ico"><use href="#i-info"/></svg><div><p><b>Pela API (o gestor):</b> <code>POST /api/projects/&lt;id&gt;/tasks</code> com <code>x-myco: 1</code> e <code>x-myco-token</code>, e um JSON com <code>title</code>, <code>description</code>, <code>acceptance</code>, <code>staffId</code>, <code>requestedBy</code>, <code>start</code> e <code>idempotencyKey</code> (8 a 100 caracteres). Opcionais: <code>goal</code>, <code>planFirst</code> e <code>blockedBy</code> (só dependência real). <code>startError</code> quer dizer que a fila retoma sozinha: não crie outra. Sem resposta, repita com a mesma chave. Editar só antes de começar: <code>POST …/tasks/&lt;id&gt;</code> com o que muda.</p></div></div>
   </article>
 
   <article class="blk" id="fila">
@@ -2193,6 +2196,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li><b>Histórico:</b> cada movimento deixa uma nota no histórico do cartão movido, com quem mexeu e de onde para onde (“fila de Beakman reordenada por você: posição 3 → 1 de 4”). A sugestão do funcionário também aparece lá.</li>
       <li>Ao tirar o cartão da fila, mudar de coluna ou trocar o responsável, ele perde a posição e, ao voltar, entra no fim.</li>
     </ul>
+    <p><b>Pela API:</b> quem pediu o cartão manda <code>POST …/tasks/&lt;id&gt;/order</code> com <code>{"step": "up"}</code> ou <code>{"step": "down"}</code>, só entre os que pediu. Quem faz a tarefa sugere com <code>{"suggest": "up" | "down" | "top", "reason"}</code>: vira aviso, e uma sugestão por tarefa a cada 10 minutos.</p>
   </article>
 
   <article class="blk" id="mover-gestor">
@@ -2215,6 +2219,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li>Cartão parado em <b>Aguardar</b> de antes desta regra e sem outra marca vale a mesma conta: se o gestor o criou e ninguém mais mexeu, ele ainda o move.</li>
       <li>No Claude, o gestor usa a ferramenta <code>tarefa_mover</code> do MCP de tarefa; no Codex, a mesma rota (<code>POST /tasks/{id}/move</code>) pelo terminal. As duas estão na ficha dele, em <b>Sua equipe</b>. Editar a tarefa (título, descrição, critério) continua sem mudar de coluna.</li>
     </ul>
+    <p><b>Pela API:</b> <code>POST …/tasks/&lt;id&gt;/move</code> com <code>{"to": "todo"}</code> ou <code>{"to": "waiting"}</code>; só o cartão que você pediu e que ainda não começou.</p>
   </article>
 
   <article class="blk" id="metricas-projeto">
@@ -2284,6 +2289,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li><b>Quem liga:</b> você, pelo Club, e o funcionário com a permissão <b class="ui">Pode versionar e fazer deploy</b> (pede o prazo, de 1 a 120 minutos). Encerra: você ou quem ligou; outro funcionário recebe recusa (403).</li>
       <li><b>Com pausa comum ligada:</b> a pausa de versão é recusada (409) e a comum segue; o mesmo vale para a pausa de versão de outra pessoa.</li>
     </ul>
+    <p><b>Versão pela API</b> (quem tem a permissão “Pode versionar e fazer deploy”): <code>POST …/version-pause</code> com <code>{"minutes": de 1 a 120}</code> pausa a versão, e <code>…/version-pause/end</code> encerra a sua. <code>…/release/publish</code>, <code>…/release/merge</code> e <code>…/release/tag</code> seguem o modo do projeto (<code>manual</code>, <code>staff-pr</code> ou <code>staff-all</code>): no <code>staff-pr</code> o usuário autoriza a mescla e a tag. Quem roda o git é o servidor.</p>
   </article>
 
   <article class="blk" id="plano">
@@ -2308,6 +2314,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <p>Decidido, o item some da Inbox. Se o gestor que pediu o card (ou a IA) é quem decide, o painel só mostra o plano e quem decide, sem os botões.</p>
     <p><b>Card sem critério de pronto:</b> qualquer card sem <b class="ui">Critério de aceite</b> (criado por você, por um gestor ou vindo de um follow-up; fora os cards automáticos, os de rotina e os que já têm conversa) <b>sempre</b> começa pelo plano, mesmo com <code>"planFirst": false</code>. O funcionário termina o plano com o bloco <b>Critério de pronto proposto:</b> (essa linha sozinha, seguida de itens numerados e checáveis; o que depende de você vem marcado <b>Conferência do dono</b>; até 2000 caracteres). Ao <b>aprovar o plano</b>, esse critério passa a ser o <b class="ui">Critério de aceite</b> do card. Plano sem o bloco (ou sem itens numerados) <b>não é aprovado</b>: a aprovação responde 409 com o motivo e o card continua em <b class="ui">Planejando</b>; recuse pedindo o critério. Quando a IA decide o plano, ela reprova o que vem sem critério.</p>
     <p>Enquanto o plano espera a decisão, o card <b>não prende o funcionário</b>: os outros cards dele começam. Se a decisão chega com ele em outro card, ela fica guardada e o card volta para <b>A fazer</b>; na vez dele, retoma na mesma conversa (aprovado, segue para <b>Fazendo</b>; recusado, volta a <b>Planejando</b> para ajustar o plano).</p>
+    <p><b>Pela API:</b> quem pediu decide com <code>POST …/tasks/&lt;id&gt;/plan</code>: <code>{"decision": "approve"}</code> (segue no mesmo card) ou <code>{"decision": "reject", "reason"}</code> (volta a quem faz, com o motivo). O plano não é entrega: não há revisão antes da aprovação.</p>
   </article>
 
   <article class="blk" id="precisa-de-voce">
@@ -2446,6 +2453,7 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
       <li><b>Prova inviável, impasse na primeira contestação:</b> se o funcionário responde <code>R1: prova inviável — …</code> (a prova que o revisor pede só o dono consegue dar) e reentrega sem editar, o revisor mantém ou retira o item como de costume. Retirou: a aprovação segue. <b>Manteve</b>: o card vai para <b>Aguardar</b> com o selo <b class="ui">Impasse</b> já na primeira contestação, sem esperar o segundo, e quem pediu o card decide como abaixo.</li>
       <li><b>Quem pediu decide, sem esperar o dono</b>: o funcionário que pediu o card (o gestor) recebe o aviso com os dois lados e decide pela rota <code>POST .../tasks/&lt;id&gt;/impasse</code> (ou pela ferramenta <code>tarefa_decidir_impasse</code> do MCP <code>myco-tarefa</code>, no Claude), com o motivo. <b>O responsável tem razão</b> (<code>accept</code>): o card volta a <b>Revisão</b> marcado como aprovado e segue a aprovação de sempre (testes, mescla automática e a política de conclusão do projeto). <b>O revisor tem razão</b> (<code>return</code>): os itens em disputa vão ao funcionário como ajuste, numa rodada nova (o card volta a <b>Fazendo</b>). Outro funcionário, inclusive o responsável e o revisor, não decide (403), e um card que já saiu do impasse recusa a decisão (409). O histórico do card registra quem decidiu, a decisão e o motivo. Você continua podendo decidir pelo quadro (devolver o card ao funcionário ou dá-lo por pronto).</li>
     </ul>
+    <p><b>Follow-up pela API</b> (quem revisou ou é o responsável): <code>POST …/tasks/&lt;id&gt;/followup</code> com <code>text</code>, <code>idempotencyKey</code>, <code>recommendation</code> (<code>worth</code> ou <code>optional</code>), <code>title</code>, <code>impact</code>, <code>size</code>, <code>staffId</code> e <code>acceptance</code>. Só o que não invalida a entrega; falha que invalida é reprovação. <b>Card sem código</b>: <code>…/close-no-code</code> conclui sem código e libera quem depende dele; <code>…/review-anyway</code> manda revisar mesmo assim.</p>
   </article>
 
   <article class="blk" id="testes-deploy">
@@ -2552,9 +2560,9 @@ footer.foot { margin: 48px 0 40px; padding-top: 16px; border-top: 2px dashed var
     <h3>Projeto com mais de um repositório git (repos extras)</h3>
     <p>Quando o projeto tem, além do repositório da raiz, um <b>clone separado dentro da pasta dele</b> (exemplo: o app novo em <code>_refactor_app/ai-webapp</code>, que o <code>.gitignore</code> do projeto ignora), você declara esse clone como <b>repositório extra</b>. Sem declaração, o projeto funciona como sempre (só a raiz) e nada muda.</p>
     <ul>
-      <li><b>Quem declara</b>: só você, pela tela do Club. O funcionário não declara repositório por nenhum caminho: a rota recusa quem não é a tela (403), o arquivo da lista (<code>~/.myco/project-repos.json</code>, fora do projeto) é negado à ficha e ao terminal, e o myco-git recebe a lista numa política que só o Club grava. A tela de cadastro (detalhe do projeto) e o seletor no criar card vêm em uma entrega à parte; até lá, a declaração é a rota <code>POST /api/projects/{id}/repos</code> pelo navegador pareado, com <code>{ "repos": [{ "path": "_refactor_app/ai-webapp", "description": "app novo" }] }</code> (a lista <b>inteira</b>; <code>[]</code> tira todos). <code>GET /api/projects/{id}/repos</code> lê a lista.</li>
+      <li><b>Quem declara</b>: só você, pela tela do Club. O funcionário não declara repositório por nenhum caminho: a rota recusa quem não é a tela (403), o arquivo da lista (<code>~/.myco/project-repos.json</code>, fora do projeto) é negado à ficha e ao terminal, e o myco-git recebe a lista numa política que só o Club grava. <b>Onde fica a tela</b>: no detalhe do projeto, aba <b>Projeto</b>, a seção <b>Repositórios git extras</b> (logo abaixo de <b>Usar o CI do GitHub</b>). Cada repositório declarado aparece com a pasta do clone, a descrição e o <code>owner/repo</code> do <code>origin</code> (lido do clone, para você conferir que é o repositório certo). Para declarar, escreva a <b>pasta do clone relativa à pasta do projeto</b> (ex.: <code>_refactor_app/ai-webapp</code>) e a descrição e clique no ícone <b>+</b> (<b>Declarar repositório</b>); para tirar, clique no ícone da lixeira (<b>Tirar … da lista</b>) e confirme. Se o Club recusar (a pasta não existe, o <code>origin</code> não é do github.com…), o motivo aparece em vermelho embaixo do formulário e nada é gravado. Por baixo, a tela usa a rota <code>POST /api/projects/{id}/repos</code> com a lista <b>inteira</b> (<code>GET</code> lê a lista).</li>
       <li><b>O que o Club confere ao declarar</b> (qualquer falha recusa, com o motivo, e nada é gravado): o caminho é relativo à pasta do projeto, existe, não passa por link simbólico nem junção e não é a raiz; a pasta tem <code>.git</code> como pasta (clone próprio, não worktree nem submódulo); a config local do clone só tem chaves seguras; o <code>origin</code> é do github.com. Até 8 repositórios. O <code>id</code> é o nome da última pasta (<code>ai-webapp</code>). O <code>owner/repo</code> do <code>origin</code> fica <b>fixado</b> na declaração: se o <code>origin</code> do clone for trocado depois, o myco-git recusa push e PR até você declarar de novo.</li>
-      <li><b>Escolher no card</b>: ao criar o card, o campo <code>repo</code> (id do repositório declarado) diz em qual repositório extra ele trabalha, além da raiz; id que você não declarou é recusado. O card ganha, junto da cópia da raiz, a <b>cópia do repositório extra</b> no mesmo caminho relativo (<code>&lt;cópia do card&gt;/_refactor_app/ai-webapp</code>), no branch <code>myco-card/{id}</code> do clone, saída do HEAD do clone (o Club <b>não busca o remoto</b>: confirme que o clone está em dia). Editar o caminho equivalente na pasta principal é barrado, como no resto do projeto, e o texto de partida diz o caminho certo.</li>
+      <li><b>Escolher no card</b>: ao criar o card (botão de nova tarefa do quadro), o seletor <b>Repositório</b> (<b>Raiz do projeto (padrão)</b> ou um dos extras) diz em qual repositório extra ele trabalha, além da raiz; <b>o seletor só aparece quando o projeto tem repositório extra declarado</b>, e a escolha vale só na criação. Por baixo, vai o campo <code>repo</code> (id do repositório declarado); id que você não declarou é recusado. O card ganha, junto da cópia da raiz, a <b>cópia do repositório extra</b> no mesmo caminho relativo (<code>&lt;cópia do card&gt;/_refactor_app/ai-webapp</code>), no branch <code>myco-card/{id}</code> do clone, saída do HEAD do clone (o Club <b>não busca o remoto</b>: confirme que o clone está em dia). Editar o caminho equivalente na pasta principal é barrado, como no resto do projeto, e o texto de partida diz o caminho certo.</li>
       <li><b>Publicar</b>: commit, push e PR do repositório extra saem pelo MCP <code>myco-git</code>, com o argumento <code>extra</code> (o id do repositório declarado). Valem as mesmas regras de sempre (nunca main/master nem force, <code>.github/</code> não muda por aqui, autonomia da ficha) e a conferência da config do repositório vale em cada um. O terminal do funcionário continua sem publicar.</li>
       <li><b>Fim do card</b>: a mescla do Club <b>não junta</b> o repositório extra (a entrega dele é a PR). Ao apagar a cópia do card (junto ou cancelado), o que estava na cópia do extra é commitado no branch <code>myco-card/{id}</code> <b>do clone</b>, que <b>nunca é apagado</b> pelo Club (apague à mão depois da PR mesclada). Se não deu para guardar o trabalho, nada é apagado e o motivo fica no card.</li>
       <li><b>Se o repositório saiu da lista</b> antes de o card começar, o card fica em <b class="ui">Aguardar</b> com o motivo; declare de novo e mova para <b class="ui">A fazer</b>.</li>

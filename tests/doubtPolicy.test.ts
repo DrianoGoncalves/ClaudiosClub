@@ -23,7 +23,7 @@ const person = (id: string, name: string) => ({ id, name, role: 'Dev', autonomy:
 const CHOICE: NonNullable<TaskQuestion['questions']> = [{ question: 'Qual banco?', options: ['Postgres', 'MySQL'] }];
 const FREE: NonNullable<TaskQuestion['questions']> = [
   { question: 'Qual o nome da tabela?', options: [], kind: 'text', hint: 'snake_case' },
-  { question: 'Quantas linhas por página?', options: [], kind: 'number', hint: 'número de 10 a 100' },
+  { question: 'Quantas linhas por página?', options: [], kind: 'number', min: 10, max: 100, hint: 'número de 10 a 100' },
 ];
 
 interface Opts {
@@ -302,7 +302,7 @@ describe('o portão na política e no formato da dúvida', () => {
     expect(qs.map(forManager)).toEqual([
       { question: 'Banco?', options: ['A', 'B'], multiSelect: true },
       { question: 'Nome?', options: [], kind: 'text', hint: 'snake_case' },
-      { question: 'Quantas?', options: [], kind: 'number', hint: 'número de 1 a 5 itens' },
+      { question: 'Quantas?', options: [], kind: 'number', min: 1, max: 5, hint: 'número de 1 a 5 itens' },
     ]);
   });
 });
