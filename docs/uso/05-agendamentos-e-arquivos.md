@@ -76,6 +76,10 @@ Desligado por padrão. Ligado, pede **Limite de atraso (horas, de 1 a 168)**.
 - Passou do limite: descarta. As outras execuções perdidas também são descartadas (ficam no histórico como "descartada").
 - Desligado: só roda no minuto marcado. Fechado nessa hora, a execução se perde.
 
+### Pela API (despertador)
+
+O próprio funcionário marca com `POST .../chat/$MYCO_SESSION_ID/wake` e `{"seconds": de 10 a 86400, "text": "<o que conferir>"}` (cabeçalhos `x-myco: 1` e `x-myco-token`). Um por conversa: agendar de novo troca o anterior. Cancelar: o mesmo caminho com `/wake/cancel`, sem corpo. Depois de 20 despertadores seguidos sem o usuário falar, o Club recusa o próximo. Não agende em laço curto: cada volta gasta consumo.
+
 ### Calendário
 
 - Cada dia mostra as execuções das rotinas e os despertadores e "continue" pendentes.
