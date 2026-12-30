@@ -111,6 +111,7 @@ Na aba **Projeto**:
 - **Servidores (SSH e FTP)**: clique em **+ dar acesso a servidores (SSH e FTP)** e marque as conexões que ele pode usar. A chave fica no seu computador; a ficha guarda só o nome da conexão. Em cada conexão SSH há **Permitir comandos de escrita** (ver **Servidores (SSH e FTP)** abaixo).
 - **Usar o navegador (Claude in Chrome)**: usa o seu Chrome, com os seus logins. Envios, compras e formulários pedem o seu ok. Precisa da extensão instalada. Com ele marcado, **Acesso do navegador** limita o que ele faz (ver **MCPs** abaixo).
 - **Sites liberados** (só no GPT, o motor Codex): aparece na aba **Projeto**, logo abaixo de **Usar o navegador**, com ele marcado. Escreva um domínio por linha (até 30); o texto de ajuda do campo resume as regras. Um domínio inválido mostra o erro embaixo do campo e a ficha não salva. Com o campo vazio, o GPT fica sem navegador (ver **Navegador do GPT: só nos sites que você liberou** abaixo).
+- **Pode publicar pelo terminal** (aba **Projeto**, ao editar a ficha; desligada por padrão): libera `git push` e abrir PR (`gh pr create`) pelo terminal, com a sua credencial. Force, push na `main`/`master`, merge de PR e mostrar o token seguem barrados. Só você liga, pela tela; ao contratar a opção não aparece (nasce desligada) e subfuncionário contratado por outro também nasce sem. Vale a partir da próxima conversa dele.
 
 Salve com **Salvar ficha** (ou **Contratar**, ao criar). **Cancelar** fecha; no painel, o botão é **Desfazer**. Mudanças na ficha e nos MCPs valem a partir da próxima sessão.
 
@@ -172,7 +173,7 @@ Quando a mesma pessoa tem ficha em outros projetos (cópia da empresa ou **Ligar
 - **Alerta no topo**, fora das abas (aparece em **Ficha** e em **Projeto**, no computador e no celular): "Esta pessoa está em N projetos", com a lista deles (este em destaque) e o que vale em todos.
 - **Uma marca em cada campo**: **Pessoa · todos os projetos** ou **Só este projeto**. Passe o mouse na marca para ver a explicação.
   - **Pessoa · todos os projetos**: Nome, Cargo, Retrato, Missão, Definição de pronto, Regras, Modelo, Esforço, Roteiro e Estilo de comunicação. Ao salvar, vão para as fichas dela em todos os projetos; o que estiver diferente nas outras é trocado (o rodapé lista o que será trocado).
-  - **Só este projeto**: Reporta a, Conhecimento, agents e skills, MCPs, Servidores, navegador, Autonomia, worktree, **Pode contratar**, **Pode liberar**, Motor e Motor secundário. Salvar aqui não muda as fichas dos outros.
+  - **Só este projeto**: Reporta a, Conhecimento, agents e skills, MCPs, Servidores, navegador, Autonomia, worktree, **Pode contratar**, **Pode liberar**, **Pode publicar pelo terminal**, Motor e Motor secundário. Salvar aqui não muda as fichas dos outros.
 - **Dica nos textos da pessoa** (Missão, Definição de pronto e Regras): dado específico de um projeto não entra neles; vai em **Conhecimento** (aba **Projeto**), que é só deste projeto.
 - **Aviso ao salvar**: se Cargo, Missão, Definição de pronto ou Regras citarem o **nome** ou a **pasta** de algum projeto da pessoa, o rodapé avisa que aquele texto vai para todos os projetos. O aviso não bloqueia: **Salvar ficha** continua valendo, e o texto não é alterado. Nomes com menos de 3 letras não entram na checagem.
 

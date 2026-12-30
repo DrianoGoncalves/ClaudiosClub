@@ -1117,6 +1117,9 @@ export const api = {
   /** O que é da pessoa (nome, cargo, missão…) vai sempre às cópias ligadas; `copiesUpdated` = quantas mudaram. */
   updateStaff: (projectId: string, staffId: string, input: StaffInput) =>
     post<StaffProfile & { copiesUpdated?: number }>(`/api/projects/${projectId}/staff/${staffId}`, input),
+  /** Liga ou desliga "Pode publicar pelo terminal" da ficha (`canPublish`). Só pelo navegador pareado; vale na próxima conversa dele. */
+  setStaffPublish: (projectId: string, staffId: string, enabled: boolean) =>
+    post<StaffProfile>(`/api/projects/${projectId}/staff/${staffId}/publish`, { enabled }),
   /** Garante o `personId` da ficha (o servidor gera se faltar): a memória pessoal é da pessoa. */
   personOf: (projectId: string, staffId: string) => post<{ personId: string }>(`/api/projects/${projectId}/staff/${staffId}/person`),
   personMemory: (personId: string) => get<PersonMemory>(`/api/people/${personId}/memory`),
