@@ -441,9 +441,10 @@ describe('conclusão do dono: o revisor IA aprova e a tarefa espera', () => {
     const src = await fs.readFile(path.join(__dirname, '..', 'server', 'tasks.ts'), 'utf8');
     const lines = src.split(/\r?\n/);
     const toDone = lines.filter((l) => /\bmoved\(/.test(l) && /'done'/.test(l) && !/^\s*(\/\/|\*)/.test(l));
-    // approve() e merge(): os dois conferem a política (approve com `completion`, merge com `needOwnerToFinish`). A tela passa por update() (patch.status).
-    expect(toDone).toHaveLength(2);
-    expect(lines.filter((l) => /await this\.needOwnerToFinish\(projectId\)/.test(l))).toHaveLength(2); // update() e merge()
+    // approve() e merge() conferem a política (approve com `completion`, merge com `needOwnerToFinish`). A conclusão sem código (close-no-code, 27f838a) também
+    // leva a "pronto" e confere com `needOwnerToFinish` quando não é o dono pela tela. A tela passa por update() (patch.status).
+    expect(toDone).toHaveLength(3);
+    expect(lines.filter((l) => /await this\.needOwnerToFinish\(projectId\)/.test(l))).toHaveLength(3); // update(), merge() e a conclusão sem código
     expect(src).toContain("const owner = (await this.flowOf(projectId)).completion === 'owner';"); // approve()
   });
 });

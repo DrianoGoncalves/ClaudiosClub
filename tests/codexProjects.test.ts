@@ -97,7 +97,8 @@ describe('listCodexProjects', () => {
   it('a temporária do sistema fica de fora por padrão (includeTemp libera, para testes)', async () => {
     const [p] = await dirs('tmpzinho');
     await config(`[projects.'${caixa(p)}']\n`);
-    expect(await listCodexProjects(home)).toEqual([]);
+    // Explícito: na bateria a casa de dados (MYCO_HOME, tests/support/globalTmp.ts) fica dentro da temporária, e aí o padrão inclui; este caso testa o filtro.
+    expect(await listCodexProjects(home, { includeTemp: false })).toEqual([]);
     expect((await listCodexProjects(home, { includeTemp: true })).map((x) => x.path)).toEqual([real(p)]);
   });
 
