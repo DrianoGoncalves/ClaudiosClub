@@ -328,7 +328,7 @@ describe('a ficha do gestor (seção de equipe), nos dois motores', () => {
 
   it.each(ENGINES)('a parte de revisão traz a rubrica única, e não manda mais "pedir" a prova que faltou (%s)', (engine) => {
     const md = renderFicha(profile(engine), ctx());
-    const review = md.slice(md.indexOf('Quem confere a tarefa que você passa é você.'));
+    const review = md.slice(md.indexOf('Quem confere a tarefa que você passa é você:'));
     expect(review).toContain(REVIEW_RUBRIC);
     expect(review).toContain('falta de prova que o critério exigia reprova (pela rubrica abaixo)');
     expect(md).not.toContain('se faltar prova, peça');

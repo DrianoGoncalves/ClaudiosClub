@@ -232,8 +232,8 @@ describe('ficha do Claude: o MCP myco-ssh no lugar do ssh do terminal', () => {
     expect(md).toContain('só nos servidores liberados: `srv1`.');
     expect(md).toContain('`srv1`: srv1.example.com, projeto em `/srv/app`');
     expect(md).toContain('Antes de sobrescrever algo no servidor, faça backup pelo `ssh_executar`');
-    expect(md).toContain('Nunca, sem pedir antes');
-    expect(md).toContain('Como trabalhar');
+    // O runbook e a lista de "nunca sem pedir" saíram da ficha: estão em docs/uso/02-funcionarios.md, "Servidores (SSH e FTP)".
+    expect(md).not.toContain('Nunca, sem pedir antes');
     expect(md).not.toMatch(/ssh -F|scp -F/);
   });
 
