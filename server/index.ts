@@ -59,7 +59,7 @@ import { AutoContinue } from './chat/autoContinue';
 import { WakeBody, WakeStreakError, watchWakeups } from './chat/wake';
 import { wakeOwnedBy } from './chat/wakeAccess';
 import { StaffSendLimitError, StaffSendRate, sendTargetKey } from './chat/sendRate';
-import { StaffBusyError, StaffError, StaffOpenTasksError, StaffService, StaffTeamExistsError } from './staff/service';
+import { StaffBusyError, StaffError, StaffForbiddenError,StaffOpenTasksError, StaffService, StaffTeamExistsError } from './staff/service';
 import { ProjectConfigConflict } from './staff/projectConfig';
 import { sweepFreelas } from './freelaSweep';
 import { CLUB_MCP_FILE, knownMcpNames, MCP_MIGRATION_FILE, McpError, mcpJsonWarnings } from './staff/mcp';
@@ -136,6 +136,7 @@ import { CiService } from './ciStatus';
 import { ActionsMeter, enablesMeter } from './actionsMeter';
 import { CiPusher, withCiState } from './ciPush';
 import { GithubCiInput, GithubCiSettings, testarLocalOf } from './githubCiSetting';
+import { declareRepos, ProjectRepoDenied, ProjectRepoError, ProjectRepos } from './projectRepos';
 import { pushAllowed, resolveCiMode, type CiModeDeps } from './ciMode';
 import { DeployError, DeployService } from './deploy';
 import { parsePrUrl, type CiMode, type GithubCiView } from '../shared/ci';
@@ -444,8 +445,11 @@ const codexPolicy = new CodexPasswordPolicy();
 /** Vínculos de consulta entre projetos (só a tela grava) e o registro das consultas, que sobrevive a reinício (ver server/consult/). */
 const consultLinks = new ConsultLinks(path.join(MYCO_HOME, 'consult', 'links.json'));
 const consultStore = new ConsultStore(path.join(MYCO_HOME, 'consult', 'records.json'));
+/** Os repositórios git extras de cada projeto, declarados pelo dono (ver server/projectRepos.ts): em `~/.myco`, fora do projeto; só a rota `repos`, pela tela, os muda. */
+const projectRepos = new ProjectRepos(path.join(MYCO_HOME, 'project-repos.json'), undefined, undefined, (projectId, repos) => chats.reposChanged(projectId, repos));
 const staff: StaffService = new StaffService(adapter, {
   runDir: path.join(MYCO_HOME, 'run'),
+  repos: (projectId) => projectRepos.list(projectId),
   // A seção Consulta da ficha: só os projetos que o dono liberou a este funcionário (sem vínculo, a ficha fica como antes).
   consultTargets: async (projectId, staffId) => {
     const ids = await consultLinks.targetsOf(projectId, staffId);
@@ -907,6 +911,7 @@ const tasks = new TaskService({
   releaseScope: (projectId) => releases.scope(projectId),
   flow: flowPolicies,
   githubCi: async (projectId) => (await ciModeOf(projectId)).mode === 'ci',
+  repos: (projectId) => projectRepos.list(projectId),
   afterMerge: (projectId, m) => void ciPusher.afterMerge(projectId, m),
   budgets: new TaskBudgets(path.join(MYCO_HOME, 'task-budgets')),
 });
@@ -1635,6 +1640,12 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       return staff.update(id!, staffId!, body);
     },
   ],
+  // "Pode publicar pelo terminal": `{ enabled }`. Só pela tela (fora de `STAFF_POSTS`: o gate dá 400 ao token; o serviço dá 403 se `fromBrowser` faltar). Devolve a ficha (404 se não existe).
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/staff/${ID}/publish$`),
+    ({ params: [id, staffId], body, fromBrowser }) => staff.setPublish(id!, staffId!, fromBrowser, body),
+  ],
   ['GET', new RegExp(`^/api/projects/${ID}/staff/${ID}/versions$`), ({ params: [id, staffId] }) => staff.versions(id!, staffId!)],
   // Uso por funcionário (server/staffUsage.ts): tokens e chamadas das conversas (Claude e Codex; o que o Codex não traz vem como ausente). Só leitura,
   // com a regra das rotas de staff: o token só alcança o próprio projeto (outro projeto leva 403) e a sandbox do Codex não lê (apiPolicy.ts). Sem texto de conversa.
@@ -2188,6 +2199,20 @@ const routes: Array<['GET' | 'POST' | 'PUT', RegExp, Handler]> = [
       if (!(await projectPathOf(id!))) throw new BadRequest('projeto não encontrado');
       await githubCiSettings.setTestarLocal(id!, testarLocalOf(b));
       return githubCiView(id!);
+    },
+  ],
+  // Os repositórios git extras do projeto (ver server/projectRepos.ts): `{ repos: [{ id, path, description, origin, at }] }`. Ler é livre (o funcionário que cria card escolhe o `repo` entre eles); declarar
+  // (`{ repos: [{ path, description }] }`, a lista inteira) só pela tela: 403 a quem não é ela, e o funcionário nem tem este POST na lista de apiPolicy.ts. O servidor confere cada clone antes de gravar.
+  ['GET', new RegExp(`^/api/projects/${ID}/repos$`), async ({ params: [id] }) => ({ repos: await projectRepos.list(id!) })],
+  [
+    'POST',
+    new RegExp(`^/api/projects/${ID}/repos$`),
+    async ({ params: [id], body, fromBrowser }) => {
+      try {
+        return { repos: await declareRepos(projectRepos, { fromBrowser, projectId: id!, dir: fromBrowser ? await projectPathOf(id!) : null, body }) };
+      } catch (err) {
+        throw err instanceof ProjectRepoDenied ? new Forbidden(err.message) : err instanceof ProjectRepoError ? new BadRequest(err.message) : err;
+      }
     },
   ],
   // Um escritor por vez no checkout principal: `{ singleWriter }` (ver server/boardConfig.ts e TaskService.writeSlot). Como o commit automático: ler é livre, gravar só pela tela (o serviço
@@ -3627,6 +3652,7 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse) {
         if (err instanceof StaffOpenTasksError) return send(res, 409, { error: err.message, code: err.code, openTasks: err.openTasks });
         if (err instanceof StaffTeamExistsError) return send(res, 409, { error: err.message, code: err.code });
         if (err instanceof StaffBusyError) return send(res, 409, { error: err.message });
+        if (err instanceof StaffForbiddenError) return send(res, 403, { error: err.message });
         // Configuração do projeto: o projeto mudou desde a prévia (planHash): 409, nada gravado (server/staff/projectConfig.ts).
         if (err instanceof ProjectConfigConflict) return send(res, 409, { error: err.message, code: 'config-changed' });
         // Dúvida já respondida, ou pergunta que não está mais aberta na conversa: 409; quem não é o gestor: 403 (antes do TaskError, 400).

@@ -153,6 +153,8 @@ describe('arquivos de política e estado do ~/.myco: o terminal não grava (posi
     ['Out-File depois de um pipe', ps(`'{}' | Out-File -FilePath C:\\Users\\x\\.myco\\flow-policies.json`)],
     ['cp', bash(`cp /tmp/x ${POL}`)],
     ['Copy-Item', ps(`Copy-Item x.json C:\\Users\\x\\.myco\\github-ci.json`)],
+    ['lista de repositórios extras (project-repos.json)', ps(`Set-Content C:\\Users\\x\\.myco\\project-repos.json '{}'`)],
+    ['lista de repositórios extras, Bash', bash(`echo '{}' > ~/.myco/project-repos.json`)],
     ['mv', bash(`mv /tmp/x ${POL}`)],
     ['Move-Item', ps(`Move-Item x C:\\Users\\x\\.myco\\roles.json`)],
     ['rm', bash(`rm ${POL}`)],

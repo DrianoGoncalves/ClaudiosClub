@@ -15,6 +15,7 @@ import {
   githubDirChanges,
   githubRepoOf,
   isProtectedBranch,
+  safeRepoRel,
   validBranchName,
   withNetworkRetry,
   type SafeToolsOptions,
@@ -51,6 +52,16 @@ export interface GitPolicy {
   autonomy: Autonomy;
   /** Conversa de revisão de tarefa: só leitura. */
   review: boolean;
+  /** Os repos extras que o DONO declarou para o projeto (server/projectRepos.ts), com o `owner/repo` do origin fixado. Só o Club grava; o agente cita o `id` no argumento `extra`. Ausente = só o repo da pasta de trabalho. */
+  repos?: PolicyRepo[];
+}
+
+export interface PolicyRepo {
+  id: string;
+  /** Relativo à pasta do projeto e à da conversa (o clone, ou o espelho dele na worktree do card), com "/". */
+  rel: string;
+  /** `owner/repo` do origin na declaração. */
+  origin: string;
 }
 
 export const GIT_POLICY_FILE = 'git-policy.json';
@@ -71,7 +82,16 @@ export async function readGitPolicy(runDir: string): Promise<GitPolicy | null> {
   const access = p.access === 'free' || p.access === 'ask' || p.access === 'readonly' ? p.access : null;
   const autonomy = AUTONOMIES.find((a) => a === p.autonomy);
   if (!engine || !access || !autonomy || typeof p.review !== 'boolean') return null;
-  return { engine, access, autonomy, review: p.review };
+  // Entrada de `repos` com forma errada some (falha fechada: o repo não está declarado).
+  const repos = Array.isArray(p.repos)
+    ? p.repos.flatMap((r): PolicyRepo[] => {
+        const e = r && typeof r === 'object' ? (r as Record<string, unknown>) : {};
+        return typeof e.id === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(e.id) && safeRepoRel(e.rel) === e.rel && typeof e.origin === 'string' && /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(e.origin)
+          ? [{ id: e.id, rel: e.rel as string, origin: e.origin }]
+          : [];
+      })
+    : undefined;
+  return { engine, access, autonomy, review: p.review, ...(repos?.length && { repos }) };
 }
 
 export async function writeGitPolicy(runDir: string, policy: GitPolicy): Promise<void> {
@@ -79,10 +99,30 @@ export async function writeGitPolicy(runDir: string, policy: GitPolicy): Promise
   await writeAtomic(path.join(runDir, GIT_POLICY_FILE), JSON.stringify(policy));
 }
 
+/** Ler-e-regravar a política em fila: a troca de autonomia e a de repos não se atropelam (uma perderia a outra, e perder a retirada de um repo o deixa publicável). */
+let policyQueue: Promise<unknown> = Promise.resolve();
+const queued = <T>(fn: () => Promise<T>): Promise<T> => {
+  const run = policyQueue.then(fn);
+  policyQueue = run.catch(() => {});
+  return run;
+};
+
 /** A autonomia mudou numa conversa aberta: o MCP confere a nova já na próxima chamada. Sem política (a conversa não tem o MCP de git), nada. */
-export async function updateGitPolicyAutonomy(runDir: string, autonomy: Autonomy): Promise<void> {
-  const p = await readGitPolicy(runDir);
-  if (p && p.autonomy !== autonomy) await writeGitPolicy(runDir, { ...p, autonomy });
+export function updateGitPolicyAutonomy(runDir: string, autonomy: Autonomy): Promise<void> {
+  return queued(async () => {
+    const p = await readGitPolicy(runDir);
+    if (p && p.autonomy !== autonomy) await writeGitPolicy(runDir, { ...p, autonomy });
+  });
+}
+
+/** O dono mudou a lista de repos extras do projeto: a conversa aberta passa a valer só para a lista nova já na próxima chamada (quem saiu da lista deixa de publicar). Sem política, nada. */
+export function updateGitPolicyRepos(runDir: string, repos: PolicyRepo[]): Promise<void> {
+  return queued(async () => {
+    const p = await readGitPolicy(runDir);
+    if (!p) return;
+    const { repos: _old, ...rest } = p;
+    await writeGitPolicy(runDir, { ...rest, ...(repos.length && { repos }) });
+  });
 }
 
 export type GitLevel = 'read' | 'commit' | 'all';
@@ -129,6 +169,8 @@ export interface GitMcpOptions {
   safe?: Partial<SafeToolsOptions>;
   /** Espera entre tentativas de rede (os testes não esperam). */
   sleep?: (ms: number) => Promise<void>;
+  /** Interno (o servidor de um repo extra declarado, criado por `extra`): o `owner/repo` fixado na declaração e o `.git` do clone como pasta obrigatória. */
+  declared?: { origin: string };
 }
 
 const cap = (text: string, max = OUT_MAX): string => (text.length > max ? `${text.slice(0, max)}\n… (cortado em ${max} caracteres)` : text);
@@ -146,7 +188,7 @@ export function createGitMcp(opts: GitMcpOptions) {
     const refusal = gitRefusal(await readGitPolicy(opts.runDir), want, action);
     if (refusal) throw new GitMcpError(refusal);
     await fs.mkdir(hooksDir, { recursive: true });
-    await assertProjectRepo(git, root, opts.projectPath);
+    await assertProjectRepo(git, root, opts.projectPath, !!opts.declared);
     await assertSafeConfig(git, root);
   }
 
@@ -286,6 +328,11 @@ export function createGitMcp(opts: GitMcpOptions) {
     const repos = urls.map((url) => ({ url, repo: githubRepoOf(url) }));
     const bad = repos.find((r) => !r.repo);
     if (bad) throw new GitMcpError(`o origin (${maskUrl(bad.url)}) não é um repositório do github.com (https, git@github.com: ou ssh://git@github.com/, sem usuário e senha na URL): só esse é aceito`);
+    // Repo extra declarado: o origin é o que o dono viu na declaração. `remote.origin.url` é chave permitida na config local, então um agente poderia trocá-lo por outro repo do dono.
+    const pin = opts.declared?.origin.toLowerCase();
+    if (pin && repos.some((r) => `${r.repo!.owner}/${r.repo!.repo}`.toLowerCase() !== pin)) {
+      throw new GitMcpError(`o origin deste repositório não é o que o dono declarou (${opts.declared!.origin}): recuso. O dono precisa conferir o .git/config do clone e declarar de novo.`);
+    }
     return repos[0]!.repo!;
   }
 
@@ -364,12 +411,33 @@ export function createGitMcp(opts: GitMcpOptions) {
     git_pr_criar: prCriar,
   };
 
-  async function callTool(name: ToolName, args: unknown): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: true }> {
+  type ToolResult = { content: Array<{ type: 'text'; text: string }>; isError?: true };
+
+  /**
+   * A ferramenta num repo extra: `extra` é o ID de um repo que o dono declarou (a política da conversa, relida agora e gravada só pelo Club). O servidor desse repo é o mesmo código, com a pasta
+   * e o clone do projeto trocados pelos do repo, a conferência de repo própria (`.git` como pasta) e o origin fixado. O agente nunca manda caminho: id fora da política é recusado.
+   */
+  async function viaRepo(name: ToolName, a: Record<string, unknown>): Promise<ToolResult> {
+    const { extra: repo, ...rest } = a;
+    if (typeof repo !== 'string') throw new GitMcpError('"extra" precisa ser texto: o id de um repositório que o dono declarou para o projeto');
+    const declared = (await readGitPolicy(opts.runDir))?.repos ?? [];
+    const found = declared.find((r) => r.id === repo);
+    if (!found) {
+      throw new GitMcpError(`o repositório "${repo.slice(0, 40)}" não está declarado para este projeto: só o dono declara, pela tela (declarados: ${declared.map((r) => r.id).join(', ') || 'nenhum'})`);
+    }
+    const sub = found.rel.split('/');
+    const child = createGitMcp({ ...opts, tools: { git, gh }, root: path.join(opts.root, ...sub), projectPath: path.join(opts.projectPath, ...sub), declared: { origin: found.origin } });
+    return child.callTool(name, rest);
+  }
+
+  async function callTool(name: ToolName, args: unknown): Promise<ToolResult> {
     const text = (t: string, isError = false) => ({ content: [{ type: 'text' as const, text: t }], ...(isError && { isError: true as const }) });
     if (args === undefined || args === null) args = {};
     if (typeof args !== 'object' || Array.isArray(args)) return text('argumentos inválidos: esperava um objeto', true);
     try {
-      return text(await handlers[name](args as Record<string, unknown>));
+      const a = args as Record<string, unknown>;
+      if (a.extra !== undefined && a.extra !== null && !opts.declared) return await viaRepo(name, a);
+      return text(await handlers[name](a));
     } catch (err) {
       // Erro nosso já vem em palavras; o resto, sem detalhe (pode ter caminho interno).
       return text(err instanceof GitMcpError ? err.message : 'falha inesperada no git', true);
@@ -396,7 +464,7 @@ export function createGitMcp(opts: GitMcpOptions) {
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: GIT_MCP_NAME, version: VERSION },
           instructions:
-            'Git do Claudio’s Club para esta pasta de trabalho. Leitura: git_status, git_diff, git_log. Escrita: git_commit (só os caminhos informados), git_push (origin no GitHub, branch que não é main/master, nunca force) e git_pr_criar (a PR fica aberta; o merge é do dono). Sem hooks do projeto. Não há reset, rebase, checkout, merge nem comando livre.',
+            'Git do Claudio’s Club para esta pasta de trabalho. Leitura: git_status, git_diff, git_log. Escrita: git_commit (só os caminhos informados), git_push (origin no GitHub, branch que não é main/master, nunca force) e git_pr_criar (a PR fica aberta; o merge é do dono). Sem hooks do projeto. Não há reset, rebase, checkout, merge nem comando livre. Com `extra` (id de um repositório que o dono declarou) tudo isso vale para esse repositório.',
         });
       }
       case 'ping':
@@ -419,7 +487,7 @@ export function createGitMcp(opts: GitMcpOptions) {
 const PATHS = { type: 'array', items: { type: 'string' }, description: 'Arquivos ou pastas do projeto (relativos à pasta de trabalho), sem "..".' };
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 
-export const TOOLS: Array<{ name: ToolName; description: string; inputSchema: Record<string, unknown>; annotations: { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean; openWorldHint: boolean } }> = [
+const BASE_TOOLS: Array<{ name: ToolName; description: string; inputSchema: Record<string, unknown>; annotations: { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean; openWorldHint: boolean } }> = [
   {
     name: 'git_status',
     description: 'Branch, distância do remoto e arquivos alterados (staged e não staged) da pasta de trabalho, em formato curto.',
@@ -470,6 +538,14 @@ export const TOOLS: Array<{ name: ToolName; description: string; inputSchema: Re
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
 ];
+
+const REPO_PROP = {
+  type: 'string',
+  description: 'Id de um repositório extra que o dono declarou para o projeto (a ficha do card diz qual). Sem ele, vale o repositório da pasta de trabalho. Só o dono declara repositórios.',
+};
+
+/** As ferramentas, todas com o argumento opcional `extra` (ver `viaRepo`). */
+export const TOOLS: typeof BASE_TOOLS = BASE_TOOLS.map((t) => ({ ...t, inputSchema: { ...t.inputSchema, properties: { ...(t.inputSchema.properties as Record<string, unknown>), extra: REPO_PROP } } }));
 
 /** Lê `--chave valor` dos argumentos. */
 function argOf(argv: string[], key: string): string | undefined {

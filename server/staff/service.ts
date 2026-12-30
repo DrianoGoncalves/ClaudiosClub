@@ -57,7 +57,7 @@ import { readCodexThread } from '../chat/codexProcess';
 import { buildClaudeArgs, buildClaudeConsultArgs, capAutonomy } from './ficha';
 import { mcpAccessOfInput, mergeMcpAccess } from './mcpAccess';
 import { registeredClubPorts } from '../clubAddress';
-import { greeting, prepareCodexRun, prepareConsultRun, prepareRun, readableWorktrees, sessionCwd, writeFicha, type LaunchContext } from './launch';
+import { greeting, prepareCodexRun, prepareConsultRun, prepareRun, publishOf, readableWorktrees, sessionCwd, writeFicha, type LaunchContext } from './launch';
 import { attachThreadId, getRegisteredSession, recordSession, RegistryReadError, type NewRegisteredSession, type RegisteredSession } from '../sessionsRegistry';
 import { codexRolloutExists } from '../adapters/codex/rollout';
 import { ownsProject } from '../projectOwner';
@@ -122,6 +122,9 @@ export interface StaffDirectoryPerson {
 
 /** Conflito com o estado atual (ex.: a conversa do funcionário está trabalhando): 409 na rota. */
 export class StaffBusyError extends StaffError {}
+
+/** Quem pede não pode (ex.: token de funcionário ligando a chave de publicar): 403 na rota. */
+export class StaffForbiddenError extends StaffError {}
 
 /** O projeto já tem funcionário: o modelo de equipe nunca soma a uma equipe que existe (dois orquestradores). 409 com `code` na rota. */
 export class StaffTeamExistsError extends StaffBusyError {
@@ -234,7 +237,7 @@ function asEngine(profile: StaffProfile, o: EngineOverride): StaffProfile {
   if (o.engine === 'claude' && profile.engine === 'codex') {
     const teto = profile.autonomy;
     const autonomy = teto === 'manual' ? teto : atMostAutonomy(atMostAutonomy(o.autonomy ?? 'acceptEdits', teto), 'acceptEdits');
-    return { ...base, autonomy, browser: false, mcps: [], canHire: false, canRelease: false, servers: [] };
+    return { ...base, autonomy, browser: false, mcps: [], canHire: false, canRelease: false, canPublish: false, servers: [] };
   }
   return base;
 }
@@ -261,6 +264,8 @@ export interface StaffServiceOptions {
   readUsage?: () => Promise<AccountUsage>;
   /** Cria a worktree da ficha (testes trocam o git). */
   ensureWorktree?: (projectPath: string, staffId: string) => Promise<Worktree>;
+  /** Os repos extras declarados pelo dono (server/projectRepos.ts): entram na política do myco-git da conversa. Ausente = nenhum. Não lança. */
+  repos?: (projectId: string) => Promise<Array<{ id: string; path: string; origin: string }>>;
   /** A ficha foi editada ou restaurada (as conversas abertas dela precisam saber). */
   onChange?: (prev: StaffProfile, next: StaffProfile) => void;
   /** Custo dos últimos 7 dias do projeto e da conta toda, para o orçamento por projeto. */
@@ -448,6 +453,7 @@ export class StaffService {
       input.autonomy = capAutonomy(input.autonomy, hirer.autonomy);
       input.canHire = false; // subfuncionário contratado por outro não contrata em cascata
       input.canRelease = false; // nem liga a pausa de versão: essa permissão é só sua, pela tela
+      delete input.canPublish; // nem publica pelo terminal: idem
       input.servers = input.servers.filter((s) => hirer.servers.includes(s)); // nem acessa servidor que o gestor não acessa
       input.browser = input.browser && hirer.browser; // nem usa o navegador se o gestor não usa
       // Nem abre no navegador um site que o gestor não pode abrir: cada entrada pedida tem que caber dentro de uma do gestor (e sem lista dele, nenhuma).
@@ -912,6 +918,8 @@ export class StaffService {
     if ((fields.engine ?? current.engine) !== 'codex') fields.browserSites = undefined;
     // O mesmo com `canRelease` (o padrão do schema é desligado, então sem a chave a permissão não pode cair sozinha).
     if (!asked('canRelease')) fields.canRelease = seal?.canRelease ?? current.canRelease ?? false;
+    // (`canPublish` não tem padrão no schema: sem a chave no pedido, só um `true` que a ficha já tinha se mantém.)
+    if (!asked('canPublish')) fields.canPublish = (seal?.canPublish ?? current.canPublish) || undefined;
     // Sem `mcpAccess` no pedido, a tela antiga (legado) só aperta o que a ficha tem; sem nada, fica o da ficha; `{}` limpa.
     fields.mcpAccess = mcpAccessOfInput(fields, seal?.mcpAccess ? (Object.keys(seal.mcpAccess).length ? seal.mcpAccess : undefined) : current.mcpAccess);
     delete fields.mcpPolicy;
@@ -1004,6 +1012,27 @@ export class StaffService {
       }
     }
     return updated;
+  }
+
+  /**
+   * Liga ou desliga "Pode publicar pelo terminal" (`canPublish`). Só o dono, pela tela: `fromBrowser` vem do pedido (nunca do corpo) e sem ele é 403 antes de ler qualquer coisa
+   * (o gate já responde 400 ao token de funcionário; este é o segundo trinco). Corpo `{ enabled: boolean }`. Vale na próxima conversa da ficha. Devolve a ficha; null se não existe.
+   */
+  async setPublish(projectId: string, staffId: string, fromBrowser: boolean, body: unknown): Promise<StaffProfile | null> {
+    if (!fromBrowser) throw new StaffForbiddenError('só você, pelo Claudio’s Club (a tela), liga a permissão de publicar pelo terminal');
+    const enabled = (body as { enabled?: unknown } | null)?.enabled;
+    if (typeof enabled !== 'boolean') throw new StaffError('enabled tem que ser true ou false');
+    const project = await this.project(projectId);
+    if (!project) return null;
+    return withProfileLock(project.path, staffId, async () => {
+      const current = await readProfile(project.path, staffId);
+      if (!current) return null;
+      await this.guardSeal(project, current); // `seal` confirmaria o que está no disco: ficha mexida por fora não passa por aqui
+      if ((current.canPublish ?? false) === enabled) return current;
+      const saved = await this.saveEdit(project, current, { ...current, canPublish: enabled, projectId }, undefined);
+      await this.seal(project, saved);
+      return saved;
+    });
   }
 
   /** Troca as rotinas agendadas (só pelo Claudio’s Club). A ficha anterior vai para o histórico. */
@@ -1572,7 +1601,7 @@ export class StaffService {
       return { sessionId: id, cwd, args: [], engine: 'codex', codex: spawn, ...chosen };
     }
     const args = buildClaudeArgs(effective, { ...run!, sessionId: id, resume, firstPrompt: null, ...(forkFrom && { forkFrom }), ...(readOnly && { readOnly: true }) });
-    return { sessionId: id, cwd, args, ...(readOnly && { readOnly: true }), ...chosen };
+    return { sessionId: id, cwd, args, ...(readOnly && { readOnly: true }), ...(publishOf(runProfile, readOnly) && { publish: true }), ...chosen };
   }
 
   /**
@@ -1867,6 +1896,8 @@ export class StaffService {
       internetAccess: config.internetAccess,
       // "Permitir que o GPT use meu Chrome": lida ao abrir a conversa (o MCP do Chrome entra só se ligada, ver prepareCodexRun).
       codexBrowser: config.codexBrowser,
+      // Os repos extras que o dono declarou: o myco-git os recebe na política da conversa (só o Club a grava).
+      repos: await this.opts.repos?.(project.id),
       // O navegador do funcionário não abre a tela do Club (hook e --blocked-origins); lida ao abrir a conversa.
       clubGuard: config.clubGuard,
       // As origens registradas que servem a tela do Club (o Vite do dev): entram no --blocked-origins do Codex e do navegador limpo (o hook do Claude relê a cada chamada).

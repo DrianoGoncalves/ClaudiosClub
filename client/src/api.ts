@@ -1,6 +1,7 @@
 import { showAlert } from './lib/dialogStore';
 import { noteOffline, noteOnline, offlineMessageKey } from './serverStatus';
 import type { StagingView } from './office/remoteRules';
+import type { ProjectRepo, RepoDecl } from './office/extraRepoRules';
 import type { MeterResponse } from './actionsMeter/meterRules';
 import type {
   AccountUsage,
@@ -1008,10 +1009,13 @@ export const api = {
   /** A marca "Usar o CI do GitHub" do projeto e o estado do push e do CI. Ler é livre; gravar só pela tela (403 fora dela). */
   githubCi: (projectId: string) => get<GithubCiView>(`/api/projects/${projectId}/github-ci`),
   setGithubCi: (projectId: string, enabled: boolean) => post<GithubCiView>(`/api/projects/${projectId}/github-ci`, { enabled }),
-  /** Criar. A resposta é a tarefa gravada, com `warnings` quando há possível duplicata (só aviso: a tarefa foi criada). */
+  /** Os repositórios git extras do projeto (clones dentro da pasta dele). Ler é livre; gravar a lista INTEIRA só pela tela (403 fora dela); o servidor confere cada clone e recusa com o motivo. */
+  projectRepos: (projectId: string) => get<{ repos: ProjectRepo[] }>(`/api/projects/${projectId}/repos`),
+  saveProjectRepos: (projectId: string, repos: RepoDecl[]) => post<{ repos: ProjectRepo[] }>(`/api/projects/${projectId}/repos`, { repos }),
+  /** Criar. A resposta é a tarefa gravada, com `warnings` quando há possível duplicata (só aviso: a tarefa foi criada). `repo`: o id de um repo extra declarado. */
   createTask: (
     projectId: string,
-    input: { title: string; description: string; staffId: string | null; start?: boolean; goal?: string | null; acceptance?: string | null; blockedBy?: string[] },
+    input: { title: string; description: string; staffId: string | null; start?: boolean; goal?: string | null; acceptance?: string | null; blockedBy?: string[]; repo?: string },
   ) => post<TaskCreateResult | null>(`/api/projects/${projectId}/tasks`, input),
   updateTask: (
     projectId: string,

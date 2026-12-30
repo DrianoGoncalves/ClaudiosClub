@@ -205,6 +205,8 @@ export interface ChatProcessOptions {
   mycoToken?: string;
   /** Conversa de card com provas automáticas (ver `cardProofs` no manager): o hook da fila (heavy-guard.mjs) nega na hora com a vaga ocupada. */
   cardProofs?: boolean;
+  /** A ficha tem a chave de publicar pelo terminal (ver `StaffProfile.canPublish`): o ambiente do `claude` mantém a credencial do GitHub (`agentGitEnv`). */
+  gitPublish?: boolean;
   /**
    * Conversa de consulta de outro projeto (server/consult/): TODO pedido de permissão (`can_use_tool`) é negado na hora, com esta mensagem, sem virar cartão de aprovação nem aviso para o dono
    * (um clique distraído liberaria a leitura fora do projeto). Também não aceita troca do modo de permissão. Ausente = conversa comum.
@@ -402,7 +404,7 @@ export class ChatProcess {
     // MYCO_SESSION_ID: o funcionário sabe o id da própria conversa (o despertador, ver wake.ts, o usa nos comandos dele). MYCO_TOKEN: quem ele é
     // para a API (cabeçalho x-myco-token nos curl da ficha, ver server/callers.ts).
     const env = {
-      ...agentGitEnv(withoutMycoToken(cleanEnv())),
+      ...agentGitEnv(withoutMycoToken(cleanEnv()), { publish: this.opts.gitPublish }),
       CLAUDE_CODE_ENABLE_TODO_TOOLS: '1',
       CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1',
       MYCO_SESSION_ID: this.opts.sessionId,
