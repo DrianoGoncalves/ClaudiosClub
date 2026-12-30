@@ -23,7 +23,9 @@ import {
 } from '../server/staff/ficha';
 import { ROOT } from '../server/root';
 import { buildMcpConfig, listMcpServers } from '../server/staff/mcp';
-import { StaffError, StaffService } from '../server/staff/service';
+import { StaffError, StaffForbiddenError, StaffService } from '../server/staff/service';
+import { staffMayPost } from '../server/apiPolicy';
+import { sealViolation } from '../server/staff/seal';
 import { StateBusyError } from '../server/atomicWrite';
 import { readProfile, saveChatChoice, saveProfile, StaffInputSchema, writeAtomic } from '../server/staff/store';
 import { AGENT_PRESETS } from '../shared/agentPresets';
@@ -896,6 +898,44 @@ describe('StaffService', () => {
     delete raw.canRelease;
     await fs.writeFile(file, JSON.stringify(raw));
     expect((await readProfile(projectPath, off.id))!.canRelease).toBe(false);
+  });
+
+  it('canPublish (t-f0c4af): padrão desligado; só a tela liga (serviço 403 sem fromBrowser, gate 400 ao token); contratado pela API nasce sem; editar sem o campo mantém; o selo pega o disco mexido', async () => {
+    const svc = service();
+    const corpo = { name: 'Chave Publicar', role: 'Dev', mission: 'Implementar', autonomy: 'acceptEdits', mcps: ['docs'], canHire: true };
+    const p = (await svc.hire('proj-id', { ...input, ...corpo, launch: false }, true))!.profile;
+    expect(p.canPublish ?? false).toBe(false);
+
+    // Token de funcionário: o gate recusa a rota (400, fora de STAFF_POSTS) e o serviço recusa de novo (403), sem gravar nada.
+    expect(staffMayPost(`/api/projects/proj-id/staff/${p.id}/publish`)).toBe(false);
+    await expect(svc.setPublish('proj-id', p.id, false, { enabled: true })).rejects.toBeInstanceOf(StaffForbiddenError);
+    await expect(svc.setPublish('proj-id', p.id, false, { enabled: true })).rejects.toThrow(/só você/);
+    expect((await readProfile(projectPath, p.id))!.canPublish ?? false).toBe(false);
+    // Corpo que não é boolean: recusa. Ficha que não existe: null.
+    await expect(svc.setPublish('proj-id', p.id, true, { enabled: 'sim' })).rejects.toBeInstanceOf(StaffError);
+    await expect(svc.setPublish('proj-id', p.id, true, {})).rejects.toBeInstanceOf(StaffError);
+    expect(await svc.setPublish('proj-id', 'nao-existe-1a2b', true, { enabled: true })).toBeNull();
+
+    // A tela liga, e editar a ficha sem o campo (a tela atual não o manda) mantém; mandar false desliga; a rota desliga também.
+    expect((await svc.setPublish('proj-id', p.id, true, { enabled: true }))!.canPublish).toBe(true);
+    expect((await readProfile(projectPath, p.id))!.canPublish).toBe(true);
+    await svc.update('proj-id', p.id, corpo);
+    expect((await readProfile(projectPath, p.id))!.canPublish).toBe(true);
+    await svc.update('proj-id', p.id, { ...corpo, canPublish: false });
+    expect((await readProfile(projectPath, p.id))!.canPublish ?? false).toBe(false);
+    await svc.update('proj-id', p.id, { ...corpo, canPublish: true });
+    expect((await svc.setPublish('proj-id', p.id, true, { enabled: false }))!.canPublish).toBe(false);
+
+    // Pela API, o subfuncionário nasce sem a chave, mesmo que o pedido a traga.
+    const sub = (await svc.hire('proj-id', { ...input, name: 'Subordinada Chave', canPublish: true, reportsTo: p.id, launch: false }, false))!.profile;
+    expect(sub.canPublish ?? false).toBe(false);
+  });
+
+  it('canPublish: o selo trata a chave como campo selado (ficha do Codex mexida no disco não se dá a permissão)', () => {
+    const seal = { engine: 'codex' as const, autonomy: 'manual' as const, canPublish: false, sealedAt: '' };
+    expect(sealViolation({ name: 'x', engine: 'codex', autonomy: 'manual', servers: [], canPublish: true }, seal)).toMatch(/publicar pelo terminal/);
+    expect(sealViolation({ name: 'x', engine: 'codex', autonomy: 'manual', servers: [], canPublish: false }, seal)).toBeNull();
+    expect(sealViolation({ name: 'x', engine: 'codex', autonomy: 'manual', servers: [] }, seal)).toBeNull();
   });
 
   it('PATCH: sem o campo mantém o estilo; null tira, e a seção sai da ficha', async () => {

@@ -27,7 +27,7 @@ import type {
 } from '../../shared/model';
 import { writeAtomic } from '../staff/store';
 import type { Worktree } from '../staff/worktree';
-import { updateGitPolicyAutonomy } from '../staff/gitMcp';
+import { updateGitPolicyAutonomy, updateGitPolicyRepos } from '../staff/gitMcp';
 import { codexHistoryOf } from '../adapters/codex/rollout';
 import { isProjectDir } from '../adapters/claude/paths';
 import { MAX_ITEMS, readHistory, TAIL_BYTES } from './history';
@@ -75,6 +75,8 @@ export interface ChatSpawn {
   consult?: ConsultStamp;
   /** Argumentos do `claude`. Com `engine: 'codex'` ficam vazios: valem os de `codex`. */
   args: string[];
+  /** A ficha tem a chave de publicar pelo terminal (só no Claude; no Codex vale `codex.heavyGuard.git.publish`): o processo mantém a credencial do GitHub (ver `agentGitEnv`). */
+  publish?: boolean;
   /** Quem roda a conversa; ausente = `claude`. */
   engine?: 'claude' | 'codex';
   /** Como abrir a conversa no Codex (só com `engine: 'codex'`). */
@@ -1111,6 +1113,15 @@ export class ChatManager {
     if (autonomy) void updateGitPolicyAutonomy(path.join(this.runDir, sessionId), autonomy).catch(() => {});
   }
 
+  /** O dono mudou os repos extras do projeto: a política do myco-git de cada conversa aberta dele passa à lista nova (o MCP a relê a cada chamada; quem saiu da lista deixa de publicar sem reabrir a conversa). */
+  async reposChanged(projectId: string, repos: Array<{ id: string; path: string; origin: string }>): Promise<void> {
+    const policy = repos.map((r) => ({ id: r.id, rel: r.path, origin: r.origin }));
+    const open = [...this.chats.entries()].filter(([, c]) => c.projectId === projectId);
+    const results = await Promise.allSettled(open.map(([sessionId]) => updateGitPolicyRepos(path.join(this.runDir, sessionId), policy)));
+    const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    if (failed) throw failed.reason;
+  }
+
   /**
    * A ficha mudou: a autonomia vale já nas conversas abertas dela; o resto (modelo, MCPs,
    * ferramentas) só com o processo reaberto, o que acontece na próxima mensagem com o funcionário
@@ -1948,6 +1959,7 @@ export class ChatManager {
       mycoToken: spawn.consult ? undefined : this.opts.tokens?.issue({ staffId, projectId, sessionId: spawn.sessionId, engine: codex ? 'codex' : 'claude', ...(reviewOnly && { reviewOnly: true }) }),
       // Quem abriu a conversa do card já decidiu (`cardProofs` de `send`); senão (conversa existente, ex.: retomada) vale o vínculo da tarefa.
       cardProofs: !spawn.consult && (!!cardProofs || !!(await this.opts.cardProofs?.(spawn.sessionId))),
+      gitPublish: !spawn.consult && spawn.publish === true,
       ...(spawn.consult && { denyPermissions: 'Conversa de consulta de outro projeto: só leitura da pasta do projeto, e nenhum pedido de permissão é aprovado.' }),
       onExit: (pid, error) => {
         this.log(`${spawn.sessionId} saiu (pid ${pid})${error ? `: ${error.slice(0, 200)}` : ''}`);

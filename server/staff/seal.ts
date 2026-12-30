@@ -53,6 +53,8 @@ export interface FichaSeal {
   /** Pode contratar; pode ligar a pausa de versão. Ausentes = não conferidos. */
   canHire?: boolean;
   canRelease?: boolean;
+  /** Pode publicar pelo terminal. Ausente = selo anterior ao campo (não conferido até ser completado). */
+  canPublish?: boolean;
   /** Os gestores. Ausente = não conferido. */
   reportsTo?: string[];
   worktree?: boolean;
@@ -88,6 +90,7 @@ interface Extra {
   sshWrite: string[];
   canHire: boolean;
   canRelease: boolean;
+  canPublish: boolean;
   reportsTo: string[];
   worktree: boolean;
   fallback: Fallback | null;
@@ -130,6 +133,7 @@ const EXTRA = {
   sshWrite: { label: 'escrita SSH', of: (p) => setOf(p.sshWrite), read: (v) => (isStrings(v) ? setOf(v) : undefined), show: listShow },
   canHire: { label: 'contratar', of: (p) => p.canHire, read: (v) => (typeof v === 'boolean' ? v : undefined), show: yesNo },
   canRelease: { label: 'pausa de versão', of: (p) => p.canRelease ?? false, read: (v) => (typeof v === 'boolean' ? v : undefined), show: yesNo },
+  canPublish: { label: 'publicar pelo terminal', of: (p) => p.canPublish ?? false, read: (v) => (typeof v === 'boolean' ? v : undefined), show: yesNo },
   reportsTo: { label: 'gestores', of: (p) => (p.reportsTo === undefined ? undefined : setOf(p.reportsTo)), read: (v) => (isStrings(v) ? setOf(v) : undefined), show: listShow },
   worktree: { label: 'worktree', of: (p) => p.worktree, read: (v) => (typeof v === 'boolean' ? v : undefined), show: yesNo },
   fallback: {

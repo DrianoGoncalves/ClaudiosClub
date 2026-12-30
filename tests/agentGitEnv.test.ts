@@ -75,6 +75,29 @@ describe('ambiente do agente: sem a credencial do dono (f-a6adc1)', () => {
     expect(AGENT_GH_CONFIG_DIR).not.toBe('/do/dono');
   });
 
+  it('com a chave de publicar (t-f0c4af): a credencial fica (token, helper, login do gh, SSH) e os prompts seguem desligados; sem a chave, como antes', () => {
+    const env = { PATH: '/bin', GH_TOKEN: 'x', GITHUB_TOKEN: 'y', GH_CONFIG_DIR: '/do/dono', GIT_SSH_COMMAND: 'ssh -i k', GIT_ASKPASS: 'a', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: 'manager' };
+    const out = agentGitEnv(env, { publish: true });
+    expect(out).toMatchObject({ PATH: '/bin', GH_TOKEN: 'x', GITHUB_TOKEN: 'y', GH_CONFIG_DIR: '/do/dono', GIT_SSH_COMMAND: 'ssh -i k', GIT_ASKPASS: 'a', GIT_CONFIG_COUNT: '1', GIT_CONFIG_VALUE_0: 'manager' });
+    expect(out).toMatchObject({ GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GH_PROMPT_DISABLED: '1' });
+    // O positivo: sem a chave (ou `publish: false`) o mesmo ambiente perde tudo isso.
+    for (const o of [undefined, { publish: false }]) {
+      const sem = agentGitEnv(env, o);
+      expect(sem.GH_TOKEN).toBeUndefined();
+      expect(sem.GH_CONFIG_DIR).toBe(AGENT_GH_CONFIG_DIR);
+      expect(sem.GIT_CONFIG_COUNT).toBe('3');
+    }
+  });
+
+  it('com a chave, o helper de credencial do dono responde (a prova do primeiro teste, ao contrário)', () => {
+    const repo = repoWithFakeHelper();
+    const nulo = path.join(tmp(), 'vazio.gitconfig');
+    writeFileSync(nulo, '');
+    const base = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: nulo };
+    expect(fill(repo, agentGitEnv(base, { publish: true })).senha).toBe(true);
+    expect(fill(repo, agentGitEnv(base)).senha).toBe(false);
+  });
+
   it('o SSH do GitHub vira HTTPS (insteadOf): o git não usa a chave do dono nesse remoto', () => {
     const cwd = tmp();
     const env = agentGitEnv({ ...process.env });

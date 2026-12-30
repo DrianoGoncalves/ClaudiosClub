@@ -257,6 +257,7 @@ export async function prepareRun(profile: StaffProfile, ctx: LaunchContext, sess
     mcpWriteFile: hasPolicy ? mcpWriteFilePath : null,
     skillOverrides: skillOverridesOf(fichaCtx.skillPlan?.off ?? []),
     projectPath: ctx.projectPath,
+    publish: publishOf(profile, readOnly),
     workCopy: away ? path.resolve(cwd) : undefined,
     localExec: fichaCtx.localExec ? { file: LOCAL_EXEC_FILE, projectId: profile.projectId } : undefined,
   });
@@ -756,7 +757,7 @@ export async function prepareCodexRun(profile: StaffProfile, ctx: LaunchContext,
       hook: path.join(hooksDir, 'heavy-guard.mjs'),
       lockDir: heavyLockDir(),
       ownerPid: process.pid,
-      git: { hook: path.join(hooksDir, 'git-guard.mjs'), projectPath: ctx.projectPath },
+      git: { hook: path.join(hooksDir, 'git-guard.mjs'), projectPath: ctx.projectPath, ...(publishOf(profile, readOnly) && { publish: true }) },
       remote: { hook: path.join(hooksDir, 'remote-guard.mjs') },
     }))
     .catch((err) => {
@@ -786,6 +787,12 @@ export async function prepareCodexRun(profile: StaffProfile, ctx: LaunchContext,
     heavyGuard,
   };
 }
+
+/**
+ * A conversa leva a chave de publicar pelo terminal ("Pode publicar pelo terminal", `canPublish`): a ficha a tem e a conversa não é de revisão (a revisão só lê). Decide o `--publish` do
+ * git-guard e, no ambiente do processo, se a credencial do GitHub fica (`agentGitEnv`). Lida ao abrir a conversa: ligar ou desligar vale na próxima.
+ */
+export const publishOf = (p: Pick<StaffProfile, 'canPublish'>, readOnly: boolean): boolean => p.canPublish === true && !readOnly;
 
 /** `file` está dentro de `dir` (sem sair por `..` nem por outro drive). */
 function isInside(dir: string, file: string): boolean {
@@ -854,6 +861,8 @@ export function staffSettings(
     skillOverrides?: Record<string, 'off'>;
     heavyLockDir?: string;
     projectPath?: string;
+    /** A ficha tem a chave de publicar pelo terminal (`publishOf`): o git-guard roda com `--publish`. Sem `projectPath` não há o hook. */
+    publish?: boolean;
     /** A cópia git onde a conversa trabalha (worktree do card ou da ficha): com ela, o hook main-guard barra a edição na pasta principal (ver scripts/hooks/main-guard.mjs). */
     workCopy?: string;
     /** Execução local proibida (política ligada): o arquivo da política e o id do projeto, lidos a cada chamada (ver local-exec-guard.mjs). Ausente = sem o hook. */
@@ -881,7 +890,8 @@ export function staffSettings(
     // Execução local proibida no projeto: só com a política ligada na hora de abrir a conversa; desligar depois vale no próprio hook (lê o arquivo a cada chamada).
     ...(stage === 'pre' && o.localExec ? [{ matcher: LOCAL_EXEC_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'local-exec-guard.mjs'), o.localExec.file, o.localExec.projectId], timeout: 10, onFailure: 'block' }] }] : []),
     // Git que descarta mudança não commitada no checkout principal: sempre, com `onFailure: 'block'` (hook que falha não deixa o reset passar; ver o topo do script).
-    ...(stage === 'pre' && o.projectPath ? [{ matcher: GIT_GUARD_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'git-guard.mjs'), o.projectPath], timeout: 10, onFailure: 'block' }] }] : []),
+    // `--publish`: a ficha tem a chave de publicar pelo terminal (ver `publishOf` e o topo do git-guard-lib.mjs).
+    ...(stage === 'pre' && o.projectPath ? [{ matcher: GIT_GUARD_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'git-guard.mjs'), o.projectPath, ...(o.publish ? ['--publish'] : [])], timeout: 10, onFailure: 'block' }] }] : []),
     // Conversa que trabalha numa cópia git (worktree do card ou da ficha): edição na pasta principal é barrada, com o caminho equivalente na cópia (ver o topo do script). Não bloqueia se o hook falhar.
     ...(stage === 'pre' && o.projectPath && o.workCopy ? [{ matcher: MAIN_GUARD_MATCHER, hooks: [{ type: 'command', command: process.execPath, args: [path.join(guards, 'main-guard.mjs'), o.projectPath, o.workCopy], timeout: 10 }] }] : []),
     // Teto da memória no Write/Edit (fora do plan, onde o MCP myco-memoria tem o dele): sempre, sem `onFailure`, porque um erro do hook não deve travar a edição (ver o topo do script).

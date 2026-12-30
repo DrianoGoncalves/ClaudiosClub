@@ -7,7 +7,7 @@ import { CODEX_CONTEXT_WINDOW } from '../adapters/claude/pricing';
 import { resolveCodexCommand, type CodexEnvStatus } from '../codexEnv';
 import { pickCodexSubstitute, type CodexModelInfo } from '../codexModels';
 import { agentGitEnv, cleanEnv, withoutChromeToken, withoutMycoToken } from '../auth';
-import { buildCodexArgs, CHROME_TOKEN_ENV, CodexBlockedError, codexModelOrNull, instructionsInArgv, promptWithInstructions, sandboxFor, type CodexAgentRole, type CodexConsultPolicy, type CodexExtraMcp, type CodexHeavyGuard, type CodexMcpServer, type CodexSecrets } from './codexArgs';
+import { accountHooksFile, buildCodexArgs, CHROME_TOKEN_ENV, CodexBlockedError, codexModelOrNull, instructionsInArgv, promptWithInstructions, sandboxFor, type CodexAgentRole, type CodexConsultPolicy, type CodexExtraMcp, type CodexHeavyGuard, type CodexMcpServer, type CodexSecrets } from './codexArgs';
 import { codexEditedFiles, codexToolCommand, codexToolFile } from './codeEdits';
 import { codexDeclinedTool, codexRolloutDenial, sandboxDenied } from './denied';
 import { buildExitCause, scrubSecrets, type ExitCause } from './exitCause';
@@ -460,8 +460,11 @@ export class CodexProcess extends ChatProcess {
     }
     // O mesmo ambiente do Claude (MYCO_SESSION_ID e MYCO_TOKEN para o despertador e as tarefas por curl), sem as variáveis CLAUDE*/ANTHROPIC*, e
     // MYCO_URL: o endereço do Claudio’s Club que a sandbox alcança. O token é o mesmo em todas as execuções da conversa (uma por mensagem).
+    // A credencial do GitHub só fica com a chave de publicar E com o git-guard de pé (sem ele, `hooks.json` na conta, o hook não roda: a credencial sai como sem a chave).
+    // O terminal do Codex não tem rede (só o loopback do Club), então na prática o push não chega ao GitHub: a paridade é do hook e do ambiente.
+    const publish = !!o.heavyGuard?.git?.publish && !accountHooksFile(o.cwd);
     const env = {
-      ...agentGitEnv(withoutChromeToken(withoutMycoToken(cleanEnv()))),
+      ...agentGitEnv(withoutChromeToken(withoutMycoToken(cleanEnv())), { publish }),
       // O token da extensão só vai com o MCP do Chrome que o leva pelo nome (env_vars); o shell não o recebe (ver codexShellEnvArgs).
       ...(o.chromeToken && o.chromeMcp?.envVars?.includes(CHROME_TOKEN_ENV) && { [CHROME_TOKEN_ENV]: o.chromeToken }),
       MYCO_SESSION_ID: o.sessionId,
